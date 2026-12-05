@@ -227,3 +227,25 @@ def test_flat_zero_water_gets_a_bed_and_real_ground_is_left_alone():
     # The same water seen through a different window is given the same bed
     part = sea_level_water(land[:, 20:])
     assert np.array_equal(part[:, 15:-1], out[:, 35:-1])
+
+
+def test_a_dry_basin_is_stored_as_land_with_its_shape_kept():
+    from earth_bake import DRY_BASE, V_SCALE, to_world_heights
+
+    elev = np.array([-430.0, -133.0, -40.0, -1.0, 0.0, 30.0, 200.0, 2000.0], dtype=np.float32)
+    # Not in a basin: below zero is sea bed
+    sea = to_world_heights(elev)
+    assert (sea[:4] < 0).all() and sea[4] == 0.0
+
+    inside = to_world_heights(elev, np.ones_like(elev))
+    assert (inside > 0).all(), "nothing in a dry basin is under the sea"
+    assert inside[0] >= DRY_BASE and (np.diff(inside) > 0).all(), "lower ground stays lower"
+    # High ground is where it always was; only the low rim is raised to meet the basin
+    assert inside[7] == np.float32(2000.0 * V_SCALE) and inside[6] == np.float32(200.0 * V_SCALE)
+    assert inside[5] > 30.0 * V_SCALE
+
+    # On the basin's fringe: land blends, but below zero is one or the other
+    fringe = to_world_heights(elev, np.full_like(elev, 0.3))
+    assert (fringe[:4] < 0).all() and 30.0 * V_SCALE < fringe[5] < inside[5]
+    edge = to_world_heights(elev, np.full_like(elev, 0.6))
+    assert (edge[:4] > 0).all()

@@ -102,6 +102,15 @@ height and width from the network and from the ground near it, and `carve_channe
 The source elevation has flaws the bake cannot hide entirely. Small holes are filled
 (`fill_source_pits`). Greenland and Antarctica also have straight steps of a kilometre or more
 where the source switches between ice surface and bedrock; those are still there.
+Sea is not "below zero". Ground under sea level is sea only if the sea reaches it, and no tile
+can tell: the Qattara Depression, Chott Melrhir and the Caspian's shores are below sea level
+and dry. `earth_ocean.py` decides it once for the planet (`dry_basins.npz`) and tiles read the
+answer by position (`dry_weight`), so neighbours agree. Everything that reads a tile still
+takes a height under zero for sea, so a dry basin is stored just above it
+(`to_world_heights`): do not add a rule that tests `elev < 0` on Earth without it. Version 5
+changed only those basins; `--upgrade-dry-basins` re-baked the 74 tiles touching one and
+marked the rest.
+
 A lake's level comes from its HydroLAKES record, not from the tile's ground, so both tiles of
 a lake that crosses an edge agree. The solver's `lake_seed` argument and `HOLLOW_FOLLOW_M` were
 written for Earth and no world uses them now; they must stay a no-op for every other world.

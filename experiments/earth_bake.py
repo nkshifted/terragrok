@@ -48,6 +48,7 @@ from earth_grid import (  # noqa: E402
     tile_id,
 )
 from earth_hydro import network_reach_px, network_rivers, real_lakes, seeded_lakes  # noqa: E402
+from earth_ocean import dry_weight  # noqa: E402
 from river_carve import carve_channels  # noqa: E402
 from paths import OUT_DIR, VIEWER_WORLDS_DIR  # noqa: E402
 from tile_pack import HEIGHT_OFFSET, HEIGHT_STEP, pack_heights, pack_planes  # noqa: E402
@@ -70,7 +71,7 @@ MAX_SLOPE_DEG = 72.0
 MANIFEST_NAME = "earth_manifest.json"
 # Raised whenever a change here or in the steps a tile goes through alters what is baked. A tile
 # of an older version is baked again by the next run, so a planet is never left half and half.
-BAKE_VERSION = 4
+BAKE_VERSION = 5
 SOURCE_PAD_PX = 12  # source pixels read beyond a tile's outermost sample, for the filters below
 # The source has small bad patches: holes a few pixels across and hundreds of metres deep.
 SOURCE_PIT_M = 150.0
@@ -132,13 +133,67 @@ def drop_elevation_cache(gj_done: int, gj_next: int | None) -> None:
             (col / f"{y}.png").unlink(missing_ok=True)
 
 
+def dry_basin_tiles(margin_px: int = MARGIN_PX) -> np.ndarray:
+    """GRID x GRID booleans [gj, gi]: does the tile (with its bake margin) touch a dry basin?"""
+    from earth_ocean import SIZE, load
+
+    f = load()
+    out = np.zeros((GRID, GRID), dtype=bool)
+    per = SIZE / GRID  # coarse cells to a tile
+    reach = margin_px / (TILE_PX - 1) * per + 1.0
+    rows, cols = f["rows"].astype(np.float64) + 0.5, f["cols"].astype(np.float64) + 0.5
+    for dj in (-reach, 0.0, reach):
+        for di in (-reach, 0.0, reach):
+            gj = np.clip(np.floor((rows + dj) / per), 0, GRID - 1).astype(np.int64)
+            gi = np.floor((cols + di) / per).astype(np.int64) % GRID
+            out[gj, gi] = True
+    return out
+
+
+def upgrade_for_dry_basins(min_free_gb: float = 15.0) -> None:
+    """Bring a bake-4 planet to bake 5 without baking all of it again. Version 5 changed only
+    ground in the dry basins below sea level, so only the tiles that touch one differ: those
+    are baked; every other tile is the same under both versions and is just marked."""
+    touched = dry_basin_tiles()
+    sea_log = CACHE_DIR / "sea_tiles.json"
+    sea = set(json.loads(sea_log.read_text())) if sea_log.exists() else set()
+    todo = [(gi, gj) for gj in range(GRID) for gi in range(GRID) if touched[gj, gi]]
+    print(f"{len(todo)} tiles touch a dry basin", flush=True)
+    done = 0
+    for gi, gj in todo:
+        wid = tile_id(gi, gj)
+        if _is_baked(wid):
+            continue
+        try:
+            meta = bake_tile(gi, gj)
+        except Exception as exc:
+            print(f"  FAILED {wid}: {type(exc).__name__}: {exc}", flush=True)
+            continue
+        sea.discard(wid) if not meta.get("ocean") else sea.add(wid)
+        done += 1
+    sea_log.write_text(json.dumps(sorted(sea)))
+    marked = 0
+    for path in VIEWER_WORLDS_DIR.glob("earth_x*_y*.json"):
+        if path.name.endswith((".rivers.json", ".lakes.json")):
+            continue
+        meta = json.loads(path.read_text())
+        e = meta.get("earth") or {}
+        if e.get("bake") == BAKE_VERSION - 1 and not touched[e["gj"], e["gi"]]:
+            e["bake"] = BAKE_VERSION
+            path.write_text(json.dumps(meta, indent=2))
+            marked += 1
+    m = write_manifest()
+    print(f"baked {done} tiles, marked {marked} unchanged ones as bake {BAKE_VERSION}; manifest lists {len(m['tiles'])} tiles", flush=True)
+
+
 def land_tiles() -> np.ndarray:
     """GRID x GRID booleans [gj, gi]: does the tile hold any land? Read from the source at a
     coarse zoom (1.2 km pixels at the equator), so a whole-globe bake skips the open sea without
     fetching it. An islet smaller than that can be missed."""
     cache = CACHE_DIR / "land_tiles.npy"
     if cache.exists():
-        return np.load(cache)
+        # A tile wholly below sea level is still land if it lies in a dry basin (the Caspian shore)
+        return np.load(cache) | dry_basin_tiles(margin_px=0)
     from PIL import Image
 
     z = 5
@@ -281,12 +336,31 @@ def read_climate(gi: int, gj: int, n: int = 512, margin: int = 16) -> dict[str, 
     return out
 
 
-def to_world_heights(elev_m: np.ndarray) -> np.ndarray:
-    """Land scaled by V_SCALE; the sea floor kept shallow, as in chart.dem_to_viewer."""
+# Dry ground below sea level (earth_ocean.py). Everything that reads a tile takes a height under
+# zero for sea, so a dry basin is stored above it: its floor is squeezed into the two metres
+# over DRY_BASE, deepest lowest, and the low ground around it is raised to meet its rim.
+DRY_BASE = 0.4  # world metres, where the deepest dry land on Earth sits (the Dead Sea's shore)
+DRY_FLOOR_M = -450.0
+DRY_RISE = 0.004  # world metres a real metre
+
+
+def dry_height(elev_m: np.ndarray | float) -> np.ndarray | float:
+    """The stored height of ground at `elev_m` inside a dry basin."""
+    return DRY_BASE + DRY_RISE * (np.maximum(elev_m, DRY_FLOOR_M) - DRY_FLOOR_M)
+
+
+def to_world_heights(elev_m: np.ndarray, dry: np.ndarray | None = None) -> np.ndarray:
+    """Land scaled by V_SCALE; the sea floor kept shallow, as in chart.dem_to_viewer. `dry` is
+    how strongly each pixel lies in a dry basin (earth_ocean.dry_weight), or None for nowhere."""
     land = elev_m >= 0.0
     # The bed starts SEA_MIN_DEPTH under the surface, however shallow the water: a bed a hair
     # below the sea shows through it as bare mud, and flickers against it from a distance
-    return np.where(land, elev_m * V_SCALE, np.clip(elev_m * 0.05, -55.0, -SEA_MIN_DEPTH)).astype(np.float32)
+    out = np.where(land, elev_m * V_SCALE, np.clip(elev_m * 0.05, -55.0, -SEA_MIN_DEPTH))
+    if dry is not None:
+        basin = np.maximum(dry_height(elev_m), elev_m * V_SCALE)
+        # Below zero it is one or the other, sea or land; above, the basin's rim blends away
+        out = np.where(land, out + dry * (basin - out), np.where(dry >= 0.5, basin, out))
+    return out.astype(np.float32)
 
 
 def bake_tile(gi: int, gj: int, n: int = TILE_PX, worlds_dir: Path = VIEWER_WORLDS_DIR) -> dict:
@@ -303,14 +377,17 @@ def bake_tile(gi: int, gj: int, n: int = TILE_PX, worlds_dir: Path = VIEWER_WORL
     pad_n = n + 2 * margin
     elev_m = read_elevation(gi, gj, n, margin)
     t_elev = time.perf_counter() - t0
-    if float(elev_m[margin:-margin, margin:-margin].max()) <= 0.0:
+    k = np.arange(-margin, n + margin, dtype=np.float64)
+    dry = dry_weight(np.array([node_merc(gi, a, n) for a in k]), np.array([node_merc(gj, a, n) for a in k]))
+    core = slice(margin, -margin)
+    if float(elev_m[core, core].max()) <= 0.0 and (dry is None or float(dry[core, core].max()) < 0.5):
         # A tile an earlier bake found land in (a change of rule can turn a speck of coast into
         # sea): take its files away, or the old tile stays on the map beside its new neighbours
         for stale in worlds_dir.glob(f"{world_id}.*"):
             stale.unlink()
         return {"id": world_id, "gi": gi, "gj": gj, "ocean": True}
 
-    elev = to_world_heights(elev_m)
+    elev = to_world_heights(elev_m, dry)
     # Heights are drawn about 2-3x true proportion, so a real 45 degree face is near 70 here.
     # A lower limit shaves the great peaks (58 took 300 m off Everest).
     elev = _relax_angle_of_repose(elev, cell_size_m=WORLD_SPAN_M / n, max_slope_deg=MAX_SLOPE_DEG, iterations=6)
@@ -457,6 +534,11 @@ def write_overview(worlds_dir: Path = VIEWER_WORLDS_DIR, size: int = 4096) -> Pa
     k = elev.shape[0] // size
     elev = elev.reshape(size, k, size, k).mean(axis=(1, 3))
 
+    # Dry basins below sea level are land (earth_ocean.py), not the sea their height suggests
+    centres = (np.arange(size, dtype=np.float64) + 0.5) / size
+    dry = dry_weight(centres, centres)
+    if dry is not None:
+        elev = np.where((dry >= 0.5) & (elev <= 0.0), 1.0, elev)
     # Height tints: sea by depth, land from lowland green through dry brown to snow
     stops_m = np.array([-8000, -4000, -200, 0, 1, 250, 900, 1800, 3000, 4500, 6500], dtype=np.float32)
     stops_rgb = np.array(
@@ -575,10 +657,14 @@ def main() -> None:
     ap.add_argument("--tile", help="gi,gj of the tile to bake")
     ap.add_argument("--ring", type=int, default=0, help="also bake this many rings of tiles around it")
     ap.add_argument("--force", action="store_true", help="re-bake tiles that already exist")
+    ap.add_argument("--upgrade-dry-basins", action="store_true", help="bake 4 -> 5: re-bake only the tiles that touch a dry basin")
     ap.add_argument("--overview", action="store_true", help="write the map the globe page's Earth picker shows")
     args = ap.parse_args()
     if args.overview:
         print(f"wrote {write_overview()}")
+        return
+    if args.upgrade_dry_basins:
+        upgrade_for_dry_basins(args.min_free_gb)
         return
     if args.all:
         a, b = (int(v) for v in args.rows.split(","))

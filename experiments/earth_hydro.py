@@ -327,6 +327,9 @@ def real_lakes(
     real surface height. Returns (elev, lake mask, lake surface level)."""
     from PIL import Image, ImageDraw
 
+    from earth_bake import dry_height
+    from earth_ocean import lake_dry_weight
+
     pad_n = elev.shape[0]
     bounds = _tile_bounds(gi, gj, n, margin)
     out = elev.astype(np.float32, copy=True)
@@ -351,6 +354,12 @@ def real_lakes(
             continue
         real_level = float(lakes["elev"][lake])
         level = real_level * v_scale if real_level > 0.0 else max(real_level * 0.05, -55.0)
+        in_basin = lake_dry_weight(lake)
+        if in_basin > 0.0:
+            # A lake in a dry basin stands on ground stored by earth_bake.to_world_heights' rule
+            # for basins; its surface must be stored the same way (the Dead Sea, Chott Melrhir)
+            raised = max(dry_height(real_level), real_level * v_scale)
+            level = raised if real_level <= 0.0 and in_basin >= 0.5 else (level + in_basin * (raised - level) if real_level > 0.0 else level)
         draw_m.polygon(poly, fill=255)
         draw_l.polygon(poly, fill=level)
         draw_d.polygon(poly, fill=float(np.clip(float(lakes["depth"][lake]) * v_scale * 2.0, 1.5, 12.0)))

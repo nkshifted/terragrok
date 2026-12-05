@@ -108,6 +108,9 @@ Its map is the Web Mercator square cut into 80 × 80 tiles
 equator and mountains keep their true shape at every latitude. One vertical scale serves the
 whole planet (mountains come out about 3 times taller than true proportion at the equator, 2.2
 times at 45°). Water is real too ([`experiments/earth_hydro.py`](experiments/earth_hydro.py)):
+Ground below sea level is sea only where the sea reaches it: the dry basins (the Qattara
+Depression, Death Valley, the Caspian's shores) are found once for the planet
+([`experiments/earth_ocean.py`](experiments/earth_ocean.py)) and baked as land.
 HydroLAKES outlines are cut in as basins at their real level and are the only lakes, and the
 rivers are the HydroRIVERS network: every tile draws the reaches that cross it, with a course,
 water height and width that depend on the network and the nearby ground only
