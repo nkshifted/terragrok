@@ -31,7 +31,10 @@ export const VEHICLES = {
 export const WALK_SPEED = 28; // the explorer on foot, not sprinting
 const RAMP_SECONDS = 6;
 
-const SEA_DEPTH = -0.25; // ground below this is under open water
+// Ground below this is under open water. It must stay above the shallowest sea bed the bakers
+// leave (SEA_MIN_DEPTH in earth_bake.py puts every bed at least 0.2 down), or the shallows are
+// drawn as sea and yet stop a boat like dry land.
+const SEA_DEPTH = -0.1;
 const LAKE_MASK = 0.4;
 // Rivers are a blurred mask: this low a value is the reedy margin of a creek, which a canoe
 // still floats over (walking counts as "in the river" only above 0.42)

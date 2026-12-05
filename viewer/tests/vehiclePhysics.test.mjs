@@ -316,3 +316,11 @@ test('a vehicle sets off at a walk and builds to full speed over about six secon
     assert.ok(Math.abs(at(7.5) - top) < 0.5, `${kind} after 7.5 s: ${at(7.5)}`);
   }
 });
+
+test('the shallowest sea a baker leaves still floats a canoe', async () => {
+  const { isWater } = await import('../src/vehiclePhysics.js');
+  const at = (h) => ({ height: () => h, lake: () => 0, river: () => 0 });
+  assert.equal(isWater(at(-0.2), 0, 0), true); // earth_bake.py SEA_MIN_DEPTH
+  assert.equal(isWater(at(0.0), 0, 0), false);
+  assert.equal(isWater(at(0.05), 0, 0), false);
+});
