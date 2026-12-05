@@ -1690,7 +1690,15 @@ async function loadWorld(worldId) {
       onChange: () => {
         atlasDirty = true;
       },
-      getPlayerPos: () => ({ x: player.pos.x, z: player.pos.z }),
+      // What the tiles gather around. On Earth, in the isometric view, that is the middle of
+      // the view: panning the map loads the map. (The pin stays put, so following it left
+      // the view to run off the loaded tiles.) Tiles of a generated planet are synthesized on
+      // demand, half a minute each: those still follow the pin, or a glance around the map
+      // would queue up minutes of work.
+      getPlayerPos: () =>
+        state.camMode === 'diorama' && world?.meta?.earth
+          ? { x: camRig.dioramaCenter.x, z: camRig.dioramaCenter.z }
+          : { x: player.pos.x, z: player.pos.z },
     });
   }
   if (climate) {
@@ -1779,6 +1787,11 @@ function setCameraMode(mode) {
   if (mode !== 'diorama') setCameraNear(CAMERA_NEAR);
   document.querySelectorAll('[data-cam]').forEach((b) => b.classList.toggle('active', b.dataset.cam === mode));
 
+  // Back from a map panned far from the pin: the tiles around the pin are no longer loaded, so
+  // land where the map was looking instead
+  if (mode !== 'diorama' && world?.meta?.earth && atlas && !aboard && !canWalk(player.pos.x, player.pos.z)) {
+    if (canWalk(camRig.dioramaCenter.x, camRig.dioramaCenter.z)) relocateExplorerTo(camRig.dioramaCenter.x, camRig.dioramaCenter.z);
+  }
   // Diorama pin can sit on the visual rim; snap inward before walking so the AABB clamp isn't an "invisible wall"
   if (mode !== 'diorama' && world && !aboard) {
     const { x, z } = clampToWalkable(player.pos.x, player.pos.z);
