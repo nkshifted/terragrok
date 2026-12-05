@@ -9,13 +9,29 @@ import { blankRockTexture } from './terrainShader.js';
  * Vertex shader reads exact Float32 elevation, terrain slope, river/lake/moisture
  * masks, matches base blade color to ground albedo (eliminating pop-in seams!),
  * animates rolling wind gusts, and parts blades around the explorer's feet.
+ *
+ * Where grass grows and how tall follows the same climate rasters the ground is coloured
+ * from (`climate` below), so it stays off snow, ice and desert sand. The explorer stands 1.8
+ * world units tall: blades are sized against that (see BLADE_HEIGHT).
  */
-export function createGrassField(heightFloatTex, maskTex, worldSpan, maxElev, bladeCount = 48000, ringSize = 155.0) {
+// World units for a typical blade on good ground: about shin height on the explorer. Tall
+// reeds by a river reach the knee; tundra and dry steppe grass is ankle high.
+const BLADE_HEIGHT = 0.36;
+
+export function createGrassField(
+  heightFloatTex,
+  maskTex,
+  worldSpan,
+  maxElev,
+  bladeCount = 48000,
+  ringSize = 120.0,
+  climate = { tex: null, has: false, tempRange: [-12.0, 28.0], precipRange: [0.0, 1200.0] }
+) {
   // Curved, tapered 3-segment grass blade geometry (7 vertices, 5 triangles)
   const baseGeo = new THREE.BufferGeometry();
-  const w0 = 0.14;
-  const w1 = 0.10;
-  const w2 = 0.05;
+  const w0 = 0.085;
+  const w1 = 0.062;
+  const w2 = 0.032;
   const verts = new Float32Array([
     -w0, 0.0, 0.0,   w0, 0.0, 0.0,
     -w1, 0.36, 0.03, w1, 0.36, 0.03,
@@ -64,6 +80,12 @@ export function createGrassField(heightFloatTex, maskTex, worldSpan, maxElev, bl
       uWorldSpan: { value: worldSpan },
       uTexOrigin: { value: new THREE.Vector2(0, 0) },
       uMaxElev: { value: maxElev },
+      // The terrain's climate rasters, on the same uv as the masks
+      uClimate: { value: climate.tex || blankRockTexture() },
+      uHasClimate: { value: climate.has && climate.tex ? 1 : 0 },
+      uTempRange: { value: new THREE.Vector2(climate.tempRange[0], climate.tempRange[1]) },
+      uPrecipRange: { value: new THREE.Vector2(climate.precipRange[0], climate.precipRange[1]) },
+      uBladeHeight: { value: BLADE_HEIGHT },
       uVScale: { value: 1.0 },
       uRingSize: { value: ringSize },
       uFocusPos: { value: new THREE.Vector3() },
@@ -84,6 +106,11 @@ export function createGrassField(heightFloatTex, maskTex, worldSpan, maxElev, bl
       uniform float uWorldSpan;
       uniform vec2 uTexOrigin;
       uniform float uMaxElev;
+      uniform sampler2D uClimate;
+      uniform int uHasClimate;
+      uniform vec2 uTempRange;
+      uniform vec2 uPrecipRange;
+      uniform float uBladeHeight;
       uniform float uVScale;
       uniform float uRingSize;
       uniform vec3 uFocusPos;
@@ -93,6 +120,7 @@ export function createGrassField(heightFloatTex, maskTex, worldSpan, maxElev, bl
       varying float vTip;
       varying float vMoisture;
       varying float vHNorm;
+      varying float vCold;
       varying float vFade;
       varying float vWind;
       varying vec3 vWorldPos;
@@ -156,7 +184,28 @@ export function createGrassField(heightFloatTex, maskTex, worldSpan, maxElev, bl
         float valid = inBounds ? 1.0 : 0.0;
         valid *= smoothstep(3.8, 8.2, elevRaw);
         valid *= smoothstep(0.18, 0.42, moisture);
-        valid *= (1.0 - smoothstep(0.48, 0.60, hNorm));
+        // How well grass does here, 0..1: sets its height. Follows the terrain shader's own
+        // climate rules (terrainShader.js), so blades never stand on what it paints as snow,
+        // ice or dune sand.
+        float vigour = 1.0;
+        float cold = 0.0;
+        if (uHasClimate == 1 && inBounds) {
+          vec4 cl = texture2D(uClimate, uv);
+          float tempC = mix(uTempRange.x, uTempRange.y, cl.r);
+          float precipNorm = clamp(mix(uPrecipRange.x, uPrecipRange.y, cl.g) / 650.0, 0.0, 1.0);
+          // The snow line sits at 1.6 C, up to 2.5 C higher where it is wet or the terrain's
+          // noise pushes it: grass starts just above that and is short until it is mild
+          float snowEdge = 2.9 + precipNorm * 1.4;
+          valid *= smoothstep(snowEdge, snowEdge + 1.2, tempC);
+          cold = 1.0 - smoothstep(snowEdge + 1.0, snowEdge + 7.0, tempC);
+          float desert = smoothstep(12.0, 20.0, tempC) * (1.0 - smoothstep(0.16, 0.46, precipNorm));
+          valid *= 1.0 - smoothstep(0.25, 0.6, desert);
+          float warmDry = smoothstep(9.0, 17.0, tempC) * (1.0 - smoothstep(0.22, 0.54, precipNorm));
+          vigour = (1.0 - 0.55 * cold) * (1.0 - 0.45 * warmDry);
+        } else {
+          // No climate rasters: snow is taken to start high on this world's own relief
+          valid *= (1.0 - smoothstep(0.48, 0.60, hNorm));
+        }
         valid *= (1.0 - smoothstep(0.09, 0.16, slope));
         valid *= (1.0 - smoothstep(0.32, 0.55, riverWet));
         valid *= (1.0 - smoothstep(0.20, 0.45, lake));
@@ -166,8 +215,8 @@ export function createGrassField(heightFloatTex, maskTex, worldSpan, maxElev, bl
         }
 
         // Taller lush reeds right near riverbanks, shorter dry grass in steppe
-        float reedBoost = smoothstep(0.06, 0.28, riverWet) * (1.0 - smoothstep(0.30, 0.50, riverWet)) * 0.85;
-        float bladeScale = aInst.w * (0.72 + 0.55 * moisture + reedBoost) * valid * ringFade;
+        float reedBoost = smoothstep(0.06, 0.28, riverWet) * (1.0 - smoothstep(0.30, 0.50, riverWet)) * 0.7;
+        float bladeScale = uBladeHeight * aInst.w * (0.72 + 0.4 * moisture + reedBoost) * vigour * valid * ringFade;
 
         // Rotate blade randomly around Y
         float c = cos(aInst.z);
@@ -194,18 +243,19 @@ export function createGrassField(heightFloatTex, maskTex, worldSpan, maxElev, bl
         vec2 toPlayer = wxz - uPlayerPos.xz;
         float pDist = length(toPlayer);
         if (pDist < 2.6 && pDist > 0.01) {
-          float push = (1.0 - pDist / 2.6) * aTip * bladeScale * 1.15;
+          float push = (1.0 - pDist / 2.6) * aTip * min(bladeScale * 1.15, 0.6);
           vec2 pushDir = toPlayer / pDist;
           rotPos.x += pushDir.x * push;
           rotPos.z += pushDir.y * push;
           rotPos.y -= push * 0.45;
         }
 
-        vec3 worldPos = vec3(wxz.x, elev - 0.08, wxz.y) + rotPos;
+        vec3 worldPos = vec3(wxz.x, elev - 0.03, wxz.y) + rotPos;
 
         vTip = aTip;
         vMoisture = moisture;
         vHNorm = hNorm;
+        vCold = cold;
         vFade = valid * ringFade;
         vWind = windWave;
         vWorldPos = worldPos;
@@ -223,6 +273,7 @@ export function createGrassField(heightFloatTex, maskTex, worldSpan, maxElev, bl
       varying float vTip;
       varying float vMoisture;
       varying float vHNorm;
+      varying float vCold;
       varying float vFade;
       varying float vWind;
       varying vec3 vWorldPos;
@@ -243,6 +294,10 @@ export function createGrassField(heightFloatTex, maskTex, worldSpan, maxElev, bl
         vec3 tipCol = mix(vec3(0.84, 0.78, 0.44), vec3(0.50, 0.76, 0.30), smoothstep(0.22, 0.65, vMoisture));
         // Sunlit wind-gust shimmer highlights
         tipCol += vec3(0.12, 0.14, 0.05) * smoothstep(0.55, 0.85, vWind);
+
+        // Cold ground carries dull, olive-brown tundra grass, like the moss it stands in
+        baseCol = mix(baseCol, vec3(0.30, 0.33, 0.22), vCold * 0.7);
+        tipCol = mix(tipCol, vec3(0.58, 0.56, 0.36), vCold * 0.7);
 
         vec3 albedo = mix(baseCol * 0.72, tipCol, pow(vTip, 0.78));
 

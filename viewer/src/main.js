@@ -917,6 +917,8 @@ function rebuildChart() {
     const gu = grassObj.material.uniforms;
     gu.uHeightTex.value = heightFloatTex;
     gu.uMasks.value = maskTex;
+    gu.uClimate.value = climateTex;
+    gu.uHasClimate.value = 1;
     gu.uRock.value = rockTex;
     gu.uWorldSpan.value = atlasSpan;
     gu.uTexOrigin.value.set(centerX, centerZ);
@@ -1510,8 +1512,13 @@ async function loadWorld(worldId) {
   }
   syncFogDensity();
 
-  // 4. GPU-Instanced 48,000-Blade Wind-Swaying 3D Grass Ring
-  grassObj = createGrassField(heightFloatTex, maskTex, worldSpan, maxElev, 48000, 155.0);
+  // 4. GPU-Instanced 48,000-Blade Wind-Swaying 3D Grass Ring (follows the same climate as the ground)
+  grassObj = createGrassField(heightFloatTex, maskTex, worldSpan, maxElev, 48000, 120.0, {
+    tex: climateTex,
+    has: Boolean(meta.hasClimate),
+    tempRange: meta.tempRange || [-12.0, 28.0],
+    precipRange: meta.precipRange || [0.0, 1200.0],
+  });
   grassObj.material.uniforms.uVScale.value = state.vScale;
   if (rockTex) grassObj.material.uniforms.uRock.value = rockTex;
   scene.add(grassObj.mesh);
