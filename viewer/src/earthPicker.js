@@ -1,10 +1,220 @@
-// The "Earth" entry of the globe page: a map of the real planet to click on. Earth is baked,
-// not generated (experiments/earth_bake.py), so this does not touch the tectonic globe: it
-// opens the explorer on the tile that holds the place picked.
+// The "Earth" entry of the globe page: the real planet, as a globe or a flat map, to click on.
+// Earth is baked, not generated (experiments/earth_bake.py), so this does not touch the
+// tectonic globe: it opens the explorer on the tile that holds the place picked.
+import * as THREE from 'three';
 import { EARTH_GRID, EARTH_PLACES, earthTileAt, formatLatLon, lonLatToMerc, mercToLonLat } from './earthGrid.js';
+
+const VIEW_KEY = 'terragrok.earthView';
+const DEG = Math.PI / 180;
 
 function explorerUrl(tile, lat, lon) {
   return `/index.html?world=${tile.id}&at=${lat.toFixed(4)},${lon.toFixed(4)}`;
+}
+
+// The map image is the Mercator square, so the sphere's shader finds each point's latitude and
+// longitude and looks the colour up there. Longitude 0 faces +Z and east is +X.
+const GLOBE_VERT = /* glsl */ `
+  varying vec3 vLocal;
+  varying vec3 vViewNormal;
+  void main() {
+    vLocal = position;
+    vViewNormal = normalMatrix * normal;
+    gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+  }
+`;
+const GLOBE_FRAG = /* glsl */ `
+  uniform sampler2D uMap;
+  uniform float uGrid;
+  uniform vec3 uHover;   // tile gi, gj and 0 none / 1 land / 2 open sea
+  uniform vec4 uPin;     // unit direction of "you were here", w = 1 when shown
+  uniform float uPinSize;
+  varying vec3 vLocal;
+  varying vec3 vViewNormal;
+  const float PI = 3.141592653589793;
+  const float MAX_LAT = 1.4844222297453324;  // 85.0511 degrees: where the Mercator square ends
+
+  void main() {
+    vec3 n = normalize(vLocal);
+    float lat = clamp(asin(clamp(n.y, -1.0, 1.0)), -MAX_LAT, MAX_LAT);
+    float uA = atan(n.x, n.z) / (2.0 * PI) + 0.5;
+    float v = 0.5 - log(tan(PI / 4.0 + lat / 2.0)) / (2.0 * PI);
+    // uA jumps from 1 to 0 at the 180th meridian, which would pick the blurriest copy of the
+    // map along that line. The same longitude measured from the other side (uB) is smooth
+    // there, so the rate of change is taken from whichever of the two is smaller.
+    float uB = fract(uA + 0.5) - 0.5;
+    float dudx = abs(dFdx(uA)) < abs(dFdx(uB)) ? dFdx(uA) : dFdx(uB);
+    float dudy = abs(dFdy(uA)) < abs(dFdy(uB)) ? dFdy(uA) : dFdy(uB);
+    vec3 col = textureGrad(uMap, vec2(uA, 1.0 - v), vec2(dudx, -dFdx(v)), vec2(dudy, -dFdy(v))).rgb;
+
+    if (uHover.z > 0.5) {
+      vec2 cell = vec2(uA, v) * uGrid;
+      vec2 d = abs(floor(cell) - uHover.xy);
+      if (d.x < 0.5 && d.y < 0.5) {
+        vec2 f = fract(cell);
+        vec2 w = fwidth(cell) * 1.5;
+        float edge = 1.0 - min(min(smoothstep(0.0, w.x, f.x), smoothstep(0.0, w.x, 1.0 - f.x)),
+                               min(smoothstep(0.0, w.y, f.y), smoothstep(0.0, w.y, 1.0 - f.y)));
+        bool land = uHover.z < 1.5;
+        vec3 tint = land ? vec3(1.0, 0.84, 0.42) : vec3(0.78, 0.86, 0.96);
+        col = mix(col, tint, land ? 0.22 : 0.0);
+        col = mix(col, tint, edge * (land ? 1.0 : 0.5));
+      }
+    }
+    if (uPin.w > 0.5) {
+      float ang = acos(clamp(dot(n, uPin.xyz), -1.0, 1.0));
+      float aa = fwidth(ang);
+      col = mix(col, vec3(1.0), 1.0 - smoothstep(uPinSize * 1.5 - aa, uPinSize * 1.5 + aa, ang));
+      col = mix(col, vec3(1.0, 0.42, 0.29), 1.0 - smoothstep(uPinSize - aa, uPinSize + aa, ang));
+    }
+    // A little darker towards the limb, so it reads as a ball
+    float facing = clamp(normalize(vViewNormal).z, 0.0, 1.0);
+    col *= 0.55 + 0.45 * pow(facing, 0.6);
+    gl_FragColor = vec4(col, 1.0);
+  }
+`;
+
+function dirFromLatLon(lat, lon) {
+  const c = Math.cos(lat * DEG);
+  return new THREE.Vector3(c * Math.sin(lon * DEG), Math.sin(lat * DEG), c * Math.cos(lon * DEG));
+}
+
+/**
+ * The draggable globe. `onHover(place | null)` and `onPick(place)` get {lat, lon, u, v, tile}.
+ */
+function createGlobe(canvas, imageUrl, { tileState, onHover, onPick }) {
+  const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true });
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+  const scene = new THREE.Scene();
+  const camera = new THREE.PerspectiveCamera(30, 1, 0.1, 50);
+  const view = { lat: 25, lon: 10, dist: 4.3 };
+
+  const map = new THREE.TextureLoader().load(imageUrl, () => (dirty = true));
+  map.colorSpace = THREE.NoColorSpace; // shown as the flat map shows it: no conversion either way
+  map.wrapS = THREE.RepeatWrapping;
+  map.anisotropy = renderer.capabilities.getMaxAnisotropy();
+  const uniforms = {
+    uMap: { value: map },
+    uGrid: { value: EARTH_GRID },
+    uHover: { value: new THREE.Vector3(0, 0, 0) },
+    uPin: { value: new THREE.Vector4(0, 0, 1, 0) },
+    uPinSize: { value: 0.02 },
+  };
+  const globe = new THREE.Mesh(
+    new THREE.SphereGeometry(1, 128, 96),
+    new THREE.ShaderMaterial({ uniforms, vertexShader: GLOBE_VERT, fragmentShader: GLOBE_FRAG })
+  );
+  scene.add(globe);
+
+  let dirty = true;
+  let running = false;
+
+  function resize() {
+    const side = Math.max(canvas.clientWidth, 1);
+    renderer.setSize(side, side, false);
+    dirty = true;
+  }
+
+  function frame() {
+    if (!running) return;
+    requestAnimationFrame(frame);
+    if (!dirty) return;
+    dirty = false;
+    // Turn the globe so (lat, lon) faces the camera: spin about the axis, then tip towards us
+    globe.rotation.set(view.lat * DEG, -view.lon * DEG, 0, 'XYZ');
+    camera.position.set(0, 0, view.dist);
+    // The pin keeps its size on screen as the globe is zoomed
+    uniforms.uPinSize.value = 0.0065 * (view.dist - 1);
+    renderer.render(scene, camera);
+  }
+
+  const raycaster = new THREE.Raycaster();
+  function placeAt(ev) {
+    const r = canvas.getBoundingClientRect();
+    const ndc = new THREE.Vector2(((ev.clientX - r.left) / r.width) * 2 - 1, -((ev.clientY - r.top) / r.height) * 2 + 1);
+    globe.updateMatrixWorld();
+    camera.updateMatrixWorld();
+    raycaster.setFromCamera(ndc, camera);
+    const hit = raycaster.intersectObject(globe)[0];
+    if (!hit) return null;
+    const n = globe.worldToLocal(hit.point.clone()).normalize();
+    const lat = Math.asin(Math.min(Math.max(n.y, -1), 1)) / DEG;
+    const lon = Math.atan2(n.x, n.z) / DEG;
+    const { u, v } = lonLatToMerc(lon, lat);
+    return { lat, lon, u, v, tile: earthTileAt(Math.min(u, 0.999999), Math.min(v, 0.999999)) };
+  }
+
+  function hover(place) {
+    const h = uniforms.uHover.value;
+    if (place) h.set(place.tile.gi, place.tile.gj, tileState(place.tile) ? 1 : 2);
+    else h.z = 0;
+    dirty = true;
+    onHover(place);
+  }
+
+  let drag = null;
+  canvas.addEventListener('pointerdown', (ev) => {
+    drag = { x: ev.clientX, y: ev.clientY, moved: 0 };
+    canvas.setPointerCapture(ev.pointerId);
+  });
+  canvas.addEventListener('pointermove', (ev) => {
+    if (!drag) {
+      hover(placeAt(ev));
+      return;
+    }
+    const dx = ev.clientX - drag.x;
+    const dy = ev.clientY - drag.y;
+    drag.moved += Math.abs(dx) + Math.abs(dy);
+    drag.x = ev.clientX;
+    drag.y = ev.clientY;
+    // Degrees per pixel, so the ground follows the pointer at any zoom
+    const k = ((view.dist - 1) * 2 * Math.tan(15 * DEG)) / canvas.clientHeight / DEG;
+    view.lon = ((((view.lon - dx * k + 180) % 360) + 360) % 360) - 180;
+    view.lat = Math.min(Math.max(view.lat + dy * k, -85), 85);
+    dirty = true;
+  });
+  canvas.addEventListener('pointerup', (ev) => {
+    const wasClick = drag && drag.moved < 5;
+    drag = null;
+    canvas.releasePointerCapture(ev.pointerId);
+    if (!wasClick) return;
+    const place = placeAt(ev);
+    if (place) onPick(place);
+  });
+  canvas.addEventListener('pointerleave', () => {
+    if (!drag) hover(null);
+  });
+  canvas.addEventListener(
+    'wheel',
+    (ev) => {
+      ev.preventDefault();
+      view.dist = Math.min(Math.max(view.dist * Math.exp(ev.deltaY * 0.0012), 1.25), 6);
+      dirty = true;
+    },
+    { passive: false }
+  );
+  new ResizeObserver(resize).observe(canvas);
+
+  return {
+    start() {
+      if (running) return;
+      running = true;
+      resize();
+      frame();
+    },
+    stop() {
+      running = false;
+    },
+    lookAt(lat, lon) {
+      view.lat = Math.min(Math.max(lat, -85), 85);
+      view.lon = lon;
+      dirty = true;
+    },
+    setPin(lat, lon) {
+      const d = dirFromLatLon(lat, lon);
+      uniforms.uPin.value.set(d.x, d.y, d.z, 1);
+      dirty = true;
+    },
+  };
 }
 
 /** Wires #btn-earth and #earth-overlay (see planet.html). */
@@ -12,6 +222,8 @@ export async function setupEarthPicker() {
   const button = document.getElementById('btn-earth');
   const overlay = document.getElementById('earth-overlay');
   const map = document.getElementById('earth-map');
+  const flat = document.getElementById('earth-flat');
+  const canvas = document.getElementById('earth-globe');
   const marker = document.getElementById('earth-marker');
   const readout = document.getElementById('earth-readout');
   const places = document.getElementById('earth-places');
@@ -28,30 +240,64 @@ export async function setupEarthPicker() {
   const baked = new Set(manifest.tiles.map(([gi, gj]) => gj * EARTH_GRID + gi));
   const isBaked = (t) => baked.has(t.gj * EARTH_GRID + t.gi);
 
-  const pick = (ev) => {
-    const r = map.getBoundingClientRect();
+  let idleText = 'Click anywhere on land to explore it.';
+  const describe = (place) => {
+    readout.textContent = place
+      ? `${formatLatLon(place.lat, place.lon)} · ${isBaked(place.tile) ? 'click to explore' : 'open sea'}`
+      : idleText;
+  };
+  const go = (place) => {
+    if (isBaked(place.tile)) window.location.href = explorerUrl(place.tile, place.lat, place.lon);
+  };
+
+  // ---- Flat map ----
+  const flatPlace = (ev) => {
+    const r = flat.getBoundingClientRect();
     const u = Math.min(Math.max((ev.clientX - r.left) / r.width, 0), 0.999999);
     const v = Math.min(Math.max((ev.clientY - r.top) / r.height, 0), 0.999999);
     return { u, v, tile: earthTileAt(u, v), ...mercToLonLat(u, v) };
   };
-
-  map.addEventListener('mousemove', (ev) => {
-    const p = pick(ev);
+  flat.addEventListener('mousemove', (ev) => {
+    const p = flatPlace(ev);
     const cell = 100 / EARTH_GRID;
     marker.style.display = 'block';
     marker.style.left = `${p.tile.gi * cell}%`;
     marker.style.top = `${p.tile.gj * cell}%`;
     marker.classList.toggle('sea', !isBaked(p.tile));
-    readout.textContent = `${formatLatLon(p.lat, p.lon)} · ${isBaked(p.tile) ? 'click to explore' : 'open sea'}`;
+    describe(p);
   });
-  map.addEventListener('mouseleave', () => {
+  flat.addEventListener('mouseleave', () => {
     marker.style.display = 'none';
-    readout.textContent = 'Click anywhere on land to explore it.';
+    describe(null);
   });
-  map.addEventListener('click', (ev) => {
-    const p = pick(ev);
-    if (isBaked(p.tile)) window.location.href = explorerUrl(p.tile, p.lat, p.lon);
-  });
+  flat.addEventListener('click', (ev) => go(flatPlace(ev)));
+
+  // ---- Globe (made the first time it is shown) ----
+  let globe = null;
+  let pinAt = null;
+  let mode = localStorage.getItem(VIEW_KEY) === 'flat' ? 'flat' : 'globe';
+  const isOpen = () => overlay.classList.contains('open');
+
+  function show(next) {
+    mode = next;
+    localStorage.setItem(VIEW_KEY, mode);
+    map.classList.toggle('globe', mode === 'globe');
+    document.querySelectorAll('[data-earth-view]').forEach((b) => b.classList.toggle('active', b.dataset.earthView === mode));
+    describe(null);
+    if (mode === 'globe' && isOpen()) {
+      if (!globe) {
+        globe = createGlobe(canvas, flat.querySelector('img').src, { tileState: isBaked, onHover: describe, onPick: go });
+        if (pinAt) {
+          globe.setPin(pinAt.lat, pinAt.lon);
+          globe.lookAt(pinAt.lat, pinAt.lon);
+        }
+      }
+      globe.start();
+    } else if (globe) {
+      globe.stop();
+    }
+  }
+  document.querySelectorAll('[data-earth-view]').forEach((b) => b.addEventListener('click', () => show(b.dataset.earthView)));
 
   for (const [name, lat, lon] of EARTH_PLACES) {
     const { u, v } = lonLatToMerc(lon, lat);
@@ -64,8 +310,13 @@ export async function setupEarthPicker() {
     places.appendChild(a);
   }
 
+  const open = () => {
+    overlay.classList.add('open');
+    show(mode);
+  };
   const close = () => {
     overlay.classList.remove('open');
+    if (globe) globe.stop();
     // Closed on purpose: a reload should show the generated planet, not the map again
     const url = new URL(window.location.href);
     if (url.searchParams.has('earth')) {
@@ -73,28 +324,29 @@ export async function setupEarthPicker() {
       window.history.replaceState(null, '', `${url.pathname}?${url.searchParams.toString()}`);
     }
   };
-  button.addEventListener('click', () => overlay.classList.add('open'));
-
-  // Coming back from exploring Earth (?earth=lat,lon): show the map again, not the generated
-  // planet behind it, with a pin where the explorer was
-  const back = new URLSearchParams(window.location.search).get('earth');
-  if (back != null) {
-    overlay.classList.add('open');
-    const [lat, lon] = back.split(',').map(Number);
-    if (Number.isFinite(lat) && Number.isFinite(lon)) {
-      const { u, v } = lonLatToMerc(lon, lat);
-      const pin = document.getElementById('earth-pin');
-      pin.style.left = `${u * 100}%`;
-      pin.style.top = `${v * 100}%`;
-      pin.style.display = 'block';
-      readout.textContent = `You were at ${formatLatLon(lat, lon)}. Click anywhere on land to explore it.`;
-    }
-  }
+  button.addEventListener('click', open);
   document.getElementById('earth-close').addEventListener('click', close);
   overlay.addEventListener('click', (ev) => {
     if (ev.target === overlay) close();
   });
   window.addEventListener('keydown', (ev) => {
-    if (ev.key === 'Escape') close();
+    if (ev.key === 'Escape' && isOpen()) close();
   });
+
+  // Coming back from exploring Earth (?earth=lat,lon): show Earth again, not the generated
+  // planet behind it, with a pin where the explorer was
+  const back = new URLSearchParams(window.location.search).get('earth');
+  if (back != null) {
+    const [lat, lon] = back.split(',').map(Number);
+    if (Number.isFinite(lat) && Number.isFinite(lon)) {
+      pinAt = { lat, lon };
+      const { u, v } = lonLatToMerc(lon, lat);
+      const pin = document.getElementById('earth-pin');
+      pin.style.left = `${u * 100}%`;
+      pin.style.top = `${v * 100}%`;
+      pin.style.display = 'block';
+      idleText = `You were at ${formatLatLon(lat, lon)}. Click anywhere on land to explore it.`;
+    }
+    open();
+  }
 }

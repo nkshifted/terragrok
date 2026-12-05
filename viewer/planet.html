@@ -75,6 +75,57 @@
         cursor: crosshair;
         background: #0c1a2c;
       }
+      #earth-flat {
+        position: absolute;
+        inset: 0;
+      }
+      #earth-globe {
+        display: none;
+        position: absolute;
+        inset: 0;
+        width: 100%;
+        height: 100%;
+        cursor: grab;
+        touch-action: none;
+      }
+      #earth-globe:active {
+        cursor: grabbing;
+      }
+      #earth-map.globe {
+        background: radial-gradient(circle at 50% 45%, #10203a 0%, #060b16 70%);
+        cursor: default;
+      }
+      #earth-map.globe #earth-flat {
+        display: none;
+      }
+      #earth-map.globe #earth-globe {
+        display: block;
+      }
+      #earth-tools {
+        display: flex;
+        gap: 8px;
+        flex: none;
+      }
+      #earth-view-toggle {
+        display: flex;
+      }
+      #earth-view-toggle button {
+        width: auto;
+        padding: 5px 10px;
+        border-radius: 0;
+        white-space: nowrap;
+      }
+      #earth-view-toggle button:first-child {
+        border-radius: 7px 0 0 7px;
+      }
+      #earth-view-toggle button:last-child {
+        border-radius: 0 7px 7px 0;
+        border-left: none;
+      }
+      #earth-view-toggle button.active {
+        background: rgba(43, 125, 233, 0.45);
+        color: #fff;
+      }
       #earth-map img {
         display: block;
         width: 100%;
@@ -466,12 +517,21 @@
             <h2>Earth</h2>
             <p id="earth-readout">Click anywhere on land to explore it.</p>
           </div>
-          <button id="earth-close" type="button" aria-label="Close">Close</button>
+          <div id="earth-tools">
+            <div id="earth-view-toggle">
+              <button type="button" data-earth-view="globe">Globe</button>
+              <button type="button" data-earth-view="flat">Flat map</button>
+            </div>
+            <button id="earth-close" type="button" aria-label="Close">Close</button>
+          </div>
         </div>
         <div id="earth-map">
-          <img src="/worlds/earth_overview.jpg" alt="Map of the Earth" draggable="false" />
-          <div id="earth-marker"></div>
-          <div id="earth-pin"></div>
+          <div id="earth-flat">
+            <img src="/worlds/earth_overview.jpg" alt="Map of the Earth" draggable="false" />
+            <div id="earth-marker"></div>
+            <div id="earth-pin"></div>
+          </div>
+          <canvas id="earth-globe"></canvas>
         </div>
         <div id="earth-places"></div>
       </div>

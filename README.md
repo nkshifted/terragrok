@@ -113,7 +113,7 @@ courses are cut as shallow trenches that the solver's water follows, and a river
 brings its real discharge with it. Surface detail and climate work as for a synthesized tile. Tiles are static files
 (`viewer/public/worlds/earth_*`, gitignored): the explorer works out the tiles around the player
 from the grid and `earth_manifest.json`, without the server, and treats a grid position that was
-not baked as open sea. The globe page's **Explore Earth** button shows a map of the planet
+not baked as open sea. The globe page's **Explore Earth** button shows the planet as a globe or a flat map
 ([`viewer/src/earthPicker.js`](viewer/src/earthPicker.js)); a click opens the explorer on that tile, at that
 place (`index.html?world=earth_x41_y28&at=45.98,7.66`).
 

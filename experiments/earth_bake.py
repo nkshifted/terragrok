@@ -364,8 +364,9 @@ def write_manifest(worlds_dir: Path = VIEWER_WORLDS_DIR) -> dict:
     return manifest
 
 
-def write_overview(worlds_dir: Path = VIEWER_WORLDS_DIR, size: int = 2048) -> Path:
-    """The map the globe page's Earth picker shows: the whole Mercator square as shaded relief."""
+def write_overview(worlds_dir: Path = VIEWER_WORLDS_DIR, size: int = 4096) -> Path:
+    """The map the globe page's Earth picker shows, flat and wrapped on its globe: the whole
+    Mercator square as shaded relief."""
     from PIL import Image
 
     z = 5
@@ -391,7 +392,7 @@ def write_overview(worlds_dir: Path = VIEWER_WORLDS_DIR, size: int = 2048) -> Pa
     rgb = np.stack([np.interp(elev, stops_m, stops_rgb[:, c]) for c in range(3)], axis=-1)
     rgb = _tint_permanent_ice(rgb, elev, size)
     gy, gx = np.gradient(np.where(elev > 0, elev, elev * 0.15))
-    shade = np.clip(1.0 + (-gx - gy) / 900.0, 0.55, 1.35)
+    shade = np.clip(1.0 + (-gx - gy) / (900.0 * 2048.0 / size), 0.55, 1.35)  # the same relief at any size
     out = np.clip(rgb * shade[..., None], 0, 255).astype(np.uint8)
     dest = worlds_dir / "earth_overview.jpg"
     Image.fromarray(out).save(dest, quality=86)
@@ -430,8 +431,8 @@ def _tint_permanent_ice(rgb: np.ndarray, elev: np.ndarray, size: int) -> np.ndar
     # would show as lakes of open sea inside Greenland and Antarctica: close those over
     from scipy.ndimage import binary_closing, binary_fill_holes
 
-    frozen = binary_fill_holes(binary_closing(frozen, iterations=4))
-    ice = gaussian_filter(frozen.astype(np.float32), sigma=1.2)[..., None]
+    frozen = binary_fill_holes(binary_closing(frozen, iterations=4 * size // 2048))
+    ice = gaussian_filter(frozen.astype(np.float32), sigma=1.2 * size / 2048.0)[..., None]
     return rgb * (1.0 - ice) + np.array([236.0, 242.0, 248.0], dtype=np.float32) * ice
 
 
