@@ -259,7 +259,8 @@ const BUILDERS = { boat: buildBoat, canoe: buildCanoe, horse: buildHorse, jeep: 
 
 /**
  * Downloaded models. `fit` scales the model so that its length (along Z) or height matches, in
- * explorer units; `yaw` turns its front to -Z; `seat` replaces the stand-in's.
+ * explorer units; `yaw` turns its front to -Z; `seat` replaces the stand-in's; `view` is the
+ * nearest the third-person camera may come, for a model too big for the usual distance.
  */
 const MODELS = {
   // Several skins: summoning a boat while aboard one switches to the next
@@ -267,10 +268,15 @@ const MODELS = {
     { label: 'Speedboat', url: '/vehicles/watercraft/boat-speed-e.glb', fit: { length: 7.4 }, yaw: Math.PI, y: -0.42, seat: [0, 0.72, 1.2] },
     // The helm is inside the cabin, so the sailor is not drawn
     { label: 'Sailboat', url: '/vehicles/watercraft/boat-sail-a.glb', fit: { length: 9.6 }, yaw: Math.PI, y: -0.5, seat: [0, 0.75, 2.6], hideRider: true },
+    { label: 'Fan boat', url: '/vehicles/watercraft/boat-fan.glb', fit: { length: 7.4 }, yaw: Math.PI, y: 0.9, seat: [0, 0.9, -0.6] },
+    { label: 'Sloop', url: '/vehicles/watercraft/boat-sail-b.glb', fit: { length: 10.4 }, yaw: Math.PI, y: -0.5, seat: [0, 0.75, 2.6], hideRider: true },
+    // The two ships keep the kit's scale beside the boats: far bigger than anything else here
+    { label: 'Tall ship', url: '/vehicles/watercraft/ship-large.glb', fit: { length: 33.9 }, yaw: Math.PI, y: -1.2, seat: [0, 5.0, 8.0], hideRider: true, view: 62 },
+    { label: 'Ocean liner', url: '/vehicles/watercraft/ship-ocean-liner.glb', fit: { length: 55.0 }, yaw: Math.PI, y: -1.5, seat: [0, 12.0, -12.0], hideRider: true, view: 95 },
   ],
   // A closed cab: the driver is inside and not drawn
   jeep: [{ url: '/vehicles/car/suv.glb', fit: { length: 8.0 }, yaw: Math.PI, y: 0, seat: [0, 1.0, 0], hideRider: true, wheels: /^wheel-(front|back)-(left|right)$/ }],
-  horse: [{ url: '/vehicles/horse/horse.glb', fit: { height: 4.5 }, yaw: Math.PI, y: 0, seat: [0, 2.05, -0.55], clips: { idle: 'Idle', walk: 'Walk', gallop: 'Gallop' } }],
+  horse: [{ url: '/vehicles/horse/horse.glb', fit: { height: 4.5 }, yaw: Math.PI, y: 0, seat: [0, 2.05, -0.55], clips: { idle: 'Idle', walk: 'Walk', gallop: 'Gallop', jump: 'Gallop_Jump', jumpStand: 'Jump_toIdle' }, saddleBone: 'Torso', jumpSpan: { jump: [0.33, 1.15], jumpStand: [0.3, 1.2] } }],
 };
 const skinIndex = {};
 const skinOf = (kind) => MODELS[kind]?.[(skinIndex[kind] || 0) % MODELS[kind].length];
@@ -300,7 +306,10 @@ async function upgradeModel(model, kind, stillWanted) {
   model.group.add(root);
   model.seat.set(...spec.seat);
   model.hideRider = Boolean(spec.hideRider);
+  model.view = spec.view || 0;
   model.riderBob = null;
+  model.riderShift = null;
+  model.clipTiltsInAir = false;
 
   const standInAnimate = model.animate;
   if (spec.wheels) {
@@ -318,21 +327,55 @@ async function upgradeModel(model, kind, stillWanted) {
       const found = THREE.AnimationClip.findByName(gltf.animations, clip);
       if (found) actions[name] = mixer.clipAction(found);
     }
+    // A jump clip is not played on its own clock: it is scrubbed by where the jump is in its
+    // arc, so the push-off, the stretch and the reach for the ground happen when they really
+    // do. `jumpSpan` is the part of each clip from leaving the ground to touching down.
+    for (const name of ['jump', 'jumpStand']) {
+      if (!actions[name]) continue;
+      actions[name].setLoop(THREE.LoopOnce, 1);
+      actions[name].clampWhenFinished = true;
+    }
+    const launch = VEHICLES[kind].jump || 1;
+    model.clipTiltsInAir = Boolean(actions.jump || actions.jumpStand);
     let current = null;
     const top = VEHICLES[kind].maxSpeed;
     model.animate = (state, dt) => {
       const v = Math.abs(state.speed);
-      const name = v < 1.5 ? 'idle' : v < top * 0.55 ? 'walk' : 'gallop';
-      const next = actions[name];
+      const inJump = current === actions.jump || current === actions.jumpStand;
+      // In the air the legs gather and reach; which clip depends on how the jump began
+      const name = state.air ? (inJump ? (current === actions.jump ? 'jump' : 'jumpStand') : v < top * 0.3 ? 'jumpStand' : 'jump') : v < 1.5 ? 'idle' : v < top * 0.55 ? 'walk' : 'gallop';
+      const next = actions[name] || (state.air ? current : null);
       if (next && next !== current) {
         next.reset().fadeIn(0.25).play();
         if (current) current.fadeOut(0.25);
         current = next;
       }
-      if (current) current.timeScale = name === 'walk' ? 0.7 + (v / (top * 0.55)) * 1.1 : name === 'gallop' ? 0.75 + (v / top) * 0.35 : 1;
+      if (current === actions.jump || current === actions.jumpStand) {
+        // Rising at the launch speed is the start of the arc, falling at it is the end (a longer
+        // drop holds the landing reach; riding off a ledge starts from the middle)
+        const [from, to] = spec.jumpSpan[current === actions.jump ? 'jump' : 'jumpStand'];
+        const arc = THREE.MathUtils.clamp((launch - state.vy) / (2 * launch), 0, 1);
+        current.time = from + (to - from) * arc;
+        current.timeScale = 1e-6; // held where it is put, but still counted as running
+      } else if (current) current.timeScale = name === 'walk' ? 0.7 + (v / (top * 0.55)) * 1.1 : name === 'gallop' ? 0.75 + (v / top) * 0.35 : 1;
       mixer.update(dt);
     };
     model.riderBob = () => (current === actions.gallop ? Math.abs(Math.sin(mixer.time * 10.8)) * 0.14 : 0);
+    // A jump clip lifts and tips the horse's body well clear of where it stands: the rider goes
+    // with the bone under the saddle, by as much as the jump clip is in control
+    const saddle = spec.saddleBone && root.getObjectByName(spec.saddleBone);
+    if (saddle) {
+      const inGroup = (out) => model.group.worldToLocal(saddle.getWorldPosition(out));
+      model.group.updateMatrixWorld(true);
+      const rest = inGroup(new THREE.Vector3());
+      const shift = new THREE.Vector3();
+      model.riderShift = () => {
+        // (an action that has never played still reports full weight)
+        const live = (act) => (act && (act === current || act.isRunning()) ? act.getEffectiveWeight() : 0);
+        const w = Math.max(live(actions.jump), live(actions.jumpStand));
+        return inGroup(shift).sub(rest).multiplyScalar(w);
+      };
+    }
   } else {
     model.animate = standInAnimate;
   }
@@ -365,7 +408,13 @@ export function createVehicles({ scene, terrain }) {
   function pose(t = 0, dt = 0) {
     const g = model.group;
     g.position.set(state.x, state.y, state.z);
-    g.rotation.set(state.pitch, state.heading + Math.PI, -state.roll, 'YXZ');
+    // A model whose jump clip tips its own body does not also take the physics' tilt in the air
+    let pitch = state.pitch;
+    if (model.clipTiltsInAir) {
+      model.airBlend = THREE.MathUtils.clamp((model.airBlend || 0) + (state.air ? 1 : -1) * dt * 6, 0, 1);
+      pitch *= 1 - 0.85 * model.airBlend;
+    }
+    g.rotation.set(pitch, state.heading + Math.PI, -state.roll, 'YXZ');
     model.animate(state, dt, t);
     g.updateMatrixWorld(true);
   }
@@ -393,6 +442,10 @@ export function createVehicles({ scene, terrain }) {
     /** True while the rider is inside a closed vehicle and should not be drawn. */
     get hideRider() {
       return riding && Boolean(model?.hideRider);
+    },
+    /** The nearest the third-person camera may come to the vehicle being ridden (0: no limit). */
+    get viewDistance() {
+      return riding ? model?.view || 0 : 0;
     },
     release,
 
@@ -480,6 +533,7 @@ export function createVehicles({ scene, terrain }) {
     placeRider(rider) {
       seatWorld.copy(model.seat);
       if (model.riderBob) seatWorld.y += model.riderBob();
+      if (model.riderShift) seatWorld.add(model.riderShift());
       model.group.localToWorld(seatWorld);
       rider.position.copy(seatWorld);
       rider.rotation.copy(model.group.rotation);

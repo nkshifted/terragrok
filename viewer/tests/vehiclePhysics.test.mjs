@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { VEHICLES, createVehicleState, isWater, stepVehicle, summonSpot } from '../src/vehiclePhysics.js';
+import { VEHICLES, WALK_SPEED, createVehicleState, isWater, stepVehicle, summonSpot } from '../src/vehiclePhysics.js';
 
 /** Terrain from a height function; nothing blocks movement unless `wallX` is set. */
 function world(height, { lake = () => 0, river = () => 0, wallX = Infinity } = {}) {
@@ -31,7 +31,7 @@ test('every vehicle has a distinct summon key', () => {
 });
 
 test('a jeep accelerates to its top speed in a straight line', () => {
-  const s = run(createVehicleState('jeep', 0, 0, EAST, FLAT), FLAT, { throttle: 1 }, 6);
+  const s = run(createVehicleState('jeep', 0, 0, EAST, FLAT), FLAT, { throttle: 1 }, 8);
   assert.ok(Math.abs(s.speed - VEHICLES.jeep.maxSpeed) < 0.5);
   assert.ok(s.x > 400 && Math.abs(s.z) < 1e-6);
 });
@@ -301,4 +301,18 @@ test('the world edge stops a vehicle without teleporting it', () => {
   const edge = world(() => 10, { wallX: 30 });
   const s = run(createVehicleState('horse', 0, 0, EAST, edge), edge, { throttle: 1 }, 4);
   assert.ok(s.x <= 30 && s.x > 25 && s.blocked === 'edge');
+});
+
+test('a vehicle sets off at a walk and builds to full speed over about six seconds', () => {
+  const water = world(() => -5);
+  for (const [kind, terrain] of [['horse', FLAT], ['jeep', FLAT], ['boat', water]]) {
+    const top = VEHICLES[kind].maxSpeed;
+    const at = (seconds) => run(createVehicleState(kind, 0, 0, EAST, terrain), terrain, { throttle: 1 }, seconds).speed;
+    const early = at(1.0);
+    assert.ok(early >= WALK_SPEED - 0.5 && early < WALK_SPEED + (top - WALK_SPEED) * 0.3, `${kind} after 1 s: ${early}`);
+    const mid = at(3.5);
+    assert.ok(mid > early && mid < top * 0.85, `${kind} after 3.5 s: ${mid}`);
+    assert.ok(at(5.5) < top - 1, `${kind} after 5.5 s: ${at(5.5)}`);
+    assert.ok(Math.abs(at(7.5) - top) < 0.5, `${kind} after 7.5 s: ${at(7.5)}`);
+  }
 });

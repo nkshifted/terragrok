@@ -128,15 +128,19 @@ custom terrain shader, river ribbons, lake surfaces, instanced grass and props.
 
 **The explorer's body.** [`viewer/src/character.js`](viewer/src/character.js) loads a rigged
 glTF character and plays walk / jog / sprint / swim / jump clips to match what the player is
-doing; `C` (or the Explorer buttons) switches between four presets. Each preset is an outfit
+doing; `C` (or the Explorer buttons) switches between five explorers. Four are presets of an outfit
 (a headless clothed body) with a head, skin tone and hair attached to its skeleton. The
 models and animations are Quaternius's CC0 kits, packed into `viewer/public/characters/` by
-`experiments/pack_characters.py`.
+`experiments/pack_characters.py`. The fifth, Pip, is the original figure built from primitives
+in `main.js`, with its pointed hat and backpack; it is also what shows if the models fail to load.
 
 **Vehicles.** `B`, `K`, `R`, `J` and `G` summon a boat, canoe, horse, jeep or glider and put the
 explorer on it; `E` gets off, or back on when standing next to it. W/S is speed; steer with A/D,
-or hold W and turn the camera, as on foot.
-A boat stays on lakes and the sea (`B` again switches between speedboat and sailboat), while
+or hold W and turn the camera, as on foot. The backtick key holds W for you, on foot or aboard.
+A horse, boat or jeep sets off at walking pace and builds to full speed over six seconds.
+Switching to the isometric view and back keeps the rider aboard, unless the pin was moved.
+A boat stays on lakes and the sea (`B` again steps through six hulls, from a speedboat to an
+ocean liner), while
 the canoe also follows rivers: it is slim, turns with the bends by itself and scrapes over
 small bars and reeds. The horse climbs slopes up to about 60° and the jeep up to 50°,
 both losing speed as it steepens; Space makes either jump, and both leave the ground by

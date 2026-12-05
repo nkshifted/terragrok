@@ -25,6 +25,12 @@ export const VEHICLES = {
   glider: { label: 'Glider', key: 'g', medium: 'air', cruise: 72, dive: 128, flare: 42, sinkCruise: 6.5, sinkDive: 24, sinkFlare: 3.2, climb: 13, ceiling: 700, turn: 0.85, launch: 34, activity: 'GLIDING', rider: 'swim' },
 };
 
+// Setting off: a vehicle reaches a person's walking pace at once, then builds from there to its
+// top speed over RAMP_SECONDS of holding the throttle. Anything slower than a walk (the canoe)
+// has no ramp.
+export const WALK_SPEED = 28; // the explorer on foot, not sprinting
+const RAMP_SECONDS = 6;
+
 const SEA_DEPTH = -0.25; // ground below this is under open water
 const LAKE_MASK = 0.4;
 // Rivers are a blurred mask: this low a value is the reedy margin of a creek, which a canoe
@@ -247,7 +253,10 @@ function stepSurface(s, cfg, input, dt, terrain) {
     let top = cfg.maxSpeed * (input.boost && cfg.boost ? cfg.boost : 1);
     // Climbing costs speed: down to under half on the steepest slope it can manage
     if (cfg.maxSlope) top *= 1 - 0.55 * clamp((slopeDegAlong(terrain, s.x, s.z, s.heading) * Math.sign(s.speed || 1)) / cfg.maxSlope, 0, 1);
-    if (input.throttle > 0) s.speed = approach(s.speed, top, cfg.accel * dt);
+    if (input.throttle > 0) {
+      const building = s.speed >= WALK_SPEED && s.speed < top;
+      s.speed = approach(s.speed, top, (building ? Math.max(top - WALK_SPEED, 1) / RAMP_SECONDS : cfg.accel) * dt);
+    }
     else if (input.throttle < 0) s.speed = approach(s.speed, -cfg.reverse, cfg.accel * 1.6 * dt);
     else s.speed *= Math.exp(-cfg.coast * dt);
     if (Math.abs(s.speed) < 0.05 && input.throttle === 0) s.speed = 0;

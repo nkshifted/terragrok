@@ -97,6 +97,7 @@ let rockTex = null;
 // ---------- Settings ----------
 const state = {
   camMode: 'third', // 'third' | 'first' | 'diorama'
+  autoWalk: false, // ` holds W down for you, on foot or aboard
   styleMode: 0, // 0 high-detail | 1 faceted diorama | 2 topo
   sunElevDeg: 28,
   sunAzimDeg: 48,
@@ -150,15 +151,16 @@ const explorer = new THREE.Group();
 }
 scene.add(explorer);
 
-// The rigged character replaces the placeholder figure above once it has loaded; if the
-// assets are missing the placeholder simply stays.
+// The figure above is the explorer "Pip", and the stand-in for the rigged characters: one of
+// those replaces it once it has loaded, and if the assets are missing the figure simply stays.
 const EXPLORER_HEIGHT = 3.3;
 const character = createCharacter({
   parent: explorer,
   height: EXPLORER_HEIGHT,
   onReady: () => {
+    const puppet = Boolean(CHARACTER_PRESETS[character.presetIndex]?.puppet);
     for (const part of explorer.children) {
-      if (part !== character.holder && part.name !== 'blob-shadow') part.visible = false;
+      if (part !== character.holder && part.name !== 'blob-shadow') part.visible = puppet;
     }
   },
 });
@@ -681,6 +683,8 @@ window.addEventListener('keydown', (e) => {
   if (k === 'h') document.body.classList.toggle('hud-hidden');
   if (k === 'c') setCharacter(character.presetIndex + 1);
   if (k === 'e') toggleMount();
+  if (k === '`') setAutoWalk(!state.autoWalk);
+  if ((k === 's' || k === 'arrowdown') && state.autoWalk) setAutoWalk(false); // pulling back stops it
   for (const [kind, cfg] of Object.entries(VEHICLES)) {
     if (k === cfg.key) summonVehicle(kind);
   }
@@ -1648,19 +1652,34 @@ function syncFogDensity() {
   for (const l of allLakes()) l.material.uniforms.uFogDensity.value = fogVal;
 }
 
+function setAutoWalk(on) {
+  if (on && state.camMode === 'diorama') {
+    showToast('Auto-walk works in the 1st and 3rd person views');
+    return;
+  }
+  if (state.autoWalk === on) return;
+  state.autoWalk = on;
+  showToast(on ? 'Auto-walk on: ` or S stops' : 'Auto-walk off');
+}
+
 function setCameraMode(mode) {
-  // Leaving the isometric view: keep looking the way it was turned, so the compass does not jump
-  if (mode === 'diorama' && vehicles.riding) leaveVehicle();
+  // The heading carries over both ways, so the compass does not jump between views
   if (state.camMode === 'diorama' && mode !== 'diorama') {
     camRig.yaw = camRig.dioramaYaw;
     player.yaw = camRig.dioramaYaw + Math.PI;
+  } else if (state.camMode !== 'diorama' && mode === 'diorama') {
+    camRig.dioramaYaw = camRig.yaw;
+    setAutoWalk(false);
   }
+  // A rider stays aboard while looking at the map: the vehicle waits where it is, and coming
+  // back carries on from there. Moving the pin leaves it behind (relocateExplorerTo).
+  const aboard = vehicles.riding;
   state.camMode = mode;
   if (waterMat) waterMat.uniforms.uLandCut.value = mode === 'diorama' ? 1 : 0;
   document.querySelectorAll('[data-cam]').forEach((b) => b.classList.toggle('active', b.dataset.cam === mode));
 
   // Diorama pin can sit on the visual rim; snap inward before walking so the AABB clamp isn't an "invisible wall"
-  if (mode !== 'diorama' && world) {
+  if (mode !== 'diorama' && world && !aboard) {
     const { x, z } = clampToWalkable(player.pos.x, player.pos.z);
     player.pos.x = x;
     player.pos.z = z;
@@ -1897,7 +1916,8 @@ function updateMovement(dt) {
   if (!world) return;
   const bounds = worldBounds();
 
-  const forwardInput = (keys.has('w') || keys.has('arrowup') ? 1 : 0) - (keys.has('s') || keys.has('arrowdown') ? 1 : 0);
+  const back = keys.has('s') || keys.has('arrowdown');
+  const forwardInput = (keys.has('w') || keys.has('arrowup') || (state.autoWalk && !back) ? 1 : 0) - (back ? 1 : 0);
   const rightInput = (keys.has('d') || keys.has('arrowright') ? 1 : 0) - (keys.has('a') || keys.has('arrowleft') ? 1 : 0);
   const sprint = keys.has('shift');
 
@@ -1926,6 +1946,10 @@ function updateMovement(dt) {
     const groundAtPlayer = Math.max(sampleHeight(player.pos.x, player.pos.z), 0.2);
     player.pos.y = groundAtPlayer;
     explorer.position.copy(player.pos);
+    // Aboard, the rider stays in the seat at life size; on foot the figure is enlarged to be seen
+    explorer.scale.setScalar(vehicles.riding ? 1.0 : 2.4);
+    explorer.visible = !vehicles.hideRider;
+    if (vehicles.riding) vehicles.placeRider(explorer);
 
     const t = clock.elapsedTime;
     const pinScale = THREE.MathUtils.clamp(camRig.dioramaDist / 420, 0.85, 11.5);
@@ -1964,7 +1988,7 @@ function updateMovement(dt) {
 
     player.activity = 'DIORAMA VIEW';
     character.holder.position.y = 0;
-    character.setMotion('idle');
+    character.setMotion(vehicles.riding ? VEHICLES[vehicles.kind].rider : 'idle');
     character.update(dt);
     return;
   }
@@ -1988,8 +2012,9 @@ function updateMovement(dt) {
     camera.lookAt(eye.clone().add(lookDir));
   } else {
     const target = new THREE.Vector3(player.pos.x, player.pos.y + 4.2, player.pos.z);
-    const hDist = Math.cos(camRig.pitch) * camRig.dist;
-    const vDist = Math.sin(camRig.pitch) * camRig.dist;
+    const dist = Math.max(camRig.dist, vehicles.viewDistance); // a ship needs more room than a person
+    const hDist = Math.cos(camRig.pitch) * dist;
+    const vDist = Math.sin(camRig.pitch) * dist;
     const camPos = new THREE.Vector3(
       target.x + Math.sin(camRig.yaw) * hDist,
       target.y + vDist,

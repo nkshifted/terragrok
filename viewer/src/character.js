@@ -8,7 +8,7 @@
  *   - a hairstyle (its own skinned mesh) is re-bound to the body's bones.
  *
  * A preset is an outfit + head + skin tone + hairstyles. Add one to CHARACTER_PRESETS to offer
- * another.
+ * another. A `puppet` preset has no rigged body at all: the caller shows its own figure.
  */
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
@@ -39,6 +39,9 @@ export const CHARACTER_PRESETS = [
     hair: ['Hair_Long'],
     hairColor: '#e0b45e',
   },
+  // The first explorer: the little figure with the pointed hat and backpack that main.js
+  // builds from primitives. It has no model to load, and no clips: it bobs and its cape swings.
+  { id: 'pip', label: 'Pip', puppet: true },
 ];
 
 /** Motion name -> clip in animations.glb */
@@ -220,6 +223,19 @@ export function createCharacter({ parent, height, onReady }) {
     if (i === presetIndex) return;
     presetIndex = i;
     const token = ++loadToken;
+    if (CHARACTER_PRESETS[i].puppet) {
+      if (model) {
+        mixer.stopAllAction();
+        holder.remove(model);
+        disposeModel(model);
+      }
+      model = null;
+      mixer = null;
+      actions = new Map();
+      current = null;
+      onReady?.();
+      return;
+    }
     const [clips, root] = await Promise.all([loadClips(), loadBody(CHARACTER_PRESETS[i])]);
     if (token !== loadToken) {
       disposeModel(root);
