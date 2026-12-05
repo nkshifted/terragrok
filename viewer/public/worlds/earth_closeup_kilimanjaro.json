@@ -1,0 +1,61 @@
+{
+ "id": "earth_closeup_kilimanjaro",
+ "title": "Earth close-up \u00b7 Kilimanjaro",
+ "subtitle": "3.07\u00b0S 37.36\u00b0E \u00b7 60 km across, 29 m/px, heights x1.5",
+ "size": 2048,
+ "climateSize": 512,
+ "lakeGridSize": 1024,
+ "resolution": "2K",
+ "biome": "Temperate Highlands",
+ "worldSpan": 4800.0,
+ "minElev": 98.62,
+ "maxElev": 706.08,
+ "seaLevel": 0.0,
+ "hasClimate": true,
+ "climateVersion": 2,
+ "hasRock": false,
+ "packed": {
+  "heightOffset": 90.0,
+  "heightStep": 0.03125
+ },
+ "tempRange": [
+  -16.0,
+  32.0
+ ],
+ "precipRange": [
+  0.0,
+  1800.0
+ ],
+ "riverCount": 26,
+ "lakeCount": 0,
+ "closeup": {
+  "name": "Kilimanjaro",
+  "latDeg": -3.0674,
+  "lonDeg": 37.3556,
+  "km": 60.0,
+  "realMetresPerUnit": 8.333,
+  "redRock": 0.0
+ },
+ "landmarks": {
+  "plains": [
+   0.3972,
+   0.6312
+  ],
+  "peak": [
+   0.4939,
+   0.5154
+  ],
+  "lake": [
+   0.4939,
+   0.5154
+  ],
+  "river": [
+   0.2633,
+   0.6937
+  ],
+  "coast": [
+   0.2511,
+   0.9946
+  ]
+ }
+}

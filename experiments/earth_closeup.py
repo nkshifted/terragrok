@@ -32,7 +32,16 @@ from scipy.ndimage import distance_transform_edt, gaussian_filter, map_coordinat
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from earth_bake import CACHE_DIR, CHELSA_URL, DETAIL_SEED, MAX_SLOPE_DEG, TERRARIUM_URL, _fetch  # noqa: E402
+from earth_bake import (  # noqa: E402
+    CACHE_DIR,
+    CHELSA_URL,
+    DETAIL_SEED,
+    MAX_SLOPE_DEG,
+    SEA_MIN_DEPTH,
+    TERRARIUM_URL,
+    _fetch,
+    sea_level_water,
+)
 from earth_grid import EARTH_CIRCUMFERENCE_M, WORLD_SPAN_M, lonlat_to_merc, merc_to_lonlat  # noqa: E402
 from earth_hydro import RIVER_MIN_CMS, _hits, load_lakes, load_rivers  # noqa: E402
 from paths import VIEWER_WORLDS_DIR  # noqa: E402
@@ -54,6 +63,12 @@ CLOSEUPS: dict[str, dict] = {
     "matterhorn": {"title": "Matterhorn", "lat": 45.9766, "lon": 7.6585, "km": 45.0},
     "everest": {"title": "Everest", "lat": 27.9881, "lon": 86.9250, "km": 45.0},
     "grand_canyon": {"title": "Grand Canyon", "lat": 36.10, "lon": -112.10, "km": 45.0, "red_rock": 0.9},
+    "fuji": {"title": "Mount Fuji", "lat": 35.3606, "lon": 138.7274, "km": 45.0},
+    "kilimanjaro": {"title": "Kilimanjaro", "lat": -3.0674, "lon": 37.3556, "km": 60.0},
+    # Baikal is 636 km long: no single close-up holds it. This is its middle, with Olkhon Island.
+    "baikal_olkhon": {"title": "Lake Baikal · Olkhon", "lat": 53.15, "lon": 107.40, "km": 140.0},
+    "geirangerfjord": {"title": "Geirangerfjord", "lat": 62.10, "lon": 7.00, "km": 45.0},
+    "naeroyfjord": {"title": "Sognefjord · Nærøyfjord", "lat": 60.93, "lon": 6.95, "km": 45.0},
 }
 
 
@@ -82,6 +97,7 @@ def read_elevation(u: np.ndarray, v: np.ndarray, real_m_per_px: float) -> np.nda
         tiles = list(pool.map(lambda j: _source_tile(*j), jobs))
     w = tx1 - tx0 + 1
     mosaic = np.vstack([np.hstack(tiles[r * w : (r + 1) * w]) for r in range(ty1 - ty0 + 1)])
+    mosaic = sea_level_water(mosaic)  # fjords and coastal water are a flat 0 in the source
     step = float(sx[1] - sx[0])
     if step > 1.0:
         mosaic = gaussian_filter(mosaic, sigma=0.42 * step)
@@ -243,7 +259,9 @@ def bake_closeup(
     u, v = cu + k, cv + k
 
     elev_m = read_elevation(u, v, real_m_per_px)
-    elev = (np.maximum(elev_m, 0.0) * units_per_m).astype(np.float32)
+    # Land to scale; the sea bed at half its real depth (a fjord is a kilometre deep), always
+    # clear of the surface
+    elev = np.where(elev_m >= 0.0, elev_m * units_per_m, np.clip(elev_m * units_per_m * 0.5, -120.0, -SEA_MIN_DEPTH)).astype(np.float32)
     elev = _relax_angle_of_repose(elev, cell_size_m=WORLD_SPAN_M / n, max_slope_deg=MAX_SLOPE_DEG, iterations=6)
 
     clim = read_climate(u, v)

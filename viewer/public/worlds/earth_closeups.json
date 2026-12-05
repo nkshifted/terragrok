@@ -1,9 +1,30 @@
 [
  {
+  "id": "earth_closeup_baikal_olkhon",
+  "name": "Lake Baikal \u00b7 Olkhon",
+  "lat": 53.15,
+  "lon": 107.4,
+  "km": 140.0
+ },
+ {
   "id": "earth_closeup_everest",
   "name": "Everest",
   "lat": 27.9881,
   "lon": 86.925,
+  "km": 45.0
+ },
+ {
+  "id": "earth_closeup_fuji",
+  "name": "Mount Fuji",
+  "lat": 35.3606,
+  "lon": 138.7274,
+  "km": 45.0
+ },
+ {
+  "id": "earth_closeup_geirangerfjord",
+  "name": "Geirangerfjord",
+  "lat": 62.1,
+  "lon": 7.0,
   "km": 45.0
  },
  {
@@ -14,10 +35,24 @@
   "km": 45.0
  },
  {
+  "id": "earth_closeup_kilimanjaro",
+  "name": "Kilimanjaro",
+  "lat": -3.0674,
+  "lon": 37.3556,
+  "km": 60.0
+ },
+ {
   "id": "earth_closeup_matterhorn",
   "name": "Matterhorn",
   "lat": 45.9766,
   "lon": 7.6585,
+  "km": 45.0
+ },
+ {
+  "id": "earth_closeup_naeroyfjord",
+  "name": "Sognefjord \u00b7 N\u00e6r\u00f8yfjord",
+  "lat": 60.93,
+  "lon": 6.95,
   "km": 45.0
  }
 ]

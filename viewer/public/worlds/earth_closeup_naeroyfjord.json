@@ -1,0 +1,61 @@
+{
+ "id": "earth_closeup_naeroyfjord",
+ "title": "Earth close-up \u00b7 Sognefjord \u00b7 N\u00e6r\u00f8yfjord",
+ "subtitle": "60.93\u00b0N 6.95\u00b0E \u00b7 45 km across, 22 m/px, heights x1.5",
+ "size": 2048,
+ "climateSize": 512,
+ "lakeGridSize": 1024,
+ "resolution": "2K",
+ "biome": "Temperate Highlands",
+ "worldSpan": 4800.0,
+ "minElev": -32.0,
+ "maxElev": 288.66,
+ "seaLevel": 0.0,
+ "hasClimate": true,
+ "climateVersion": 2,
+ "hasRock": false,
+ "packed": {
+  "heightOffset": -40.0,
+  "heightStep": 0.03125
+ },
+ "tempRange": [
+  -16.0,
+  32.0
+ ],
+ "precipRange": [
+  0.0,
+  1800.0
+ ],
+ "riverCount": 32,
+ "lakeCount": 5,
+ "closeup": {
+  "name": "Sognefjord \u00b7 N\u00e6r\u00f8yfjord",
+  "latDeg": 60.93,
+  "lonDeg": 6.95,
+  "km": 45.0,
+  "realMetresPerUnit": 6.25,
+  "redRock": 0.0
+ },
+ "landmarks": {
+  "plains": [
+   0.4577,
+   0.5134
+  ],
+  "peak": [
+   0.8862,
+   0.4294
+  ],
+  "lake": [
+   0.5677,
+   0.8232
+  ],
+  "river": [
+   0.3117,
+   0.6751
+  ],
+  "coast": [
+   0.4714,
+   0.4729
+  ]
+ }
+}

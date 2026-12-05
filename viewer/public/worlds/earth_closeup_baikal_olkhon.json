@@ -1,0 +1,61 @@
+{
+ "id": "earth_closeup_baikal_olkhon",
+ "title": "Earth close-up \u00b7 Lake Baikal \u00b7 Olkhon",
+ "subtitle": "53.15\u00b0N 107.40\u00b0E \u00b7 140 km across, 68 m/px, heights x1.5",
+ "size": 2048,
+ "climateSize": 512,
+ "lakeGridSize": 1024,
+ "resolution": "2K",
+ "biome": "Arid Desert",
+ "worldSpan": 4800.0,
+ "minElev": -14.9,
+ "maxElev": 90.63,
+ "seaLevel": 0.0,
+ "hasClimate": true,
+ "climateVersion": 2,
+ "hasRock": false,
+ "packed": {
+  "heightOffset": -23.0,
+  "heightStep": 0.03125
+ },
+ "tempRange": [
+  -16.0,
+  32.0
+ ],
+ "precipRange": [
+  0.0,
+  1800.0
+ ],
+ "riverCount": 5,
+ "lakeCount": 8,
+ "closeup": {
+  "name": "Lake Baikal \u00b7 Olkhon",
+  "latDeg": 53.15,
+  "lonDeg": 107.4,
+  "km": 140.0,
+  "realMetresPerUnit": 19.444,
+  "redRock": 0.0
+ },
+ "landmarks": {
+  "plains": [
+   0.4998,
+   0.5002
+  ],
+  "peak": [
+   0.9189,
+   0.9585
+  ],
+  "lake": [
+   0.6815,
+   0.9907
+  ],
+  "river": [
+   0.9287,
+   0.682
+  ],
+  "coast": [
+   0.9023,
+   0.6781
+  ]
+ }
+}

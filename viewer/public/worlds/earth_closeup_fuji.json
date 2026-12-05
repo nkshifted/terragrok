@@ -1,0 +1,61 @@
+{
+ "id": "earth_closeup_fuji",
+ "title": "Earth close-up \u00b7 Mount Fuji",
+ "subtitle": "35.36\u00b0N 138.73\u00b0E \u00b7 45 km across, 22 m/px, heights x1.5",
+ "size": 2048,
+ "climateSize": 512,
+ "lakeGridSize": 1024,
+ "resolution": "2K",
+ "biome": "Temperate Highlands",
+ "worldSpan": 4800.0,
+ "minElev": -1.12,
+ "maxElev": 600.91,
+ "seaLevel": 0.0,
+ "hasClimate": true,
+ "climateVersion": 2,
+ "hasRock": false,
+ "packed": {
+  "heightOffset": -10.0,
+  "heightStep": 0.03125
+ },
+ "tempRange": [
+  -16.0,
+  32.0
+ ],
+ "precipRange": [
+  0.0,
+  1800.0
+ ],
+ "riverCount": 31,
+ "lakeCount": 4,
+ "closeup": {
+  "name": "Mount Fuji",
+  "latDeg": 35.3606,
+  "lonDeg": 138.7274,
+  "km": 45.0,
+  "realMetresPerUnit": 6.25,
+  "redRock": 0.0
+ },
+ "landmarks": {
+  "plains": [
+   0.4079,
+   0.5085
+  ],
+  "peak": [
+   0.4998,
+   0.4998
+  ],
+  "lake": [
+   0.7518,
+   0.3322
+  ],
+  "river": [
+   0.5427,
+   0.8266
+  ],
+  "coast": [
+   0.4744,
+   0.9946
+  ]
+ }
+}

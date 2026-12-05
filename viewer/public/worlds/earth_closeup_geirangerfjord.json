@@ -1,0 +1,61 @@
+{
+ "id": "earth_closeup_geirangerfjord",
+ "title": "Earth close-up \u00b7 Geirangerfjord",
+ "subtitle": "62.10\u00b0N 7.00\u00b0E \u00b7 45 km across, 22 m/px, heights x1.5",
+ "size": 2048,
+ "climateSize": 512,
+ "lakeGridSize": 1024,
+ "resolution": "2K",
+ "biome": "Temperate Highlands",
+ "worldSpan": 4800.0,
+ "minElev": -32.0,
+ "maxElev": 302.33,
+ "seaLevel": 0.0,
+ "hasClimate": true,
+ "climateVersion": 2,
+ "hasRock": false,
+ "packed": {
+  "heightOffset": -40.0,
+  "heightStep": 0.03125
+ },
+ "tempRange": [
+  -16.0,
+  32.0
+ ],
+ "precipRange": [
+  0.0,
+  1800.0
+ ],
+ "riverCount": 34,
+ "lakeCount": 11,
+ "closeup": {
+  "name": "Geirangerfjord",
+  "latDeg": 62.1,
+  "lonDeg": 7.0,
+  "km": 45.0,
+  "realMetresPerUnit": 6.25,
+  "redRock": 0.0
+ },
+ "landmarks": {
+  "plains": [
+   0.4265,
+   0.573
+  ],
+  "peak": [
+   0.9492,
+   0.9126
+  ],
+  "lake": [
+   0.8852,
+   0.7523
+  ],
+  "river": [
+   0.2277,
+   0.6644
+  ],
+  "coast": [
+   0.3493,
+   0.5335
+  ]
+ }
+}
