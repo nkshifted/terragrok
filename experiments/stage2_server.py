@@ -1632,6 +1632,27 @@ def make_handler(engine: WarmStage2Engine):
                 except Exception as exc:
                     self._send_json(500, {"ok": False, "error": str(exc)})
                 return
+            if path == "/api/earth/closeup":
+                # Bake a close-up of a place on Earth (experiments/earth_closeup.py). Real data
+                # and no model, so it runs here, not on the MPS worker; one at a time.
+                try:
+                    payload = self._read_json_body()
+                    from earth_closeup import create_closeup
+
+                    with EARTH_CLOSEUP_LOCK:
+                        meta = create_closeup(
+                            str(payload.get("name", "")),
+                            float(payload["lat"]),
+                            float(payload["lon"]),
+                            float(payload.get("km", 45.0)),
+                            float(payload.get("redRock", 0.0)),
+                        )
+                    self._send_json(200, {"ok": True, "id": meta["id"], "title": meta["title"]})
+                except (KeyError, ValueError) as exc:
+                    self._send_json(400, {"ok": False, "error": str(exc)})
+                except Exception as exc:
+                    self._send_json(500, {"ok": False, "error": f"{type(exc).__name__}: {exc}"})
+                return
             if path not in ("/api/synthesize", "/api/drilldown"):
                 self._send_json(404, {"error": f"Unknown endpoint {path}"})
                 return
@@ -1690,6 +1711,9 @@ def make_handler(engine: WarmStage2Engine):
                 self._send_json(500, {"ok": False, "error": str(exc)})
 
     return Stage2Handler
+
+
+EARTH_CLOSEUP_LOCK = threading.Lock()
 
 
 def main():

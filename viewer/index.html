@@ -79,6 +79,24 @@
         </div>
       </div>
 
+      <!-- Earth only: bake a close-up of the square around the pin (needs the terrain server) -->
+      <div class="section" id="section-closeup" hidden>
+        <div class="label">Create Close-up <span class="hint">at the pin</span></div>
+        <input id="closeup-name" class="closeup-name" type="text" maxlength="40" placeholder="Name it, e.g. Lake Como" />
+        <div class="btn-row">
+          <select id="closeup-km" title="How much ground the close-up shows, edge to edge">
+            <option value="30">30 km across</option>
+            <option value="45" selected>45 km across</option>
+            <option value="60">60 km across</option>
+            <option value="90">90 km across</option>
+            <option value="140">140 km across</option>
+          </select>
+          <button id="btn-closeup-aim" class="mini" title="Show the square on the map (isometric view)">Show box</button>
+        </div>
+        <button id="btn-closeup-create" class="mini closeup-create">Create close-up</button>
+        <div id="closeup-status" class="closeup-status"></div>
+      </div>
+
       <!-- Drill-down UI hidden: 2K/4K whole-rectangle synthesis + clipmap replaced the map-swap zoom UX.
            Backend /api/drilldown + JS helpers remain for potential future streaming LOD. Flip hidden off to restore. -->
       <div class="section" id="section-drilldown" hidden>

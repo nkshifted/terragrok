@@ -1,0 +1,61 @@
+{
+ "id": "earth_closeup_lake_como",
+ "title": "Earth close-up \u00b7 Lake Como",
+ "subtitle": "45.99\u00b0N 9.26\u00b0E \u00b7 45 km across, 22 m/px, heights x1.5",
+ "size": 2048,
+ "climateSize": 512,
+ "lakeGridSize": 1024,
+ "resolution": "2K",
+ "biome": "Temperate Highlands",
+ "worldSpan": 4800.0,
+ "minElev": 15.2,
+ "maxElev": 414.38,
+ "seaLevel": 0.0,
+ "hasClimate": true,
+ "climateVersion": 2,
+ "hasRock": false,
+ "packed": {
+  "heightOffset": 7.0,
+  "heightStep": 0.03125
+ },
+ "tempRange": [
+  -16.0,
+  32.0
+ ],
+ "precipRange": [
+  0.0,
+  1800.0
+ ],
+ "riverCount": 33,
+ "lakeCount": 8,
+ "closeup": {
+  "name": "Lake Como",
+  "latDeg": 45.989999999999995,
+  "lonDeg": 9.259999999999991,
+  "km": 45.0,
+  "realMetresPerUnit": 6.25,
+  "redRock": 0.0
+ },
+ "landmarks": {
+  "plains": [
+   0.5012,
+   0.5002
+  ],
+  "peak": [
+   0.9868,
+   0.0005
+  ],
+  "lake": [
+   0.1295,
+   0.4494
+  ],
+  "river": [
+   0.8007,
+   0.5256
+  ],
+  "coast": [
+   0.5667,
+   0.3713
+  ]
+ }
+}

@@ -454,6 +454,77 @@ function getClampedDrillCenterUV() {
   };
 }
 
+// ---- Create close-up (Earth): the square around the pin, baked by the server as a world of
+// its own (experiments/earth_closeup.py) and listed with the other close-ups from then on.
+const closeupUi = { aiming: false, km: 45, busy: false };
+let closeupBoxGroup = null;
+
+/** The side of a `km` square in this tile's world units. */
+function closeupSpanUnits(km) {
+  const m = world.meta;
+  const metresPerUnit = (m.earth.realMetresPerPx * (m.size - 1)) / m.worldSpan;
+  return (km * 1000) / metresPerUnit;
+}
+
+function rebuildCloseupBox() {
+  disposeGroup(closeupBoxGroup);
+  closeupBoxGroup = null;
+  if (!world?.meta?.earth || !closeupUi.aiming || state.camMode !== 'diorama') return;
+  const liftY = Math.max(world.meta.worldSpan * 0.0022, 1.5);
+  closeupBoxGroup = buildTerrainBoxMesh(player.pos.x, player.pos.z, closeupSpanUnits(closeupUi.km), '#ffb84a', 0.1, liftY);
+  scene.add(closeupBoxGroup);
+}
+
+function syncCloseupSection() {
+  const section = document.getElementById('section-closeup');
+  if (!section) return;
+  section.hidden = !world?.meta?.earth;
+  if (section.hidden) closeupUi.aiming = false;
+  document.getElementById('btn-closeup-aim')?.classList.toggle('active', closeupUi.aiming);
+  rebuildCloseupBox();
+}
+
+async function createCloseupAtPin() {
+  const status = document.getElementById('closeup-status');
+  const button = document.getElementById('btn-closeup-create');
+  const name = document.getElementById('closeup-name').value.trim();
+  const at = explorerLatLon();
+  if (!at || !world?.meta?.earth || closeupUi.busy) return;
+  if (!name) {
+    status.textContent = 'Give it a name first.';
+    return;
+  }
+  closeupUi.busy = true;
+  button.disabled = true;
+  status.textContent = `Baking ${closeupUi.km} km around the pin… about 20 seconds.`;
+  try {
+    const resp = await fetch('/api/earth/closeup', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name, lat: at.lat, lon: at.lon, km: closeupUi.km }),
+    });
+    const out = await resp.json().catch(() => null);
+    if (!resp.ok || !out?.ok) {
+      // No server answers with the dev server's own error page, not JSON
+      status.textContent = out?.error ? `Could not make it: ${out.error}` : 'This needs the terrain server: start it with "just dev".';
+      return;
+    }
+    earthCloseups = await fetch('/worlds/earth_closeups.json', { cache: 'no-store' })
+      .then((r) => (r.ok ? r.json() : earthCloseups))
+      .catch(() => earthCloseups);
+    status.textContent = '';
+    const link = document.createElement('a');
+    link.href = `/index.html?world=${encodeURIComponent(out.id)}&at=${at.lat.toFixed(5)},${at.lon.toFixed(5)}`;
+    link.textContent = `Open “${name}” →`;
+    status.append('Done. ', link, ' It is on the Earth map’s Close-ups list too.');
+  } catch {
+    status.textContent = 'This needs the terrain server: start it with "just dev".';
+  } finally {
+    closeupUi.busy = false;
+    button.disabled = false;
+  }
+}
+
 function rebuildDrillBoxOverlay() {
   disposeGroup(drillBoxGroup);
   drillBoxGroup = null;
@@ -670,6 +741,7 @@ function relocateExplorerTo(x, z) {
   explorer.position.copy(player.pos);
   pinDropFlash = 1.0;
   rebuildDrillBoxOverlay();
+  rebuildCloseupBox();
   // Landed on a far tile: recentre the stitched window on it now, not at the next heartbeat
   if (atlas) tileStream.poke();
   return true;
@@ -1439,6 +1511,7 @@ async function loadWorld(worldId) {
   const sel = document.getElementById('world-select');
   if (sel) sel.value = worldId;
   syncWorldCacheActions();
+  syncCloseupSection();
 
   const { size, worldSpan, maxElev } = meta;
   const climateSize = meta.climateSize || size;
@@ -1608,6 +1681,7 @@ async function loadWorld(worldId) {
 
   rebuildDrillChildrenOverlay();
   rebuildDrillBoxOverlay();
+  rebuildCloseupBox();
 
   // Planet-synthesized worlds grow: stream the tiles around the player from the Stage 2 server.
   // (Demo worlds and drill-down children are not part of a planet chart; start() ignores them.)
@@ -1652,6 +1726,7 @@ function teleportTo(landmarkKey) {
   camRig.dioramaCenter.set(x, getDioramaPlaneY(), z);
   pinDropFlash = 1.0;
   rebuildDrillBoxOverlay();
+  rebuildCloseupBox();
 
   // Frame toward highest mountain peak for dramatic horizon
   const peak = world.meta.landmarks.peak || [0.5, 0.5];
@@ -1737,6 +1812,7 @@ function setCameraMode(mode) {
   if (grassObj) grassObj.mesh.visible = state.styleMode === 0 && mode !== 'diorama';
   if (drillChildrenGroup) drillChildrenGroup.visible = mode === 'diorama';
   rebuildDrillBoxOverlay();
+  rebuildCloseupBox();
   updatePropsTransformAll();
 }
 
@@ -1844,6 +1920,7 @@ document.getElementById('vscale-slider').addEventListener('input', (e) => {
   if (world) player.pos.y = Math.max(sampleHeight(player.pos.x, player.pos.z), 0.2);
   updatePropsTransformAll();
   rebuildDrillBoxOverlay();
+  rebuildCloseupBox();
   rebuildDrillChildrenOverlay();
 });
 document.getElementById('world-select').addEventListener('change', (e) => loadWorld(e.target.value));
@@ -1905,6 +1982,7 @@ document.getElementById('btn-delete-world')?.addEventListener('click', async () 
 document.getElementById('sel-drill-zoom')?.addEventListener('change', (e) => {
   drillState.zoomFactor = Number(e.target.value) || 4;
   rebuildDrillBoxOverlay();
+  rebuildCloseupBox();
 });
 document.getElementById('btn-drill-aim')?.addEventListener('click', () => {
   drillState.aiming = !drillState.aiming;
@@ -1917,6 +1995,7 @@ document.getElementById('btn-drill-aim')?.addEventListener('click', () => {
     }
   }
   rebuildDrillBoxOverlay();
+  rebuildCloseupBox();
 });
 document.getElementById('btn-drill-run')?.addEventListener('click', () => {
   runDrillDownAtPin();
@@ -1927,6 +2006,21 @@ function setCameraNear(near) {
   if (Math.abs(camera.near - near) < 1e-3) return;
   camera.near = near;
   camera.updateProjectionMatrix();
+}
+
+document.getElementById('btn-closeup-aim')?.addEventListener('click', () => {
+  closeupUi.aiming = !closeupUi.aiming;
+  if (closeupUi.aiming && state.camMode !== 'diorama') setCameraMode('diorama');
+  syncCloseupSection();
+});
+document.getElementById('closeup-km')?.addEventListener('change', (e) => {
+  closeupUi.km = Number(e.target.value) || 45;
+  rebuildCloseupBox();
+});
+document.getElementById('btn-closeup-create')?.addEventListener('click', createCloseupAtPin);
+// Typing a name must not walk the explorer or switch views
+for (const type of ['keydown', 'keyup']) {
+  document.getElementById('closeup-name')?.addEventListener(type, (e) => e.stopPropagation());
 }
 
 window.addEventListener('resize', () => {
@@ -2467,6 +2561,7 @@ window.__terragrok = {
     }
     document.getElementById('btn-drill-aim')?.classList.toggle('active', drillState.aiming);
     rebuildDrillBoxOverlay();
+    rebuildCloseupBox();
   },
   runDrillDown: runDrillDownAtPin,
   getDrillResult: () => drillState.lastResult,

@@ -42,6 +42,13 @@
   "km": 60.0
  },
  {
+  "id": "earth_closeup_lake_como",
+  "name": "Lake Como",
+  "lat": 45.989999999999995,
+  "lon": 9.259999999999991,
+  "km": 45.0
+ },
+ {
   "id": "earth_closeup_matterhorn",
   "name": "Matterhorn",
   "lat": 45.9766,

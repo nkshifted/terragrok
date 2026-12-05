@@ -357,6 +357,33 @@ def bake_closeup(
     return meta
 
 
+MIN_KM, MAX_KM = 8.0, 400.0
+
+
+def slug(name: str) -> str:
+    """A world id's tail from a name someone typed: 'Lake Como!' -> 'lake_como'."""
+    import re
+    import unicodedata
+
+    plain = unicodedata.normalize("NFKD", name).encode("ascii", "ignore").decode("ascii").lower()
+    return re.sub(r"[^a-z0-9]+", "_", plain).strip("_")[:40]
+
+
+def create_closeup(title: str, lat: float, lon: float, km: float, red_rock: float = 0.0, worlds_dir: Path = VIEWER_WORLDS_DIR) -> dict:
+    """Bake a close-up asked for from the explorer and list it. Its own JSON records what was
+    asked, so `--all` can bake it again."""
+    name = slug(title)
+    if not name:
+        raise ValueError("the close-up needs a name with letters or digits in it")
+    if not (-85.0 <= lat <= 85.0 and -180.0 <= lon <= 180.0):
+        raise ValueError("that is not a place on the map")
+    if not (MIN_KM <= km <= MAX_KM):
+        raise ValueError(f"a close-up shows between {MIN_KM:.0f} and {MAX_KM:.0f} km")
+    meta = bake_closeup(name, lat, lon, km, red_rock, title.strip()[:60], worlds_dir)
+    write_manifest(worlds_dir)
+    return meta
+
+
 def write_manifest(worlds_dir: Path = VIEWER_WORLDS_DIR) -> list[dict]:
     """List the close-ups that are baked, for the Earth map."""
     out = []
@@ -381,6 +408,12 @@ def main() -> None:
     if args.all:
         for name, c in CLOSEUPS.items():
             bake_closeup(name, c["lat"], c["lon"], c["km"], c.get("red_rock", 0.0), c["title"])
+        # ...and the ones made from the explorer, from what their own JSON records
+        for p in sorted(VIEWER_WORLDS_DIR.glob("earth_closeup_*.json")):
+            name = p.stem[len("earth_closeup_") :]
+            c = None if p.name.endswith((".rivers.json", ".lakes.json")) or name in CLOSEUPS else json.loads(p.read_text()).get("closeup")
+            if c:
+                bake_closeup(name, c["latDeg"], c["lonDeg"], c["km"], c.get("redRock", 0.0), c.get("name"))
     elif args.name in CLOSEUPS and not args.place:
         c = CLOSEUPS[args.name]
         bake_closeup(args.name, c["lat"], c["lon"], c["km"], c.get("red_rock", 0.0), c["title"])

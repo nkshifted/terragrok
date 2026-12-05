@@ -125,7 +125,10 @@ world of its own from elevation eight times finer: the same 4,800 units show abo
 the Matterhorn stands some 470 units above Zermatt. A close-up has no neighbours. The kept ones
 (the Matterhorn, Everest and the Grand Canyon: `CLOSEUPS` in that script) are tracked in git with
 their list, `earth_closeups.json`, and the Earth map shows them in a **Close-ups** row under its
-places.
+places. Exploring an Earth tile inside a close-up's area shows an **Enter close-up** button.
+New ones are made from the explorer: on an Earth tile, the panel's **Create Close-up** section
+takes a name and a size, shows the square around the pin in the isometric view, and has the
+terrain server bake it (`POST /api/earth/closeup`; real data, no model, about 20 seconds).
 
 ```bash
 uv run --extra diffusion python experiments/earth_bake.py --place 45.98,7.66 --ring 1
