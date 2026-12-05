@@ -132,6 +132,9 @@ def apply_micro_detail_refinement(
     return refined.astype(np.float32)
 
 
+HOLLOW_FOLLOW_M = 1.5  # how far below a hollow's rim a river's water may sit (known lakes only)
+
+
 def solve_physical_hydrology(
     elev: np.ndarray,
     world_span_m: float,
@@ -571,18 +574,15 @@ def solve_physical_hydrology(
 
         # Sample terrain elevation (prefer actual elev over depression-filled height so rivers
         # never float in mid-air over shallow un-laked depressions!)
-        samp_h = np.array(
-            [
-                float(
-                    min(
-                        filled[int(np.clip(round(rr), 0, ny - 1)), int(np.clip(round(cc), 0, nx - 1))],
-                        elev[int(np.clip(round(rr), 0, ny - 1)), int(np.clip(round(cc), 0, nx - 1))] + 0.25,
-                    )
-                )
-                for rr, cc in zip(sm_r, sm_c)
-            ],
-            dtype=np.float64,
-        )
+        path_r = np.clip(np.rint(sm_r), 0, ny - 1).astype(np.int64)
+        path_c = np.clip(np.rint(sm_c), 0, nx - 1).astype(np.int64)
+        fill_h = filled[path_r, path_c].astype(np.float64)
+        samp_h = np.minimum(fill_h, elev[path_r, path_c].astype(np.float64) + 0.25)
+        if seeded is not None:
+            # With known lakes a hollow is not a lake, and real ground has deep ones (a closed
+            # basin, a flaw in the data). The profile below only ever descends, so following a
+            # hollow's floor would cut the whole course downstream to that depth.
+            samp_h = np.maximum(samp_h, fill_h - HOLLOW_FOLLOW_M)
 
         # Pin exact start elevation for lake outlets
         if source_type == "lake" and start_lake in lake_levels:

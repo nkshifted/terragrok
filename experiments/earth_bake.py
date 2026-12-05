@@ -32,7 +32,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import numpy as np
-from scipy.ndimage import gaussian_filter, map_coordinates, zoom
+from scipy.ndimage import binary_dilation, gaussian_filter, map_coordinates, minimum_filter, zoom
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -65,6 +65,13 @@ V_SCALE = 0.03
 DETAIL_SEED = 2026
 MAX_SLOPE_DEG = 72.0
 MANIFEST_NAME = "earth_manifest.json"
+# Raised whenever a change here or in the steps a tile goes through alters what is baked. A tile
+# of an older version is baked again by the next run, so a planet is never left half and half.
+BAKE_VERSION = 2
+SOURCE_PAD_PX = 12  # source pixels read beyond a tile's outermost sample, for the filters below
+# The source has small bad patches: holes a few pixels across and hundreds of metres deep.
+SOURCE_PIT_M = 150.0
+SOURCE_PIT_EDGE_M = 40.0
 
 
 def _fetch(url: str, dest: Path, tries: int = 4) -> None:
@@ -104,8 +111,8 @@ def _terrarium_tile(x: int, y: int) -> np.ndarray:
 def _terrarium_rows(gj: int, n: int = TILE_PX, margin: int = MARGIN_PX) -> tuple[int, int]:
     """First and last source tile row that grid row `gj` reads."""
     world_px = 256 * 2**TERRARIUM_Z
-    lo = node_merc(gj, -margin, n) * world_px - 0.5 - 4
-    hi = node_merc(gj, n - 1 + margin, n) * world_px - 0.5 + 4
+    lo = node_merc(gj, -margin, n) * world_px - 0.5 - SOURCE_PAD_PX
+    hi = node_merc(gj, n - 1 + margin, n) * world_px - 0.5 + SOURCE_PAD_PX
     return int(math.floor(lo / 256)), int(math.floor(hi / 256))
 
 
@@ -154,13 +161,38 @@ def land_tiles() -> np.ndarray:
     return land
 
 
+def fill_source_pits(mosaic: np.ndarray) -> np.ndarray:
+    """Fill the source's bad patches: a pixel far below every pixel four away is a closed hole
+    under 600 m across, which real ground almost never has (a canyon is open along its length
+    and is left alone). Without this a river that crosses one is cut down to its floor.
+
+    Works on source pixels, which neighbouring tiles read identically, so both fill alike."""
+    ring = np.ones((9, 9), dtype=bool)
+    ring[1:-1, 1:-1] = False
+    out = mosaic
+    seeds = np.zeros(mosaic.shape, dtype=bool)
+    for _ in range(3):  # a wide hole is filled from its rim inwards
+        rim = minimum_filter(out, footprint=ring, mode="nearest")
+        pit = out < rim - SOURCE_PIT_M
+        if not pit.any():
+            break
+        seeds |= pit
+        out = np.where(pit, rim, out)
+    if not seeds.any():
+        return mosaic
+    # The pixels around a hole are often partly bad too: hold them to a tighter limit
+    rim = minimum_filter(out, footprint=ring, mode="nearest")
+    edge = binary_dilation(seeds, iterations=3) & (out < rim - SOURCE_PIT_EDGE_M)
+    return np.where(edge, rim, out).astype(mosaic.dtype)
+
+
 def read_elevation(gi: int, gj: int, n: int = TILE_PX, margin: int = MARGIN_PX) -> np.ndarray:
     """Real elevation (metres, sea floor negative) at the tile's samples plus `margin` around."""
     world_px = 256 * 2**TERRARIUM_Z
     k = np.arange(-margin, n + margin, dtype=np.float64)
     sx = np.array([node_merc(gi, v, n) for v in k]) * world_px - 0.5
     sy = np.array([node_merc(gj, v, n) for v in k]) * world_px - 0.5
-    pad = 4
+    pad = SOURCE_PAD_PX
     tx0, tx1 = int(math.floor((sx[0] - pad) / 256)), int(math.floor((sx[-1] + pad) / 256))
     ty0, ty1 = int(math.floor((sy[0] - pad) / 256)), int(math.floor((sy[-1] + pad) / 256))
     max_ty = 2**TERRARIUM_Z - 1
@@ -169,6 +201,7 @@ def read_elevation(gi: int, gj: int, n: int = TILE_PX, margin: int = MARGIN_PX) 
         tiles = list(pool.map(lambda j: _terrarium_tile(*j), jobs))
     w = tx1 - tx0 + 1
     mosaic = np.vstack([np.hstack(tiles[r * w : (r + 1) * w]) for r in range(ty1 - ty0 + 1)])
+    mosaic = fill_source_pits(mosaic)
     # The source is ~1.6x finer than the tile: soften it by that much before point sampling
     step = float(sx[1] - sx[0])
     if step > 1.0:
@@ -332,6 +365,7 @@ def bake_tile(gi: int, gj: int, n: int = TILE_PX, worlds_dir: Path = VIEWER_WORL
         # Marks an Earth tile: the explorer streams its neighbours from static files by grid index
         "earth": {
             "grid": GRID,
+            "bake": BAKE_VERSION,
             "gi": gi,
             "gj": gj,
             "latDeg": round(lat, 3),
@@ -437,9 +471,12 @@ def _tint_permanent_ice(rgb: np.ndarray, elev: np.ndarray, size: int) -> np.ndar
 
 
 def _is_baked(wid: str) -> bool:
-    """Baked in the current (packed) form."""
+    """Baked in the current form: packed, and by this BAKE_VERSION."""
     p = VIEWER_WORLDS_DIR / f"{wid}.json"
-    return p.exists() and "packed" in json.loads(p.read_text()) and (VIEWER_WORLDS_DIR / f"{wid}.height.u16z").exists()
+    if not p.exists() or not (VIEWER_WORLDS_DIR / f"{wid}.height.u16z").exists():
+        return False
+    meta = json.loads(p.read_text())
+    return "packed" in meta and meta.get("earth", {}).get("bake") == BAKE_VERSION
 
 
 def bake_all(rows: range, min_free_gb: float, force: bool, drop_cache: bool) -> None:

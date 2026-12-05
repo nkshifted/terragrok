@@ -71,3 +71,50 @@ def test_known_lakes_are_the_only_lakes():
     )
     assert len(lakes) == 1 and lakes[0]["level"] == 24.0
     assert lake_u8[25, 27] > 0 and lake_u8[48, 68] == 0
+
+
+def test_source_pits_are_filled_and_real_ground_is_left_alone():
+    import numpy as np
+
+    from earth_bake import fill_source_pits
+
+    n = 80
+    yy, xx = np.mgrid[0:n, 0:n].astype(np.float32)
+    ground = 900.0 + 3.0 * xx + 2.0 * yy
+    ground[:, 60:62] -= 300.0  # a canyon two pixels wide: open along its length, so not a pit
+    bad = ground.copy()
+    bad[20, 20] = 197.0  # one bad pixel
+    bad[40:43, 30:34] -= np.array([[250, 700, 600, 90], [400, 900, 800, 300], [60, 500, 450, 0]], dtype=np.float32)
+    bad[10, 40] = -74.0  # below sea level in the middle of a continent
+    out = fill_source_pits(bad)
+    # What is left is under the second pass's limit plus the fall of the slope across the ring
+    assert np.abs(out - ground).max() < 65.0
+    untouched = np.ones((n, n), dtype=bool)
+    for r, c in ((20, 20), (41, 31), (10, 40)):
+        untouched[r - 4 : r + 5, c - 4 : c + 6] = False
+    assert np.array_equal(out[untouched], bad[untouched])
+    assert np.array_equal(fill_source_pits(ground), ground)
+
+
+def test_a_river_is_not_cut_to_the_floor_of_a_hollow_it_crosses():
+    import numpy as np
+
+    from export_viewer_worlds import solve_physical_hydrology
+
+    n = 128
+    yy, xx = np.mgrid[0:n, 0:n].astype(np.float32)
+    elev = 20.0 + 0.25 * xx + 0.05 * np.abs(yy - 64.0)  # a valley draining west along row 64
+    seed = np.zeros((n, n), dtype=bool)
+    seed[60:69, 100:112] = True  # a lake at the head of the valley; its outlet is the river
+    level = np.where(seed, float(elev[64, 100]) + 0.1, 0.0).astype(np.float32)
+    elev[seed] = level[seed] - 1.0
+    hollow = np.zeros((n, n), dtype=bool)
+    hollow[63:66, 70:73] = True
+    elev[hollow] -= 25.0  # a deep hollow on the river's way that is no lake
+    runoff = np.full((n, n), 0.5, dtype=np.float32)
+    carved, _, _, _, rivers = solve_physical_hydrology(
+        elev, world_span_m=640.0, runoff_map=runoff, max_lakes=0, lake_seed=(seed, level)
+    )
+    assert len(rivers) >= 1
+    cut = np.where(hollow, 0.0, elev - carved)
+    assert cut.max() < 3.0, f"river cut {cut.max():.1f} m below the ground downstream of the hollow"
