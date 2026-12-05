@@ -520,22 +520,27 @@ def network_rivers(
 
     win = RIVER_WINDOW_PX
 
-    def _lowest_upstream(r: int) -> np.ndarray:
-        """[j]: the lowest floor over the last j + 1 points of the course ending where `r` ends."""
+    low_memo: dict[int, np.ndarray] = {}
+
+    def lowest_upstream(r: int, need: int) -> np.ndarray:
+        """[j]: the lowest floor over the last j + 1 points of the course ending where `r` ends,
+        for j < need. Looks only as far upstream as `need` asks: a long river is thousands of
+        short reaches."""
+        have = low_memo.get(r)
+        if have is not None and len(have) >= need:
+            return have[:need]
         g = floor(r)
         rev = np.minimum.accumulate(g[::-1])
-        out = np.full(win, rev[-1])
-        out[: min(win, len(g))] = rev[:win]
-        if len(g) < win:
-            rem = win - len(g)
+        out = np.full(need, rev[-1])
+        out[: min(need, len(g))] = rev[:need]
+        if len(g) < need:
+            rem = need - len(g)
             best = np.full(rem, np.inf)
             for u in ups(r):
-                best = np.minimum(best, lowest_upstream(int(u))[:rem])
+                best = np.minimum(best, lowest_upstream(int(u), rem))
             out[len(g) :] = np.minimum(rev[-1], best)
+        low_memo[r] = out
         return out
-
-    def lowest_upstream(r: int) -> np.ndarray:
-        return cached("low", r, _lowest_upstream)
 
     def _bed(r: int) -> np.ndarray:
         g = floor(r)
@@ -543,7 +548,8 @@ def network_rivers(
         b = np.lib.stride_tricks.sliding_window_view(padded, win + 1).min(axis=1)
         head = min(win, len(g))
         for u in ups(r):
-            b[:head] = np.minimum(b[:head], lowest_upstream(int(u))[::-1][:head])
+            # Point k looks win - k points past the start of the reach
+            b[:head] = np.minimum(b[:head], lowest_upstream(int(u), win)[::-1][:head])
         return b
 
     def bed(r: int) -> np.ndarray:

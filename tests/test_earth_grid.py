@@ -198,3 +198,14 @@ def test_carving_depends_only_on_the_nearest_river_point():
     part, _ = carve_channels(ground[:, 100:], [(rc - [0.0, 100.0], course[1], course[2])], 2.34)
     assert np.array_equal(whole[:, 120:], part[:, 20:])
     assert np.array_equal(whole[:60], ground[:60]), "ground far from the river is untouched"
+
+
+def test_a_river_of_many_short_reaches_is_followed_without_deep_recursion(monkeypatch):
+    # Real rivers are thousands of reaches a few points long
+    n = 257
+    x0, y0 = 40 * (n - 1), 40 * (n - 1)
+    pts = [(x0 - 9000 + 3 * k, y0 + 130 + 14 * np.sin((3 * k - 9000) / 31.0)) for k in range(3140)]
+    reaches = [{"id": 10 + k, "down": 11 + k if k < 3138 else 0, "q": 50.0 + k, "px": pts[k : k + 2]} for k in range(3139)]
+    bake, _ = _toy_world(monkeypatch, reaches)
+    _carved, wet, rivers, _ground = bake(40, 40)
+    assert wet.max() > 0.9 and rivers
