@@ -2209,7 +2209,10 @@ function updateTelemetry() {
   const clim = sampleClimate(pt.x, pt.z);
   const hNorm = elev / Math.max(world.meta.maxElev * state.vScale, 1);
 
-  elElev.textContent = `${Math.round(elev)} m`;
+  // The explorer's own height, not the ground's below: in a glider that is the altitude, and in
+  // a boat the water's surface rather than the sea bed. The map view reads the ground it points at.
+  const shown = state.camMode === 'diorama' ? elev : player.pos.y;
+  elElev.textContent = `${Math.round(shown)} m`;
   elSlope.textContent = `${Math.round(slope)}°`;
   if (elTemp) {
     elTemp.textContent = clim ? `${Math.round(clim.tempC)}°C` : '—';

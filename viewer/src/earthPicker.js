@@ -346,6 +346,13 @@ export async function setupEarthPicker() {
       pin.style.top = `${v * 100}%`;
       pin.style.display = 'block';
       idleText = `You were at ${formatLatLon(lat, lon)}. Click anywhere on land to explore it.`;
+      // The way back to that spot: Close leads to the generated planet, which is not it
+      const tile = earthTileAt(u, v);
+      const resume = document.getElementById('earth-resume');
+      if (resume && isBaked(tile)) {
+        resume.href = explorerUrl(tile, lat, lon);
+        resume.hidden = false;
+      }
     }
     open();
   }
