@@ -48,6 +48,9 @@ export function createTerrainMaterial(
       // Degrees the snow line sits colder than the planet's rule. On a planet tile snow stands for
       // "high and cold"; a close-up shows valleys a person walks in, which are bare in summer.
       uSnowShiftC: { value: 0.0 },
+      // 0..1: bedrock is red sandstone whatever the climate (a close-up of canyon country).
+      // Rock colour otherwise follows the climate, and real red rock is geology.
+      uRedRock: { value: 0.0 },
       uTempRange: { value: new THREE.Vector2(tempRange[0], tempRange[1]) },
       uPrecipRange: { value: new THREE.Vector2(precipRange[0], precipRange[1]) },
       uWorldSpan: { value: worldSpan },
@@ -160,6 +163,7 @@ export function createTerrainMaterial(
       uniform sampler2D uRock;
       uniform int uHasRock;
       uniform float uSnowShiftC;
+      uniform float uRedRock;
       uniform vec2 uTempRange;
       uniform vec2 uPrecipRange;
       uniform float uWorldSpan;
@@ -450,6 +454,13 @@ export function createTerrainMaterial(
         float coldRockT = (uHasClimate == 1) ? (1.0 - smoothstep(0.0, 14.0, tempC)) : smoothstep(0.30, 0.78, hNorm);
         vec3 rockCol = mix(rockWarm, rockSlate, coldRockT);
         rockCol = mix(rockCol, redMesa, desertMask * 0.78);
+        if (uRedRock > 0.0) {
+          // Flat-lying beds: each height has its own layer, from dark red shale to pale cap rock
+          float bed = vnoise(vec2(vWorldPos.y * 0.05, 3.7)) * 0.7 + vnoise(vec2(vWorldPos.y * 0.21, 8.1)) * 0.3;
+          vec3 beds = mix(vec3(0.47, 0.22, 0.16), redMesa, smoothstep(0.25, 0.5, bed));
+          beds = mix(beds, vec3(0.80, 0.63, 0.47), smoothstep(0.6, 0.78, bed));
+          rockCol = mix(rockCol, beds, uRedRock);
+        }
         rockCol = mix(rockDark, rockCol * 1.16, strataBand);
         if (wRock > 0.01) {
           vec3 wp = vWorldPos;
@@ -493,6 +504,8 @@ export function createTerrainMaterial(
         // Thin or absent plant cover lets the bedrock colour the ground itself
         float bareGround = clamp(desertMask * 0.55 + (1.0 - smoothstep(0.15, 0.5, effMoist)) * 0.25, 0.0, 1.0) * wRock;
         albedo = mix(albedo, mix(albedo, rockCol, 0.6), bareGround * smoothstep(2.0, 7.5, elev));
+        // Red rock weathers to red soil: tint thinly covered ground with it
+        albedo = mix(albedo, mix(albedo, redMesa * 1.08, 0.45), uRedRock * (1.0 - smoothstep(0.25, 0.7, effMoist)));
         albedo = mix(albedo, rockCol, screeMask);
         // Salt flat: blinding white crust broken into polygons by darker, damp cracks
         if (saltPan > 0.01) {

@@ -1512,6 +1512,7 @@ async function loadWorld(worldId) {
   }
   const snowShiftC = meta.closeup ? 4.5 : 0.0;
   terrainMat.uniforms.uSnowShiftC.value = snowShiftC;
+  terrainMat.uniforms.uRedRock.value = meta.closeup?.redRock ?? 0.0;
   syncFogDensity();
 
   // 4. GPU-Instanced 48,000-Blade Wind-Swaying 3D Grass Ring (follows the same climate as the ground)

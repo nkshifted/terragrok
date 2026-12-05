@@ -9,6 +9,8 @@ A close-up is not part of the seamless planet: it has no neighbours, so its rive
 on the tile alone, the way a demo world's are. Its lakes are the real ones (HydroLAKES).
 
     uv run --extra diffusion python experiments/earth_closeup.py matterhorn 45.9766,7.6585 --km 45
+    uv run --extra diffusion python experiments/earth_closeup.py everest 27.9881,86.9250
+    uv run --extra diffusion python experiments/earth_closeup.py grand_canyon 36.10,-112.10 --red-rock 0.9
 """
 
 from __future__ import annotations
@@ -129,7 +131,9 @@ def real_lakes(elev: np.ndarray, u: np.ndarray, v: np.ndarray, units_per_m: floa
     return out.astype(np.float32), mask, level
 
 
-def bake_closeup(name: str, lat: float, lon: float, km: float, worlds_dir: Path = VIEWER_WORLDS_DIR) -> dict:
+def bake_closeup(
+    name: str, lat: float, lon: float, km: float, red_rock: float = 0.0, worlds_dir: Path = VIEWER_WORLDS_DIR
+) -> dict:
     from basins import dry_landlocked_basins
     from biome_profile import compute_biome_hydrology_profile
     from chart import CLIMATE_PRECIP_RANGE, CLIMATE_TEMP_RANGE, CLIMATE_VERSION, pack_climate
@@ -211,7 +215,8 @@ def bake_closeup(name: str, lat: float, lon: float, km: float, worlds_dir: Path 
         "riverCount": len(rivers_data),
         "lakeCount": len(lakes_data),
         # One world unit of height in real metres, for a readout in metres
-        "closeup": {"latDeg": lat, "lonDeg": lon, "km": km, "realMetresPerUnit": round(1.0 / units_per_m, 3)},
+        # redRock: the explorer colours bedrock as red sandstone (it has no geology to go by)
+        "closeup": {"latDeg": lat, "lonDeg": lon, "km": km, "realMetresPerUnit": round(1.0 / units_per_m, 3), "redRock": red_rock},
         "landmarks": find_landmarks(carved, riv_u8, lak_u8, lakes_data, rivers_data, WORLD_SPAN_M),
     }
     (worlds_dir / f"{world_id}.json").write_text(json.dumps(meta, indent=1))
@@ -228,9 +233,10 @@ def main() -> None:
     ap.add_argument("name", help="short name, e.g. matterhorn: the world is earth_closeup_<name>")
     ap.add_argument("place", help="lat,lon of its centre")
     ap.add_argument("--km", type=float, default=45.0, help="how much ground it shows, edge to edge")
+    ap.add_argument("--red-rock", type=float, default=0.0, help="0..1: draw the bedrock as red sandstone (canyon country)")
     args = ap.parse_args()
     lat, lon = (float(x) for x in args.place.split(","))
-    bake_closeup(args.name, lat, lon, args.km)
+    bake_closeup(args.name, lat, lon, args.km, args.red_rock)
 
 
 if __name__ == "__main__":
