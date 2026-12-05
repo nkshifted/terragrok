@@ -75,24 +75,36 @@ that is cropped afterwards. New filters belong before that crop in `_synthesize_
 
 The Earth world (`experiments/earth_bake.py`) is baked offline from real data and has the same
 rule as a chart: every tile must be the same world. Shared by all tiles: the grid in
-`earth_grid.py`, `V_SCALE`, `DETAIL_SEED`, `MAX_SLOPE_DEG`, and the river and lake rules in
-`earth_hydro.py` (thresholds, trench and basin depths), and the source clean-up in
+`earth_grid.py`, `V_SCALE`, `DETAIL_SEED`, `MAX_SLOPE_DEG`, the river and lake rules in
+`earth_hydro.py`, the bed and bank shape in `river_carve.py`, and the source clean-up in
 `fill_source_pits`. Changing any of them means re-baking every tile: raise `BAKE_VERSION` in
 `earth_bake.py` and the next `--all` run bakes every older tile again. Earth tiles are
-node-registered; `gj` runs south, like `qj`. Two tiles agree exactly on their shared edge up to
-the river solve, which runs per tile and cuts each bed on its own: where a river meets an edge
-the two sides differ, usually by a metre or two, and the explorer's seam correction absorbs it.
-Anything that works on a neighbourhood must run on source pixels or on the padded ground, before
-the crop, so both tiles see the same thing.
+node-registered; `gj` runs south, like `qj`. Two tiles agree exactly on their shared edge,
+rivers included. Anything that works on a neighbourhood must run on source pixels or on the
+padded ground, before the crop, so both tiles see the same thing.
+
+No Earth tile decides its rivers. The hydrology solver is not used: a tile solved alone treats
+its edges as outlets and picks its rivers by its own statistics, so neighbours disagreed about
+most rivers they shared. Rivers come from the global network instead (`load_rivers`: HydroRIVERS
+reaches with their downstream links). `network_rivers` works out each reach's course, water
+height and width from the network and from the ground near it, and `carve_channels` cuts them:
+
+- Which reaches exist is decided once for the whole planet (`drawn_reaches`: big enough, not
+  under permanent ice, or draining a lake). Never add a per-tile rule (a count, a percentile,
+  a biome) for what is drawn. Changing those rules rebuilds `rivers_drawn.npz` on the next run.
+- Every step looks at a bounded stretch: the bed is the lowest ground over `RIVER_WINDOW_PX`
+  of the course upstream, smoothing reaches `SMOOTH_CONTEXT` points. `network_reach_px` adds
+  these up and `MARGIN_PX` must cover it (the bake asserts this). A step that follows a river
+  further (a profile that only ever descends, say) would differ between tiles.
+- Because the bed looks only that far upstream, the water can still climb a little where the
+  ground rises for longer than the window. That is the price of tiles agreeing.
 
 The source elevation has flaws the bake cannot hide entirely. Small holes are filled
-(`fill_source_pits`); a river crossing a hollow that is no lake is held near its rim
-(`HOLLOW_FOLLOW_M` in the solver, only when `lake_seed` is given). Greenland and Antarctica also
-have straight steps of a kilometre or more where the source switches between ice surface and
-bedrock; those are still there.
+(`fill_source_pits`). Greenland and Antarctica also have straight steps of a kilometre or more
+where the source switches between ice surface and bedrock; those are still there.
 A lake's level comes from its HydroLAKES record, not from the tile's ground, so both tiles of
-a lake that crosses an edge agree. Real lakes reach the solver as `lake_seed`; that argument
-is unused (None) for every other world and must stay a no-op there.
+a lake that crosses an edge agree. The solver's `lake_seed` argument and `HOLLOW_FOLLOW_M` were
+written for Earth and no world uses them now; they must stay a no-op for every other world.
 
 Earth tiles are stored packed (`*.height.u16z`, `*.masks.u8z`, `*.climate.u8z`; `packed` in
 the tile's JSON). `experiments/tile_pack.py` writes them and `viewer/src/tilePack.js` reads

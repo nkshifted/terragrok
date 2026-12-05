@@ -2,6 +2,8 @@ import math
 import sys
 from pathlib import Path
 
+import numpy as np
+
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "experiments"))
 
 from earth_grid import GRID, MAX_LAT_DEG, lonlat_to_merc, merc_to_lonlat, node_merc, tile_at, tile_centre_lonlat, tile_id
@@ -35,21 +37,6 @@ def test_neighbours_share_their_edge_samples():
 def test_tile_id_wraps_in_longitude():
     assert tile_id(80, 3) == tile_id(0, 3) == "earth_x00_y03"
     assert tile_id(-1, 3) == "earth_x79_y03"
-
-
-def test_edge_entry_finds_where_a_river_steps_into_the_tile():
-    import numpy as np
-
-    from earth_hydro import edge_entry
-
-    lo, hi = 64.0, 64.0 + 2047.0
-    hit = edge_entry(np.array([60.0, 1000.0]), np.array([70.0, 1010.0]), lo, hi)
-    assert hit[0] == "W" and abs(hit[1] - (1004.0 - lo) / 2047.0) < 1e-6
-    assert edge_entry(np.array([500.0, 60.0]), np.array([500.0, 80.0]), lo, hi)[0] == "N"
-    # Leaving the tile, or staying inside or outside it, is not an entry
-    assert edge_entry(np.array([70.0, 1000.0]), np.array([60.0, 1000.0]), lo, hi) is None
-    assert edge_entry(np.array([70.0, 1000.0]), np.array([80.0, 1000.0]), lo, hi) is None
-    assert edge_entry(np.array([10.0, 10.0]), np.array([20.0, 20.0]), lo, hi) is None
 
 
 def test_known_lakes_are_the_only_lakes():
@@ -118,3 +105,96 @@ def test_a_river_is_not_cut_to_the_floor_of_a_hollow_it_crosses():
     assert len(rivers) >= 1
     cut = np.where(hollow, 0.0, elev - carved)
     assert cut.max() < 3.0, f"river cut {cut.max():.1f} m below the ground downstream of the hollow"
+
+
+def _toy_world(monkeypatch, reaches):
+    """A made-up river network and ground that is a function of global position, so any tile's
+    padded ground can be produced. Returns bake(gi, gj) -> (carved, wet, rivers), cropped."""
+    import earth_hydro
+    from earth_grid import GRID, merc_to_lonlat
+    from river_carve import carve_channels
+
+    n, margin = 257, 96
+
+    def lonlat(pts):  # global pixels -> degrees
+        return np.array([merc_to_lonlat(x / (n - 1) / GRID, y / (n - 1) / GRID) for x, y in pts])
+
+    net = earth_hydro.build_network(
+        [lonlat(r["px"]) for r in reaches], [r["q"] for r in reaches], [r["id"] for r in reaches], [r["down"] for r in reaches]
+    )
+    monkeypatch.setattr(earth_hydro, "_RIVERS", net)
+
+    def ground(gi, gj):
+        k = np.arange(-margin, n + margin, dtype=np.float64)
+        yy, xx = np.meshgrid(gj * (n - 1) + k, gi * (n - 1) + k, indexing="ij")
+        x = xx - 40 * (n - 1)
+        valley = 40 * (n - 1) + 128 + 14 * np.sin(x / 31.0)  # the river's valley, which winds
+        g = 60.0 - 0.02 * x + 0.08 * np.abs(yy - valley) + 0.3 * np.cos(xx / 17.0)
+        g += 6.0 * np.exp(-(((xx - 40 * (n - 1) - 200.0) / 5.0) ** 2))  # a low ridge across the course
+        return g.astype(np.float32)
+
+    def bake(gi, gj):
+        g = ground(gi, gj)
+        no_lake = np.zeros(g.shape, dtype=bool)
+        courses, rivers = earth_hydro.network_rivers(g, no_lake, np.zeros(g.shape, np.float32), gi, gj, n, margin, 2.34)
+        carved, wet = carve_channels(g, courses, 2.34)
+        crop = slice(margin, margin + n)
+        return carved[crop, crop], wet[crop, crop], rivers, g[crop, crop]
+
+    return bake, n
+
+
+def _toy_river(n):
+    """A main river running east out of tile (40, 40) into (41, 40), and a tributary."""
+    x0, y0 = 40 * (n - 1), 40 * (n - 1)
+    # The line runs two pixels off the valley floor, as the real lines do
+    main = [(x0 + x, y0 + 130 + 14 * np.sin(x / 31.0)) for x in range(40, 420, 6)]
+    cut = [0, 20, 33, 45, len(main) - 1]
+    reaches = [
+        {"id": 10 + k, "down": 11 + k if k < len(cut) - 2 else 0, "q": 120.0 + 10 * k, "px": main[a : b + 1]}
+        for k, (a, b) in enumerate(zip(cut[:-1], cut[1:]))
+    ]
+    join = main[cut[2]]
+    trib = [(join[0] - 60 + 3 * i, join[1] - 80 + 4 * i) for i in range(20)] + [join]
+    reaches.append({"id": 50, "down": 12, "q": 30.0, "px": trib})
+    return reaches
+
+
+def test_two_tiles_cut_a_shared_river_identically(monkeypatch):
+    bake, n = _toy_world(monkeypatch, _toy_river(257))
+    west, wet_w, rivers_w, ground_w = bake(40, 40)
+    east, wet_e, rivers_e, _ = bake(41, 40)
+    assert (wet_w[:, -1] > 0).sum() > 3, "the river should cross the shared edge"
+    assert np.array_equal(west[:, -1], east[:, 0])
+    assert np.array_equal(wet_w[:, -1], wet_e[:, 0])
+    assert float((ground_w - west).max()) > 0.4, "a bed should be cut"
+    # The drawn water reaches the edge from both sides, at the same height
+    end_w = [r["points"][-1] for r in rivers_w if r["dest"] == "edge"]
+    start_e = [r["points"][0] for r in rivers_e if r["source"] == "inflow"]
+    assert end_w and start_e
+    assert any(abs(a[1] - b[1]) < 12 and abs(a[2] - b[2]) < 0.5 for a in end_w for b in start_e)
+
+
+def test_a_river_cuts_through_a_low_ridge_and_never_climbs_far(monkeypatch):
+    bake, n = _toy_world(monkeypatch, _toy_river(257))
+    _carved, _wet, rivers, _ground = bake(40, 40)
+    main = max(rivers, key=lambda r: len(r["points"]))
+    y = np.array(main["points"])[:, 2]
+    assert len(y) > 100
+    assert float(np.maximum(np.diff(y), 0.0).sum()) < 1.5, "the ridge is 6 m high: the bed should pass through it"
+    assert y[0] - y[-1] > 2.0
+
+
+def test_carving_depends_only_on_the_nearest_river_point():
+    from river_carve import carve_channels
+
+    rng = np.random.default_rng(3)
+    ground = (40.0 + rng.random((200, 300)) * 2.0).astype(np.float32)
+    rc = np.stack([100.0 + 20.0 * np.sin(np.arange(300) / 25.0), np.arange(300.0)], axis=1)
+    course = (rc, np.linspace(38.0, 36.0, 300), np.full(300, 14.0))
+    whole, wet = carve_channels(ground, [course], 2.34)
+    assert wet.max() == 1.0 and float((ground - whole).max()) > 1.5
+    # A window onto the same ground and river is cut the same away from its own border
+    part, _ = carve_channels(ground[:, 100:], [(rc - [0.0, 100.0], course[1], course[2])], 2.34)
+    assert np.array_equal(whole[:, 120:], part[:, 20:])
+    assert np.array_equal(whole[:60], ground[:60]), "ground far from the river is untouched"

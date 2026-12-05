@@ -1,10 +1,11 @@
 """Real rivers and lakes for the Earth world, from HydroRIVERS and HydroLAKES.
 
-The Earth baker does not invent water. Real lakes are cut into the ground as basins at their
-real surface height and handed to the hydrology solver as the only lakes (`lake_seed`). Real
-river courses are cut as shallow trenches, so the solver's water runs along them, and where a
-real river enters a tile its real discharge is fed in at that edge. Every tile works from the
-same lines and outlines, so a river or lake that crosses a tile edge agrees on both sides.
+The Earth baker does not invent water, and no tile decides its rivers alone. Real lakes are
+cut into the ground as basins at their real surface height. Rivers come from the global river
+network: every tile draws the reaches that cross it, and a reach's course, water height and
+width depend only on the network and on the ground near it (`network_rivers`), never on the
+tile it happens to be drawn in. So a river or lake that crosses a tile edge is the same on
+both sides.
 
 Data (unpacked under out/earth_cache/hydro/, see `ensure_data`):
   HydroRIVERS v1.0  https://www.hydrosheds.org/products/hydrorivers  (lines, flow order)
@@ -19,7 +20,7 @@ import sys
 from pathlib import Path
 
 import numpy as np
-from scipy.ndimage import binary_dilation, distance_transform_edt, gaussian_filter
+from scipy.ndimage import binary_dilation, distance_transform_edt, gaussian_filter1d, label, maximum_filter1d, zoom
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -27,9 +28,15 @@ from earth_grid import GRID, equator_m_per_px, merc_to_lonlat, node_merc  # noqa
 from paths import OUT_DIR  # noqa: E402
 
 HYDRO_DIR = OUT_DIR / "earth_cache" / "hydro"
-RIVER_MIN_CMS = 8.0  # smaller rivers are left to the solver
+RIVER_MIN_CMS = 8.0  # smaller rivers are not drawn
+RIVER_MIN_SUMMER_C = 1.5  # nor are those under ice that lasts the summer (the ice sheets' "rivers")
+# A river that reaches RIVER_MIN_CMS a short way below a lake is drawn from the lake, not from
+# the point where it happens to get big enough: otherwise it starts in the open beside the lake
+HEAD_TO_LAKE_KM = 15.0
+# The last number is a version: raise it when drawn_reaches changes, so the cache is rebuilt
+_DRAWN_RULES = np.array([RIVER_MIN_CMS, RIVER_MIN_SUMMER_C, HEAD_TO_LAKE_KM, 2.0], dtype=np.float64)
 LAKE_MIN_KM2 = 1.0
-SECONDS_PER_YEAR = 3.156e7
+_RIVERS: dict[str, np.ndarray] | None = None
 
 
 def ensure_data() -> None:
@@ -61,27 +68,198 @@ def _thin(pts: np.ndarray, min_step_deg: float = 0.0006) -> np.ndarray:
     return pts[keep]
 
 
+def build_network(shapes: list[np.ndarray], q: list[float], ids: list[int], next_down: list[int]) -> dict[str, np.ndarray]:
+    """Reaches (lon/lat vertices running downstream) linked by their ids into the arrays
+    `load_rivers` returns."""
+    off, xy, bbox = _pack(shapes)
+    ids_a, nxt_a = np.asarray(ids, np.int64), np.asarray(next_down, np.int64)
+    order = np.argsort(ids_a)
+    pos = np.clip(np.searchsorted(ids_a[order], nxt_a), 0, len(ids_a) - 1)
+    down = np.where(ids_a[order][pos] == nxt_a, order[pos], -1).astype(np.int64)
+    # Reaches flowing into each reach, as one flat list with offsets
+    has = np.nonzero(down >= 0)[0]
+    by_down = has[np.argsort(down[has], kind="stable")]
+    up_off = np.zeros(len(ids_a) + 1, dtype=np.int64)
+    np.add.at(up_off, down[has] + 1, 1)
+    return {
+        "off": off,
+        "xy": xy,
+        "bbox": bbox,
+        "q": np.asarray(q, np.float32),
+        "id": ids_a,
+        "down": down,
+        "up_off": np.cumsum(up_off),
+        "up_idx": by_down.astype(np.int64),
+        "summer_c": np.full(len(ids_a), np.nan, dtype=np.float32),  # unknown: load_rivers fills it in
+    }
+
+
+def _summer_temperature(lonlat: np.ndarray) -> np.ndarray:
+    """Warmest-month temperature (deg C, near enough: the yearly mean plus 1.4 standard
+    deviations of the months) at each point, from the local CHELSA files; NaN without them."""
+    files = [next(iter((OUT_DIR / "earth_cache" / "chelsa").glob(f"CHELSA_{k}_*.tif")), None) for k in ("bio1", "bio4")]
+    if any(f is None for f in files):
+        return np.full(len(lonlat), np.nan, dtype=np.float32)
+    import rasterio
+    from rasterio.enums import Resampling
+
+    vals = []
+    for path in files:
+        with rasterio.open(path) as ds:
+            raw = ds.read(1, out_shape=(ds.height // 4, ds.width // 4), resampling=Resampling.average, masked=True)
+            grid = (raw.astype(np.float32) * float(ds.scales[0]) + float(ds.offsets[0])).filled(np.nan)
+            b = ds.bounds
+        row = np.clip(((b.top - lonlat[:, 1]) / (b.top - b.bottom) * grid.shape[0]).astype(int), 0, grid.shape[0] - 1)
+        col = np.clip(((lonlat[:, 0] - b.left) / (b.right - b.left) * grid.shape[1]).astype(int), 0, grid.shape[1] - 1)
+        vals.append(grid[row, col])
+    return (vals[0] + 1.4 * vals[1] / 100.0).astype(np.float32)
+
+
+def drawn_reaches(net: dict[str, np.ndarray], lakes: dict[str, np.ndarray] | None) -> np.ndarray:
+    """Which reaches of the network are drawn. Decided here, once, for the whole planet: a tile
+    must never decide it, or two tiles would disagree about a river they share.
+
+    - every reach of at least RIVER_MIN_CMS that is not under permanent ice;
+    - the stream draining a lake, however small, down to the first reach drawn anyway (a lake
+      with nothing leaving it, and a small lake's creek, are what make lake country);
+    - a river that gets big enough a short way below a lake, from that lake.
+    """
+    q, down, off, xy = net["q"], net["down"], net["off"], net["xy"]
+    frozen = net["summer_c"] < RIVER_MIN_SUMMER_C
+    drawn = (q >= RIVER_MIN_CMS) & ~frozen
+    if lakes is None or len(q) == 0:
+        return drawn
+    in_lake, ends_in_lake = _reaches_in_lakes(net, lakes)
+    in_lake &= ~frozen
+    # A reach that touches a lake and ends outside it carries the lake's water away. (One that
+    # ends in the lake is a tributary's mouth: drawing those rings a lake with stubs.)
+    leaving = in_lake & ~ends_in_lake
+    out = drawn | leaving
+
+    # Downstream of every lake until the river is drawn anyway
+    front = np.nonzero(leaving)[0]
+    while len(front):
+        nxt = down[front]
+        nxt = np.unique(nxt[nxt >= 0])
+        front = nxt[~out[nxt] & ~frozen[nxt]]
+        out[front] = True
+
+    # Upstream from each head of a big river, for HEAD_TO_LAKE_KM, if a lake is met
+    main_up = np.full(len(q), -1, dtype=np.int64)
+    has = np.nonzero(down >= 0)[0]
+    by = has[np.lexsort((q[has], down[has]))]
+    main_up[down[by]] = by  # the last written for each is the largest
+    fed = np.zeros(len(q), dtype=bool)
+    fed[down[out & (down >= 0)]] = True
+    heads = np.nonzero(drawn & ~fed)[0]
+    seg = np.diff(xy.astype(np.float64), axis=0)
+    seg_km = np.hypot(seg[:, 0] * np.cos(np.radians(xy[:-1, 1].astype(np.float64))), seg[:, 1]) * 111.2
+    cum = np.concatenate([[0.0], np.cumsum(seg_km)])
+    length = cum[np.maximum(off[1:] - 1, off[:-1])] - cum[off[:-1]]
+    steps = []
+    cur, gone = main_up[heads], np.zeros(len(heads))
+    while True:
+        ok = (cur >= 0) & (gone <= HEAD_TO_LAKE_KM)
+        ok[ok] &= ~frozen[cur[ok]]
+        if not ok.any():
+            break
+        cur = np.where(ok, cur, -1)
+        steps.append(cur)
+        gone = gone + np.where(ok, length[np.maximum(cur, 0)], 0.0)
+        cur = np.where(ok, main_up[np.maximum(cur, 0)], -1)
+    if steps:
+        path = np.stack(steps, axis=1)
+        hit = (path >= 0) & in_lake[np.maximum(path, 0)]
+        first = np.where(hit.any(axis=1), hit.argmax(axis=1), -1)
+        keep = np.arange(path.shape[1])[None, :] <= first[:, None]
+        out[path[keep & (path >= 0)]] = True
+    return out
+
+
+def _reaches_in_lakes(net: dict[str, np.ndarray], lakes: dict[str, np.ndarray]) -> tuple[np.ndarray, np.ndarray]:
+    """Masks of the reaches with a vertex inside a lake's shore, and of those whose last vertex is."""
+    from matplotlib.path import Path as MplPath
+
+    off = net["off"]
+    owner = np.repeat(np.arange(len(off) - 1), np.diff(off))
+    pts = net["xy"].astype(np.float64)
+    cell = 0.1
+    key = (np.floor(pts[:, 0] / cell).astype(np.int64) + 4000) * 10000 + np.floor(pts[:, 1] / cell).astype(np.int64) + 2000
+    order = np.argsort(key, kind="stable")
+    uniq, start = np.unique(key[order], return_index=True)
+    end = np.append(start[1:], len(order))
+    bins = {int(k): order[a:b] for k, a, b in zip(uniq, start, end)}
+    found = np.zeros(len(pts), dtype=bool)
+    ring_lake, bbox = lakes["ring_lake"], lakes["bbox"]
+    for r in range(len(bbox)):
+        if r > 0 and ring_lake[r - 1] == ring_lake[r]:
+            continue  # an island
+        x0, y0, x1, y1 = (float(v) for v in bbox[r])
+        cand = [
+            bins[k]
+            for cx in range(int(math.floor(x0 / cell)), int(math.floor(x1 / cell)) + 1)
+            for cy in range(int(math.floor(y0 / cell)), int(math.floor(y1 / cell)) + 1)
+            if (k := (cx + 4000) * 10000 + cy + 2000) in bins
+        ]
+        if not cand:
+            continue
+        idx = np.concatenate(cand)
+        idx = idx[(pts[idx, 0] >= x0) & (pts[idx, 0] <= x1) & (pts[idx, 1] >= y0) & (pts[idx, 1] <= y1)]
+        if len(idx):
+            ring = lakes["xy"][lakes["off"][r] : lakes["off"][r + 1]].astype(np.float64)
+            found[idx[MplPath(ring).contains_points(pts[idx])]] = True
+    mask = np.zeros(len(off) - 1, dtype=bool)
+    mask[owner[found]] = True
+    return mask, found[np.maximum(off[1:] - 1, 0)] & (np.diff(off) > 0)
+
+
+def _subset(net: dict[str, np.ndarray], keep: np.ndarray) -> dict[str, np.ndarray]:
+    """The network with only the `keep` reaches, relinked."""
+    idx = np.nonzero(keep)[0]
+    off = net["off"]
+    shapes = [net["xy"][off[r] : off[r + 1]] for r in idx]
+    ids = net["id"][idx]
+    nxt = np.where(net["down"][idx] >= 0, net["id"][np.maximum(net["down"][idx], 0)], 0)
+    out = build_network(shapes, net["q"][idx], ids, nxt)
+    out["summer_c"] = net["summer_c"][idx]
+    return out
+
+
 def load_rivers() -> dict[str, np.ndarray]:
-    """Reaches of at least RIVER_MIN_CMS: vertices run downstream."""
-    cache = HYDRO_DIR / "rivers_index.npz"
+    """The rivers that are drawn, as a network: vertices running downstream, `down` the index
+    of the reach each one flows into (-1 at a mouth), `up_off` / `up_idx` the reaches flowing
+    into each one. Built once from the whole of HydroRIVERS (see `drawn_reaches`) and cached;
+    changing a rule in _DRAWN_RULES rebuilds it."""
+    global _RIVERS
+    if _RIVERS is not None:
+        return _RIVERS
+    cache = HYDRO_DIR / "rivers_drawn.npz"
     if cache.exists():
         with np.load(cache) as z:
-            return {k: z[k] for k in z.files}
+            if np.array_equal(z["drawn_rules"], _DRAWN_RULES):
+                _RIVERS = {k: z[k] for k in z.files}
+                return _RIVERS
     import shapefile
 
     ensure_data()
-    shapes, q, upland = [], [], []
+    shapes, q, ids, nxt = [], [], [], []
     for shp in sorted(HYDRO_DIR.glob("HydroRIVERS_*/*.shp")):
         sf = shapefile.Reader(str(shp))
-        for i, rec in enumerate(sf.iterRecords(fields=["DIS_AV_CMS", "UPLAND_SKM"])):
-            if rec["DIS_AV_CMS"] >= RIVER_MIN_CMS:
-                shapes.append(np.asarray(sf.shape(i).points, dtype=np.float64))
-                q.append(rec["DIS_AV_CMS"])
-                upland.append(rec["UPLAND_SKM"])
-        print(f"  indexed {shp.name}: {len(shapes)} reaches so far", flush=True)
-    off, xy, bbox = _pack(shapes)
-    out = {"off": off, "xy": xy, "bbox": bbox, "q": np.asarray(q, np.float32), "upland": np.asarray(upland, np.float32)}
+        for sr in sf.iterShapeRecords(fields=["HYRIV_ID", "NEXT_DOWN", "DIS_AV_CMS"]):
+            shapes.append(np.asarray(sr.shape.points, dtype=np.float32))
+            q.append(sr.record["DIS_AV_CMS"])
+            ids.append(sr.record["HYRIV_ID"])
+            nxt.append(sr.record["NEXT_DOWN"])
+        print(f"  read {shp.name}: {len(shapes)} reaches so far", flush=True)
+    full = build_network(shapes, q, ids, nxt)
+    del shapes
+    full["summer_c"] = _summer_temperature(full["xy"][full["off"][:-1]])
+    keep = drawn_reaches(full, load_lakes())
+    out = _subset(full, keep)
+    out["drawn_rules"] = _DRAWN_RULES
+    print(f"  river network: {int(keep.sum())} of {len(keep)} reaches are drawn", flush=True)
     np.savez(cache, **out)
+    _RIVERS = out
     return out
 
 
@@ -142,45 +320,15 @@ def _hits(bbox: np.ndarray, bounds: tuple[float, float, float, float]) -> np.nda
     return np.nonzero((bbox[:, 2] >= west) & (bbox[:, 0] <= east) & (bbox[:, 3] >= south) & (bbox[:, 1] <= north))[0]
 
 
-def river_trench_depth(q_cms: float) -> float:
-    """World metres: enough to lead the solver's water along the real course."""
-    return 0.5 + 0.45 * math.log10(1.0 + q_cms)
-
-
-def edge_entry(p0: np.ndarray, p1: np.ndarray, lo: float, hi: float) -> tuple[str, float] | None:
-    """Where the step p0 -> p1 enters the square [lo, hi]^2 from outside: (edge, t along it)."""
-    inside0 = lo <= p0[0] <= hi and lo <= p0[1] <= hi
-    inside1 = lo < p1[0] < hi and lo < p1[1] < hi
-    if inside0 or not inside1:
-        return None
-    best = None
-    d = p1 - p0
-    for edge, axis, bound in (("W", 0, lo), ("E", 0, hi), ("N", 1, lo), ("S", 1, hi)):
-        if d[axis] == 0.0:
-            continue
-        s = (bound - p0[axis]) / d[axis]
-        if 0.0 <= s <= 1.0:
-            other = p0[1 - axis] + s * d[1 - axis]
-            if lo - 1e-6 <= other <= hi + 1e-6 and (best is None or s > best[0]):
-                best = (s, edge, (other - lo) / (hi - lo))
-    return None if best is None else (best[1], float(np.clip(best[2], 0.0, 1.0)))
-
-
-def real_water(
-    elev: np.ndarray, gi: int, gj: int, n: int, margin: int, world_m_per_px: float, v_scale: float
-) -> tuple[np.ndarray, np.ndarray, np.ndarray, list[dict]]:
-    """Cut the real lakes and rivers of a padded tile into `elev` (world metres).
-
-    Returns (elev, lake mask, lake surface level, river inflows). The inflows are those of
-    stage2_server.solve_hydrology_multires: {edge, t, q}, q in the solver's units (runoff of
-    1.0 standing for a metre of water a year).
-    """
+def real_lakes(
+    elev: np.ndarray, gi: int, gj: int, n: int, margin: int, v_scale: float
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Cut the real lakes of a padded tile into `elev` (world metres): a basin at each lake's
+    real surface height. Returns (elev, lake mask, lake surface level)."""
     from PIL import Image, ImageDraw
 
     pad_n = elev.shape[0]
     bounds = _tile_bounds(gi, gj, n, margin)
-    lat_mid = merc_to_lonlat(0.5, (gj + 0.5) / GRID)[1]
-    real_m_per_px = equator_m_per_px(n) * math.cos(math.radians(lat_mid))
     out = elev.astype(np.float32, copy=True)
 
     # ---- Lakes: a basin at the real surface height, shelving from the shore
@@ -213,33 +361,361 @@ def real_water(
         bed = lake_level - np.clip(0.35 * inward, 0.3, np.asarray(depth_img, dtype=np.float32))
         out = np.where(lake_mask, bed, out).astype(np.float32)
         # The shore must stand above the water: lift ground beside the lake that the surface
-        # detail left below it. A river mouth is cut back through this by its trench below.
+        # detail left below it. A river mouth is cut back through this when its bed is carved.
         outward, nearest = distance_transform_edt(~lake_mask, return_indices=True)
         band = (~lake_mask) & (outward <= 6.0)
         near_level = lake_level[nearest[0], nearest[1]]
         out = np.where(band, np.maximum(out, near_level + 0.12), out).astype(np.float32)
         lake_level = np.where(lake_mask, lake_level, 0.0).astype(np.float32)
 
-    # ---- Rivers: trenches along the real courses, deeper for bigger rivers
-    rivers = load_rivers()
-    trench_img = Image.new("F", (pad_n, pad_n), 0.0)
-    draw_t = ImageDraw.Draw(trench_img)
-    idx = _hits(rivers["bbox"], bounds)
-    idx = idx[np.argsort(rivers["q"][idx], kind="stable")]  # the biggest drawn last, on top
-    lo, hi = float(margin), float(margin + n - 1)
-    inflows: list[dict] = []
-    scale2 = (world_m_per_px / real_m_per_px) ** 2
-    for r in idx:
-        px = _to_px(rivers["xy"][rivers["off"][r] : rivers["off"][r + 1]], gi, gj, n, margin)
-        q_cms = float(rivers["q"][r])
-        draw_t.line([(float(x), float(y)) for x, y in px], fill=river_trench_depth(q_cms), width=4)
-        for a, b in zip(px[:-1], px[1:]):
-            hit = edge_entry(a, b, lo, hi)
-            if hit is not None:
-                inflows.append({"edge": hit[0], "t": round(hit[1], 5), "q": round(q_cms * SECONDS_PER_YEAR * scale2, 1), "cms": q_cms})
-                break
-    trench = gaussian_filter(np.asarray(trench_img, dtype=np.float32), sigma=1.6)
-    # Not inside lakes, whose beds are already set (the trench reaches the shore from both sides)
-    keep = ~binary_dilation(lake_mask, iterations=1) if lake_mask.any() else np.ones_like(lake_mask)
-    out = np.where(keep, out - trench, out).astype(np.float32)
-    return out, lake_mask, lake_level, inflows
+    return out, lake_mask, lake_level
+
+
+# ---- Rivers from the network ---------------------------------------------------------------
+#
+# Everything below is local: what is worked out for a point of a river uses the network (which
+# is global) and the ground within NETWORK_REACH_PX of it. A tile bakes with a margin wider than
+# that, so two tiles work out the same river where they meet.
+
+RIVER_WINDOW_PX = 32  # a river's bed is the lowest ground along this much of its course upstream
+SNAP_PX = 3  # the lines sit on a coarser grid than the ground: move each point to the valley floor
+SNAP_COST_M = 0.25  # per pixel moved, so a line on flat ground stays where it is
+SMOOTH_CONTEXT = 8  # points of the reaches before and after that a reach is smoothed with
+MAX_RIVER_WIDTH_M = 60.0
+RIVER_RECESS_M = 0.15  # the drawn water sits this far below the bed's rim
+VALLEY_SCAN_M = 72.0
+
+
+def network_reach_px(world_m_per_px: float) -> int:
+    """Pixels of ground around a tile that its rivers depend on (see MARGIN_PX in earth_bake)."""
+    from river_carve import reach_px
+
+    scan = int(math.ceil(VALLEY_SCAN_M / world_m_per_px))
+    along = RIVER_WINDOW_PX + 3 * SMOOTH_CONTEXT
+    return reach_px(MAX_RIVER_WIDTH_M, world_m_per_px) + along + max(SNAP_PX, scan // 4) + 2
+
+
+def river_width_m(q_cms: float, slope: float) -> tuple[float, float]:
+    """(width by discharge alone, width on this slope), world metres. Far wider than true scale:
+    at a hundred metres a pixel a real river would not show. Steep rivers run narrow."""
+    w_q = 2.2 + 1.3 * q_cms**0.38
+    slope_factor = float(np.clip((0.045 / float(np.clip(slope, 0.004, 0.38))) ** 0.24, 0.62, 2.35))
+    return w_q, w_q * slope_factor
+
+
+def network_rivers(
+    ground: np.ndarray,
+    lake_mask: np.ndarray,
+    lake_level: np.ndarray,
+    gi: int,
+    gj: int,
+    n: int,
+    margin: int,
+    world_m_per_px: float,
+) -> tuple[list[tuple[np.ndarray, np.ndarray, np.ndarray]], list[dict]]:
+    """The rivers of a padded tile, from the global network.
+
+    Returns (courses for river_carve.carve_channels, smallest first; the tile's rivers for the
+    explorer to draw as water, in tile world coordinates).
+    """
+    net = load_rivers()
+    off, xy, q, down, up_off, up_idx = (net[k] for k in ("off", "xy", "q", "down", "up_off", "up_idx"))
+    pad_n = ground.shape[0]
+    # Which reaches exist is decided by the network alone, never by the tile
+    # load_rivers has already left out what is not drawn; a network built by hand has not
+    drawn = np.ones(len(q), dtype=bool) if "drawn_rules" in net else drawn_reaches(net, None)
+    hits = _hits(net["bbox"], _tile_bounds(gi, gj, n, margin))
+    hits = hits[drawn[hits]]
+    if len(hits) == 0:
+        return [], []
+    level_or_ground = np.where(lake_mask, lake_level, ground).astype(np.float32)
+
+    dy, dx = np.mgrid[-SNAP_PX : SNAP_PX + 1, -SNAP_PX : SNAP_PX + 1]
+    dist = np.hypot(dy, dx).ravel()
+    keep = np.argsort(dist, kind="stable")[: int((dist <= SNAP_PX + 0.01).sum())]
+    snap_off = np.stack([dy.ravel()[keep], dx.ravel()[keep]], axis=1)
+    snap_cost = (dist[keep] * SNAP_COST_M).astype(np.float32)
+
+    def ups(r: int) -> np.ndarray:
+        u = up_idx[up_off[r] : up_off[r + 1]]
+        return u[drawn[u]]
+
+    def main_up(r: int) -> int:
+        u = ups(r)
+        return -1 if len(u) == 0 else int(u[int(np.argmax(q[u]))])
+
+    def dn(r: int) -> int:
+        d = int(down[r])
+        return d if d >= 0 and drawn[d] else -1
+
+    memo: dict[tuple[str, int], object] = {}
+
+    def cached(name: str, r: int, make):
+        key = (name, r)
+        if key not in memo:
+            memo[key] = make(r)
+        return memo[key]
+
+    def with_context(r: int, fn) -> tuple[np.ndarray, int, int]:
+        """`fn` of the reach with SMOOTH_CONTEXT points of the course before and after it (the
+        reaches share their end points). Smoothing reaches no further than that, so a reach and
+        the next one are smoothed alike where they join."""
+        own = fn(r)
+        before: list[np.ndarray] = []
+        need, u = SMOOTH_CONTEXT, main_up(r)
+        while need > 0 and u >= 0:
+            part = fn(u)[:-1][-need:]
+            before.insert(0, part)
+            need -= len(part)
+            u = main_up(u)
+        after: list[np.ndarray] = []
+        need, d = SMOOTH_CONTEXT, dn(r)
+        while need > 0 and d >= 0:
+            part = fn(d)[1:][:need]
+            after.append(part)
+            need -= len(part)
+            d = dn(d)
+        start = sum(len(p) for p in before)
+        return np.concatenate(before + [own] + after), start, len(own)
+
+    def _snapped(r: int) -> np.ndarray:
+        px = _to_px(xy[off[r] : off[r + 1]], gi, gj, n, margin)
+        s = np.concatenate([[0.0], np.cumsum(np.hypot(np.diff(px[:, 0]), np.diff(px[:, 1])))])
+        t = np.linspace(0.0, s[-1], max(2, int(math.ceil(s[-1])) + 1))
+        if s[-1] <= 0.0:
+            rc = np.repeat(px[:1, ::-1], 2, axis=0).astype(np.float64)
+        else:
+            rc = np.stack([np.interp(t, s, px[:, 1]), np.interp(t, s, px[:, 0])], axis=1)
+        ir, ic = np.rint(rc[:, 0]).astype(np.int64), np.rint(rc[:, 1]).astype(np.int64)
+        ok = (ir >= SNAP_PX) & (ir < pad_n - SNAP_PX) & (ic >= SNAP_PX) & (ic < pad_n - SNAP_PX)
+        if ok.any():
+            a, b = ir[ok], ic[ok]
+            best = np.argmin(ground[a[:, None] + snap_off[:, 0], b[:, None] + snap_off[:, 1]] + snap_cost, axis=1)
+            in_lake = lake_mask[a, b]
+            rc[ok, 0] = np.where(in_lake, rc[ok, 0], a + snap_off[best, 0])
+            rc[ok, 1] = np.where(in_lake, rc[ok, 1], b + snap_off[best, 1])
+        return rc
+
+    def snapped(r: int) -> np.ndarray:
+        return cached("snap", r, _snapped)
+
+    def _course(r: int) -> np.ndarray:
+        ext, i0, m = with_context(r, snapped)
+        return gaussian_filter1d(ext, sigma=2.0, axis=0, mode="nearest", truncate=3.0)[i0 : i0 + m]
+
+    def course(r: int) -> np.ndarray:
+        return cached("course", r, _course)
+
+    def _floor(r: int) -> np.ndarray:
+        """Ground under each point (a lake's surface inside a lake); inf outside the tile's view."""
+        rc = course(r)
+        ir, ic = np.rint(rc[:, 0]).astype(np.int64), np.rint(rc[:, 1]).astype(np.int64)
+        ok = (ir >= 0) & (ir < pad_n) & (ic >= 0) & (ic < pad_n)
+        g = np.full(len(rc), np.inf)
+        g[ok] = level_or_ground[ir[ok], ic[ok]]
+        return g
+
+    def floor(r: int) -> np.ndarray:
+        return cached("floor", r, _floor)
+
+    win = RIVER_WINDOW_PX
+
+    def _lowest_upstream(r: int) -> np.ndarray:
+        """[j]: the lowest floor over the last j + 1 points of the course ending where `r` ends."""
+        g = floor(r)
+        rev = np.minimum.accumulate(g[::-1])
+        out = np.full(win, rev[-1])
+        out[: min(win, len(g))] = rev[:win]
+        if len(g) < win:
+            rem = win - len(g)
+            best = np.full(rem, np.inf)
+            for u in ups(r):
+                best = np.minimum(best, lowest_upstream(int(u))[:rem])
+            out[len(g) :] = np.minimum(rev[-1], best)
+        return out
+
+    def lowest_upstream(r: int) -> np.ndarray:
+        return cached("low", r, _lowest_upstream)
+
+    def _bed(r: int) -> np.ndarray:
+        g = floor(r)
+        padded = np.concatenate([np.full(win, np.inf), g])
+        b = np.lib.stride_tricks.sliding_window_view(padded, win + 1).min(axis=1)
+        head = min(win, len(g))
+        for u in ups(r):
+            b[:head] = np.minimum(b[:head], lowest_upstream(int(u))[::-1][:head])
+        return b
+
+    def bed(r: int) -> np.ndarray:
+        return cached("bed", r, _bed)
+
+    def _water(r: int) -> np.ndarray:
+        ext, i0, m = with_context(r, bed)
+        fin = np.isfinite(ext)
+        num = gaussian_filter1d(np.where(fin, ext, 0.0), sigma=1.5, mode="nearest", truncate=3.0)
+        den = gaussian_filter1d(fin.astype(np.float64), sigma=1.5, mode="nearest", truncate=3.0)
+        sm = np.where(den > 1e-6, num / np.maximum(den, 1e-6), np.inf)[i0 : i0 + m]
+        wy = np.minimum(sm, bed(r))
+        # Never under the sea's surface, except in a basin below sea level: where the ground all
+        # along this stretch of the course is. (A hole in the source a few pixels long is not one.)
+        ext, i0, m = with_context(r, floor)
+        highest = maximum_filter1d(ext, size=2 * SMOOTH_CONTEXT + 1, mode="nearest")[i0 : i0 + m]
+        return np.maximum(wy, np.minimum(highest, -0.25))
+
+    def water(r: int) -> np.ndarray:
+        return cached("water", r, _water)
+
+    scan_steps = np.arange(1, max(4, int(round(VALLEY_SCAN_M / world_m_per_px))) + 1, dtype=np.float64)[None, :]
+
+    def _slope(r: int) -> float:
+        wy, rc = water(r), course(r)
+        fin = np.nonzero(np.isfinite(wy))[0]
+        if len(fin) < 2:
+            return 0.0
+        length = float(np.hypot(np.diff(rc[:, 0]), np.diff(rc[:, 1])).sum()) * world_m_per_px
+        return float(np.clip((wy[fin[0]] - wy[fin[-1]]) / max(length, world_m_per_px), 0.0, 1.0))
+
+    def _width_raw(r: int) -> np.ndarray:
+        wy, rc = water(r), course(r)
+        m = len(rc)
+        w_q, w_phys = river_width_m(float(q[r]), cached("slope", r, _slope))
+        # How wide the valley floor is here: rays to either side until the ground stands well
+        # above the water. A river fills a broad valley but does not climb a canyon's walls.
+        i0, i1 = np.maximum(np.arange(m) - 1, 0), np.minimum(np.arange(m) + 1, m - 1)
+        dr, dc = rc[i1, 0] - rc[i0, 0], rc[i1, 1] - rc[i0, 1]
+        tl = np.maximum(np.hypot(dr, dc), 1e-6)
+        nr, nc = -dc / tl, dr / tl
+        tol = 1.8 + 3.2 * float(np.clip(q[r] / 20000.0, 1e-5, 1.0)) ** 0.35
+        valley = np.zeros(m)
+        for sign in (-1.0, 1.0):
+            sr = np.rint(rc[:, 0:1] + sign * nr[:, None] * scan_steps).astype(np.int64)
+            sc = np.rint(rc[:, 1:2] + sign * nc[:, None] * scan_steps).astype(np.int64)
+            oob = (sr < 0) | (sr >= pad_n) | (sc < 0) | (sc >= pad_n)
+            blocked = oob | ((ground[np.clip(sr, 0, pad_n - 1), np.clip(sc, 0, pad_n - 1)] - wy[:, None]) > tol)
+            clear = np.where(blocked.any(axis=1), np.maximum(np.argmax(blocked, axis=1), 1), scan_steps.shape[1])
+            valley += clear * world_m_per_px
+        w = np.minimum(w_phys, np.maximum(valley * 0.72, w_q * 0.62))
+        return np.clip(np.where(np.isfinite(wy), w, w_q), 1.6, MAX_RIVER_WIDTH_M)
+
+    def width_raw(r: int) -> np.ndarray:
+        return cached("wraw", r, _width_raw)
+
+    def _width(r: int) -> np.ndarray:
+        ext, i0, m = with_context(r, width_raw)
+        return np.clip(gaussian_filter1d(ext, sigma=2.2, mode="nearest", truncate=3.0)[i0 : i0 + m], 1.6, MAX_RIVER_WIDTH_M)
+
+    def width(r: int) -> np.ndarray:
+        return cached("width", r, _width)
+
+    order = hits[np.lexsort((net["id"][hits], q[hits]))]  # the biggest stamped last, on top
+    courses = [(course(int(r)), water(int(r)), width(int(r))) for r in order]
+
+    # ---- The water the explorer draws: reaches joined into long runs, cut to this tile
+    in_tile = set(int(r) for r in hits)
+
+    def carries_on(r: int) -> int:
+        d = dn(r)
+        return d if d in in_tile and main_up(d) == r else -1
+
+    continued = {carries_on(r) for r in in_tile}
+    lo, hi = margin - 1.0, margin + n
+    span = world_m_per_px * (n - 1)
+    rivers: list[dict] = []
+    for start in sorted(in_tile - continued, key=lambda r: (-float(q[r]), int(net["id"][r]))):
+        chain, r = [], start
+        while r >= 0:
+            chain.append(r)
+            r = carries_on(r)
+        rc = np.concatenate([course(r)[(1 if k else 0) :] for k, r in enumerate(chain)])
+        wy = np.concatenate([water(r)[(1 if k else 0) :] for k, r in enumerate(chain)])
+        wd = np.concatenate([width(r)[(1 if k else 0) :] for k, r in enumerate(chain)])
+        sl = np.concatenate([np.full(len(course(r)) - (1 if k else 0), cached("slope", r, _slope)) for k, r in enumerate(chain)])
+        ir = np.clip(np.rint(rc[:, 0]).astype(np.int64), 0, pad_n - 1)
+        ic = np.clip(np.rint(rc[:, 1]).astype(np.int64), 0, pad_n - 1)
+        inside = (rc[:, 0] >= lo) & (rc[:, 0] <= hi) & (rc[:, 1] >= lo) & (rc[:, 1] <= hi) & np.isfinite(wy)
+        in_lake = inside & lake_mask[ir, ic]
+        show = inside & ~in_lake
+        y = np.where(in_lake, lake_level[ir, ic], wy - RIVER_RECESS_M)
+        edges = np.flatnonzero(np.diff(np.concatenate([[0], show.astype(np.int8), [0]])))
+        for a, b in zip(edges[0::2], edges[1::2]):  # show[a:b] is one run
+            from_lake = a > 0 and in_lake[a - 1]
+            to_lake = b < len(show) and in_lake[b]
+            a2, b2 = (a - 1 if from_lake else a), (b + 1 if to_lake else b)
+            if b2 - a2 < 2:
+                continue
+            if from_lake:
+                source = "lake"
+            elif a == 0 and len(ups(start)) == 0:
+                source = "spring"
+            else:
+                source = "inflow"
+            if to_lake:
+                dest = "lake"
+            elif b == len(show):
+                dest = "sea" if dn(chain[-1]) < 0 and wy[-1] <= 0.0 else "confluence"
+            else:
+                dest = "edge"
+            pts = [
+                [
+                    round(((rc[i, 1] - margin) / (n - 1) - 0.5) * span, 2),
+                    round(((rc[i, 0] - margin) / (n - 1) - 0.5) * span, 2),
+                    round(float(y[i]), 2),
+                    round(float(wd[i]), 2),
+                    round(float(sl[i]), 3),
+                ]
+                for i in range(a2, b2)
+            ]
+            rivers.append({"source": source, "dest": dest, "startLake": 0, "destLake": 0, "q": round(float(q[chain[-1]]), 1), "points": pts})
+    return courses, rivers
+
+
+def seeded_lakes(
+    ground: np.ndarray, lake_mask: np.ndarray, lake_level: np.ndarray, world_span_m: float, grid: int = 1024
+) -> tuple[np.ndarray, list[dict], int]:
+    """The explorer's lakes for a (cropped) tile whose lakes are known in advance: the lake
+    mask at the tile's size, and each lake's flat surface as cells of a `grid`-sized raster, in
+    the form solve_physical_hydrology writes them."""
+    n = ground.shape[0]
+    g = min(n, grid)
+    f = g / float(n)
+    elev = zoom(ground, f, order=1).astype(np.float32) if g != n else ground
+    mask = zoom(lake_mask.astype(np.uint8), f, order=0) > 0 if g != n else lake_mask
+    level = zoom(lake_level.astype(np.float32), f, order=0) if g != n else lake_level
+    conn8 = np.ones((3, 3), dtype=int)
+    sea_lbl, _ = label(elev <= 0.0, structure=conn8)
+    border = set(np.unique(np.concatenate([sea_lbl[0], sea_lbl[-1], sea_lbl[:, 0], sea_lbl[:, -1]])))
+    border.discard(0)
+    is_ocean = np.isin(sea_lbl, list(border))
+    lbl, count = label(mask & ~is_ocean, structure=conn8)
+    lake_id = np.zeros((g, g), dtype=np.int32)
+    lakes: list[dict] = []
+    for cid in range(1, count + 1):
+        comp = lbl == cid
+        if int(comp.sum()) < 4:
+            continue
+        lid = len(lakes) + 1
+        lake_id[comp] = lid
+        lvl = float(np.percentile(level[comp], 25))
+        lakes.append({"id": lid, "level": round(lvl, 2), "comp": comp})
+    out: list[dict] = []
+    for lake in lakes:
+        comp, lvl, lid = lake["comp"], lake["level"], lake["id"]
+        others = (lake_id > 0) & (lake_id != lid)
+        ring = binary_dilation(comp, iterations=1, structure=conn8) & ~comp & ~is_ocean & ~others & (elev >= lvl - 0.15)
+        cells = [[int(r), int(c), round(max(lvl - float(elev[r, c]), 0.0), 2)] for r, c in np.argwhere(comp | ring)]
+        rc = np.argwhere(comp)
+        out.append(
+            {
+                "id": lid,
+                "level": lvl,
+                "areaCells": int(comp.sum()),
+                "maxDepth": round(float(np.maximum(lvl - elev[comp], 0.06).max()), 2),
+                "cx": round((float(rc[:, 1].mean()) / (g - 1) - 0.5) * world_span_m, 2),
+                "cz": round((float(rc[:, 0].mean()) / (g - 1) - 0.5) * world_span_m, 2),
+                "cells": cells,
+            }
+        )
+    lake_u8 = (lake_id > 0).astype(np.float32) * 255.0
+    if g != n:
+        lake_u8 = zoom(lake_u8, n / float(g), order=1)
+    return np.clip(lake_u8, 0, 255).astype(np.uint8), out, g

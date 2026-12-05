@@ -47,7 +47,8 @@ from earth_grid import (  # noqa: E402
     tile_centre_lonlat,
     tile_id,
 )
-from earth_hydro import real_water  # noqa: E402
+from earth_hydro import network_reach_px, network_rivers, real_lakes, seeded_lakes  # noqa: E402
+from river_carve import carve_channels  # noqa: E402
 from paths import OUT_DIR, VIEWER_WORLDS_DIR  # noqa: E402
 from tile_pack import HEIGHT_OFFSET, HEIGHT_STEP, pack_heights, pack_planes  # noqa: E402
 
@@ -56,7 +57,9 @@ TERRARIUM_URL = "https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}
 TERRARIUM_Z = 10  # 153 m per pixel at the equator: a little finer than a tile's own pixels
 CHELSA_URL = "https://os.zhdk.cloud.switch.ch/chelsav2/GLOBAL/climatologies/1981-2010/bio/CHELSA_{name}_1981-2010_V.2.1.tif"
 
-MARGIN_PX = 64  # neighbourhood filters run on this much extra ground, cropped afterwards
+# Neighbourhood filters run on this much extra ground, cropped afterwards. A tile's rivers depend
+# on the ground up to network_reach_px (91) beyond it, which is what sets the size.
+MARGIN_PX = 96
 # Real metres -> world metres, one factor for the whole planet, so real heights compare
 # everywhere and a lake's flat surface stays flat. Against the map's horizontal scale this draws
 # mountains about 3x taller than true proportion at the equator, 2.2x at 45 degrees and 1.6x at
@@ -67,7 +70,7 @@ MAX_SLOPE_DEG = 72.0
 MANIFEST_NAME = "earth_manifest.json"
 # Raised whenever a change here or in the steps a tile goes through alters what is baked. A tile
 # of an older version is baked again by the next run, so a planet is never left half and half.
-BAKE_VERSION = 2
+BAKE_VERSION = 3
 SOURCE_PAD_PX = 12  # source pixels read beyond a tile's outermost sample, for the filters below
 # The source has small bad patches: holes a few pixels across and hundreds of metres deep.
 SOURCE_PIT_M = 150.0
@@ -257,7 +260,7 @@ def bake_tile(gi: int, gj: int, n: int = TILE_PX, worlds_dir: Path = VIEWER_WORL
     from biome_profile import compute_biome_hydrology_profile
     from chart import CLIMATE_PRECIP_RANGE, CLIMATE_TEMP_RANGE, CLIMATE_VERSION, pack_climate
     from export_viewer_worlds import compute_curvature_ao, find_landmarks
-    from stage2_server import _apply_biome_surface_refinement, _relax_angle_of_repose, solve_hydrology_multires
+    from stage2_server import _apply_biome_surface_refinement, _relax_angle_of_repose
 
     t0 = time.perf_counter()
     world_id = tile_id(gi, gj)
@@ -290,28 +293,25 @@ def bake_tile(gi: int, gj: int, n: int = TILE_PX, worlds_dir: Path = VIEWER_WORL
         seed=DETAIL_SEED,
         origin_px=(float(gi * (n - 1) - margin), float(gj * (n - 1) - margin)),
     )
-    # Real lakes and river courses are cut in on the padded ground, so what is cut near an edge
-    # is the same in the tile beyond it
-    elev, lake_mask, lake_level, inflows = real_water(
-        elev, gi, gj, n, margin, world_m_per_px=WORLD_SPAN_M / (n - 1), v_scale=V_SCALE
-    )
+    # Lakes and rivers are cut in on the padded ground, from data that is the same for every
+    # tile, so what is cut near an edge is the same in the tile beyond it
+    world_m_per_px = WORLD_SPAN_M / (n - 1)
+    assert margin >= network_reach_px(world_m_per_px), "the margin must cover what a tile's rivers depend on"
+    elev, lake_pad, level_pad = real_lakes(elev, gi, gj, n, margin, v_scale=V_SCALE)
+    courses, rivers_data = network_rivers(elev, lake_pad, level_pad, gi, gj, n, margin, world_m_per_px)
+    lake_block = binary_dilation(lake_pad, iterations=1) if lake_pad.any() else None
+    elev, wet = carve_channels(elev, courses, world_m_per_px, blocked=lake_block)
     crop = slice(margin, margin + n)
-    lake_mask = np.ascontiguousarray(lake_mask[crop, crop])
-    lake_level = np.ascontiguousarray(lake_level[crop, crop])
-    elev = np.ascontiguousarray(elev[crop, crop])
+    lake_mask = np.ascontiguousarray(lake_pad[crop, crop])
+    lake_level = np.ascontiguousarray(level_pad[crop, crop])
+    carved = np.ascontiguousarray(elev[crop, crop])
+    riv_u8 = np.clip(wet[crop, crop] * 255.0, 0, 255).astype(np.uint8)
     temp_c = np.ascontiguousarray(temp_c[crop, crop])
     precip_mm = np.ascontiguousarray(precip_mm[crop, crop])
     t_season = np.ascontiguousarray(t_season[crop, crop])
 
-    hydro_prof = compute_biome_hydrology_profile(elev, temp_c, precip_mm, (n / 512.0) ** 2)
-    carved, riv_u8, lak_u8, lakes_data, rivers_data, lake_grid = solve_hydrology_multires(
-        elev=elev,
-        world_span_m=WORLD_SPAN_M,
-        hydro_prof=hydro_prof,
-        min_lake_depth_m=0.55,
-        inflows=inflows,
-        lake_seed=(lake_mask, lake_level),
-    )
+    hydro_prof = compute_biome_hydrology_profile(carved, temp_c, precip_mm, (n / 512.0) ** 2)
+    lak_u8, lakes_data, lake_grid = seeded_lakes(carved, lake_mask, lake_level, WORLD_SPAN_M)
     carved, _salt = dry_landlocked_basins(carved, lak_u8)
 
     elev_ao = zoom(carved, 1024.0 / n, order=1).astype(np.float32) if n > 1024 else carved
@@ -377,7 +377,7 @@ def bake_tile(gi: int, gj: int, n: int = TILE_PX, worlds_dir: Path = VIEWER_WORL
     }
     (worlds_dir / f"{world_id}.json").write_text(json.dumps(meta, indent=2))
     print(
-        f"  {world_id} {where}: {hydro_prof['biome']}, {len(rivers_data)} rivers ({len(inflows)} entering), {len(lakes_data)} lakes, "
+        f"  {world_id} {where}: {hydro_prof['biome']}, {len(rivers_data)} rivers, {len(lakes_data)} lakes, "
         f"heights {meta['minElev']:.0f}..{meta['maxElev']:.0f} m ({t_elev:.1f}s fetch, {time.perf_counter() - t0:.1f}s total)",
         flush=True,
     )

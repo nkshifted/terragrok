@@ -108,9 +108,11 @@ Its map is the Web Mercator square cut into 80 × 80 tiles
 equator and mountains keep their true shape at every latitude. One vertical scale serves the
 whole planet (mountains come out about 3 times taller than true proportion at the equator, 2.2
 times at 45°). Water is real too ([`experiments/earth_hydro.py`](experiments/earth_hydro.py)):
-HydroLAKES outlines are cut in as basins at their real level and are the only lakes, HydroRIVERS
-courses are cut as shallow trenches that the solver's water follows, and a river entering a tile
-brings its real discharge with it. Surface detail and climate work as for a synthesized tile. Tiles are static files
+HydroLAKES outlines are cut in as basins at their real level and are the only lakes, and the
+rivers are the HydroRIVERS network: every tile draws the reaches that cross it, with a course,
+water height and width that depend on the network and the nearby ground only
+([`experiments/river_carve.py`](experiments/river_carve.py) cuts them), so a river is the same
+on both sides of a tile edge. Surface detail and climate work as for a synthesized tile. Tiles are static files
 (`viewer/public/worlds/earth_*`, gitignored): the explorer works out the tiles around the player
 from the grid and `earth_manifest.json`, without the server, and treats a grid position that was
 not baked as open sea. The globe page's **Explore Earth** button shows the planet as a globe or a flat map
@@ -161,7 +163,7 @@ stand-ins shown while a model loads.
 | `experiments/stage2_server.py` | Synthesis server (HTTP on :8765), single MPS worker thread |
 | `experiments/chart.py`, `tile_stream.py`, `tile_grid.py`, `tile_ghost.py` | Chart parameters, stream planner, tile ids, ghost tiles |
 | `experiments/stage1_patch.mjs` | Node entry point that samples the planet for the server |
-| `experiments/earth_bake.py`, `earth_grid.py`, `earth_hydro.py` | Bakes the real-Earth world's tiles; its Mercator tile grid; real rivers and lakes |
+| `experiments/earth_bake.py`, `earth_grid.py`, `earth_hydro.py`, `river_carve.py` | Bakes the real-Earth world's tiles; its Mercator tile grid; real rivers and lakes; cutting river beds along given courses |
 | `experiments/tile_pack.py`, `viewer/src/tilePack.js` | Writer and reader of the packed tile rasters Earth tiles are stored in (about 8 MB a tile instead of 35) |
 | `experiments/export_viewer_worlds.py` | Hydrology solver; packs the demo worlds |
 | `experiments/world_cache.py`, `paths.py` | Synthesized-world catalog; repo paths |
