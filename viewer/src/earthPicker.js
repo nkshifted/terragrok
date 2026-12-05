@@ -310,6 +310,26 @@ export async function setupEarthPicker() {
     places.appendChild(a);
   }
 
+  // Close-ups: single places baked far finer than the planet's tiles (earth_closeup.py)
+  const closeups = await fetch('/worlds/earth_closeups.json', { cache: 'no-store' })
+    .then((r) => (r.ok ? r.json() : []))
+    .catch(() => []);
+  const closeupRow = document.getElementById('earth-closeups');
+  if (closeupRow && closeups.length) {
+    const label = document.createElement('span');
+    label.className = 'label';
+    label.textContent = 'Close-ups';
+    closeupRow.appendChild(label);
+    for (const c of closeups) {
+      const a = document.createElement('a');
+      a.className = 'earth-place closeup';
+      a.textContent = c.name;
+      a.title = `${c.name}: ${Math.round(c.km)} km across, in far more detail than the map's tiles`;
+      a.href = `/index.html?world=${encodeURIComponent(c.id)}`;
+      closeupRow.appendChild(a);
+    }
+  }
+
   const open = () => {
     overlay.classList.add('open');
     show(mode);

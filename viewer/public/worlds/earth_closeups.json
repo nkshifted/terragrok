@@ -1,0 +1,23 @@
+[
+ {
+  "id": "earth_closeup_everest",
+  "name": "Everest",
+  "lat": 27.9881,
+  "lon": 86.925,
+  "km": 45.0
+ },
+ {
+  "id": "earth_closeup_grand_canyon",
+  "name": "Grand Canyon",
+  "lat": 36.1,
+  "lon": -112.1,
+  "km": 45.0
+ },
+ {
+  "id": "earth_closeup_matterhorn",
+  "name": "Matterhorn",
+  "lat": 45.9766,
+  "lon": 7.6585,
+  "km": 45.0
+ }
+]

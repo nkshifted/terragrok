@@ -1,0 +1,61 @@
+{
+ "id": "earth_closeup_matterhorn",
+ "title": "Earth close-up \u00b7 Matterhorn",
+ "subtitle": "45.98\u00b0N 7.66\u00b0E \u00b7 45 km across, 22 m/px, heights x1.5",
+ "size": 2048,
+ "climateSize": 512,
+ "lakeGridSize": 1024,
+ "resolution": "2K",
+ "biome": "Temperate Highlands",
+ "worldSpan": 4800.0,
+ "minElev": 116.51,
+ "maxElev": 723.11,
+ "seaLevel": 0.0,
+ "hasClimate": true,
+ "climateVersion": 2,
+ "hasRock": false,
+ "packed": {
+  "heightOffset": 108.0,
+  "heightStep": 0.03125
+ },
+ "tempRange": [
+  -16.0,
+  32.0
+ ],
+ "precipRange": [
+  0.0,
+  1800.0
+ ],
+ "riverCount": 13,
+ "lakeCount": 1,
+ "closeup": {
+  "name": "Matterhorn",
+  "latDeg": 45.9766,
+  "lonDeg": 7.6585,
+  "km": 45.0,
+  "realMetresPerUnit": 6.25,
+  "redRock": 0.0
+ },
+ "landmarks": {
+  "plains": [
+   0.6229,
+   0.4426
+  ],
+  "peak": [
+   0.8627,
+   0.5852
+  ],
+  "lake": [
+   0.0586,
+   0.2423
+  ],
+  "river": [
+   0.7,
+   0.2941
+  ],
+  "coast": [
+   0.7518,
+   0.0049
+  ]
+ }
+}

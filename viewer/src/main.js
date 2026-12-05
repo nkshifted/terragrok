@@ -1569,6 +1569,10 @@ async function loadWorld(worldId) {
         const { lat, lon } = mercToLonLat(((u % 1) + 1) % 1, v);
         planetLink.href = `/planet.html?earth=${lat.toFixed(4)},${lon.toFixed(4)}`;
       };
+    } else if (meta.closeup) {
+      // A close-up of a place on Earth: back to the Earth map, pinned there
+      planetLink.href = `/planet.html?earth=${meta.closeup.latDeg.toFixed(4)},${meta.closeup.lonDeg.toFixed(4)}`;
+      planetLink.textContent = '← Earth Map';
     } else if (meta.planetOrigin) {
       const { seed, archetype, geoTimeMyr } = meta.planetOrigin;
       // Back to the same moment of the planet's history this world was cut from

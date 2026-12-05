@@ -1,0 +1,61 @@
+{
+ "id": "earth_closeup_everest",
+ "title": "Earth close-up \u00b7 Everest",
+ "subtitle": "27.99\u00b0N 86.92\u00b0E \u00b7 45 km across, 22 m/px, heights x1.5",
+ "size": 2048,
+ "climateSize": 512,
+ "lakeGridSize": 1024,
+ "resolution": "2K",
+ "biome": "Polar Glacier",
+ "worldSpan": 4800.0,
+ "minElev": 457.2,
+ "maxElev": 1399.47,
+ "seaLevel": 0.0,
+ "hasClimate": true,
+ "climateVersion": 2,
+ "hasRock": false,
+ "packed": {
+  "heightOffset": 449.0,
+  "heightStep": 0.03125
+ },
+ "tempRange": [
+  -16.0,
+  32.0
+ ],
+ "precipRange": [
+  0.0,
+  1800.0
+ ],
+ "riverCount": 0,
+ "lakeCount": 0,
+ "closeup": {
+  "name": "Everest",
+  "latDeg": 27.9881,
+  "lonDeg": 86.925,
+  "km": 45.0,
+  "realMetresPerUnit": 6.25,
+  "redRock": 0.0
+ },
+ "landmarks": {
+  "plains": [
+   0.1724,
+   0.8559
+  ],
+  "peak": [
+   0.5012,
+   0.4978
+  ],
+  "lake": [
+   0.5012,
+   0.4978
+  ],
+  "river": [
+   0.5012,
+   0.4978
+  ],
+  "coast": [
+   0.1724,
+   0.8559
+  ]
+ }
+}

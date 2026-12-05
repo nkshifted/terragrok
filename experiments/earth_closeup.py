@@ -8,9 +8,12 @@ mountain is as big against the explorer as it should feel.
 A close-up is not part of the seamless planet: it has no neighbours, so its rivers are solved
 on the tile alone, the way a demo world's are. Its lakes are the real ones (HydroLAKES).
 
-    uv run --extra diffusion python experiments/earth_closeup.py matterhorn 45.9766,7.6585 --km 45
-    uv run --extra diffusion python experiments/earth_closeup.py everest 27.9881,86.9250
-    uv run --extra diffusion python experiments/earth_closeup.py grand_canyon 36.10,-112.10 --red-rock 0.9
+    uv run --extra diffusion python experiments/earth_closeup.py --all            # the kept ones (CLOSEUPS)
+    uv run --extra diffusion python experiments/earth_closeup.py matterhorn       # one of them
+    uv run --extra diffusion python experiments/earth_closeup.py k2 35.88,76.51 --km 45   # try a new place
+
+The baked close-ups and their list (earth_closeups.json) are tracked in git, unlike the planet's
+tiles: there are few of them, and the Earth map links to them.
 """
 
 from __future__ import annotations
@@ -33,6 +36,7 @@ from earth_bake import CACHE_DIR, CHELSA_URL, DETAIL_SEED, MAX_SLOPE_DEG, TERRAR
 from earth_grid import EARTH_CIRCUMFERENCE_M, WORLD_SPAN_M, lonlat_to_merc, merc_to_lonlat  # noqa: E402
 from earth_hydro import _hits, load_lakes  # noqa: E402
 from paths import VIEWER_WORLDS_DIR  # noqa: E402
+from tile_pack import pack_heights, pack_planes  # noqa: E402
 
 TILE_PX = 2048
 MARGIN_PX = 64
@@ -40,6 +44,17 @@ MARGIN_PX = 64
 # close up they need far less help, and steep faces must stay climbable.
 VERTICAL_EXAGGERATION = 1.5
 LAPSE_C_PER_M = -0.0065  # the climate data is a kilometre coarse: refine it by height
+# Heights are stored in 16-bit steps of this from just under the lowest ground: 3 cm, and room
+# for 2 km of world units (Everest's close-up spans 940)
+HEIGHT_STEP = 1.0 / 32.0
+MANIFEST_NAME = "earth_closeups.json"  # what the Earth map lists; tracked in git with the worlds
+
+# The close-ups that are kept. `--all` bakes them; add one here to keep it.
+CLOSEUPS: dict[str, dict] = {
+    "matterhorn": {"title": "Matterhorn", "lat": 45.9766, "lon": 7.6585, "km": 45.0},
+    "everest": {"title": "Everest", "lat": 27.9881, "lon": 86.9250, "km": 45.0},
+    "grand_canyon": {"title": "Grand Canyon", "lat": 36.10, "lon": -112.10, "km": 45.0, "red_rock": 0.9},
+}
 
 
 def _source_tile(z: int, x: int, y: int) -> np.ndarray:
@@ -132,7 +147,13 @@ def real_lakes(elev: np.ndarray, u: np.ndarray, v: np.ndarray, units_per_m: floa
 
 
 def bake_closeup(
-    name: str, lat: float, lon: float, km: float, red_rock: float = 0.0, worlds_dir: Path = VIEWER_WORLDS_DIR
+    name: str,
+    lat: float,
+    lon: float,
+    km: float,
+    red_rock: float = 0.0,
+    title: str | None = None,
+    worlds_dir: Path = VIEWER_WORLDS_DIR,
 ) -> dict:
     from basins import dry_landlocked_basins
     from biome_profile import compute_biome_hydrology_profile
@@ -188,15 +209,20 @@ def bake_closeup(
 
     worlds_dir.mkdir(parents=True, exist_ok=True)
     climate_n = 512
-    (worlds_dir / f"{world_id}.height.f32").write_bytes(carved.astype(np.float32).tobytes())
-    (worlds_dir / f"{world_id}.masks.u8").write_bytes(masks.tobytes())
-    (worlds_dir / f"{world_id}.climate.u8").write_bytes(pack_climate(temp_c, precip_mm, t_season, climate_n).tobytes())
+    height_offset = float(math.floor(float(carved.min())) - 8.0)
+    assert float(carved.max()) - height_offset < 65535 * HEIGHT_STEP, "relief too great for the packed heights"
+    clim_rgba = pack_climate(temp_c, precip_mm, t_season, climate_n).reshape(climate_n, climate_n, 4)
+    (worlds_dir / f"{world_id}.height.u16z").write_bytes(pack_heights(carved, height_offset, HEIGHT_STEP))
+    (worlds_dir / f"{world_id}.masks.u8z").write_bytes(pack_planes(masks))
+    (worlds_dir / f"{world_id}.climate.u8z").write_bytes(pack_planes(clim_rgba))
+    for old in ("climate.u8", "height.f32", "masks.u8"):  # an earlier, unpacked bake
+        (worlds_dir / f"{world_id}.{old}").unlink(missing_ok=True)
     (worlds_dir / f"{world_id}.rivers.json").write_text(json.dumps(rivers_data))
     (worlds_dir / f"{world_id}.lakes.json").write_text(json.dumps(lakes_data))
     where = f"{abs(lat):.2f}°{'N' if lat >= 0 else 'S'} {abs(lon):.2f}°{'E' if lon >= 0 else 'W'}"
     meta = {
         "id": world_id,
-        "title": f"Earth close-up · {name.replace('_', ' ').title()}",
+        "title": f"Earth close-up · {title or name.replace('_', ' ').title()}",
         "subtitle": f"{where} · {km:.0f} km across, {real_m_per_px:.0f} m/px, heights x{VERTICAL_EXAGGERATION}",
         "size": n,
         "climateSize": climate_n,
@@ -210,13 +236,21 @@ def bake_closeup(
         "hasClimate": True,
         "climateVersion": CLIMATE_VERSION,
         "hasRock": False,
+        "packed": {"heightOffset": height_offset, "heightStep": HEIGHT_STEP},
         "tempRange": list(CLIMATE_TEMP_RANGE),
         "precipRange": list(CLIMATE_PRECIP_RANGE),
         "riverCount": len(rivers_data),
         "lakeCount": len(lakes_data),
         # One world unit of height in real metres, for a readout in metres
         # redRock: the explorer colours bedrock as red sandstone (it has no geology to go by)
-        "closeup": {"latDeg": lat, "lonDeg": lon, "km": km, "realMetresPerUnit": round(1.0 / units_per_m, 3), "redRock": red_rock},
+        "closeup": {
+            "name": title or name.replace("_", " ").title(),
+            "latDeg": lat,
+            "lonDeg": lon,
+            "km": km,
+            "realMetresPerUnit": round(1.0 / units_per_m, 3),
+            "redRock": red_rock,
+        },
         "landmarks": find_landmarks(carved, riv_u8, lak_u8, lakes_data, rivers_data, WORLD_SPAN_M),
     }
     (worlds_dir / f"{world_id}.json").write_text(json.dumps(meta, indent=1))
@@ -228,15 +262,39 @@ def bake_closeup(
     return meta
 
 
+def write_manifest(worlds_dir: Path = VIEWER_WORLDS_DIR) -> list[dict]:
+    """List the close-ups that are baked, for the Earth map."""
+    out = []
+    for p in sorted(worlds_dir.glob("earth_closeup_*.json")):
+        if p.name.endswith((".rivers.json", ".lakes.json")):
+            continue
+        c = json.loads(p.read_text()).get("closeup")
+        if c:
+            out.append({"id": p.stem, "name": c.get("name", p.stem), "lat": c["latDeg"], "lon": c["lonDeg"], "km": c["km"]})
+    (worlds_dir / MANIFEST_NAME).write_text(json.dumps(out, indent=1))
+    return out
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("name", help="short name, e.g. matterhorn: the world is earth_closeup_<name>")
-    ap.add_argument("place", help="lat,lon of its centre")
+    ap.add_argument("name", nargs="?", help="short name, e.g. matterhorn: the world is earth_closeup_<name>")
+    ap.add_argument("place", nargs="?", help="lat,lon of its centre (not needed for a name in CLOSEUPS)")
+    ap.add_argument("--all", action="store_true", help="bake every close-up in CLOSEUPS")
     ap.add_argument("--km", type=float, default=45.0, help="how much ground it shows, edge to edge")
     ap.add_argument("--red-rock", type=float, default=0.0, help="0..1: draw the bedrock as red sandstone (canyon country)")
     args = ap.parse_args()
-    lat, lon = (float(x) for x in args.place.split(","))
-    bake_closeup(args.name, lat, lon, args.km, args.red_rock)
+    if args.all:
+        for name, c in CLOSEUPS.items():
+            bake_closeup(name, c["lat"], c["lon"], c["km"], c.get("red_rock", 0.0), c["title"])
+    elif args.name in CLOSEUPS and not args.place:
+        c = CLOSEUPS[args.name]
+        bake_closeup(args.name, c["lat"], c["lon"], c["km"], c.get("red_rock", 0.0), c["title"])
+    elif args.name and args.place:
+        lat, lon = (float(x) for x in args.place.split(","))
+        bake_closeup(args.name, lat, lon, args.km, args.red_rock)
+    else:
+        ap.error("give --all, a name from CLOSEUPS, or a name and lat,lon")
+    print(f"listed {len(write_manifest())} close-ups in {MANIFEST_NAME}")
 
 
 if __name__ == "__main__":

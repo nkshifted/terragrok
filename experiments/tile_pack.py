@@ -28,13 +28,14 @@ def _gz(data: bytes) -> bytes:
     return gzip.compress(data, compresslevel=6, mtime=0)
 
 
-def quantise_heights(h: np.ndarray) -> np.ndarray:
-    return np.clip(np.rint((h.astype(np.float64) - HEIGHT_OFFSET) / HEIGHT_STEP), 0, 65535).astype(np.uint16)
+def quantise_heights(h: np.ndarray, offset: float = HEIGHT_OFFSET, step: float = HEIGHT_STEP) -> np.ndarray:
+    return np.clip(np.rint((h.astype(np.float64) - offset) / step), 0, 65535).astype(np.uint16)
 
 
-def pack_heights(h: np.ndarray) -> bytes:
-    """(n, n) float heights -> packed bytes."""
-    d = quantise_heights(h)
+def pack_heights(h: np.ndarray, offset: float = HEIGHT_OFFSET, step: float = HEIGHT_STEP) -> bytes:
+    """(n, n) float heights -> packed bytes. A world with no neighbours (a close-up) may use
+    its own offset and step, recorded in its JSON; Earth's tiles must all use the defaults."""
+    d = quantise_heights(h, offset, step)
     d[1:, :] = d[1:, :] - d[:-1, :].copy()  # uint16 arithmetic wraps, and the reader's does too
     d[:, 1:] = d[:, 1:] - d[:, :-1].copy()
     return _gz((d & 255).astype(np.uint8).tobytes() + (d >> 8).astype(np.uint8).tobytes())

@@ -193,6 +193,30 @@
       .earth-place:hover {
         background: rgba(43, 125, 233, 0.35);
       }
+      #earth-closeups {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 6px;
+      }
+      #earth-closeups:empty {
+        display: none;
+      }
+      #earth-closeups .label {
+        font-size: 10px;
+        letter-spacing: 0.08em;
+        text-transform: uppercase;
+        color: #e8c98a;
+        margin-right: 2px;
+      }
+      .earth-place.closeup {
+        color: #ffe9bf;
+        background: rgba(240, 170, 60, 0.12);
+        border-color: rgba(240, 180, 90, 0.5);
+      }
+      .earth-place.closeup:hover {
+        background: rgba(240, 160, 50, 0.38);
+      }
       .btn-primary {
         background: linear-gradient(135deg, #2b7de9, #1f5ec4) !important;
         border-color: rgba(130, 195, 255, 0.45) !important;
@@ -553,6 +577,7 @@
           <canvas id="earth-globe"></canvas>
         </div>
         <div id="earth-places"></div>
+        <div id="earth-closeups"></div>
       </div>
     </div>
 

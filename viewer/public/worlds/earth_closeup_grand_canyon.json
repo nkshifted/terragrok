@@ -1,0 +1,61 @@
+{
+ "id": "earth_closeup_grand_canyon",
+ "title": "Earth close-up \u00b7 Grand Canyon",
+ "subtitle": "36.10\u00b0N 112.10\u00b0W \u00b7 45 km across, 22 m/px, heights x1.5",
+ "size": 2048,
+ "climateSize": 512,
+ "lakeGridSize": 1024,
+ "resolution": "2K",
+ "biome": "Temperate Highlands",
+ "worldSpan": 4800.0,
+ "minElev": 103.82,
+ "maxElev": 438.01,
+ "seaLevel": 0.0,
+ "hasClimate": true,
+ "climateVersion": 2,
+ "hasRock": false,
+ "packed": {
+  "heightOffset": 95.0,
+  "heightStep": 0.03125
+ },
+ "tempRange": [
+  -16.0,
+  32.0
+ ],
+ "precipRange": [
+  0.0,
+  1800.0
+ ],
+ "riverCount": 10,
+ "lakeCount": 0,
+ "closeup": {
+  "name": "Grand Canyon",
+  "latDeg": 36.1,
+  "lonDeg": -112.1,
+  "km": 45.0,
+  "realMetresPerUnit": 6.25,
+  "redRock": 0.9
+ },
+ "landmarks": {
+  "plains": [
+   0.5042,
+   0.4963
+  ],
+  "peak": [
+   0.6424,
+   0.0034
+  ],
+  "lake": [
+   0.6424,
+   0.0034
+  ],
+  "river": [
+   0.4739,
+   0.5012
+  ],
+  "coast": [
+   0.0064,
+   0.1602
+  ]
+ }
+}

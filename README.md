@@ -122,8 +122,10 @@ place (`index.html?world=earth_x41_y28&at=45.98,7.66`).
 A planet tile shows hundreds of kilometres, so its mountains are small beside the explorer. A
 prototype, [`experiments/earth_closeup.py`](experiments/earth_closeup.py), bakes one place as a
 world of its own from elevation eight times finer: the same 4,800 units show about 45 km, and
-the Matterhorn stands some 470 units above Zermatt. A close-up has no neighbours and is opened
-by name (`index.html?world=earth_closeup_matterhorn`).
+the Matterhorn stands some 470 units above Zermatt. A close-up has no neighbours. The kept ones
+(the Matterhorn, Everest and the Grand Canyon: `CLOSEUPS` in that script) are tracked in git with
+their list, `earth_closeups.json`, and the Earth map shows them in a **Close-ups** row under its
+places.
 
 ```bash
 uv run --extra diffusion python experiments/earth_bake.py --place 45.98,7.66 --ring 1
