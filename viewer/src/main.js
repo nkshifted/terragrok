@@ -1701,6 +1701,7 @@ function setCameraMode(mode) {
   const aboard = vehicles.riding;
   state.camMode = mode;
   if (waterMat) waterMat.uniforms.uLandCut.value = mode === 'diorama' ? 1 : 0;
+  if (mode !== 'diorama') setCameraNear(CAMERA_NEAR);
   document.querySelectorAll('[data-cam]').forEach((b) => b.classList.toggle('active', b.dataset.cam === mode));
 
   // Diorama pin can sit on the visual rim; snap inward before walking so the AABB clamp isn't an "invisible wall"
@@ -1921,6 +1922,13 @@ document.getElementById('btn-drill-run')?.addEventListener('click', () => {
   runDrillDownAtPin();
 });
 
+const CAMERA_NEAR = 0.4;
+function setCameraNear(near) {
+  if (Math.abs(camera.near - near) < 1e-3) return;
+  camera.near = near;
+  camera.updateProjectionMatrix();
+}
+
 window.addEventListener('resize', () => {
   camera.aspect = window.innerWidth / window.innerHeight;
   camera.updateProjectionMatrix();
@@ -1966,6 +1974,9 @@ function updateMovement(dt) {
     const camY = Math.max(camRig.dioramaCenter.y + vDist, sampleHeight(camX, camZ) + 45);
     camera.position.set(camX, camY, camZ);
     camera.lookAt(camRig.dioramaCenter);
+    // From this far the depth buffer cannot tell the sea from a bed just under it, and coasts
+    // flicker. Nothing is ever close to this camera, so push the near plane out with the zoom.
+    setCameraNear(THREE.MathUtils.clamp(camRig.dioramaDist * 0.06, CAMERA_NEAR, 30));
 
     // Keep explorer & high-contrast map pin synced to player.pos, scaled nicely for current zoom
     const groundAtPlayer = Math.max(sampleHeight(player.pos.x, player.pos.z), 0.2);

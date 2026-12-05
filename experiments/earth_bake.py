@@ -32,7 +32,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import numpy as np
-from scipy.ndimage import binary_dilation, gaussian_filter, map_coordinates, minimum_filter, zoom
+from scipy.ndimage import binary_dilation, binary_erosion, gaussian_filter, map_coordinates, minimum_filter, uniform_filter, zoom
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -70,7 +70,7 @@ MAX_SLOPE_DEG = 72.0
 MANIFEST_NAME = "earth_manifest.json"
 # Raised whenever a change here or in the steps a tile goes through alters what is baked. A tile
 # of an older version is baked again by the next run, so a planet is never left half and half.
-BAKE_VERSION = 3
+BAKE_VERSION = 4
 SOURCE_PAD_PX = 12  # source pixels read beyond a tile's outermost sample, for the filters below
 # The source has small bad patches: holes a few pixels across and hundreds of metres deep.
 SOURCE_PIT_M = 150.0
@@ -164,6 +164,39 @@ def land_tiles() -> np.ndarray:
     return land
 
 
+SEA_MIN_DEPTH = 0.2  # world metres
+SEA_WATER_SHELVE_M = 40.0  # depth given to sea-level water, per source pixel from the shore...
+SEA_WATER_MAX_M = 400.0  # ...up to this (so it never looks further than SOURCE_PAD_PX)
+
+
+def sea_level_water(mosaic: np.ndarray) -> np.ndarray:
+    """Give depth to water the source records at exactly 0 m.
+
+    Open sea has soundings (negative heights), but fjords, estuaries, lagoons and much coastal
+    water are a flat sheet of exactly 0: no lower than the beach, so they baked as bare ground
+    level with the sea. A pixel that is 0 with at least six of its eight neighbours also 0 is
+    water, and so are the zeros touching it; they get a bed that shelves away from the land. Both rules look only a few pixels
+    around, so tiles agree.
+    """
+    zero = mosaic == 0.0
+    if not zero.any():
+        return mosaic
+    count = uniform_filter(zero.astype(np.float32), size=3, mode="nearest") * 9.0
+    water = zero & (count >= 6.5)
+    if not water.any():
+        return mosaic
+    water = zero & binary_dilation(water, structure=np.ones((3, 3), bool))  # and its rim, up to the shore
+    reach = int(math.ceil(SEA_WATER_MAX_M / SEA_WATER_SHELVE_M))
+    # Distance to the nearest ground that is not this water, capped, by repeated erosion: the
+    # same answer whatever part of the world the mosaic happens to cover
+    dist = np.zeros(mosaic.shape, dtype=np.float32)
+    inside = water.copy()
+    for _ in range(reach):
+        dist += inside
+        inside = binary_erosion(inside, border_value=1)
+    return np.where(water, -np.minimum(dist * SEA_WATER_SHELVE_M, SEA_WATER_MAX_M), mosaic).astype(mosaic.dtype)
+
+
 def fill_source_pits(mosaic: np.ndarray) -> np.ndarray:
     """Fill the source's bad patches: a pixel far below every pixel four away is a closed hole
     under 600 m across, which real ground almost never has (a canyon is open along its length
@@ -204,7 +237,7 @@ def read_elevation(gi: int, gj: int, n: int = TILE_PX, margin: int = MARGIN_PX) 
         tiles = list(pool.map(lambda j: _terrarium_tile(*j), jobs))
     w = tx1 - tx0 + 1
     mosaic = np.vstack([np.hstack(tiles[r * w : (r + 1) * w]) for r in range(ty1 - ty0 + 1)])
-    mosaic = fill_source_pits(mosaic)
+    mosaic = sea_level_water(fill_source_pits(mosaic))
     # The source is ~1.6x finer than the tile: soften it by that much before point sampling
     step = float(sx[1] - sx[0])
     if step > 1.0:
@@ -250,8 +283,10 @@ def read_climate(gi: int, gj: int, n: int = 512, margin: int = 16) -> dict[str, 
 
 def to_world_heights(elev_m: np.ndarray) -> np.ndarray:
     """Land scaled by V_SCALE; the sea floor kept shallow, as in chart.dem_to_viewer."""
-    land = elev_m > 0.0
-    return np.where(land, elev_m * V_SCALE, np.maximum(elev_m * 0.05, -55.0)).astype(np.float32)
+    land = elev_m >= 0.0
+    # The bed starts SEA_MIN_DEPTH under the surface, however shallow the water: a bed a hair
+    # below the sea shows through it as bare mud, and flickers against it from a distance
+    return np.where(land, elev_m * V_SCALE, np.clip(elev_m * 0.05, -55.0, -SEA_MIN_DEPTH)).astype(np.float32)
 
 
 def bake_tile(gi: int, gj: int, n: int = TILE_PX, worlds_dir: Path = VIEWER_WORLDS_DIR) -> dict:

@@ -209,3 +209,21 @@ def test_a_river_of_many_short_reaches_is_followed_without_deep_recursion(monkey
     bake, _ = _toy_world(monkeypatch, reaches)
     _carved, wet, rivers, _ground = bake(40, 40)
     assert wet.max() > 0.9 and rivers
+
+
+def test_flat_zero_water_gets_a_bed_and_real_ground_is_left_alone():
+    from earth_bake import SEA_WATER_MAX_M, sea_level_water
+
+    rng = np.random.default_rng(5)
+    land = (50.0 + rng.random((80, 120)) * 30.0).astype(np.float32)
+    land[30:50, :] = 0.0  # a fjord: the source's flat sheet of exactly 0
+    land[10, 10] = 0.0  # one stray zero on land is not water
+    land[60:, 100:] = -80.0  # open sea with soundings
+    out = sea_level_water(land)
+    assert out[10, 10] == 0.0
+    assert np.array_equal(out[60:, 100:], land[60:, 100:]) and np.array_equal(out[:29], land[:29])
+    assert float(out[30:50].max()) < 0.0, "all of the fjord is under water"
+    assert float(out[40, 60]) <= -SEA_WATER_MAX_M + 1e-3 and float(out[30, 60]) > float(out[34, 60]), "shelving from the shore"
+    # The same water seen through a different window is given the same bed
+    part = sea_level_water(land[:, 20:])
+    assert np.array_equal(part[:, 15:-1], out[:, 35:-1])

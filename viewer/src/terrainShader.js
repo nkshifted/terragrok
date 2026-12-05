@@ -669,12 +669,13 @@ export function createWaterMaterial(heightFloatTex, maskTex, worldSpan, gridSize
     },
     vertexShader: /* glsl */ `
       uniform float uTime;
+      uniform float uLandCut;
       varying vec3 vWorldPos;
 
       void main() {
         vec3 pos = position;
         // A slow swell (9 to 12 s per wave): faster reads as the whole sea sloshing in and out
-        pos.y += sin(pos.x * 0.045 + uTime * 0.68) * 0.24 + cos(pos.z * 0.055 - uTime * 0.54) * 0.20;
+        pos.y += (sin(pos.x * 0.045 + uTime * 0.68) * 0.24 + cos(pos.z * 0.055 - uTime * 0.54) * 0.20) * (1.0 - uLandCut);
         vec4 wp = modelMatrix * vec4(pos, 1.0);
         vWorldPos = wp.xyz;
         gl_Position = projectionMatrix * viewMatrix * wp;
@@ -725,23 +726,14 @@ export function createWaterMaterial(heightFloatTex, maskTex, worldSpan, gridSize
 
         float depthM = max(-terrainH, 0.0);
 
-        // From the isometric camera's distance the depth buffer cannot tell this sheet from ground
-        // a metre above it, and the swell lifts it through low plains: both flash. So there the
-        // sea fades out as the bed comes up to sea level, and stays out of narrow hollows below
-        // it (river channels cut into a low plain): open sea has sea around it, a channel does not.
+        // In the isometric view the sheet lies still (uLandCut: no swell to wash over low plains)
+        // and is drawn only where the bed is under the sea, so it can never flash through land a
+        // little above it. The camera's near plane is pushed out there too (main.js), which is
+        // what lets the depth buffer tell the sheet from a bed just below it: shallows used to be
+        // left dry instead, and river mouths and fjords with them.
         float seaKeep = 1.0;
         if (uLandCut > 0.5 && inMap) {
-          seaKeep = 1.0 - smoothstep(-0.45, -0.05, terrainH);
-          float open = 0.0;
-          for (int i = 0; i < 16; i++) {
-            float a = float(i) * 0.3927 + 0.2;
-            float r = (i < 8) ? 70.0 : 150.0;
-            vec2 o = vec2(cos(a), -sin(a)) * r / uWorldSpan;
-            vec2 q = clamp(uv + o, 0.0, 1.0);
-            vec2 qt = mix((q * (uGridSize - 1.0) + 0.5) / uGridSize, q, uCellReg);
-            open += step(texture2D(uHeightTex, qt).r * uVScale, -0.05);
-          }
-          seaKeep *= smoothstep(0.30, 0.48, open / 16.0);
+          seaKeep = 1.0 - smoothstep(-0.10, -0.02, terrainH);
           if (seaKeep < 0.004) discard;
         }
 
@@ -757,7 +749,8 @@ export function createWaterMaterial(heightFloatTex, maskTex, worldSpan, gridSize
         vec3 baseCol = mix(shallowCol, deepCol, smoothstep(0.0, 16.0, depthM));
 
         // Animated shoreline foam bands
-        float shoreMask = 1.0 - smoothstep(0.0, 3.8, depthM);
+        // (A shelf a few metres deep can be tens of kilometres wide: keep the surf at the shore)
+        float shoreMask = 1.0 - smoothstep(0.0, 1.4, depthM);
         float foamRipple = sin(depthM * 3.8 - uTime * 1.1 + w1 * 3.0) * 0.5 + 0.5;
         float foam = smoothstep(0.42, 0.72, shoreMask + foamRipple * shoreMask * 0.5);
         baseCol = mix(baseCol, vec3(0.92, 0.97, 1.0), foam * 0.85);
