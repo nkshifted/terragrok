@@ -8,7 +8,16 @@ import { createVolcanoFx } from './volcanoFx.js';
 import { buildTerrainClipmapGeometry } from './clipmap.js';
 import { createTileStreamController } from './tileStream.js';
 import { loadTileRasters } from './tilePack.js';
-import { EARTH_GRID, EARTH_WORLD_SPAN, earthTileAt, lonLatToMerc, mercToLonLat } from './earthGrid.js';
+import {
+  EARTH_GRID,
+  EARTH_WORLD_SPAN,
+  closeupAt,
+  closeupLatLon,
+  closeupXZ,
+  earthTileAt,
+  lonLatToMerc,
+  mercToLonLat,
+} from './earthGrid.js';
 import { CHARACTER_PRESETS, createCharacter } from './character.js';
 import { createVehicles } from './vehicles.js';
 import { VEHICLES } from './vehiclePhysics.js';
@@ -79,6 +88,7 @@ scene.add(skyDome);
 
 // ---------- World State ----------
 let catalog = [];
+let earthCloseups = []; // earth_closeups.json: single places baked far finer than the planet's tiles
 let world = null; // { meta, heights: Float32Array, masks: Uint8Array, splines }
 let terrainMesh = null;
 let terrainMat = null;
@@ -2233,6 +2243,7 @@ function updateTelemetry() {
   const metresPerUnit = scaleMeta?.closeup?.realMetresPerUnit ?? (scaleMeta?.earth?.vScale ? 1 / scaleMeta.earth.vScale : 1);
   const shownM = shown > 0 ? (shown / (state.vScale || 1)) * metresPerUnit : shown;
   elElev.textContent = `${Math.round(shownM).toLocaleString('en-US')} m`;
+  updateCloseupLink();
   elSlope.textContent = `${Math.round(slope)}°`;
   if (elTemp) {
     elTemp.textContent = clim ? `${Math.round(clim.tempC)}°C` : '—';
@@ -2339,6 +2350,10 @@ async function init() {
   // Streamed tiles and ghosts belong to their home world; they are not worlds to open on their own
   catalog = [...baseCatalog, ...synthCatalog.filter((w) => !seenIds.has(w.id) && !w.tileOrigin)];
 
+  earthCloseups = await fetch('/worlds/earth_closeups.json', { cache: 'no-store' })
+    .then((r) => (r.ok ? r.json() : []))
+    .catch(() => []);
+
   const reqWorld = new URLSearchParams(window.location.search).get('world');
   // Earth has thousands of tiles and any of them can be the starting point, so they are not
   // listed: the one asked for is added when it is opened
@@ -2363,6 +2378,10 @@ async function init() {
     const m = lonLatToMerc(at[1], at[0]);
     const t = earthTileAt(m.u, m.v);
     if (t.id === world.meta.id) relocateExplorerTo(t.x, t.z);
+  } else if (world?.meta?.closeup && at.length === 2 && at.every(Number.isFinite)) {
+    const c = world.meta.closeup;
+    const p = closeupXZ({ lat: c.latDeg, lon: c.lonDeg, km: c.km }, at[0], at[1]);
+    if (p.inside) relocateExplorerTo(p.x, p.z);
   }
   setCameraMode('third');
   setStyleMode(0);
@@ -2370,6 +2389,49 @@ async function init() {
   document.getElementById('sun-slider').value = '26';
   updateSun();
   animate();
+}
+
+/** Where the explorer stands on Earth, or null on a world that is not Earth. */
+function explorerLatLon() {
+  const meta = world?.meta;
+  if (meta?.earth) {
+    const { gi, gj } = meta.earth;
+    const u = (gi + 0.5 + player.pos.x / EARTH_WORLD_SPAN) / EARTH_GRID;
+    const v = Math.min(Math.max((gj + 0.5 + player.pos.z / EARTH_WORLD_SPAN) / EARTH_GRID, 0), 1);
+    return mercToLonLat(((u % 1) + 1) % 1, v);
+  }
+  if (meta?.closeup) {
+    return closeupLatLon({ lat: meta.closeup.latDeg, lon: meta.closeup.lonDeg, km: meta.closeup.km }, player.pos.x, player.pos.z);
+  }
+  return null;
+}
+
+// On Earth, offer the close-up of where the explorer stands, if there is one; inside a
+// close-up, offer the way back to the same spot on the planet.
+function updateCloseupLink() {
+  const el = document.getElementById('closeup-link');
+  if (!el) return;
+  const at = explorerLatLon();
+  let href = null;
+  let text = '';
+  if (at && world.meta.earth) {
+    const c = closeupAt(earthCloseups, at.lat, at.lon);
+    if (c) {
+      href = `/index.html?world=${encodeURIComponent(c.id)}&at=${at.lat.toFixed(5)},${at.lon.toFixed(5)}`;
+      text = `Enter close-up · ${c.name}`;
+    }
+  } else if (at && world.meta.closeup) {
+    const m = lonLatToMerc(at.lon, at.lat);
+    href = `/index.html?world=${earthTileAt(m.u, m.v).id}&at=${at.lat.toFixed(5)},${at.lon.toFixed(5)}`;
+    text = '← Back to the planet here';
+  }
+  if (!href) {
+    el.hidden = true;
+    return;
+  }
+  if (el.getAttribute('href') !== href) el.setAttribute('href', href);
+  if (el.textContent !== text) el.textContent = text;
+  el.hidden = false;
 }
 
 window.__terragrok = {

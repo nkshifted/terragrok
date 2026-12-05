@@ -58,3 +58,50 @@ export const EARTH_PLACES = [
   ['Norwegian fjords', 61.2, 6.8],
   ['Patagonia', -49.3, -73.0],
 ];
+
+// ---- Close-ups: single places baked far finer than the planet's tiles (earth_closeup.py).
+// A close-up is a square of `km` real kilometres centred on (lat, lon), drawn across one
+// EARTH_WORLD_SPAN like a tile. An entry of earth_closeups.json is { id, name, lat, lon, km }.
+
+const EARTH_CIRCUMFERENCE_M = 40075017.0;
+
+/** Half the close-up's width on the Mercator square (which stretches ground by 1 / cos(lat)). */
+function closeupHalf(c) {
+  return (0.5 * c.km * 1000.0) / (EARTH_CIRCUMFERENCE_M * Math.cos((c.lat * Math.PI) / 180));
+}
+
+/** Where (lat, lon) falls in a close-up's own world coordinates; `inside` when it is within it. */
+export function closeupXZ(c, lat, lon) {
+  const p = lonLatToMerc(lon, lat);
+  const o = lonLatToMerc(c.lon, c.lat);
+  const half = closeupHalf(c);
+  const x = ((p.u - o.u) / (2 * half)) * EARTH_WORLD_SPAN;
+  const z = ((p.v - o.v) / (2 * half)) * EARTH_WORLD_SPAN;
+  const edge = EARTH_WORLD_SPAN * 0.5;
+  return { x, z, inside: Math.abs(x) <= edge && Math.abs(z) <= edge };
+}
+
+/** The (lat, lon) of a point of a close-up's world. */
+export function closeupLatLon(c, x, z) {
+  const o = lonLatToMerc(c.lon, c.lat);
+  const half = closeupHalf(c);
+  return mercToLonLat(o.u + (x / EARTH_WORLD_SPAN) * 2 * half, o.v + (z / EARTH_WORLD_SPAN) * 2 * half);
+}
+
+/** The close-up that shows (lat, lon), keeping `margin` (0..0.5 of its width) clear of its
+ *  edge so the explorer does not arrive with their back to the end of the world; the one
+ *  whose centre is nearest if several do. */
+export function closeupAt(list, lat, lon, margin = 0.06) {
+  let best = null;
+  let bestD = Infinity;
+  const limit = EARTH_WORLD_SPAN * (0.5 - margin);
+  for (const c of list || []) {
+    const p = closeupXZ(c, lat, lon);
+    const d = Math.max(Math.abs(p.x), Math.abs(p.z));
+    if (d <= limit && d < bestD) {
+      best = c;
+      bestD = d;
+    }
+  }
+  return best;
+}
