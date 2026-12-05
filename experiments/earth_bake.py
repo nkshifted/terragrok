@@ -304,6 +304,10 @@ def bake_tile(gi: int, gj: int, n: int = TILE_PX, worlds_dir: Path = VIEWER_WORL
     elev_m = read_elevation(gi, gj, n, margin)
     t_elev = time.perf_counter() - t0
     if float(elev_m[margin:-margin, margin:-margin].max()) <= 0.0:
+        # A tile an earlier bake found land in (a change of rule can turn a speck of coast into
+        # sea): take its files away, or the old tile stays on the map beside its new neighbours
+        for stale in worlds_dir.glob(f"{world_id}.*"):
+            stale.unlink()
         return {"id": world_id, "gi": gi, "gj": gj, "ocean": True}
 
     elev = to_world_heights(elev_m)
