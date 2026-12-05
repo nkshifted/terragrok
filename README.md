@@ -101,6 +101,28 @@ re-synthesis) the first time their world is opened.
   so the isometric view shows where you have been. Stepping or teleporting onto a far tile
   recentres the 3×3 and swaps in its full data.
 
+**Earth.** One planet is not generated: [`experiments/earth_bake.py`](experiments/earth_bake.py)
+bakes tiles of the real Earth from public elevation and climate data, with no diffusion model.
+Its map is the Web Mercator square cut into 80 × 80 tiles
+([`experiments/earth_grid.py`](experiments/earth_grid.py)), so a tile holds about 500 km at the
+equator and mountains keep their true shape at every latitude. One vertical scale serves the
+whole planet (mountains come out about 3 times taller than true proportion at the equator, 2.2
+times at 45°). Water is real too ([`experiments/earth_hydro.py`](experiments/earth_hydro.py)):
+HydroLAKES outlines are cut in as basins at their real level and are the only lakes, HydroRIVERS
+courses are cut as shallow trenches that the solver's water follows, and a river entering a tile
+brings its real discharge with it. Surface detail and climate work as for a synthesized tile. Tiles are static files
+(`viewer/public/worlds/earth_*`, gitignored): the explorer works out the tiles around the player
+from the grid and `earth_manifest.json`, without the server, and treats a grid position that was
+not baked as open sea. The globe page's **Explore Earth** button shows a map of the planet
+([`viewer/src/earthPicker.js`](viewer/src/earthPicker.js)); a click opens the explorer on that tile, at that
+place (`index.html?world=earth_x41_y28&at=45.98,7.66`).
+
+```bash
+uv run --extra diffusion python experiments/earth_bake.py --place 45.98,7.66 --ring 1
+uv run --extra diffusion python experiments/earth_bake.py --all --drop-cache   # every land tile; safe to stop and rerun
+uv run --extra diffusion python experiments/earth_bake.py --overview           # the map the globe page shows
+```
+
 **The explorer.** [`viewer/src/main.js`](viewer/src/main.js) renders with a geometry clipmap, a
 custom terrain shader, river ribbons, lake surfaces, instanced grass and props.
 
@@ -135,6 +157,8 @@ stand-ins shown while a model loads.
 | `experiments/stage2_server.py` | Synthesis server (HTTP on :8765), single MPS worker thread |
 | `experiments/chart.py`, `tile_stream.py`, `tile_grid.py`, `tile_ghost.py` | Chart parameters, stream planner, tile ids, ghost tiles |
 | `experiments/stage1_patch.mjs` | Node entry point that samples the planet for the server |
+| `experiments/earth_bake.py`, `earth_grid.py`, `earth_hydro.py` | Bakes the real-Earth world's tiles; its Mercator tile grid; real rivers and lakes |
+| `experiments/tile_pack.py`, `viewer/src/tilePack.js` | Writer and reader of the packed tile rasters Earth tiles are stored in (about 8 MB a tile instead of 35) |
 | `experiments/export_viewer_worlds.py` | Hydrology solver; packs the demo worlds |
 | `experiments/world_cache.py`, `paths.py` | Synthesized-world catalog; repo paths |
 | `experiments/*.py` (others) | The standalone experiments behind `just geogenesis` … `just planet` |

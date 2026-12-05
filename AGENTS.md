@@ -71,6 +71,23 @@ these per tile brings the cliffs back:
 Post-processing that looks at a neighbourhood (blurs, relaxation) runs on a 64-pixel margin
 that is cropped afterwards. New filters belong before that crop in `_synthesize_on_worker`.
 
+## Earth tiles
+
+The Earth world (`experiments/earth_bake.py`) is baked offline from real data and has the same
+rule as a chart: every tile must be the same world. Shared by all tiles: the grid in
+`earth_grid.py`, `V_SCALE`, `DETAIL_SEED`, `MAX_SLOPE_DEG`, and the river and lake rules in
+`earth_hydro.py` (thresholds, trench and basin depths). Changing any of them means re-baking every tile. Earth
+tiles are node-registered and share their edge samples exactly; `gj` runs south, like `qj`.
+A lake's level comes from its HydroLAKES record, not from the tile's ground, so both tiles of
+a lake that crosses an edge agree. Real lakes reach the solver as `lake_seed`; that argument
+is unused (None) for every other world and must stay a no-op there.
+
+Earth tiles are stored packed (`*.height.u16z`, `*.masks.u8z`, `*.climate.u8z`; `packed` in
+the tile's JSON). `experiments/tile_pack.py` writes them and `viewer/src/tilePack.js` reads
+them; a fixture written by the Python tests is decoded by the node tests, so change both
+sides together. The height offset and step are the same for every tile: a per-tile range
+would break the shared edge samples.
+
 ## The planet's "today" is frozen
 
 Synthesized worlds store only the planet's seed and settings and regenerate Stage 1 from them

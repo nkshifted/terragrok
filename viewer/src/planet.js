@@ -7,6 +7,7 @@ import {
   unitDirToFaceUV as tecUnitDirToFaceUV,
 } from './tectonics.js';
 import { coarseSizeForResolution, encodeChartTilePayload, extractChartTile } from './stage1Conditioning.js';
+import { setupEarthPicker } from './earthPicker.js';
 
 const CUBE_FACES = TEC_FACES.map((f) => ({
   name: f.name,
@@ -2229,3 +2230,4 @@ generatePlanetFromState(genState.seed);
 pollStage2Health();
 window.setInterval(pollStage2Health, 4000);
 animate();
+setupEarthPicker();

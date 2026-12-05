@@ -24,3 +24,6 @@ viewer/public/worlds/synthesized_catalog.json
 .DS_Store
 .vscode/
 .idea/
+
+# The pre-baked Earth world (experiments/earth_bake.py); stored outside git
+viewer/public/worlds/earth_*

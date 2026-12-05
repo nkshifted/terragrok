@@ -7,6 +7,8 @@ import { buildWorldProps, updatePropsTransform } from './props.js';
 import { createVolcanoFx } from './volcanoFx.js';
 import { buildTerrainClipmapGeometry } from './clipmap.js';
 import { createTileStreamController } from './tileStream.js';
+import { loadTileRasters } from './tilePack.js';
+import { EARTH_GRID, EARTH_WORLD_SPAN, earthTileAt, lonLatToMerc, mercToLonLat } from './earthGrid.js';
 import { CHARACTER_PRESETS, createCharacter } from './character.js';
 import { createVehicles } from './vehicles.js';
 import { VEHICLES } from './vehiclePhysics.js';
@@ -1395,27 +1397,23 @@ async function loadWorld(worldId) {
   loader.classList.remove('hidden');
 
   const meta = await fetch(`/worlds/${worldId}.json`).then((r) => r.json());
+  const getBuffer = (url) =>
+    fetch(url).then((r) => {
+      if (!r.ok) throw new Error(`${url}: HTTP ${r.status}`);
+      return r.arrayBuffer();
+    });
   const fetches = [
-    fetch(`/worlds/${worldId}.height.f32`).then((r) => r.arrayBuffer()),
-    fetch(`/worlds/${worldId}.masks.u8`).then((r) => r.arrayBuffer()),
+    loadTileRasters(`/worlds/${worldId}`, meta, getBuffer),
     fetch(`/worlds/${worldId}.rivers.json`).then((r) => r.json()),
     fetch(`/worlds/${worldId}.lakes.json`).then((r) => r.json()),
   ];
-  if (meta.hasClimate) {
-    fetches.push(fetch(`/worlds/${worldId}.climate.u8`).then((r) => r.arrayBuffer()));
-  } else {
-    fetches.push(null);
-  }
   if (meta.hasRock) {
     fetches.push(fetch(`/worlds/${worldId}.rock.u8`).then((r) => (r.ok ? r.arrayBuffer() : null)));
   }
-  const [heightBuf, maskBuf, splines, lakes, climateBuf, rockBuf] = await Promise.all(fetches);
+  const [{ heights, masks, climate }, splines, lakes, rockBuf] = await Promise.all(fetches);
 
   disposeWorldScene();
 
-  const heights = new Float32Array(heightBuf);
-  const masks = new Uint8Array(maskBuf);
-  const climate = climateBuf ? new Uint8Array(climateBuf) : null;
   const rockN = meta.climateSize || meta.size;
   const rock = rockBuf && rockBuf.byteLength === rockN * rockN * 4 ? new Uint8Array(rockBuf) : null;
   world = { meta, heights, masks, climate, rock, splines, lakes };
@@ -1488,6 +1486,7 @@ async function loadWorld(worldId) {
   waterGeo.rotateX(-Math.PI / 2);
   waterMat = createWaterMaterial(heightFloatTex, maskTex, worldSpan, size);
   waterMat.uniforms.uVScale.value = state.vScale;
+  waterMat.uniforms.uLandCut.value = state.camMode === 'diorama' ? 1 : 0;
   waterMesh = new THREE.Mesh(waterGeo, waterMat);
   waterMesh.position.y = 0.0;
   scene.add(waterMesh);
@@ -1542,7 +1541,20 @@ async function loadWorld(worldId) {
   // Breadcrumbs: Planet origin + Parent world (if drilled down!)
   const planetLink = document.getElementById('link-planet');
   if (planetLink) {
-    if (meta.planetOrigin) {
+    planetLink.onclick = null;
+    if (meta.earth) {
+      // Earth was picked from the globe page's map, so that is where "back" goes; the link is
+      // filled in when clicked, with wherever the explorer has walked to since
+      planetLink.href = '/planet.html?earth=1';
+      planetLink.textContent = '← Earth Map';
+      planetLink.onclick = () => {
+        const { gi, gj } = meta.earth;
+        const u = (gi + 0.5 + player.pos.x / EARTH_WORLD_SPAN) / EARTH_GRID;
+        const v = Math.min(Math.max((gj + 0.5 + player.pos.z / EARTH_WORLD_SPAN) / EARTH_GRID, 0), 1);
+        const { lat, lon } = mercToLonLat(((u % 1) + 1) % 1, v);
+        planetLink.href = `/planet.html?earth=${lat.toFixed(4)},${lon.toFixed(4)}`;
+      };
+    } else if (meta.planetOrigin) {
       const { seed, archetype, geoTimeMyr } = meta.planetOrigin;
       // Back to the same moment of the planet's history this world was cut from
       const time = Number(geoTimeMyr) ? `&time=${encodeURIComponent(Math.round(geoTimeMyr))}` : '';
@@ -1644,6 +1656,7 @@ function setCameraMode(mode) {
     player.yaw = camRig.dioramaYaw + Math.PI;
   }
   state.camMode = mode;
+  if (waterMat) waterMat.uniforms.uLandCut.value = mode === 'diorama' ? 1 : 0;
   document.querySelectorAll('[data-cam]').forEach((b) => b.classList.toggle('active', b.dataset.cam === mode));
 
   // Diorama pin can sit on the visual rim; snap inward before walking so the AABB clamp isn't an "invisible wall"
@@ -2278,14 +2291,30 @@ async function init() {
   // Streamed tiles and ghosts belong to their home world; they are not worlds to open on their own
   catalog = [...baseCatalog, ...synthCatalog.filter((w) => !seenIds.has(w.id) && !w.tileOrigin)];
 
+  const reqWorld = new URLSearchParams(window.location.search).get('world');
+  // Earth has thousands of tiles and any of them can be the starting point, so they are not
+  // listed: the one asked for is added when it is opened
+  if (reqWorld && /^earth_x\d+_y\d+$/.test(reqWorld) && !catalog.some((w) => w.id === reqWorld)) {
+    const earthMeta = await fetch(`/worlds/${reqWorld}.json`, { cache: 'no-store' })
+      .then((r) => (r.ok ? r.json() : null))
+      .catch(() => null);
+    if (earthMeta?.earth) catalog.push(earthMeta);
+  }
+
   const select = document.getElementById('world-select');
   select.innerHTML = catalog.map((w) => `<option value="${w.id}">${w.title}</option>`).join('');
 
-  const reqWorld = new URLSearchParams(window.location.search).get('world');
   const startId = reqWorld && catalog.some((w) => w.id === reqWorld) ? reqWorld : catalog[0].id;
   select.value = startId;
 
   await loadWorld(startId);
+  // An Earth link can name the place inside the tile to start at: &at=lat,lon
+  const at = (new URLSearchParams(window.location.search).get('at') || '').split(',').map(Number);
+  if (world?.meta?.earth && at.length === 2 && at.every(Number.isFinite)) {
+    const m = lonLatToMerc(at[1], at[0]);
+    const t = earthTileAt(m.u, m.v);
+    if (t.id === world.meta.id) relocateExplorerTo(t.x, t.z);
+  }
   setCameraMode('third');
   setStyleMode(0);
   state.sunElevDeg = 26;

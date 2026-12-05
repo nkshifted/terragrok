@@ -20,6 +20,110 @@
       .nav-link:hover {
         background: rgba(56, 132, 224, 0.26);
       }
+      #earth-overlay {
+        position: fixed;
+        inset: 0;
+        z-index: 50;
+        display: none;
+        align-items: center;
+        justify-content: center;
+        background: rgba(4, 8, 16, 0.72);
+      }
+      #earth-overlay.open {
+        display: flex;
+      }
+      #earth-dialog {
+        position: static;
+        /* Sized from the height too, so the square map never has to squash to fit */
+        width: min(calc(96vh - 150px), 92vw, 900px);
+        max-height: 96vh;
+        padding: 14px;
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+      }
+      #earth-head {
+        display: flex;
+        justify-content: space-between;
+        align-items: flex-start;
+        gap: 12px;
+      }
+      #earth-head h2 {
+        margin: 0;
+        font-size: 16px;
+        color: #eaf3ff;
+      }
+      #earth-readout {
+        margin: 2px 0 0;
+        font-size: 12px;
+        color: #a8bed8;
+        font-variant-numeric: tabular-nums;
+      }
+      #earth-close {
+        width: auto;
+        flex: none;
+        padding: 5px 10px;
+      }
+      /* The whole Mercator square the tile grid is cut from: 85N to 85S */
+      #earth-map {
+        position: relative;
+        width: 100%;
+        aspect-ratio: 1 / 1;
+        flex: none;
+        overflow: hidden;
+        border-radius: 8px;
+        cursor: crosshair;
+        background: #0c1a2c;
+      }
+      #earth-map img {
+        display: block;
+        width: 100%;
+        height: 100%;
+        user-select: none;
+      }
+      #earth-marker {
+        display: none;
+        position: absolute;
+        width: 1.25%;
+        height: 1.25%;
+        box-sizing: border-box;
+        border: 1.5px solid #ffd76a;
+        background: rgba(255, 215, 106, 0.22);
+        pointer-events: none;
+      }
+      #earth-pin {
+        display: none;
+        position: absolute;
+        width: 12px;
+        height: 12px;
+        margin: -6px 0 0 -6px;
+        border-radius: 50%;
+        background: #ff6b4a;
+        border: 2px solid #fff;
+        box-shadow: 0 0 0 3px rgba(255, 107, 74, 0.35);
+        pointer-events: none;
+      }
+      #earth-marker.sea {
+        border-color: rgba(200, 220, 245, 0.45);
+        background: none;
+      }
+      #earth-places {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+      }
+      .earth-place {
+        padding: 4px 9px;
+        border-radius: 999px;
+        font-size: 11px;
+        color: #dce9fa;
+        text-decoration: none;
+        background: rgba(255, 255, 255, 0.06);
+        border: 1px solid rgba(130, 180, 240, 0.28);
+      }
+      .earth-place:hover {
+        background: rgba(43, 125, 233, 0.35);
+      }
       .btn-primary {
         background: linear-gradient(135deg, #2b7de9, #1f5ec4) !important;
         border-color: rgba(130, 195, 255, 0.45) !important;
@@ -354,12 +458,38 @@
   <body>
     <canvas id="scene"></canvas>
 
+    <!-- Earth: a map of the baked real planet to pick a starting place on (earthPicker.js) -->
+    <div id="earth-overlay">
+      <div id="earth-dialog" class="panel">
+        <div id="earth-head">
+          <div>
+            <h2>Earth</h2>
+            <p id="earth-readout">Click anywhere on land to explore it.</p>
+          </div>
+          <button id="earth-close" type="button" aria-label="Close">Close</button>
+        </div>
+        <div id="earth-map">
+          <img src="/worlds/earth_overview.jpg" alt="Map of the Earth" draggable="false" />
+          <div id="earth-marker"></div>
+          <div id="earth-pin"></div>
+        </div>
+        <div id="earth-places"></div>
+      </div>
+    </div>
+
     <!-- Top-left Controls Panel -->
     <aside id="hud-left" class="panel">
       <div class="brand">
         <h1>TerraGrok Planet</h1>
         <p id="planet-subtitle">Generating spherical plate-tectonics world…</p>
         <a class="nav-link" href="/index.html">← Flat Worlds Explorer</a>
+      </div>
+
+      <div class="section">
+        <div class="section-label">THE REAL PLANET</div>
+        <div class="btn-row">
+          <button id="btn-earth" class="btn-accent" title="Pick a place on the real Earth and explore it">Explore Earth</button>
+        </div>
       </div>
 
       <div class="section">

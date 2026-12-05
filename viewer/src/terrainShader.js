@@ -647,6 +647,8 @@ export function createWaterMaterial(heightFloatTex, maskTex, worldSpan, gridSize
       uTime: { value: 0.0 },
       uStyleMode: { value: 0 },
       uVScale: { value: 1.0 },
+      // 1 in the isometric view: no sea over ground at or above sea level, nor in river channels
+      uLandCut: { value: 0.0 },
     },
     vertexShader: /* glsl */ `
       uniform float uTime;
@@ -674,6 +676,7 @@ export function createWaterMaterial(heightFloatTex, maskTex, worldSpan, gridSize
       uniform float uTime;
       uniform int uStyleMode;
       uniform float uVScale;
+      uniform float uLandCut;
 
       varying vec3 vWorldPos;
 
@@ -697,12 +700,33 @@ export function createWaterMaterial(heightFloatTex, maskTex, worldSpan, gridSize
         bool inMap = (uv.x >= 0.0 && uv.x <= 1.0 && uv.y >= 0.0 && uv.y <= 1.0);
         vec2 texUv = mix((uv * (uGridSize - 1.0) + 0.5) / uGridSize, uv, uCellReg);
         // Never draw the y=0 ocean sheet underneath an inland crater lake whose floor dips below sea level!
-        if (inMap && texture2D(uMasks, texUv).g > 0.05) discard;
+        vec4 masks = inMap ? texture2D(uMasks, texUv) : vec4(0.0);
+        if (masks.g > 0.05) discard;
         float terrainH = inMap
           ? texture2D(uHeightTex, texUv).r * uVScale
           : -30.0;
 
         float depthM = max(-terrainH, 0.0);
+
+        // From the isometric camera's distance the depth buffer cannot tell this sheet from ground
+        // a metre above it, and the swell lifts it through low plains: both flash. So there the
+        // sea fades out as the bed comes up to sea level, and stays out of narrow hollows below
+        // it (river channels cut into a low plain): open sea has sea around it, a channel does not.
+        float seaKeep = 1.0;
+        if (uLandCut > 0.5 && inMap) {
+          seaKeep = 1.0 - smoothstep(-0.45, -0.05, terrainH);
+          float open = 0.0;
+          for (int i = 0; i < 16; i++) {
+            float a = float(i) * 0.3927 + 0.2;
+            float r = (i < 8) ? 70.0 : 150.0;
+            vec2 o = vec2(cos(a), -sin(a)) * r / uWorldSpan;
+            vec2 q = clamp(uv + o, 0.0, 1.0);
+            vec2 qt = mix((q * (uGridSize - 1.0) + 0.5) / uGridSize, q, uCellReg);
+            open += step(texture2D(uHeightTex, qt).r * uVScale, -0.05);
+          }
+          seaKeep *= smoothstep(0.30, 0.48, open / 16.0);
+          if (seaKeep < 0.004) discard;
+        }
 
         // Dual scrolling wave normals
         vec2 p1 = vWorldPos.xz * 0.14 + vec2(uTime * 0.45, uTime * 0.28);
@@ -736,7 +760,7 @@ export function createWaterMaterial(heightFloatTex, maskTex, worldSpan, gridSize
         baseCol = mix(baseCol, uFogColor, clamp(fogFactor, 0.0, 0.90));
 
         float alpha = mix(0.65, 0.95, smoothstep(0.0, 4.0, depthM));
-        gl_FragColor = vec4(baseCol, alpha);
+        gl_FragColor = vec4(baseCol, alpha * seaKeep);
       }
     `,
   });

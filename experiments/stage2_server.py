@@ -168,8 +168,12 @@ def solve_hydrology_multires(
     hydro_prof: dict,
     min_lake_depth_m: float = 0.55,
     inflows: list[dict] | None = None,
+    lake_seed: tuple[np.ndarray, np.ndarray] | None = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, list, list, int]:
     """
+    `lake_seed`: (bool mask, surface level) of lakes known in advance, at the size of `elev`
+    (see solve_physical_hydrology).
+
     `inflows`: rivers entering from neighbouring tiles, as {edge: W|E|N|S, t: 0..1 along that
     edge (north->south or west->east), q: discharge or None}; see chart.collect_edge_inflows.
 
@@ -198,6 +202,7 @@ def solve_hydrology_multires(
             max_lakes=hydro_prof["max_lakes"],
             min_lake_runoff=hydro_prof["min_lake_runoff"],
             inflows=cells,
+            lake_seed=lake_seed,
         )
         return carved, riv_u8, lak_u8, lakes_data, rivers_data, out_n
 
@@ -218,6 +223,12 @@ def solve_hydrology_multires(
         max_lakes=hydro_prof["max_lakes"],
         min_lake_runoff=hydro_prof["min_lake_runoff"],
         inflows=cells,
+        lake_seed=None
+        if lake_seed is None
+        else (
+            zoom(np.asarray(lake_seed[0], dtype=np.uint8), down, order=0) > 0,
+            zoom(np.asarray(lake_seed[1], dtype=np.float32), down, order=0),
+        ),
     )
 
     if len(lakes_data) == 0 and len(rivers_data) == 0:

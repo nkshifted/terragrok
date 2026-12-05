@@ -1,4 +1,5 @@
 import { prepareTileSlot, tileAt, tileKey } from './seamAtlas.js';
+import { loadTileRasters } from './tilePack.js';
 
 const HEARTBEAT_MS = 2000;
 const ATLAS_TILE_N = 1024;
@@ -106,6 +107,12 @@ export function createTileStreamController({ onChange, getPlayerPos }) {
   let centre = { qi: 0, qj: 0 };
   let lastStatus = null;
   let version = 0;
+  /**
+   * Set for an Earth world: its tiles are pre-baked static files on a fixed grid, so the
+   * window is worked out here instead of asked of the server. `have` holds the baked "gi,gj";
+   * a grid position that is not baked is open sea and gets a flat sea-floor tile made on the spot.
+   */
+  let earth = null;
   /** @type {Map<string, object>} full tiles near the window (stitched into the atlas) */
   const tiles = new Map();
   /** @type {Map<string, object>} low-detail copies of every tile seen, drawn outside the window */
@@ -130,7 +137,54 @@ export function createTileStreamController({ onChange, getPlayerPos }) {
     return arr;
   }
 
+  /** What the server's heartbeat answer would be, for an Earth world. */
+  function earthStatus() {
+    const out = [];
+    for (let dj = -FAR_RING; dj <= FAR_RING; dj++) {
+      for (let di = -FAR_RING; di <= FAR_RING; di++) {
+        const qi = centre.qi + di;
+        const qj = centre.qj + dj;
+        if (qi === 0 && qj === 0) continue;
+        const gj = earth.gj + qj;
+        if (gj < 0 || gj >= earth.grid) continue; // beyond the map's north or south edge
+        const gi = (((earth.gi + qi) % earth.grid) + earth.grid) % earth.grid; // wraps eastwards
+        const baked = earth.have.has(`${gi},${gj}`);
+        const pad = (v) => String(v).padStart(2, '0');
+        out.push({
+          qi,
+          qj,
+          tileId: baked ? `earth_x${pad(gi)}_y${pad(gj)}` : `earth_sea_${gi}_${gj}`,
+          ocean: !baked,
+          rev: 1,
+          quality: '2k',
+          dist: Math.hypot(di, dj),
+        });
+      }
+    }
+    return { ok: true, homeRev: 0, tiles: out, active: null };
+  }
+
+  function oceanTile(st) {
+    const size = 64;
+    return {
+      key: tileKey(st.qi, st.qj),
+      qi: st.qi,
+      qj: st.qj,
+      tileId: st.tileId,
+      rev: st.rev,
+      quality: st.quality,
+      ghost: false,
+      walkable: true,
+      meta: { id: st.tileId, size, ocean: true },
+      rivers: [],
+      lakes: [],
+      version: ++version,
+      slot: prepareTileSlot({ heights: new Float32Array(size * size).fill(-55), size }, ATLAS_TILE_N, ATLAS_CLIM_N),
+    };
+  }
+
   async function loadTile(st) {
+    if (st.ocean) return oceanTile(st);
     const base = `/worlds/${encodeURIComponent(st.tileId)}`;
     const meta = await fetch(`${base}.json`, { cache: 'no-store' }).then((r) => {
       if (!r.ok) throw new Error(`${base}.json: HTTP ${r.status}`);
@@ -158,10 +212,12 @@ export function createTileStreamController({ onChange, getPlayerPos }) {
       return entry;
     }
     const climateSize = meta.climateSize || size;
-    const [heights, masks, climate, rivers, lakes, rock] = await Promise.all([
-      fetchBytes(`${base}.height.f32`, Float32Array, size * size),
-      fetchBytes(`${base}.masks.u8`, Uint8Array, size * size * 4),
-      meta.hasClimate ? fetchBytes(`${base}.climate.u8`, Uint8Array, climateSize * climateSize * 4) : null,
+    const [{ heights, masks, climate }, rivers, lakes, rock] = await Promise.all([
+      loadTileRasters(base, meta, async (url) => (await fetchBytes(url, Uint8Array, null)).buffer).then((r) => {
+        if (r.heights.length !== size * size || r.masks.length !== size * size * 4) throw new Error(`${base}: wrong raster size`);
+        if (r.climate && r.climate.length !== climateSize * climateSize * 4) throw new Error(`${base}: wrong climate size`);
+        return r;
+      }),
       fetch(`${base}.rivers.json`, { cache: 'no-store' }).then((r) => (r.ok ? r.json() : [])),
       fetch(`${base}.lakes.json`, { cache: 'no-store' }).then((r) => (r.ok ? r.json() : [])),
       meta.hasRock ? fetchBytes(`${base}.rock.u8`, Uint8Array, climateSize * climateSize * 4) : null,
@@ -190,18 +246,24 @@ export function createTileStreamController({ onChange, getPlayerPos }) {
     let changed = false;
     try {
       const pos = getPlayerPos();
-      const resp = await fetch('/api/tiles/stream', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ homeWorldId, x: pos.x, z: pos.z }),
-      });
-      const st = await resp.json().catch(() => null);
-      if (gen !== generation) return;
-      if (!resp.ok || !st?.ok) {
-        // 400 / 404: this world cannot be tiled (not planet-synthesized, or deleted) - stop asking.
-        // Anything else (server restarting, dev proxy 5xx) is transient: keep the heartbeat going.
-        if (resp.status === 400 || resp.status === 404) stopTimer();
-        return;
+      let st;
+      if (earth) {
+        if (!earth.have) return; // manifest still loading
+        st = earthStatus();
+      } else {
+        const resp = await fetch('/api/tiles/stream', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ homeWorldId, x: pos.x, z: pos.z }),
+        });
+        st = await resp.json().catch(() => null);
+        if (gen !== generation) return;
+        if (!resp.ok || !st?.ok) {
+          // 400 / 404: this world cannot be tiled (not planet-synthesized, or deleted) - stop asking.
+          // Anything else (server restarting, dev proxy 5xx) is transient: keep the heartbeat going.
+          if (resp.status === 400 || resp.status === 404) stopTimer();
+          return;
+        }
       }
       lastStatus = st;
       if (!live) {
@@ -212,6 +274,7 @@ export function createTileStreamController({ onChange, getPlayerPos }) {
         // Show the shifted window at once with what is already in memory; loads follow below
         changed = true;
         onChange();
+        if (earth) lastStatus = st = earthStatus(); // the window moved: list the tiles around its new centre
       }
 
       // The server rewrote the home tile's files (e.g. a climate refresh): reload it in place
@@ -294,7 +357,18 @@ export function createTileStreamController({ onChange, getPlayerPos }) {
    */
   function start(homeMeta, home) {
     stop();
-    if (!homeMeta?.planetOrigin || homeMeta.drillOrigin || homeMeta.tileOrigin) return;
+    if (homeMeta?.earth) {
+      const e = { gi: homeMeta.earth.gi, gj: homeMeta.earth.gj, grid: homeMeta.earth.grid, have: null };
+      earth = e;
+      fetch('/worlds/earth_manifest.json', { cache: 'no-store' })
+        .then((r) => r.json())
+        .then((m) => {
+          e.have = new Set((m.tiles || []).map(([gi, gj]) => `${gi},${gj}`));
+        })
+        .catch(() => {
+          e.have = new Set();
+        });
+    } else if (!homeMeta?.planetOrigin || homeMeta.drillOrigin || homeMeta.tileOrigin) return;
     homeWorldId = homeMeta.id;
     worldSpan = homeMeta.worldSpan || 4800;
     const size = homeMeta.size;
@@ -324,6 +398,7 @@ export function createTileStreamController({ onChange, getPlayerPos }) {
   function stop() {
     stopTimer();
     generation++;
+    earth = null;
     homeWorldId = null;
     live = false;
     busy = false;
@@ -407,7 +482,7 @@ export function createTileStreamController({ onChange, getPlayerPos }) {
     }
     const a = lastStatus.active;
     const where = p.qi === 0 && p.qj === 0 ? 'home tile' : `tile ${p.qi},${p.qj}`;
-    const work = a ? ` · synthesizing ${a.qi},${a.qj}` : real < total ? ' · queued' : '';
+    const work = a ? ` · synthesizing ${a.qi},${a.qj}` : real < total ? (earth ? ' · loading' : ' · queued') : '';
     return `${where} · ${real}/${total} nearby tiles ready${work}`;
   }
 

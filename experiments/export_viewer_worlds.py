@@ -142,9 +142,14 @@ def solve_physical_hydrology(
     max_lakes: int | None = None,
     min_lake_runoff: float = 0.0,
     inflows: list[tuple[int, int, float | None]] | None = None,
+    lake_seed: tuple[np.ndarray, np.ndarray] | None = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, list[dict], list[dict]]:
     """
     Solve exact Barnes Priority-Flood lake hierarchy & pit-free D8 drainage tree.
+
+    `lake_seed` is (bool mask, surface level per cell) of lakes that are known in advance (the
+    Earth world's real lakes). With it, those are the only lakes: hollows the flood fill finds
+    are routed through but not turned into lakes, and no climate limit applies.
 
     `inflows` are (row, col, discharge) cells where a river from an adjacent, already
     synthesized tile enters this one. Their discharge joins the routing and each becomes a
@@ -164,7 +169,7 @@ def solve_physical_hydrology(
 
     # Dry desert / frozen glacier fast-path: legitimately 0 liquid lakes and 0 liquid rivers!
     # (A river arriving from a neighbouring tile still crosses a desert, so inflows skip this.)
-    if max_spring_rivers <= 0 and (max_lakes is not None and max_lakes <= 0) and not inflows:
+    if max_spring_rivers <= 0 and (max_lakes is not None and max_lakes <= 0) and not inflows and lake_seed is None:
         print("  Hydrology OK: 0 lakes | 0 rivers (arid/frozen biome)", flush=True)
         zeros = np.zeros((ny, nx), dtype=np.uint8)
         return elev.astype(np.float32), zeros, zeros, [], []
@@ -224,10 +229,16 @@ def solve_physical_hydrology(
         else mg.at_node["drainage_area"].reshape(ny, nx)
     )
     dep_depth = filled - z_in
+    seeded = None
+    if lake_seed is not None:
+        seeded = np.asarray(lake_seed[0], dtype=bool) & (~is_ocean)
+        seed_level = np.asarray(lake_seed[1], dtype=np.float64)
+        dep_depth = np.where(seeded, np.maximum(seed_level - z_in, 0.06), 0.0)
+        filled = np.where(seeded, seed_level, filled)
 
     # 2. Extract real flat-surfaced lakes using 8-connectivity (matching D8 flow) on the full
     #    flooded basin (dep_depth > 0.05m) so shallow coves never split one lake into two!
-    raw_lake_mask = (dep_depth > 0.05) & (~is_ocean) & (filled > 1.2)
+    raw_lake_mask = seeded if seeded is not None else (dep_depth > 0.05) & (~is_ocean) & (filled > 1.2)
     lbl, n_raw = label(raw_lake_mask, structure=conn8)
 
     # Pass 2a: Assign disjoint lake IDs and spillway levels for all qualifying basins first
@@ -236,7 +247,12 @@ def solve_physical_hydrology(
     kept_lakes: list[int] = []
 
     qualifying: list[tuple[float, int, np.ndarray]] = []
-    if max_lakes is None or max_lakes > 0:
+    if seeded is not None:
+        for cid in range(1, n_raw + 1):
+            comp = lbl == cid
+            if int(comp.sum()) >= 4:
+                qualifying.append((float(comp.sum()), cid, comp))
+    elif max_lakes is None or max_lakes > 0:
         for cid in range(1, n_raw + 1):
             comp = lbl == cid
             n_cells = int(comp.sum())
@@ -250,7 +266,7 @@ def solve_physical_hydrology(
 
     # Keep top lakes by basin volume when climate limits lake count
     qualifying.sort(key=lambda item: -item[0])
-    if max_lakes is not None:
+    if max_lakes is not None and seeded is None:
         qualifying = qualifying[:max_lakes]
 
     next_lake_id = 1
