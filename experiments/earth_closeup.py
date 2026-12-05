@@ -34,7 +34,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from earth_bake import CACHE_DIR, CHELSA_URL, DETAIL_SEED, MAX_SLOPE_DEG, TERRARIUM_URL, _fetch  # noqa: E402
 from earth_grid import EARTH_CIRCUMFERENCE_M, WORLD_SPAN_M, lonlat_to_merc, merc_to_lonlat  # noqa: E402
-from earth_hydro import _hits, load_lakes  # noqa: E402
+from earth_hydro import RIVER_MIN_CMS, _hits, load_lakes, load_rivers  # noqa: E402
 from paths import VIEWER_WORLDS_DIR  # noqa: E402
 from tile_pack import pack_heights, pack_planes  # noqa: E402
 
@@ -146,6 +146,75 @@ def real_lakes(elev: np.ndarray, u: np.ndarray, v: np.ndarray, units_per_m: floa
     return out.astype(np.float32), mask, level
 
 
+ENTRY_DEPTH_PX = 48  # how far inside the window an arriving river is fed in
+ENTRY_SNAP_PX = 28  # the river lines are about 500 m coarse: look this far for the valley floor
+SECONDS_PER_YEAR = 3.156e7
+
+
+def entering_rivers(elev: np.ndarray, u: np.ndarray, v: np.ndarray, real_m_per_unit: float) -> list[dict]:
+    """Real rivers that flow into the window from outside, as points for the solver to feed
+    their real discharge in at: {r, c (0..1), q (the solver's units), cms}.
+
+    A close-up is solved on its own, and the rain inside 45 km makes a creek of the Colorado.
+    Each river is followed from where it crosses the edge until it is ENTRY_DEPTH_PX inside
+    (water fed in at the edge itself would run straight back out), then moved to the lowest
+    ground nearby, since the lines do not sit in the valleys at this scale.
+    """
+    net = load_rivers()
+    n = elev.shape[0]
+    west, north = merc_to_lonlat(float(u[0]), float(v[0]))
+    east, south = merc_to_lonlat(float(u[-1]), float(v[-1]))
+
+    def px(r: int) -> np.ndarray:
+        ll = net["xy"][net["off"][r] : net["off"][r + 1]].astype(np.float64)
+        mu = (ll[:, 0] + 180.0) / 360.0
+        lat = np.radians(np.clip(ll[:, 1], -85.0, 85.0))
+        mv = 0.5 - np.log(np.tan(np.pi / 4.0 + lat / 2.0)) / (2.0 * np.pi)
+        return np.stack([(mu - u[0]) / (u[1] - u[0]), (mv - v[0]) / (v[1] - v[0])], axis=1)  # x, y
+
+    def depth(p: np.ndarray) -> np.ndarray:  # pixels inside the window; negative outside
+        return np.minimum(np.minimum(p[:, 0], n - 1 - p[:, 0]), np.minimum(p[:, 1], n - 1 - p[:, 1]))
+
+    found: dict[int, dict] = {}
+    for r in _hits(net["bbox"], (west, south, east, north)):
+        if net["q"][r] < RIVER_MIN_CMS:
+            continue
+        p = px(int(r))
+        d = depth(p)
+        if d[0] >= 0.0 or not (d > 0.0).any():
+            continue  # starts inside, or never comes in
+        # Follow it downstream, through the reaches after it, until it is well inside
+        cur, guard = int(r), 0
+        while guard < 400:
+            guard += 1
+            p = px(cur)
+            deep = np.nonzero(depth(p) >= ENTRY_DEPTH_PX)[0]
+            if len(deep):
+                x, y = p[deep[0]]
+                found.setdefault(cur, {"x": float(x), "y": float(y), "cms": float(net["q"][cur])})
+                break
+            cur = int(net["down"][cur])
+            if cur < 0 or depth(px(cur)).max() < 0.0:
+                break  # reached the sea, or clipped a corner and left again
+    out = []
+    yy, xx = np.mgrid[-ENTRY_SNAP_PX : ENTRY_SNAP_PX + 1, -ENTRY_SNAP_PX : ENTRY_SNAP_PX + 1]
+    for f in found.values():
+        r0 = int(np.clip(round(f["y"]), ENTRY_SNAP_PX, n - 1 - ENTRY_SNAP_PX))
+        c0 = int(np.clip(round(f["x"]), ENTRY_SNAP_PX, n - 1 - ENTRY_SNAP_PX))
+        k = int(np.argmin(elev[r0 + yy, c0 + xx]))
+        rr, cc = r0 + int(yy.ravel()[k]), c0 + int(xx.ravel()[k])
+        out.append(
+            {
+                "r": rr / (n - 1),
+                "c": cc / (n - 1),
+                # the solver counts discharge in world metres cubed a year
+                "q": f["cms"] * SECONDS_PER_YEAR / real_m_per_unit**2,
+                "cms": f["cms"],
+            }
+        )
+    return out
+
+
 def bake_closeup(
     name: str,
     lat: float,
@@ -195,9 +264,17 @@ def bake_closeup(
     )
 
     hydro_prof = compute_biome_hydrology_profile(elev, temp_c, precip_mm, (n / 512.0) ** 2)
+    arriving = entering_rivers(elev, u[crop], v[crop], real_m_per_unit)
     carved, riv_u8, lak_u8, lakes_data, rivers_data, lake_grid = solve_hydrology_multires(
-        elev=elev, world_span_m=WORLD_SPAN_M, hydro_prof=hydro_prof, min_lake_depth_m=0.55, lake_seed=(lake_mask, lake_level)
+        elev=elev,
+        world_span_m=WORLD_SPAN_M,
+        hydro_prof=hydro_prof,
+        min_lake_depth_m=0.55,
+        lake_seed=(lake_mask, lake_level),
+        inflow_points=arriving,
     )
+    for f in arriving:
+        print(f"  river arriving with {f['cms']:.0f} m3/s, fed in at row {f['r']:.2f}, column {f['c']:.2f}", flush=True)
     carved, _salt = dry_landlocked_basins(carved, lak_u8)
 
     curv = compute_curvature_ao(zoom(carved, 1024.0 / n, order=1).astype(np.float32))

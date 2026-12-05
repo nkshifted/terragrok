@@ -169,8 +169,13 @@ def solve_hydrology_multires(
     min_lake_depth_m: float = 0.55,
     inflows: list[dict] | None = None,
     lake_seed: tuple[np.ndarray, np.ndarray] | None = None,
+    inflow_points: list[dict] | None = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, list, list, int]:
     """
+    `inflow_points`: rivers that arrive from outside, fed in at a point inside the tile instead
+    of at its edge, as {r, c: 0..1 down and across the tile, q: discharge}. (Water put in at
+    the edge runs straight back out of it: every edge is an outlet.) Unused by chart tiles.
+
     `lake_seed`: (bool mask, surface level) of lakes known in advance, at the size of `elev`
     (see solve_physical_hydrology).
 
@@ -191,6 +196,8 @@ def solve_hydrology_multires(
         k = int(np.clip(round(float(f["t"]) * (hn - 1)), 1, hn - 2))
         rc = {"W": (k, 1), "E": (k, hn - 2), "N": (1, k), "S": (hn - 2, k)}[f["edge"]]
         cells.append((rc[0], rc[1], f.get("q")))
+    for f in inflow_points or []:
+        cells.append((int(round(float(f["r"]) * (hn - 1))), int(round(float(f["c"]) * (hn - 1))), f.get("q")))
     if out_n <= 1024:
         carved, riv_u8, lak_u8, lakes_data, rivers_data = solve_physical_hydrology(
             elev=elev,

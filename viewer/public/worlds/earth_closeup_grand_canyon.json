@@ -26,7 +26,7 @@
   0.0,
   1800.0
  ],
- "riverCount": 10,
+ "riverCount": 11,
  "lakeCount": 0,
  "closeup": {
   "name": "Grand Canyon",
@@ -50,8 +50,8 @@
    0.0034
   ],
   "river": [
-   0.4739,
-   0.5012
+   0.4113,
+   0.4861
   ],
   "coast": [
    0.0064,
