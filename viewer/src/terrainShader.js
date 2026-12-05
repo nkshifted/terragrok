@@ -45,6 +45,9 @@ export function createTerrainMaterial(
       // grid; set by the caller when the world has a rock map
       uRock: { value: blankRockTexture() },
       uHasRock: { value: 0 },
+      // Degrees the snow line sits colder than the planet's rule. On a planet tile snow stands for
+      // "high and cold"; a close-up shows valleys a person walks in, which are bare in summer.
+      uSnowShiftC: { value: 0.0 },
       uTempRange: { value: new THREE.Vector2(tempRange[0], tempRange[1]) },
       uPrecipRange: { value: new THREE.Vector2(precipRange[0], precipRange[1]) },
       uWorldSpan: { value: worldSpan },
@@ -156,6 +159,7 @@ export function createTerrainMaterial(
       uniform int uHasClimate;
       uniform sampler2D uRock;
       uniform int uHasRock;
+      uniform float uSnowShiftC;
       uniform vec2 uTempRange;
       uniform vec2 uPrecipRange;
       uniform float uWorldSpan;
@@ -509,7 +513,7 @@ export function createTerrainMaterial(
         // Snow & Polar Ice accumulation (polar ice sheets reach sea level; temperate snow follows freezing isotherm)
         float snowMask = 0.0;
         if (uHasClimate == 1) {
-          float freezeT = 1.6 + (macroNoise - 0.5) * 2.2 + precipNorm * 1.4;
+          float freezeT = 1.6 + (macroNoise - 0.5) * 2.2 + precipNorm * 1.4 - uSnowShiftC;
           float alpineSnow = (1.0 - smoothstep(freezeT - 2.6, freezeT, tempC)) * smoothstep(14.0, 55.0, elev);
           float polarSnow = glacierMask * smoothstep(0.4, 3.5, elev);
           snowMask = max(alpineSnow, polarSnow);

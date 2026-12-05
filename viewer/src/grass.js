@@ -85,6 +85,7 @@ export function createGrassField(
       uHasClimate: { value: climate.has && climate.tex ? 1 : 0 },
       uTempRange: { value: new THREE.Vector2(climate.tempRange[0], climate.tempRange[1]) },
       uPrecipRange: { value: new THREE.Vector2(climate.precipRange[0], climate.precipRange[1]) },
+      uSnowShiftC: { value: 0.0 }, // as the terrain's
       uBladeHeight: { value: BLADE_HEIGHT },
       uVScale: { value: 1.0 },
       uRingSize: { value: ringSize },
@@ -110,6 +111,7 @@ export function createGrassField(
       uniform int uHasClimate;
       uniform vec2 uTempRange;
       uniform vec2 uPrecipRange;
+      uniform float uSnowShiftC;
       uniform float uBladeHeight;
       uniform float uVScale;
       uniform float uRingSize;
@@ -195,7 +197,7 @@ export function createGrassField(
           float precipNorm = clamp(mix(uPrecipRange.x, uPrecipRange.y, cl.g) / 650.0, 0.0, 1.0);
           // The snow line sits at 1.6 C, up to 2.5 C higher where it is wet or the terrain's
           // noise pushes it: grass starts just above that and is short until it is mild
-          float snowEdge = 2.9 + precipNorm * 1.4;
+          float snowEdge = 2.9 + precipNorm * 1.4 - uSnowShiftC;
           valid *= smoothstep(snowEdge, snowEdge + 1.2, tempC);
           cold = 1.0 - smoothstep(snowEdge + 1.0, snowEdge + 7.0, tempC);
           float desert = smoothstep(12.0, 20.0, tempC) * (1.0 - smoothstep(0.16, 0.46, precipNorm));

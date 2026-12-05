@@ -1510,6 +1510,8 @@ async function loadWorld(worldId) {
     lakeObj.material.uniforms.uVScale.value = state.vScale;
     scene.add(lakeObj.mesh);
   }
+  const snowShiftC = meta.closeup ? 4.5 : 0.0;
+  terrainMat.uniforms.uSnowShiftC.value = snowShiftC;
   syncFogDensity();
 
   // 4. GPU-Instanced 48,000-Blade Wind-Swaying 3D Grass Ring (follows the same climate as the ground)
@@ -1520,6 +1522,7 @@ async function loadWorld(worldId) {
     precipRange: meta.precipRange || [0.0, 1200.0],
   });
   grassObj.material.uniforms.uVScale.value = state.vScale;
+  grassObj.material.uniforms.uSnowShiftC.value = snowShiftC;
   if (rockTex) grassObj.material.uniforms.uRock.value = rockTex;
   scene.add(grassObj.mesh);
 
@@ -2219,7 +2222,12 @@ function updateTelemetry() {
   // The explorer's own height, not the ground's below: in a glider that is the altitude, and in
   // a boat the water's surface rather than the sea bed. The map view reads the ground it points at.
   const shown = state.camMode === 'diorama' ? elev : player.pos.y;
-  elElev.textContent = `${Math.round(shown)} m`;
+  // Real places are drawn to a scale: show the real height, not world units (the sea floor is
+  // squeezed separately, so only land is converted)
+  const scaleMeta = world?.meta;
+  const metresPerUnit = scaleMeta?.closeup?.realMetresPerUnit ?? (scaleMeta?.earth?.vScale ? 1 / scaleMeta.earth.vScale : 1);
+  const shownM = shown > 0 ? (shown / (state.vScale || 1)) * metresPerUnit : shown;
+  elElev.textContent = `${Math.round(shownM).toLocaleString('en-US')} m`;
   elSlope.textContent = `${Math.round(slope)}°`;
   if (elTemp) {
     elTemp.textContent = clim ? `${Math.round(clim.tempC)}°C` : '—';
@@ -2329,11 +2337,12 @@ async function init() {
   const reqWorld = new URLSearchParams(window.location.search).get('world');
   // Earth has thousands of tiles and any of them can be the starting point, so they are not
   // listed: the one asked for is added when it is opened
-  if (reqWorld && /^earth_x\d+_y\d+$/.test(reqWorld) && !catalog.some((w) => w.id === reqWorld)) {
+  // (A close-up of a place on Earth, from earth_closeup.py, is opened the same way.)
+  if (reqWorld && /^earth_(x\d+_y\d+|closeup_[a-z0-9_]+)$/.test(reqWorld) && !catalog.some((w) => w.id === reqWorld)) {
     const earthMeta = await fetch(`/worlds/${reqWorld}.json`, { cache: 'no-store' })
       .then((r) => (r.ok ? r.json() : null))
       .catch(() => null);
-    if (earthMeta?.earth) catalog.push(earthMeta);
+    if (earthMeta?.earth || earthMeta?.closeup) catalog.push(earthMeta);
   }
 
   const select = document.getElementById('world-select');

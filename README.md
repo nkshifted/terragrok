@@ -119,6 +119,12 @@ not baked as open sea. The globe page's **Explore Earth** button shows the plane
 ([`viewer/src/earthPicker.js`](viewer/src/earthPicker.js)); a click opens the explorer on that tile, at that
 place (`index.html?world=earth_x41_y28&at=45.98,7.66`).
 
+A planet tile shows hundreds of kilometres, so its mountains are small beside the explorer. A
+prototype, [`experiments/earth_closeup.py`](experiments/earth_closeup.py), bakes one place as a
+world of its own from elevation eight times finer: the same 4,800 units show about 45 km, and
+the Matterhorn stands some 470 units above Zermatt. A close-up has no neighbours and is opened
+by name (`index.html?world=earth_closeup_matterhorn`).
+
 ```bash
 uv run --extra diffusion python experiments/earth_bake.py --place 45.98,7.66 --ring 1
 uv run --extra diffusion python experiments/earth_bake.py --all --drop-cache   # every land tile; safe to stop and rerun

@@ -1,0 +1,237 @@
+"""Bake a close-up of one place on Earth as a world of its own. A prototype.
+
+An Earth tile (earth_bake.py) shows some 350-500 km, so the explorer stands 130 m tall beside
+its mountains and crosses the Matterhorn in two seconds. A close-up is the same 4800 world
+units wide but shows a few tens of kilometres, from elevation data that much finer, so a
+mountain is as big against the explorer as it should feel.
+
+A close-up is not part of the seamless planet: it has no neighbours, so its rivers are solved
+on the tile alone, the way a demo world's are. Its lakes are the real ones (HydroLAKES).
+
+    uv run --extra diffusion python experiments/earth_closeup.py matterhorn 45.9766,7.6585 --km 45
+"""
+
+from __future__ import annotations
+
+import argparse
+import io
+import json
+import math
+import sys
+import time
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+import numpy as np
+from scipy.ndimage import distance_transform_edt, gaussian_filter, map_coordinates, zoom
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from earth_bake import CACHE_DIR, CHELSA_URL, DETAIL_SEED, MAX_SLOPE_DEG, TERRARIUM_URL, _fetch  # noqa: E402
+from earth_grid import EARTH_CIRCUMFERENCE_M, WORLD_SPAN_M, lonlat_to_merc, merc_to_lonlat  # noqa: E402
+from earth_hydro import _hits, load_lakes  # noqa: E402
+from paths import VIEWER_WORLDS_DIR  # noqa: E402
+
+TILE_PX = 2048
+MARGIN_PX = 64
+# Heights against ground distance. The planet's tiles draw mountains 2-3x taller than true;
+# close up they need far less help, and steep faces must stay climbable.
+VERTICAL_EXAGGERATION = 1.5
+LAPSE_C_PER_M = -0.0065  # the climate data is a kilometre coarse: refine it by height
+
+
+def _source_tile(z: int, x: int, y: int) -> np.ndarray:
+    from PIL import Image
+
+    n = 2**z
+    dest = CACHE_DIR / "terrarium" / str(z) / str(x % n) / f"{y}.png"
+    _fetch(TERRARIUM_URL.format(z=z, x=x % n, y=y), dest)
+    rgb = np.asarray(Image.open(io.BytesIO(dest.read_bytes())).convert("RGB")).astype(np.float32)
+    return rgb[..., 0] * 256.0 + rgb[..., 1] + rgb[..., 2] / 256.0 - 32768.0
+
+
+def read_elevation(u: np.ndarray, v: np.ndarray, real_m_per_px: float) -> np.ndarray:
+    """Real elevation (m) at Mercator positions u (columns) x v (rows)."""
+    lat = merc_to_lonlat(0.5, float(v[len(v) // 2]))[1]
+    # The coarsest zoom whose pixels are no bigger than ours
+    z = int(math.ceil(math.log2(EARTH_CIRCUMFERENCE_M * math.cos(math.radians(lat)) / (256.0 * real_m_per_px))))
+    z = min(max(z, 0), 15)
+    world_px = 256 * 2**z
+    sx, sy = u * world_px - 0.5, v * world_px - 0.5
+    tx0, tx1 = int(math.floor(sx[0] / 256)) - 1, int(math.floor(sx[-1] / 256)) + 1
+    ty0, ty1 = int(math.floor(sy[0] / 256)) - 1, int(math.floor(sy[-1] / 256)) + 1
+    jobs = [(z, tx, ty) for ty in range(ty0, ty1 + 1) for tx in range(tx0, tx1 + 1)]
+    with ThreadPoolExecutor(max_workers=16) as pool:
+        tiles = list(pool.map(lambda j: _source_tile(*j), jobs))
+    w = tx1 - tx0 + 1
+    mosaic = np.vstack([np.hstack(tiles[r * w : (r + 1) * w]) for r in range(ty1 - ty0 + 1)])
+    step = float(sx[1] - sx[0])
+    if step > 1.0:
+        mosaic = gaussian_filter(mosaic, sigma=0.42 * step)
+    yy, xx = np.meshgrid(sy - ty0 * 256, sx - tx0 * 256, indexing="ij")
+    print(f"  elevation: zoom {z}, {len(jobs)} source tiles, {step:.2f} source px per pixel", flush=True)
+    return map_coordinates(mosaic, [yy, xx], order=1, mode="nearest").astype(np.float32)
+
+
+def read_climate(u: np.ndarray, v: np.ndarray) -> dict[str, np.ndarray]:
+    import rasterio
+    from rasterio.windows import from_bounds
+
+    lons = np.array([merc_to_lonlat(float(a), 0.5)[0] for a in u])
+    lats = np.array([merc_to_lonlat(0.5, float(b))[1] for b in v])
+    out: dict[str, np.ndarray] = {}
+    for key, name in (("temp", "bio1"), ("precip", "bio12"), ("season", "bio4")):
+        url = CHELSA_URL.format(name=name)
+        local = CACHE_DIR / "chelsa" / url.rsplit("/", 1)[1]
+        with rasterio.open(str(local) if local.exists() else "/vsicurl/" + url) as ds:
+            west, east, south, north = lons[0] - 0.1, lons[-1] + 0.1, lats[-1] - 0.1, lats[0] + 0.1
+            win = from_bounds(west, south, east, north, ds.transform).round_offsets().round_lengths()
+            val = ds.read(1, window=win).astype(np.float32) * float(ds.scales[0]) + float(ds.offsets[0])
+            tr = ds.window_transform(win)
+            rr, cc = np.meshgrid((lats - tr.f) / tr.e - 0.5, (lons - tr.c) / tr.a - 0.5, indexing="ij")
+            out[key] = map_coordinates(val, [rr, cc], order=1, mode="nearest").astype(np.float32)
+    return out
+
+
+def real_lakes(elev: np.ndarray, u: np.ndarray, v: np.ndarray, units_per_m: float) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Cut the HydroLAKES lakes inside the window into `elev` (world units), as earth_hydro does."""
+    from PIL import Image, ImageDraw
+
+    lakes = load_lakes()
+    n = elev.shape[0]
+    west, north = merc_to_lonlat(float(u[0]), float(v[0]))
+    east, south = merc_to_lonlat(float(u[-1]), float(v[-1]))
+    mask_img, level_img, depth_img = Image.new("L", (n, n), 0), Image.new("F", (n, n), 0.0), Image.new("F", (n, n), 0.0)
+    dm, dl, dd = ImageDraw.Draw(mask_img), ImageDraw.Draw(level_img), ImageDraw.Draw(depth_img)
+    for r in _hits(lakes["bbox"], (west, south, east, north)):
+        ll = lakes["xy"][lakes["off"][r] : lakes["off"][r + 1]].astype(np.float64)
+        mu = (ll[:, 0] + 180.0) / 360.0
+        lat = np.radians(np.clip(ll[:, 1], -85.0, 85.0))
+        mv = 0.5 - np.log(np.tan(np.pi / 4.0 + lat / 2.0)) / (2.0 * np.pi)
+        poly = [(float(x), float(y)) for x, y in zip((mu - u[0]) / (u[1] - u[0]), (mv - v[0]) / (v[1] - v[0]))]
+        lake = int(lakes["ring_lake"][r])
+        if r > 0 and lakes["ring_lake"][r - 1] == lake:
+            dm.polygon(poly, fill=0)  # an island
+            continue
+        dm.polygon(poly, fill=255)
+        dl.polygon(poly, fill=float(lakes["elev"][lake]) * units_per_m)
+        dd.polygon(poly, fill=float(np.clip(float(lakes["depth"][lake]) * units_per_m, 1.5, 40.0)))
+    mask = np.asarray(mask_img) > 0
+    level = np.asarray(level_img, dtype=np.float32).copy()
+    out = elev.astype(np.float32, copy=True)
+    if mask.any():
+        inward = distance_transform_edt(mask)
+        out = np.where(mask, level - np.clip(0.35 * inward, 0.3, np.asarray(depth_img, dtype=np.float32)), out)
+        outward, nearest = distance_transform_edt(~mask, return_indices=True)
+        band = (~mask) & (outward <= 6.0)
+        out = np.where(band, np.maximum(out, level[nearest[0], nearest[1]] + 0.12), out)
+        level = np.where(mask, level, 0.0).astype(np.float32)
+    return out.astype(np.float32), mask, level
+
+
+def bake_closeup(name: str, lat: float, lon: float, km: float, worlds_dir: Path = VIEWER_WORLDS_DIR) -> dict:
+    from basins import dry_landlocked_basins
+    from biome_profile import compute_biome_hydrology_profile
+    from chart import CLIMATE_PRECIP_RANGE, CLIMATE_TEMP_RANGE, CLIMATE_VERSION, pack_climate
+    from export_viewer_worlds import compute_curvature_ao, find_landmarks
+    from stage2_server import _apply_biome_surface_refinement, _relax_angle_of_repose, solve_hydrology_multires
+
+    t0 = time.perf_counter()
+    n, margin = TILE_PX, MARGIN_PX
+    world_id = f"earth_closeup_{name}"
+    real_m_per_px = km * 1000.0 / (n - 1)
+    real_m_per_unit = km * 1000.0 / WORLD_SPAN_M
+    units_per_m = VERTICAL_EXAGGERATION / real_m_per_unit
+    cu, cv = lonlat_to_merc(lon, lat)
+    # Mercator stretches the ground by 1 / cos(latitude): `km` is real ground
+    half = 0.5 * km * 1000.0 / (EARTH_CIRCUMFERENCE_M * math.cos(math.radians(lat)))
+    k = (np.arange(-margin, n + margin, dtype=np.float64) / (n - 1) - 0.5) * 2.0 * half
+    u, v = cu + k, cv + k
+
+    elev_m = read_elevation(u, v, real_m_per_px)
+    elev = (np.maximum(elev_m, 0.0) * units_per_m).astype(np.float32)
+    elev = _relax_angle_of_repose(elev, cell_size_m=WORLD_SPAN_M / n, max_slope_deg=MAX_SLOPE_DEG, iterations=6)
+
+    clim = read_climate(u, v)
+    # The climate grid is about a kilometre: a summit and the valley under it share a cell.
+    # Shift the temperature by each pixel's height above its cell's average ground.
+    coarse = gaussian_filter(elev_m, sigma=450.0 / real_m_per_px)
+    temp_c = (clim["temp"] + LAPSE_C_PER_M * (elev_m - coarse)).astype(np.float32)
+    precip_mm, t_season = clim["precip"], clim["season"]
+
+    pad_n = n + 2 * margin
+    elev = _apply_biome_surface_refinement(
+        elev, np.maximum(temp_c, -2.5), precip_mm, world_span_m=WORLD_SPAN_M * pad_n / n, seed=DETAIL_SEED, origin_px=(0.0, 0.0)
+    )
+    elev, lake_mask, lake_level = real_lakes(elev, u, v, units_per_m)
+    crop = slice(margin, margin + n)
+    elev, lake_mask, lake_level, temp_c, precip_mm, t_season = (
+        np.ascontiguousarray(a[crop, crop]) for a in (elev, lake_mask, lake_level, temp_c, precip_mm, t_season)
+    )
+
+    hydro_prof = compute_biome_hydrology_profile(elev, temp_c, precip_mm, (n / 512.0) ** 2)
+    carved, riv_u8, lak_u8, lakes_data, rivers_data, lake_grid = solve_hydrology_multires(
+        elev=elev, world_span_m=WORLD_SPAN_M, hydro_prof=hydro_prof, min_lake_depth_m=0.55, lake_seed=(lake_mask, lake_level)
+    )
+    carved, _salt = dry_landlocked_basins(carved, lak_u8)
+
+    curv = compute_curvature_ao(zoom(carved, 1024.0 / n, order=1).astype(np.float32))
+    curv_u8 = np.clip(zoom(curv.astype(np.float32), n / float(curv.shape[0]), order=1), 0, 255).astype(np.uint8)
+    wet = np.clip((riv_u8.astype(np.float32) + lak_u8.astype(np.float32)) / 255.0, 0.0, 1.0)
+    halo = zoom(gaussian_filter(zoom(wet, 1024.0 / n, order=1), sigma=10.0), n / 1024.0, order=1) if wet.max() > 0.01 else 0.0
+    moisture = np.clip(hydro_prof["abs_moist"] + halo * 0.75, 0.0, 1.0)
+    masks = np.stack([riv_u8, lak_u8, curv_u8, (moisture * 255.0).astype(np.uint8)], axis=-1).astype(np.uint8)
+
+    worlds_dir.mkdir(parents=True, exist_ok=True)
+    climate_n = 512
+    (worlds_dir / f"{world_id}.height.f32").write_bytes(carved.astype(np.float32).tobytes())
+    (worlds_dir / f"{world_id}.masks.u8").write_bytes(masks.tobytes())
+    (worlds_dir / f"{world_id}.climate.u8").write_bytes(pack_climate(temp_c, precip_mm, t_season, climate_n).tobytes())
+    (worlds_dir / f"{world_id}.rivers.json").write_text(json.dumps(rivers_data))
+    (worlds_dir / f"{world_id}.lakes.json").write_text(json.dumps(lakes_data))
+    where = f"{abs(lat):.2f}°{'N' if lat >= 0 else 'S'} {abs(lon):.2f}°{'E' if lon >= 0 else 'W'}"
+    meta = {
+        "id": world_id,
+        "title": f"Earth close-up · {name.replace('_', ' ').title()}",
+        "subtitle": f"{where} · {km:.0f} km across, {real_m_per_px:.0f} m/px, heights x{VERTICAL_EXAGGERATION}",
+        "size": n,
+        "climateSize": climate_n,
+        "lakeGridSize": lake_grid,
+        "resolution": f"{n // 1024}K",
+        "biome": hydro_prof["biome"],
+        "worldSpan": WORLD_SPAN_M,
+        "minElev": round(float(carved.min()), 2),
+        "maxElev": round(float(carved.max()), 2),
+        "seaLevel": 0.0,
+        "hasClimate": True,
+        "climateVersion": CLIMATE_VERSION,
+        "hasRock": False,
+        "tempRange": list(CLIMATE_TEMP_RANGE),
+        "precipRange": list(CLIMATE_PRECIP_RANGE),
+        "riverCount": len(rivers_data),
+        "lakeCount": len(lakes_data),
+        # One world unit of height in real metres, for a readout in metres
+        "closeup": {"latDeg": lat, "lonDeg": lon, "km": km, "realMetresPerUnit": round(1.0 / units_per_m, 3)},
+        "landmarks": find_landmarks(carved, riv_u8, lak_u8, lakes_data, rivers_data, WORLD_SPAN_M),
+    }
+    (worlds_dir / f"{world_id}.json").write_text(json.dumps(meta, indent=1))
+    print(
+        f"  {world_id}: heights {carved.min():.0f}..{carved.max():.0f} units ({elev_m.min():.0f}..{elev_m.max():.0f} m real), "
+        f"{len(rivers_data)} rivers, {len(lakes_data)} lakes, {time.perf_counter() - t0:.1f}s",
+        flush=True,
+    )
+    return meta
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap.add_argument("name", help="short name, e.g. matterhorn: the world is earth_closeup_<name>")
+    ap.add_argument("place", help="lat,lon of its centre")
+    ap.add_argument("--km", type=float, default=45.0, help="how much ground it shows, edge to edge")
+    args = ap.parse_args()
+    lat, lon = (float(x) for x in args.place.split(","))
+    bake_closeup(args.name, lat, lon, args.km)
+
+
+if __name__ == "__main__":
+    main()
