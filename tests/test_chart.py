@@ -186,6 +186,21 @@ def test_climate_packing_does_not_depend_on_the_tile():
     assert calm[0, 0, 0] == 127 and calm[0, 0, 1] == 127 and calm[0, 0, 3] == 255
 
 
+def test_pack_climate_ice_alpha():
+    from chart import pack_climate
+
+    t = np.full((8, 8), 8.0, np.float32)
+    p = np.full((8, 8), 900.0, np.float32)
+    s = np.full((8, 8), 300.0, np.float32)
+    cover = np.ones((8, 8), np.float32)
+    for ice, want in ((0.0, 254), (0.5, 127), (1.0, 0)):
+        out = pack_climate(t, p, s, 8, ice=np.full((8, 8), ice, np.float32), cover=cover)
+        assert out[0, 0, 3] == want
+    out = pack_climate(t, p, s, 8, ice=np.ones((8, 8), np.float32), cover=np.zeros((8, 8), np.float32))
+    assert (out[..., 3] == 255).all()
+    assert (pack_climate(t, p, s, 8)[..., 3] == 255).all()
+
+
 def test_viewer_to_dem_inverts_the_vertical_mapping_on_land():
     from chart import viewer_to_dem
 

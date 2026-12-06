@@ -92,8 +92,18 @@ def blend_climate(raw_temp, raw_precip, ref_temp, ref_precip) -> tuple[np.ndarra
     return temp_c.astype(np.float32), precip_mm.astype(np.float32)
 
 
-def pack_climate(temp_c: np.ndarray, precip_mm: np.ndarray, t_season: np.ndarray, climate_n: int) -> np.ndarray:
-    """RGBA8 climate raster (temp, rainfall, seasonality, 255) at climate_n², fixed ranges."""
+def pack_climate(
+    temp_c: np.ndarray,
+    precip_mm: np.ndarray,
+    t_season: np.ndarray,
+    climate_n: int,
+    ice: np.ndarray | None = None,
+    cover: np.ndarray | None = None,
+) -> np.ndarray:
+    """RGBA8 climate raster (temp, rainfall, seasonality, ice class) at climate_n², fixed ranges.
+
+    Alpha is 255 where BedMachine does not cover the point (cover None or < 0.5), else
+    254 - round(254 * ice/cover): 254 is bare, 0 is fully ice."""
     from scipy.ndimage import zoom
 
     def fit(a):
@@ -103,12 +113,18 @@ def pack_climate(temp_c: np.ndarray, precip_mm: np.ndarray, t_season: np.ndarray
     def u8(a, lo, hi):
         return np.clip((fit(a) - lo) / (hi - lo) * 255.0, 0, 255).astype(np.uint8)
 
+    alpha = np.full((climate_n, climate_n), 255, dtype=np.uint8)
+    if ice is not None and cover is not None:
+        c, i = fit(cover), fit(ice)
+        frac = np.clip(i / np.maximum(c, 1e-6), 0.0, 1.0)
+        alpha = np.where(c >= 0.5, 254 - np.round(254.0 * frac), 255).astype(np.uint8)
+
     return np.stack(
         [
             u8(temp_c, *CLIMATE_TEMP_RANGE),
             u8(precip_mm, *CLIMATE_PRECIP_RANGE),
             u8(t_season, 0.0, CLIMATE_SEASON_MAX),
-            np.full((climate_n, climate_n), 255, dtype=np.uint8),
+            alpha,
         ],
         axis=-1,
     )
