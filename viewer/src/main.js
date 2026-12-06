@@ -594,7 +594,7 @@ async function refreshCatalogData() {
   const select = document.getElementById('world-select');
   if (select) {
     const curVal = world?.meta?.id || select.value;
-    select.innerHTML = catalog.map((w) => `<option value="${w.id}">${w.title}</option>`).join('');
+    select.replaceChildren(...catalog.map((w) => new Option(w.title, w.id)));
     if (curVal && catalog.some((w) => w.id === curVal)) select.value = curVal;
   }
 }
@@ -2017,7 +2017,7 @@ document.getElementById('btn-delete-world')?.addEventListener('click', async () 
     catalog = catalog.filter((w) => !data.deletedIds.includes(w.id));
     const select = document.getElementById('world-select');
     if (select) {
-      select.innerHTML = catalog.map((w) => `<option value="${w.id}">${w.title}</option>`).join('');
+      select.replaceChildren(...catalog.map((w) => new Option(w.title, w.id)));
     }
     const nextId = catalog[0]?.id;
     if (nextId) await loadWorld(nextId);
@@ -2541,6 +2541,11 @@ async function fetchCatalogs() {
 
 async function init() {
   appMode = await loadAppMode();
+  // Without a planet generator a bare /index.html has nothing to show: go straight to Earth
+  if (!appMode.has('planets') && !new URLSearchParams(window.location.search).get('world')) {
+    window.location.replace('/planet.html');
+    return;
+  }
   if (appMode.has('planets')) {
     const { baseCatalog, synthCatalog } = await fetchCatalogs();
     catalog = worldsForMode(baseCatalog, synthCatalog, appMode);
@@ -2576,7 +2581,7 @@ async function init() {
   const startId = start.worldId;
 
   const select = document.getElementById('world-select');
-  select.innerHTML = catalog.map((w) => `<option value="${w.id}">${w.title}</option>`).join('');
+  select.replaceChildren(...catalog.map((w) => new Option(w.title, w.id)));
   select.value = startId;
 
   revealAllowed(document, appMode);

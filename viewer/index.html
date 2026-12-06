@@ -4,6 +4,14 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>TerraGrok — Interactive 3D World Explorer</title>
+    <style>
+      /* Nothing shows until the mode is known (appMode.js sets body data-mode) */
+      body:not([data-mode]) #hud-left,
+      body:not([data-mode]) #scene,
+      body:not([data-mode]) #loading {
+        visibility: hidden;
+      }
+    </style>
   </head>
   <body>
     <canvas id="scene"></canvas>

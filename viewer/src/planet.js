@@ -2258,7 +2258,7 @@ async function boot() {
   document.body.classList.toggle('earth-view', view === 'earth');
   revealAllowed(document, appMode);
   // Set up and shown first, so Earth's manifest and globe don't wait for planet generation
-  const earthView = setupEarthView({ onBack: planets ? startAnimating : null });
+  const earthView = setupEarthView({ onBack: planets ? startAnimating : null, developerHints: planets });
   if (view === 'earth') earthView.show();
   if (planets) {
     buildExplorerAndBeacon();

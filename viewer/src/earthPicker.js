@@ -107,6 +107,7 @@ function createGlobe(canvas, imageUrl, { tileState, onHover, onPick }) {
 
   let dirty = true;
   let running = false;
+  let rafId = 0;
 
   function resize() {
     const side = Math.max(canvas.clientWidth, 1);
@@ -116,7 +117,7 @@ function createGlobe(canvas, imageUrl, { tileState, onHover, onPick }) {
 
   function frame() {
     if (!running) return;
-    requestAnimationFrame(frame);
+    rafId = requestAnimationFrame(frame);
     if (!dirty) return;
     dirty = false;
     // Turn the globe so (lat, lon) faces the camera: spin about the axis, then tip towards us
@@ -203,6 +204,7 @@ function createGlobe(canvas, imageUrl, { tileState, onHover, onPick }) {
     },
     stop() {
       running = false;
+      cancelAnimationFrame(rafId);
     },
     lookAt(lat, lon) {
       view.lat = Math.min(Math.max(lat, -85), 85);
@@ -229,7 +231,7 @@ function createGlobe(canvas, imageUrl, { tileState, onHover, onPick }) {
  * `onBack` (mode full only) is called after "Back to my planet" or Escape has hidden the view;
  * without it there is nothing to go back to, and Escape does nothing.
  */
-export function setupEarthView({ onBack = null } = {}) {
+export function setupEarthView({ onBack = null, developerHints = true } = {}) {
   const button = document.getElementById('btn-earth');
   const map = document.getElementById('earth-map');
   const flat = document.getElementById('earth-flat');
@@ -294,7 +296,8 @@ export function setupEarthView({ onBack = null } = {}) {
     const url = new URL(window.location.href);
     if (url.searchParams.has('earth')) {
       url.searchParams.delete('earth');
-      window.history.replaceState(null, '', `${url.pathname}?${url.searchParams.toString()}`);
+      const rest = url.searchParams.toString();
+      window.history.replaceState(null, '', rest ? `${url.pathname}?${rest}` : url.pathname);
     }
   }
 
@@ -343,7 +346,9 @@ export function setupEarthView({ onBack = null } = {}) {
       .then((r) => (r.ok ? r.json() : null))
       .catch(() => null);
     if (!manifest?.tiles?.length) {
-      idleText = 'Earth has not been baked here yet (experiments/earth_bake.py).';
+      idleText = developerHints
+        ? 'Earth has not been baked here yet (experiments/earth_bake.py).'
+        : "Earth's map could not be loaded.";
       describe(null);
       if (!shown) {
         button.disabled = true;
