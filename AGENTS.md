@@ -100,8 +100,16 @@ height and width from the network and from the ground near it, and `carve_channe
   ground rises for longer than the window. That is the price of tiles agreeing.
 
 The source elevation has flaws the bake cannot hide entirely. Small holes are filled
-(`fill_source_pits`). Greenland and Antarctica also have straight steps of a kilometre or more
-where the source switches between ice surface and bedrock; those are still there.
+(`fill_source_pits`).
+Over Greenland and Antarctica the source mixes ice surface with bedrock (false seas inside the
+ice, kilometre steps, trenches), so there the ice-sheet model decides instead: `earth_ice.py`
+reads BedMachine by position alone (`ice_at`, like `dry_weight`), and `apply_ice` puts ice at
+its surface, makes BedMachine's ice and land land whatever their height (`extra_land` in
+`to_world_heights`), and turns its ocean into sea, per pixel on the padded ground. Never patch
+the polar ground per tile. The tile's climate raster carries the ice class in its alpha (255:
+not covered; `254 - round(254 * ice)`: covered, 0 = all ice, shelves included). Version 8
+changed only the tiles whose padded ground touches BedMachine (`ice_tiles`); `--upgrade`
+re-bakes those, makes the shelf tiles the source called sea (`land_only`), and marks the rest.
 Sea is not "below zero". Ground under sea level is sea only if the sea reaches it, and no tile
 can tell: the Qattara Depression, Chott Melrhir and the Caspian's shores are below sea level
 and dry. `earth_ocean.py` decides it once for the planet (`dry_basins.npz`) and tiles read the

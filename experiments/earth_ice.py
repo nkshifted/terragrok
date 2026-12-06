@@ -203,6 +203,73 @@ def apply_ice(elev_m: np.ndarray, s: IceSample | None) -> tuple[np.ndarray, np.n
     return e, (s.ice >= 0.5) | (free >= 0.5)
 
 
+def _covered_blocks(grid: IceGrid, block: int, land_only: bool = False) -> tuple[np.ndarray, np.ndarray]:
+    """(block rows, block cols) of the `block` x `block` cell squares holding a cell with a surface
+    (with `land_only`, one that is not ocean)."""
+    rows, cols = grid.mask.shape
+    br, bc = -(-rows // block), -(-cols // block)
+    hit = np.zeros((br, bc), dtype=bool)
+    for a in range(0, rows, block * 16):  # row bands: a whole-grid isfinite would be another 190 MB
+        band = np.asarray(grid.surface[a : a + block * 16], dtype=np.float32)
+        ok = np.isfinite(band) & (band != NO_DATA)
+        if land_only:
+            ok &= grid.mask[a : a + block * 16] != MASK_OCEAN
+        h, w = ok.shape
+        ok = np.pad(ok, ((0, -h % block), (0, -w % block)))
+        hit[a // block : a // block + ok.shape[0] // block] = ok.reshape(ok.shape[0] // block, block, bc, block).any(axis=(1, 3))
+    return np.nonzero(hit)
+
+
+def ice_tiles(grids: list[IceGrid] | None = None, margin_px: int | None = None, block: int = 64, land_only: bool = False) -> np.ndarray:
+    """GRID x GRID booleans [gj, gi]: does the tile's padded ground (its bake margin) touch BedMachine
+    cover > 0? With `land_only`, cover by a class other than ocean: only those tiles can hold ice or
+    BedMachine land where the source has open sea. Errs only towards marking: each square of `block` cells that holds a cell with a surface
+    is grown by the one cell the bilinear read fades over, and its exact lon/lat range is taken (a
+    polar stereographic square's latitude extremes are its farthest corner and its point nearest the
+    pole, its longitude extremes its corners; a square over the pole spans every longitude)."""
+    from rasterio.warp import transform
+
+    from earth_grid import GRID, TILE_PX
+
+    if margin_px is None:
+        from earth_bake import MARGIN_PX as margin_px  # here, not at the top: earth_bake imports this module
+    grids = load_grids() if grids is None else grids
+    m = margin_px / (TILE_PX - 1)  # the margin, in tiles
+    out = np.zeros((GRID, GRID), dtype=bool)
+    for g in grids:
+        br, bc = _covered_blocks(g, block, land_only)
+        if len(br) == 0:
+            continue
+        # The square's extent in projected metres, one cell wider on each side
+        xa = g.x0 + (bc * block - 1.0) * g.dx
+        xb = g.x0 + (np.minimum((bc + 1) * block, g.mask.shape[1]) - 1 + 1.0) * g.dx
+        ya = g.y0 + (br * block - 1.0) * g.dy
+        yb = g.y0 + (np.minimum((br + 1) * block, g.mask.shape[0]) - 1 + 1.0) * g.dy
+        x_lo, x_hi = np.minimum(xa, xb), np.maximum(xa, xb)
+        y_lo, y_hi = np.minimum(ya, yb), np.maximum(ya, yb)
+        pole = (x_lo <= 0) & (x_hi >= 0) & (y_lo <= 0) & (y_hi >= 0)
+        px = np.stack([x_lo, x_hi, x_hi, x_lo, np.clip(0.0, x_lo, x_hi)], axis=1)
+        py = np.stack([y_lo, y_lo, y_hi, y_hi, np.clip(0.0, y_lo, y_hi)], axis=1)
+        lon, lat = transform(g.crs, "EPSG:4326", px.ravel().tolist(), py.ravel().tolist())
+        lon = np.asarray(lon).reshape(px.shape)
+        lat = np.clip(np.asarray(lat).reshape(px.shape), -89.999, 89.999)
+        v = 0.5 - np.log(np.tan(np.pi / 4.0 + np.radians(lat) / 2.0)) / (2.0 * np.pi)
+        u = (lon[:, :4] + 180.0) / 360.0 % 1.0
+        wrap = u.max(axis=1) - u.min(axis=1) > 0.5  # the square crosses 180 degrees: unwrap its corners
+        u = np.where(wrap[:, None] & (u < 0.5), u + 1.0, u)
+        # Tile gj's padded ground is v in [(gj - m) / GRID, (gj + 1 + m) / GRID]; likewise for u
+        j0 = np.clip(np.ceil(v.min(axis=1) * GRID - 1.0 - m - 1e-9), 0, GRID - 1).astype(np.int64)
+        j1 = np.clip(np.floor(v.max(axis=1) * GRID + m + 1e-9), 0, GRID - 1).astype(np.int64)
+        i0 = np.ceil(u.min(axis=1) * GRID - 1.0 - m - 1e-9).astype(np.int64)
+        i1 = np.floor(u.max(axis=1) * GRID + m + 1e-9).astype(np.int64)
+        for k in range(len(br)):
+            if pole[k]:
+                out[j0[k] : j1[k] + 1, :] = True
+            else:
+                out[j0[k] : j1[k] + 1, np.arange(i0[k], i1[k] + 1) % GRID] = True
+    return out
+
+
 def _read_grid(path: Path, crs: str) -> dict:
     """One BedMachine file as int8-mask and float16 heights, read in row chunks (the float32 arrays are gigabytes)."""
     import h5py

@@ -48,6 +48,7 @@ from earth_grid import (  # noqa: E402
     tile_id,
 )
 from earth_hydro import network_reach_px, network_rivers, real_lakes, seeded_lakes  # noqa: E402
+from earth_ice import apply_ice, ice_at, ice_tiles  # noqa: E402
 from earth_ocean import dry_weight  # noqa: E402
 from river_carve import carve_channels  # noqa: E402
 from paths import OUT_DIR, VIEWER_WORLDS_DIR  # noqa: E402
@@ -71,7 +72,7 @@ MAX_SLOPE_DEG = 72.0
 MANIFEST_NAME = "earth_manifest.json"
 # Raised whenever a change here or in the steps a tile goes through alters what is baked. A tile
 # of an older version is baked again by the next run, so a planet is never left half and half.
-BAKE_VERSION = 7
+BAKE_VERSION = 8
 SOURCE_PAD_PX = 12  # source pixels read beyond a tile's outermost sample, for the filters below
 # The source has small bad patches: holes a few pixels across and hundreds of metres deep.
 SOURCE_PIT_M = 150.0
@@ -151,24 +152,38 @@ def dry_basin_tiles(margin_px: int = MARGIN_PX) -> np.ndarray:
 
 
 def upgrade_touched(min_free_gb: float = 15.0) -> None:
-    """Bring a planet to this BAKE_VERSION without baking all of it again. Versions 5 to 7
-    each changed only some tiles: 5 and 6 the ground in dry basins below sea level (land, then
-    at its true height), 7 the rivers and lakes beside the 180 degree join. Tiles that touch
-    either are baked; every other tile is the same under all four versions and is just marked."""
+    """Bring a planet from bake 4-7 to this BAKE_VERSION without baking all of it again. Versions
+    5 to 8 each changed only some tiles: 5 and 6 the ground in dry basins below sea level (land,
+    then at its true height), 7 the rivers and lakes beside the 180 degree join, 8 the ground
+    BedMachine covers (Greenland, Antarctica and their seas: `ice_tiles`). A tile is baked if a
+    version newer than its own touched it: one at bake 7 only if it touches the ice. A tile that
+    does not exist yet is baked where ice or BedMachine land may stand on the source's sea (an
+    ice shelf) or where a dry basin is. Every other tile is the same under all five versions and
+    is just marked."""
     basin = dry_basin_tiles()
-    touched = basin.copy()
-    touched[:, 0] = touched[:, GRID - 1] = True  # the two columns that meet at the join
+    old = basin.copy()  # what versions 5 to 7 changed
+    old[:, 0] = old[:, GRID - 1] = True  # the two columns that meet at the join
+    ice = ice_tiles(margin_px=MARGIN_PX)
+    ice_land = ice_tiles(margin_px=MARGIN_PX, land_only=True)
     sea_log = CACHE_DIR / "sea_tiles.json"
     sea = set(json.loads(sea_log.read_text())) if sea_log.exists() else set()
-    todo = [(gi, gj) for gj in range(GRID) for gi in range(GRID) if touched[gj, gi]]
-    print(f"{len(todo)} tiles touch a dry basin or the 180 degree join", flush=True)
+
+    def bake_of(wid: str) -> int | None:
+        p = VIEWER_WORLDS_DIR / f"{wid}.json"
+        return (json.loads(p.read_text()).get("earth") or {}).get("bake") if p.exists() else None
+
+    todo = [(gi, gj) for gj in range(GRID) for gi in range(GRID) if ice[gj, gi] or old[gj, gi]]
+    print(f"{len(todo)} tiles touch BedMachine's ice, a dry basin or the 180 degree join ({int(ice.sum())} the ice)", flush=True)
     done = 0
     for gi, gj in todo:
         wid = tile_id(gi, gj)
         if _is_baked(wid):
             continue
-        if not (VIEWER_WORLDS_DIR / f"{wid}.json").exists() and not basin[gj, gi]:
-            continue  # open sea at the join: never a tile, and this version does not make it one
+        bake = bake_of(wid)
+        if bake is None and not (basin[gj, gi] or ice_land[gj, gi]):
+            continue  # open sea: never a tile, and this version does not make it one
+        if bake is not None and bake >= 7 and not ice[gj, gi]:
+            continue  # bake 7 already has the basins and the join; it is marked below
         try:
             meta = bake_tile(gi, gj)
         except Exception as exc:
@@ -183,7 +198,7 @@ def upgrade_touched(min_free_gb: float = 15.0) -> None:
             continue
         meta = json.loads(path.read_text())
         e = meta.get("earth") or {}
-        if e.get("bake") in (4, 5, 6) and not touched[e["gj"], e["gi"]]:
+        if e.get("bake") in (4, 5, 6, 7) and not ice[e["gj"], e["gi"]] and (e["bake"] == 7 or not old[e["gj"], e["gi"]]):
             e["bake"] = BAKE_VERSION
             path.write_text(json.dumps(meta, indent=2))
             marked += 1
@@ -348,13 +363,16 @@ def read_climate(gi: int, gj: int, n: int = 512, margin: int = 16) -> dict[str, 
 INLAND_MASK = 32
 
 
-def to_world_heights(elev_m: np.ndarray, dry: np.ndarray | None = None) -> np.ndarray:
+def to_world_heights(elev_m: np.ndarray, dry: np.ndarray | None = None, extra_land: np.ndarray | None = None) -> np.ndarray:
     """Land scaled by V_SCALE; the sea floor kept shallow, as in chart.dem_to_viewer. `dry` is
     how strongly each pixel lies in a dry basin (earth_ocean.dry_weight), or None for nowhere:
-    there, ground below sea level is land like any other."""
+    there, ground below sea level is land like any other. `extra_land` marks pixels that are land
+    whatever their height (ice and BedMachine's land, from earth_ice.apply_ice), or is None."""
     land = elev_m >= 0.0
     if dry is not None:
         land = land | (dry >= 0.5)
+    if extra_land is not None:
+        land = land | extra_land
     # The bed starts SEA_MIN_DEPTH under the surface, however shallow the water: a bed a hair
     # below the sea shows through it as bare mud, and flickers against it from a distance
     return np.where(land, elev_m * V_SCALE, np.clip(elev_m * 0.05, -55.0, -SEA_MIN_DEPTH)).astype(np.float32)
@@ -375,16 +393,26 @@ def bake_tile(gi: int, gj: int, n: int = TILE_PX, worlds_dir: Path = VIEWER_WORL
     elev_m = read_elevation(gi, gj, n, margin)
     t_elev = time.perf_counter() - t0
     k = np.arange(-margin, n + margin, dtype=np.float64)
-    dry = dry_weight(np.array([node_merc(gi, a, n) for a in k]), np.array([node_merc(gj, a, n) for a in k]))
+    u_axis = np.array([node_merc(gi, a, n) for a in k])
+    v_axis = np.array([node_merc(gj, a, n) for a in k])
+    dry = dry_weight(u_axis, v_axis)
+    # Greenland and Antarctica: the source's ice is patched with bedrock (false seas, steps,
+    # trenches), so BedMachine's surface and classes take over, per pixel (earth_ice.py)
+    ice = ice_at(u_axis, v_axis)
+    elev_m, ice_land = apply_ice(elev_m, ice)
     core = slice(margin, -margin)
-    if float(elev_m[core, core].max()) <= 0.0 and (dry is None or float(dry[core, core].max()) < 0.5):
+    if (
+        float(elev_m[core, core].max()) <= 0.0
+        and (dry is None or float(dry[core, core].max()) < 0.5)
+        and (ice_land is None or not bool(ice_land[core, core].any()))
+    ):
         # A tile an earlier bake found land in (a change of rule can turn a speck of coast into
         # sea): take its files away, or the old tile stays on the map beside its new neighbours
         for stale in worlds_dir.glob(f"{world_id}.*"):
             stale.unlink()
         return {"id": world_id, "gi": gi, "gj": gj, "ocean": True}
 
-    elev = to_world_heights(elev_m, dry)
+    elev = to_world_heights(elev_m, dry, extra_land=ice_land)
     # Heights are drawn about 2-3x true proportion, so a real 45 degree face is near 70 here.
     # A lower limit shaves the great peaks (58 took 300 m off Everest).
     elev = _relax_angle_of_repose(elev, cell_size_m=WORLD_SPAN_M / n, max_slope_deg=MAX_SLOPE_DEG, iterations=6)
@@ -422,6 +450,12 @@ def bake_tile(gi: int, gj: int, n: int = TILE_PX, worlds_dir: Path = VIEWER_WORL
     temp_c = np.ascontiguousarray(temp_c[crop, crop])
     precip_mm = np.ascontiguousarray(precip_mm[crop, crop])
     t_season = np.ascontiguousarray(t_season[crop, crop])
+    ice_frac = ice_cover = None
+    if ice is not None:
+        # The climate raster's alpha holds the ice class (chart.pack_climate). Shelves are ice too:
+        # the tile does not tell floating from grounded. Finite only: a NaN would pack as full ice
+        ice_cover = np.nan_to_num(np.ascontiguousarray(ice.cover[crop, crop]), nan=0.0)
+        ice_frac = np.nan_to_num(np.minimum(ice.ice + ice.floating, ice.cover)[crop, crop], nan=0.0)
 
     hydro_prof = compute_biome_hydrology_profile(carved, temp_c, precip_mm, (n / 512.0) ** 2)
     inland = None if dry is None else np.ascontiguousarray(dry[crop, crop] >= 0.5)
@@ -445,7 +479,7 @@ def bake_tile(gi: int, gj: int, n: int = TILE_PX, worlds_dir: Path = VIEWER_WORL
     climate_n = 512
     # Packed rasters (tile_pack.py): a quarter of the raw size, which is what makes a whole
     # planet of tiles storable
-    clim_rgba = pack_climate(temp_c, precip_mm, t_season, climate_n).reshape(climate_n, climate_n, 4)
+    clim_rgba = pack_climate(temp_c, precip_mm, t_season, climate_n, ice=ice_frac, cover=ice_cover).reshape(climate_n, climate_n, 4)
     (worlds_dir / f"{world_id}.climate.u8z").write_bytes(pack_planes(clim_rgba))
     (worlds_dir / f"{world_id}.height.u16z").write_bytes(pack_heights(carved))
     (worlds_dir / f"{world_id}.masks.u8z").write_bytes(pack_planes(masks.astype(np.uint8)))
@@ -635,7 +669,8 @@ def bake_all(rows: range, min_free_gb: float, force: bool, drop_cache: bool) -> 
     tiles are skipped, and a tile that fails is reported and left for the next run."""
     import shutil
 
-    land = land_tiles()
+    # An ice shelf stands on what the source calls sea, so the coarse land mask does not see it
+    land = land_tiles() | ice_tiles(margin_px=0, land_only=True)
     sea_log = CACHE_DIR / "sea_tiles.json"  # tiles the coarse mask called land but hold none
     sea = set(json.loads(sea_log.read_text())) if sea_log.exists() else set()
     todo = [(gi, gj) for gj in rows for gi in range(GRID) if land[gj, gi]]
@@ -687,7 +722,7 @@ def main() -> None:
     ap.add_argument("--tile", help="gi,gj of the tile to bake")
     ap.add_argument("--ring", type=int, default=0, help="also bake this many rings of tiles around it")
     ap.add_argument("--force", action="store_true", help="re-bake tiles that already exist")
-    ap.add_argument("--upgrade", action="store_true", help="bake 4, 5 or 6 -> 7: re-bake only the tiles those versions changed")
+    ap.add_argument("--upgrade", action="store_true", help="bake 4-7 -> 8: re-bake only the tiles the newer versions changed")
     ap.add_argument("--overview", action="store_true", help="write the map the globe page's Earth picker shows")
     args = ap.parse_args()
     if args.overview:

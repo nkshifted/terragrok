@@ -197,3 +197,59 @@ def test_none_sample_changes_nothing():
     out, ice_land = ei.apply_ice(e, None)
     assert out is e
     assert ice_land is None
+
+
+def _tile_grid(gi, gj, shrink=0.0, cells=60):
+    """A 3413 grid all grounded ice whose covered cells fill tile (gi, gj), less `shrink` (in tiles) on each side."""
+    from earth_grid import GRID
+
+    lo_u, hi_u = (gi + shrink) / GRID, (gi + 1 - shrink) / GRID
+    lo_v, hi_v = (gj + shrink) / GRID, (gj + 1 - shrink) / GRID
+    t = np.linspace(0.0, 1.0, 41)
+    bu = np.concatenate([lo_u + t * (hi_u - lo_u), np.full(41, hi_u), hi_u - t * (hi_u - lo_u), np.full(41, lo_u)])
+    bv = np.concatenate([np.full(41, lo_v), lo_v + t * (hi_v - lo_v), np.full(41, hi_v), hi_v - t * (hi_v - lo_v)])
+    lonlat = np.array([merc_to_lonlat(a, b) for a, b in zip(bu, bv)])
+    xs, ys = transform("EPSG:4326", "EPSG:3413", lonlat[:, 0].tolist(), lonlat[:, 1].tolist())
+    x0, x1, y0, y1 = min(xs), max(xs), min(ys), max(ys)
+    d = max(x1 - x0, y1 - y0) / (cells - 1)
+    g = _grid(x0=x0 - d, y0=y1 + d, d=d)
+    rows = cols = cells + 2
+    g = ei.IceGrid(g.crs, g.x0, g.y0, d, -d, np.full((rows, cols), ei.MASK_GROUNDED, np.uint8), np.full((rows, cols), 2500.0, np.float32), np.zeros((rows, cols), np.float32))
+    # Keep only cells whose centre lies in the (shrunk) tile
+    r, c = np.meshgrid(np.arange(rows), np.arange(cols), indexing="ij")
+    lon, lat = _lonlat(g, r, c)
+    u = (lon + 180.0) / 360.0
+    v = 0.5 - np.log(np.tan(np.pi / 4 + np.radians(lat) / 2)) / (2 * np.pi)
+    inside = (u >= lo_u) & (u <= hi_u) & (v >= lo_v) & (v <= hi_v)
+    g.surface[~inside] = np.nan
+    return g
+
+
+def test_ice_tiles_marks_padded_reach():
+    from earth_grid import GRID
+
+    gi, gj = 30, 10
+    marked = ei.ice_tiles([_tile_grid(gi, gj)], margin_px=96)
+    want = np.zeros((GRID, GRID), bool)
+    want[gj - 1 : gj + 2, gi - 1 : gi + 2] = True
+    assert np.array_equal(marked, want)
+    # Ice well inside the tile (farther from its edges than the neighbours' margins reach) marks it alone
+    inner = ei.ice_tiles([_tile_grid(gi, gj, shrink=0.15)], margin_px=96)
+    want[:] = False
+    want[gj, gi] = True
+    assert np.array_equal(inner, want)
+
+
+def test_ice_tiles_over_the_pole_marks_the_whole_row():
+    from earth_grid import GRID
+
+    marked = ei.ice_tiles([_antarctic()], margin_px=96)
+    assert marked[GRID - 1].all()
+    assert not marked[: GRID // 2].any()
+
+
+def test_ice_tiles_land_only_skips_open_ocean():
+    g = _tile_grid(30, 10)
+    g.mask[:] = ei.MASK_OCEAN
+    assert ei.ice_tiles([g], margin_px=96).sum() == 9
+    assert not ei.ice_tiles([g], margin_px=96, land_only=True).any()
