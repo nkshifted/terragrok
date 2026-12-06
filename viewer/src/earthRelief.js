@@ -22,3 +22,12 @@ export function reliefConstants(earth) {
   if (!earth) return null;
   return earth.relief ?? RELIEF_DEFAULTS;
 }
+
+/** What the elevation readout divides by: the factor where the ground under the point is land
+ *  BedMachine covers, else 1. The bake stretched land only, so a glider's altitude over covered
+ *  sea is not divided. @param {number} latDeg @param {boolean} covered @param {boolean} groundIsLand
+ *  @param {{target:number,kMax:number,base:number}|null} relief */
+export function readoutReliefFactor(latDeg, covered, groundIsLand, relief) {
+  if (!relief || !groundIsLand) return 1;
+  return reliefFactor(latDeg, covered ? 1 : 0, relief);
+}

@@ -32,7 +32,7 @@ import {
   tileAt,
   tileKey,
 } from './seamAtlas.js';
-import { reliefConstants, reliefFactor } from './earthRelief.js';
+import { readoutReliefFactor, reliefConstants } from './earthRelief.js';
 
 // ---------- Renderer & Scene ----------
 const canvas = document.getElementById('scene');
@@ -2419,8 +2419,11 @@ function updateTelemetry() {
   // and a tile marked rather than re-baked has no record), so any Earth tile takes the defaults
   const relief = reliefConstants(scaleMeta?.earth);
   if (onLand && relief) {
+    // Only the ground under the point decides: the bake stretched land, never the sea, so a
+    // glider's altitude over covered sea is not divided
+    const groundIsLand = elev > 0 || notSea(pt.x, pt.z);
     const where = explorerLatLon(pt.x, pt.z);
-    if (where) shownM /= reliefFactor(where.lat, clim && clim.alpha < 254.5 ? 1 : 0, relief);
+    if (where) shownM /= readoutReliefFactor(where.lat, Boolean(clim && clim.alpha < 254.5), groundIsLand, relief);
   }
   elElev.textContent = `${Math.round(shownM).toLocaleString('en-US')} m`;
   updateCloseupLink();

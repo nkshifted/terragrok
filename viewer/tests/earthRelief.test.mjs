@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { RELIEF_DEFAULTS, reliefConstants, reliefFactor } from '../src/earthRelief.js';
+import { RELIEF_DEFAULTS, readoutReliefFactor, reliefConstants, reliefFactor } from '../src/earthRelief.js';
 
 const relief = { target: 1.5, kMax: 3, base: 3.13086 };
 
@@ -27,4 +27,11 @@ test('the constants are planet-wide: a tile without earth.relief (marked, not re
   assert.equal(reliefConstants({ gi: 1, gj: 2, relief: own }), own);
   assert.equal(reliefConstants({ gi: 1, gj: 2 }), RELIEF_DEFAULTS);
   assert.equal(reliefConstants(undefined), null); // not Earth: a close-up or a generated world
+});
+
+test('the readout divides only over land: a glider above covered sea keeps its altitude', () => {
+  assert.equal(readoutReliefFactor(84, true, false, relief), 1); // sea under the point, covered
+  assert.equal(readoutReliefFactor(84, true, true, relief), 3); // covered land
+  assert.equal(readoutReliefFactor(84, false, true, relief), 1); // land beyond BedMachine
+  assert.equal(readoutReliefFactor(84, true, true, null), 1); // not an Earth tile
 });
