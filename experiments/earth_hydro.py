@@ -36,8 +36,9 @@ LAKE_MAX_ICE = RIVER_MAX_ICE  # nor are lakes cut or drawn where BedMachine's ic
 # A river that reaches RIVER_MIN_CMS a short way below a lake is drawn from the lake, not from
 # the point where it happens to get big enough: otherwise it starts in the open beside the lake
 HEAD_TO_LAKE_KM = 15.0
-# The last number is a version: raise it when drawn_reaches changes, so the cache is rebuilt
-_DRAWN_RULES = np.array([RIVER_MIN_CMS, RIVER_MIN_SUMMER_C, HEAD_TO_LAKE_KM, 3.0, RIVER_MAX_ICE], dtype=np.float64)
+# The last number is a version: raise it when drawn_reaches or the ice answer it reads changes, so the
+# cache is rebuilt (4: the Greenland ice grid keeps off Ellesmere Island)
+_DRAWN_RULES = np.array([RIVER_MIN_CMS, RIVER_MIN_SUMMER_C, HEAD_TO_LAKE_KM, 4.0, RIVER_MAX_ICE], dtype=np.float64)
 LAKE_MIN_KM2 = 1.0
 _RIVERS: dict[str, np.ndarray] | None = None
 

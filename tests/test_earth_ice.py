@@ -255,3 +255,62 @@ def test_ice_tiles_land_only_skips_open_ocean():
     g.mask[:] = ei.MASK_OCEAN
     assert ei.ice_tiles([g], margin_px=96).sum() == 9
     assert not ei.ice_tiles([g], margin_px=96, land_only=True).any()
+
+
+def _two_lands():
+    """A 40x60 sea with a home landmass in the middle right (cols 40-55), a foreign one running off the
+    grid's left edge (cols < 12), an island near each, and the strait between them."""
+    land = np.zeros((40, 60), bool)
+    land[2:38, 40:56] = True  # home
+    land[:, :12] = True  # foreign: it runs off the grid
+    land[18:21, 34:37] = True  # home's island, 3 cells off its coast
+    land[5:8, 14:17] = True  # foreign island, 2 cells off the foreign coast
+    return land
+
+
+def test_foreign_land_is_dropped_and_all_the_sea_kept():
+    land = _two_lands()
+    land[20:23, 4:7] = False  # a lake inside the foreign land
+    land[20:23, 46:49] = False  # and one inside home
+    drop = ei._foreign_land(land, home=[(10, 50)])
+    want = np.zeros_like(land)
+    want[:, :12] = True  # the foreign land, its lake included
+    want[5:8, 14:17] = True  # the foreign island goes with the land it is nearer to
+    assert np.array_equal(drop, want)  # home, its island and lake, and the open sea are kept
+    # So the rim runs along the foreign coast: no kept land touches dropped land
+    for axis in (0, 1):
+        a, b = np.moveaxis(drop, axis, 0), np.moveaxis(land, axis, 0)
+        assert not ((a[1:] & ~a[:-1] & b[:-1]) | (a[:-1] & ~a[1:] & b[1:])).any()
+
+
+def test_foreign_coast_is_covered_only_as_sea():
+    """Next to dropped land the grid speaks only through its sea cells: wherever it covers a
+    point there (cover >= 0.5, what the climate alpha calls covered), it says sea, so the bake
+    makes it sea and no covered land meets the summer rule along a line."""
+    g = _grid()
+    g.mask[:] = ei.MASK_OCEAN
+    g.mask[:, 3:] = ei.MASK_FREE_LAND
+    g.surface[:, 3:] = np.nan  # dropped (foreign) land
+    g.bed[:, 3:] = np.nan
+    r, c = np.meshgrid(np.linspace(0.5, 4.5, 9), np.linspace(0.0, 5.0, 41), indexing="ij")
+    s = ei.sample_grid(g, *_lonlat(g, r, c))
+    assert (s.cover[:, c[0] > 3.0] == 0).all()
+    covered = s.cover >= 0.5
+    assert covered.any() and (s.ocean[covered] >= 0.5).all()
+    out, ice_land = ei.apply_ice(np.full(s.cover.shape, 30.0, np.float32), s)
+    assert (out[covered] < 0).all() and not ice_land.any()
+
+
+def test_foreign_land_needs_seeds_on_land():
+    land = _two_lands()
+    import pytest
+
+    with pytest.raises(ValueError):
+        ei._foreign_land(land, home=[(20, 25)])
+
+
+def test_nothing_foreign_when_no_land_runs_off_the_grid():
+    land = _two_lands()
+    land[:, :12] = False
+    land[5:8, 14:17] = False
+    assert not ei._foreign_land(land, home=[(20, 50)]).any()

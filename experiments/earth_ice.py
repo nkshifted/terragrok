@@ -30,11 +30,18 @@ from paths import OUT_DIR  # noqa: E402
 
 CACHE_DIR = OUT_DIR / "earth_cache"
 BEDMACHINE_DIR = CACHE_DIR / "bedmachine"
-ICE_CACHE = CACHE_DIR / "ice" / "bedmachine_v1.npz"
+ICE_CACHE = CACHE_DIR / "ice" / "bedmachine_v2.npz"  # v2: the Greenland grid keeps off Canada
 FILES = (
     ("EPSG:3413", "BedMachineGreenland-*.nc", "NSIDC-0645 (BedMachine Greenland, v7)"),
     ("EPSG:3031", "*BedMachineAntarctica*.nc", "NSIDC-0756 (BedMachine Antarctica, v4)"),
 )
+# The Greenland grid's rectangle also maps part of Ellesmere Island. It speaks for Greenland (its
+# islands included) and the sea, not for Ellesmere: where its rim crossed land, the off-grid summer
+# rule said ice beside BedMachine's ice-free land, a long straight line. Its rim now runs along
+# Ellesmere's coast, and there it covers a point (cover >= 0.5) only through sea cells, so a covered
+# point is baked as sea and the land beside it is the summer rule's. (Its sea stays covered, so the
+# source's sea-ice slabs in Nares Strait are still made sea.)
+GREENLAND_HOME = ((-40.0, 72.0),)  # (lon, lat) on Greenland: the ice sheet
 
 MASK_OCEAN = 0
 MASK_FREE_LAND = 1
@@ -295,6 +302,57 @@ def _read_grid(path: Path, crs: str) -> dict:
     return {"crs": crs, "x0": x[0], "y0": y[0], "dx": x[1] - x[0], "dy": y[1] - y[0], "mask": mask, "surface": surface, "bed": bed}
 
 
+def _foreign_land(land: np.ndarray, home: list[tuple[int, int]]) -> np.ndarray:
+    """Land cells of a grid that belong to another country: the landmasses (8-connected) that run
+    off the grid (a grid cannot speak for land it maps only part of) other than those holding the
+    `home` cells (row, col), and every other island most of whose cells are nearer to them than to
+    the home landmasses; with them, the water enclosed in that land (lakes and fjord heads the grid
+    calls ocean: a lake mostly shored by foreign land). The open sea, the largest water, is never
+    foreign."""
+    from scipy import ndimage as ndi
+
+    lab, n = ndi.label(land, structure=np.ones((3, 3), dtype=bool))
+    home_ids = [int(lab[r, c]) for r, c in home]
+    if 0 in home_ids:
+        raise ValueError(f"home cells must be land: {home}")
+    edge = np.unique(np.concatenate([lab[0], lab[-1], lab[:, 0], lab[:, -1]]))
+    away_ids = np.setdiff1d(edge, [0, *home_ids])
+    if len(away_ids) == 0:
+        return np.zeros(land.shape, dtype=bool)
+    home_land, away_land = np.isin(lab, home_ids), np.isin(lab, away_ids)
+    nearer_away = ndi.distance_transform_edt(~away_land) < ndi.distance_transform_edt(~home_land)
+    share = np.zeros(n + 1)
+    share[1:] = ndi.mean(nearer_away, lab, index=np.arange(1, n + 1))  # per island: how much of it is nearer away
+    away = away_land | (land & ~home_land & (share[lab] > 0.5))
+    del lab, nearer_away, home_land, away_land
+    water, m = ndi.label(~land)  # 4-connected
+    if m <= 1:
+        return away
+    sizes = np.bincount(water.ravel(), minlength=m + 1)
+    sizes[0] = 0
+    shore = ndi.grey_dilation(water, size=(3, 3)) * land  # beside each land cell, a water body's label
+    of_shore = np.bincount(shore.ravel(), minlength=m + 1)
+    of_away = np.bincount(shore.ravel(), weights=away.ravel(), minlength=m + 1)
+    enclosed = of_away > 0.5 * np.maximum(of_shore, 1)
+    enclosed[[0, int(np.argmax(sizes))]] = False
+    return away | enclosed[water]
+
+
+def _cells(g: dict, lonlat: tuple[tuple[float, float], ...]) -> list[tuple[int, int]]:
+    """Nearest (row, col) of a grid read by `_read_grid` to each (lon, lat)."""
+    from rasterio.warp import transform
+
+    xs, ys = transform("EPSG:4326", g["crs"], [p[0] for p in lonlat], [p[1] for p in lonlat])
+    return [(round((y - g["y0"]) / g["dy"]), round((x - g["x0"]) / g["dx"])) for x, y in zip(xs, ys)]
+
+
+def _keep_to_greenland(g: dict) -> None:
+    """No data (NaN surface and bed) on the Greenland grid's foreign land: see GREENLAND_HOME."""
+    drop = _foreign_land(g["mask"] != MASK_OCEAN, _cells(g, GREENLAND_HOME))
+    g["surface"][drop] = np.nan
+    g["bed"][drop] = np.nan
+
+
 def _build() -> None:
     packed: dict[str, np.ndarray] = {}
     for i, (crs, pattern, dataset) in enumerate(FILES):
@@ -303,6 +361,8 @@ def _build() -> None:
             names = ", ".join(f"{p} ({d})" for _, p, d in FILES)
             raise FileNotFoundError(f"Ice cache needs both BedMachine files: {names}. Download them from NSIDC (datasets NSIDC-0645 and NSIDC-0756) into {BEDMACHINE_DIR}; missing {pattern}.")
         g = _read_grid(found[-1], crs)
+        if crs == "EPSG:3413":
+            _keep_to_greenland(g)
         packed[f"crs{i}"] = np.array(g["crs"])
         packed[f"geo{i}"] = np.array([g["x0"], g["y0"], g["dx"], g["dy"]], dtype=np.float64)
         for k in ("mask", "surface", "bed"):

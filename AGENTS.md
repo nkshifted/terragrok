@@ -106,7 +106,9 @@ ice, kilometre steps, trenches), so there the ice-sheet model decides instead: `
 reads BedMachine by position alone (`ice_at`, like `dry_weight`), and `apply_ice` puts ice at
 its surface, makes BedMachine's ice and land land whatever their height (`extra_land` in
 `to_world_heights`), and turns its ocean into sea, per pixel on the padded ground. Never patch
-the polar ground per tile. The tile's climate raster carries the ice class in its alpha (255:
+the polar ground per tile. The Greenland grid also maps part of Ellesmere Island; its cache drops
+that land (`_foreign_land`), so its rim runs along Ellesmere's coast in the sea, never across land
+where the off-grid summer rule would meet BedMachine's classes in a straight line. The tile's climate raster carries the ice class in its alpha (255:
 not covered; `254 - round(254 * ice)`: covered, 0 = all ice, shelves included). Version 8
 changed only the tiles whose padded ground touches BedMachine (`ice_tiles`); `--upgrade`
 re-bakes those, makes the shelf tiles the source called sea (`land_only`), and marks the rest.

@@ -114,7 +114,8 @@ In `bake_tile`, right after `read_elevation`, on the padded ground:
   takes BedMachine's surface. Where it says ocean and the source says land, the ground becomes
   sea, as above. Elsewhere ice-free land keeps the source's heights, which are detailed there.
   That removes the stepped shores on ice-free coast too, which the 82.14N acceptance needs. (Greenland v7 maps
-  Ellesmere Island too, so that is covered like Greenland.)
+  Ellesmere Island too. That was first covered like Greenland; since the final review (2026-12-06)
+  the cache drops Ellesmere's land, keeping its sea, so the grid's rim never crosses land.)
 - The biome refinement's snowfield smoothing stays off for ice (as for all Earth ground).
 - The river rule `drawn_reaches` drops reaches under grounded ice by the ice class instead of
   `RIVER_MIN_SUMMER_C`. Where there is no BedMachine coverage, the summer rule stays. Changing
