@@ -25,7 +25,7 @@
 
 ## Review Focus
 
-1. **A tile crossed by the edge of BedMachine's grid or coverage** (the Greenland grid's rectangle, "non-Greenland land"): heights and colour must fade, with no step. Test: `test_apply_ice_cover_ramp_has_no_step` (Task 2).
+1. **A tile crossed by the edge of BedMachine's grid or coverage** (the Greenland grid's rectangle where it crosses Canadian islands): heights and colour must fade, with no step. Test: `test_apply_ice_cover_ramp_has_no_step` (Task 2).
 2. **Antarctic tiles at the 180 degree join:** `ice_at` at u = 0 and u = 1 must agree. Test: `test_ice_at_wraps_at_the_join` (Task 1).
 3. **BedMachine fill values / NaN in `surface` or `bed`:** must give finite heights, never NaN, and count as no ice data there. Test: `test_nan_surface_is_no_data` (Task 1).
 4. **Ice whose surface rounds to 0 m or below** (thin floating ice at the front): must not be baked as sea. Test: `test_ice_never_below_sea` (Task 2).
@@ -33,13 +33,20 @@
 
 ---
 
-### Task 0: Get BedMachine (the user)
+### Task 0: Get BedMachine (the user) — DONE 2026-12-05
 
-Not code. Ask the user to do it, then check.
+The user downloaded both files. Checked on 2026-12-05:
+
+- `out/earth_cache/bedmachine/BedMachineGreenland-v7.nc`: 150 m, EPSG:3413, `y` descending. Mask 0 ocean, 1 ice-free land, 2 grounded ice, 3 floating ice; there is **no class 4**. Ellesmere Island is mapped (80N 80W is grounded ice). Baffin, Iceland and Svalbard are outside the grid. `bed` has `_FillValue -9999`; `surface` has none.
+- `out/earth_cache/bedmachine/NSIDC-0756_BedMachineAntarctica_19700101-20191001_V04.1.nc` (v4): 500 m, EPSG:3031, 13333 x 13333, `y` descending. Mask 0-3 as above, 4 = Lake Vostok. `surface` and `bed` have `_FillValue -9999`.
+- Both: heights above the EIGEN-6C4 geoid, which is close enough to the elevation source's datum. Licence attribute: "No restrictions on access or use". Both also carry an `rgi` mask (RGI v7.0 glacier outlines), which is useful for the later glacier step.
+- Spot checks: 67.498N 40.753W is grounded, surface 2452 m (the trench is not in BedMachine). 69.25N 50.7W is ice-free land, 368 m. 82.14N 58.86W is ocean, bed -102 m.
+
+The steps below are kept as a record.
 
 - [ ] **Step 1:** Ask the user to download, with their NASA Earthdata login, into `out/earth_cache/bedmachine/`:
-  - BedMachine Greenland v5, `BedMachineGreenland-v5.nc` (NSIDC IDBMG4)
-  - BedMachine Antarctica v3, `BedMachineAntarctica-v3.nc` (NSIDC-0756)
+  - BedMachine Greenland (NSIDC IDBMG4)
+  - BedMachine Antarctica (NSIDC-0756)
   Also ask them to note the licence and citation shown on each NSIDC page, for the spec's "Open before shipping".
 - [ ] **Step 2:** Check the files and record what Task 1 assumes:
 
@@ -60,12 +67,12 @@ Expected: `x`, `y` (1-D, metres), and `mask`, `surface`, `bed` (2-D, `y` by `x`)
 **Interfaces:**
 - Produces:
   - `@dataclass(frozen=True) class IceGrid: crs: str; x0: float; y0: float; dx: float; dy: float; mask: np.ndarray (uint8, rows x cols); surface: np.ndarray (float32, m, NaN = none); bed: np.ndarray (float32, m, NaN = none)`. Sample `(r, c)` sits at `(x0 + c*dx, y0 + r*dy)`; `dy` may be negative.
-  - `@dataclass class IceSample: cover, ice, floating, ocean, surface_m, bed_m` (float32 arrays of one shape). `cover` 0..1 is how far BedMachine speaks for the point. `ice`, `floating` and `ocean` are 0..1 fractions, already multiplied by `cover`. `surface_m` and `bed_m` are finite wherever `cover > 0`.
-  - `MASK_OCEAN = 0, MASK_FREE_LAND = 1, MASK_GROUNDED = 2, MASK_FLOATING = 3, MASK_OTHER = 4` with `OTHER_IS_ICE = {"EPSG:3413": False, "EPSG:3031": True}` (Greenland's 4 is not covered; Antarctica's 4, Lake Vostok, is grounded ice).
+  - `@dataclass class IceSample: cover, ice, floating, ocean, surface_m, bed_m` (float32 arrays of one shape). `cover` 0..1 is how far BedMachine speaks for the point: inside a grid, with a finite surface. `ice`, `floating` and `ocean` are 0..1 fractions, already multiplied by `cover`. `surface_m` and `bed_m` are finite wherever `cover > 0`.
+  - `MASK_OCEAN = 0, MASK_FREE_LAND = 1, MASK_GROUNDED = 2, MASK_FLOATING = 3, MASK_VOSTOK = 4` (4 appears only in Antarctica and counts as grounded ice). Values of `-9999` in `surface` or `bed` are no data (NaN).
   - `sample_grid(grid: IceGrid, lon: np.ndarray, lat: np.ndarray) -> IceSample` (pure; tests use synthetic grids).
   - `ice_at_lonlat(lon: np.ndarray, lat: np.ndarray, grids: list[IceGrid] | None = None) -> IceSample | None`: combines both sheets. `None` when no point has `cover > 0`. `grids=None` loads the cache.
   - `ice_at(u: np.ndarray, v: np.ndarray, grids=None) -> IceSample | None`: the same signature shape as `earth_ocean.dry_weight`. `u` are columns and `v` rows (Mercator 0..1), and the result is `len(v) x len(u)`.
-  - `load_grids() -> list[IceGrid]`: builds `out/earth_cache/ice/bedmachine_v1.npz` from the NetCDF files on first use. Fails with a message naming the two files, the NSIDC dataset ids and the folder when they are missing.
+  - `load_grids() -> list[IceGrid]`: builds `out/earth_cache/ice/bedmachine_v1.npz` on first use from the two files named in Task 0 (match them with `BedMachineGreenland-*.nc` and `*BedMachineAntarctica*.nc`). Fails with a message naming the two files, the NSIDC dataset ids and the folder when they are missing.
   - `ice_tiles(grids=None, margin_px: int = MARGIN_PX) -> np.ndarray` (GRID x GRID bool `[gj, gi]`): does a tile's padded ground touch `cover > 0`.
 
 - [ ] **Step 1: Write the failing tests** in `tests/test_earth_ice.py` with a synthetic `IceGrid` in EPSG:3413 (a 6x6 block: ocean in column 0, free land in column 1, grounded ice in 2-4 with `surface` 2500 m, floating in column 5 with `surface` 30 m):
@@ -73,7 +80,7 @@ Expected: `x`, `y` (1-D, metres), and `mask`, `surface`, `bed` (2-D, `y` by `x`)
 ```python
 def test_sample_inside_cell_is_bilinear():          # midway between free land (1) and grounded (2): ice == 0.5, cover == 1
 def test_outside_grid_is_not_covered():             # cover == 0 and ice == 0 beyond the grid
-def test_greenland_other_land_is_not_covered():     # mask 4 in EPSG:3413 gives cover == 0
+def test_fill_value_is_no_data():                  # a -9999 surface cell gives cover 0 there
 def test_vostok_is_grounded_ice():                  # mask 4 in EPSG:3031 gives ice == 1
 def test_nan_surface_is_no_data():                  # a NaN surface cell gives cover 0 there and finite surface_m everywhere
 def test_ice_at_is_position_only():                 # ice_at on two overlapping (u, v) windows gives identical values on the shared samples
@@ -85,7 +92,7 @@ def test_ice_at_none_far_from_ice():                # an equatorial window retur
 Run: `uv run --with pytest pytest tests/test_earth_ice.py -q`
 Expected: FAIL (`ModuleNotFoundError: earth_ice`)
 
-- [ ] **Step 3: Implement `earth_ice.py`.** Reproject with `rasterio.warp.transform("EPSG:4326", grid.crs, lon, lat)`. Sample each class indicator (`mask == k`, as float) and the heights bilinearly with `scipy.ndimage.map_coordinates(order=1, mode="constant", cval=0)`. Take `cover` from the in-grid, not-"other", finite-surface indicator. Normalise each weighted height by the bilinear weight of its finite cells. Never threshold nearest-neighbour: edges must come out as straight lines between cell centres, not 150-500 m stairs. In `load_grids`, read with `h5py`. Store `mask` as uint8 and heights as float16 or float32 (builder's call), in one `np.savez_compressed`. Version the cache by name (`_v1`).
+- [ ] **Step 3: Implement `earth_ice.py`.** Reproject with `rasterio.warp.transform("EPSG:4326", grid.crs, lon, lat)`. Sample each class indicator (`mask == k`, as float) and the heights bilinearly with `scipy.ndimage.map_coordinates(order=1, mode="constant", cval=0)`. Take `cover` from the in-grid, finite-surface indicator. Normalise each weighted height by the bilinear weight of its finite cells. Never threshold nearest-neighbour: edges must come out as straight lines between cell centres, not 150-500 m stairs. In `load_grids`, read with `h5py`. Store `mask` as uint8 and heights as float16 or float32 (builder's call), in one `np.savez_compressed`. Version the cache by name (`_v1`).
 
 - [ ] **Step 4: Run the tests.** Expected: 8 passed. Then `just test`: all pass.
 

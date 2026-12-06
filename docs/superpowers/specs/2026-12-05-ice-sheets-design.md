@@ -56,14 +56,14 @@ was approved for its look: firn, bare blue ice, crevasses, nunataks, a moraine e
   the crop.
 - "Is this sea?" has one rule (`underSea` / `NOT_SEA_MASK` in `vehiclePhysics.js`). Ice must
   not need a second one: grounded ice is baked above sea level, so the existing rule holds.
-- The ship target is a public website. BedMachine's licence and citation terms must be
-  confirmed before tiles built from it are published.
+- The ship target is a public website. BedMachine's files say "No restrictions on access or
+  use"; the site should cite it.
 - BedMachine is downloaded from NSIDC with a NASA Earthdata login, which the user must create
   and use. Nothing is fetched automatically.
 
 ## Approaches considered
 
-- **A. BedMachine Greenland v5 + Antarctica v3 (chosen by the user).** One source per sheet
+- **A. BedMachine Greenland + Antarctica (chosen by the user; downloaded as Greenland v7 and Antarctica v4).** One source per sheet
   gives a per-point class (ocean, ice-free land, grounded ice, floating ice) and the
   ice-surface height, at 150 m (Greenland) and 500 m (Antarctica), in polar stereographic
   projections. It settles step 1 and the ice-shelf half of step 2 together. Cost: a few GB,
@@ -113,8 +113,8 @@ In `bake_tile`, right after `read_elevation`, on the padded ground:
   check; our call). Where BedMachine says ice-free land and the source says sea, the ground
   takes BedMachine's surface. Where it says ocean and the source says land, the ground becomes
   sea, as above. Elsewhere ice-free land keeps the source's heights, which are detailed there.
-  That removes the stepped shores on ice-free coast too, which the 82.14N acceptance needs. Its
-  "non-Greenland land" class (part of Ellesmere Island) is treated as no coverage.
+  That removes the stepped shores on ice-free coast too, which the 82.14N acceptance needs. (Greenland v7 maps
+  Ellesmere Island too, so that is covered like Greenland.)
 - The biome refinement's snowfield smoothing stays off for ice (as for all Earth ground).
 - The river rule `drawn_reaches` drops reaches under grounded ice by the ice class instead of
   `RIVER_MIN_SUMMER_C`. Where there is no BedMachine coverage, the summer rule stays. Changing
@@ -199,5 +199,5 @@ real thing:
 
 ## Open before shipping
 
-- Confirm BedMachine's licence and citation terms for a published website, and add the
-  citation wherever the site credits its sources.
+- Both files say "No restrictions on access or use" (checked 2026-12-05). Cite BedMachine
+  (Morlighem et al.) wherever the site credits its sources.
