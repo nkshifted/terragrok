@@ -32,6 +32,7 @@ RIVER_MIN_CMS = 8.0  # smaller rivers are not drawn
 RIVER_MIN_SUMMER_C = 1.5  # nor are those under ice that lasts the summer (the ice sheets' "rivers")
 # (where BedMachine covers a reach's start, its ice class decides that instead: see `drawn_reaches`)
 RIVER_MAX_ICE = 0.5
+LAKE_MAX_ICE = RIVER_MAX_ICE  # nor are lakes cut or drawn where BedMachine's ice is this much or more
 # A river that reaches RIVER_MIN_CMS a short way below a lake is drawn from the lake, not from
 # the point where it happens to get big enough: otherwise it starts in the open beside the lake
 HEAD_TO_LAKE_KM = 15.0
@@ -351,10 +352,15 @@ def _hits(bbox: np.ndarray, bounds: tuple[float, float, float, float]) -> np.nda
 
 
 def real_lakes(
-    elev: np.ndarray, gi: int, gj: int, n: int, margin: int, v_scale: float
+    elev: np.ndarray, gi: int, gj: int, n: int, margin: int, v_scale: float, ice: np.ndarray | None = None
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Cut the real lakes of a padded tile into `elev` (world metres): a basin at each lake's
-    real surface height. Returns (elev, lake mask, lake surface level)."""
+    real surface height. Returns (elev, lake mask, lake surface level).
+
+    `ice` is BedMachine's ice fraction (grounded and floating) at each padded pixel, a function
+    of position alone (earth_ice.ice_at; NaN or None where it does not speak). No lake is cut or
+    drawn where it is LAKE_MAX_ICE or more: HydroLAKES outlines melt ponds on the ice shelves,
+    and a basin cut there would read as sea through the ice."""
     from PIL import Image, ImageDraw
 
     from earth_ocean import lake_dry_weight
@@ -391,6 +397,8 @@ def real_lakes(
         draw_l.polygon(poly, fill=level)
         draw_d.polygon(poly, fill=float(np.clip(float(lakes["depth"][lake]) * v_scale * 2.0, 1.5, 12.0)))
     lake_mask = np.asarray(mask_img) > 0
+    if ice is not None:
+        lake_mask &= ~(np.nan_to_num(ice, nan=0.0) >= LAKE_MAX_ICE)  # per pixel, so tiles agree
     lake_level = np.asarray(level_img, dtype=np.float32).copy()
     if lake_mask.any():
         inward = distance_transform_edt(lake_mask)

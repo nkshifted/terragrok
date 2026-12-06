@@ -438,7 +438,7 @@ def bake_tile(gi: int, gj: int, n: int = TILE_PX, worlds_dir: Path = VIEWER_WORL
     # tile, so what is cut near an edge is the same in the tile beyond it
     world_m_per_px = WORLD_SPAN_M / (n - 1)
     assert margin >= network_reach_px(world_m_per_px), "the margin must cover what a tile's rivers depend on"
-    elev, lake_pad, level_pad = real_lakes(elev, gi, gj, n, margin, v_scale=V_SCALE)
+    elev, lake_pad, level_pad = real_lakes(elev, gi, gj, n, margin, v_scale=V_SCALE, ice=None if ice is None else ice.ice)
     courses, rivers_data = network_rivers(elev, lake_pad, level_pad, gi, gj, n, margin, world_m_per_px)
     lake_block = binary_dilation(lake_pad, iterations=1) if lake_pad.any() else None
     elev, wet = carve_channels(elev, courses, world_m_per_px, blocked=lake_block)
