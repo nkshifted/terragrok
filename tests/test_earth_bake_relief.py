@@ -51,6 +51,14 @@ def test_relief_base_is_shared():
     assert abs(ei.base_exaggeration(0.03) - 3.13086) < 1e-4
 
 
+def test_relief_constants_match_the_explorer_defaults():
+    """viewer/src/earthRelief.js RELIEF_DEFAULTS (its test pins the same literals): the explorer
+    uses them on tiles whose metadata has no earth.relief."""
+    assert ei.RELIEF_TARGET == 1.5
+    assert ei.RELIEF_K_MAX == 3.0
+    assert round(ei.base_exaggeration(eb.V_SCALE), 5) == 3.13086
+
+
 def test_upgrade_action():
     act = eb.upgrade_action
     assert eb.BAKE_VERSION == 9

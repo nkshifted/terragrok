@@ -32,7 +32,7 @@ import {
   tileAt,
   tileKey,
 } from './seamAtlas.js';
-import { reliefFactor } from './earthRelief.js';
+import { reliefConstants, reliefFactor } from './earthRelief.js';
 
 // ---------- Renderer & Scene ----------
 const canvas = document.getElementById('scene');
@@ -2414,8 +2414,10 @@ function updateTelemetry() {
   // Dry land below sea level reads in real metres too (-130 m in the Qattara Depression)
   const onLand = shown > 0 || notSea(player.pos.x, player.pos.z);
   let shownM = onLand ? (shown / (state.vScale || 1)) * metresPerUnit : shown;
-  // Ice-sheet land was stretched by the bake (earth.relief): read it back as true metres
-  const relief = scaleMeta?.earth?.relief;
+  // Ice-sheet land was stretched by the bake (earth.relief): read it back as true metres. The
+  // constants are planet-wide, and world.meta is the starting tile's (it stays as tiles stream,
+  // and a tile marked rather than re-baked has no record), so any Earth tile takes the defaults
+  const relief = reliefConstants(scaleMeta?.earth);
   if (onLand && relief) {
     const where = explorerLatLon(pt.x, pt.z);
     if (where) shownM /= reliefFactor(where.lat, clim && clim.alpha < 254.5 ? 1 : 0, relief);

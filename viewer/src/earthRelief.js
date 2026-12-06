@@ -10,3 +10,15 @@ export function reliefFactor(latDeg, cover, relief) {
   const eff = Math.min(1, Math.max(0, 2 * cover - 1));
   return 1 + (k - 1) * eff;
 }
+
+/** The bake's constants (earth_ice.RELIEF_TARGET, RELIEF_K_MAX, round(base_exaggeration(V_SCALE), 5)).
+ *  Planet-wide, so they serve tiles whose metadata predates them. Kept in step with Python by
+ *  tests that pin the same numbers on both sides (tests/test_earth_bake_relief.py). */
+export const RELIEF_DEFAULTS = Object.freeze({ target: 1.5, kMax: 3, base: 3.13086 });
+
+/** The relief constants for a tile's `meta.earth`: its own record, else the defaults; null when
+ *  the world is not an Earth tile. @param {{relief?:{target:number,kMax:number,base:number}}|undefined|null} earth */
+export function reliefConstants(earth) {
+  if (!earth) return null;
+  return earth.relief ?? RELIEF_DEFAULTS;
+}
