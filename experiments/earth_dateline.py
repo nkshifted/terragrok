@@ -18,6 +18,7 @@ import time
 import urllib.error
 import urllib.request
 from collections.abc import Callable
+from functools import lru_cache
 from pathlib import Path
 
 import numpy as np
@@ -41,6 +42,9 @@ M_PER_DEG = 111_320.0
 TILE_SLACK_DEG = 0.002
 # Sea under the strip is never at or above sea level: Copernicus decides the coast
 SEA_CEILING_M = -1.0
+# A footprint's mean must be above this to be land. Not 0: the summed-area table's rounding leaves
+# open sea a hair either side of 0 (under a millimetre) wherever land lies north or west of it
+LAND_MIN_M = 0.01
 
 TileReader = Callable[[int, int], "tuple[np.ndarray, Affine] | None"]
 SeaReader = Callable[[np.ndarray, np.ndarray], np.ndarray]
@@ -100,17 +104,30 @@ def _fetch(url: str, dest: Path, tries: int = 4) -> bool:
     return False  # unreachable
 
 
-def copernicus_tile(lat_floor: int, lon_floor: int) -> tuple[np.ndarray, Affine] | None:
-    """A GLO-30 tile's heights (metres, nodata as 0) and transform, or None where there is none."""
+# Decoded tiles kept in memory (52 MB each): a close-up or a column of tiles reads the same few
+# again, and decoding one takes about as long as the rest of the reading
+TILE_CACHE_SIZE = 4
+
+
+@lru_cache(maxsize=TILE_CACHE_SIZE)
+def _read_tile(path: str) -> tuple[np.ndarray, Affine]:
     import rasterio
 
+    with rasterio.open(path) as src:
+        heights = src.read(1, masked=True).filled(0).astype(np.float32)
+        transform = src.transform
+    heights.setflags(write=False)  # shared by every caller of the cache
+    return heights, transform
+
+
+def copernicus_tile(lat_floor: int, lon_floor: int) -> tuple[np.ndarray, Affine] | None:
+    """A GLO-30 tile's heights (metres, nodata as 0; read-only) and transform, or None where there
+    is none."""
     name = copernicus_name(lat_floor, lon_floor)
     dest = COPERNICUS_DIR / f"{name}.tif"
     if not _fetch(COPERNICUS_URL.format(name=name), dest):
         return None
-    with rasterio.open(dest) as src:
-        heights = src.read(1, masked=True).filled(0).astype(np.float32)
-        return heights, src.transform
+    return _read_tile(str(dest))
 
 
 def _terrarium_tile(z: int, x: int, y: int) -> np.ndarray:
@@ -164,61 +181,88 @@ def _sat_at(sat: np.ndarray, y: np.ndarray, x: np.ndarray) -> np.ndarray:
 def dateline_elevation(
     lon_deg: np.ndarray,
     lat_deg: np.ndarray,
-    footprint_m: float,
+    footprint_m: float | np.ndarray,
     tile_reader: TileReader | None = None,
     sea_reader: SeaReader | None = None,
 ) -> np.ndarray:
     """Real heights (metres, sea floor negative) for the strip at each position.
 
-    Copernicus is averaged over a box `footprint_m` of ground across centred on each position, so
-    islands smaller than a pixel are kept rather than aliased. Where that average is above 0 the
-    position is land and takes it; elsewhere it is sea and takes `sea_reader`'s depth (never above
-    SEA_CEILING_M). A missing tile counts as sea.
+    Copernicus is averaged over a box `footprint_m` of ground across centred on each position (one
+    value, or one per position), so islands smaller than a pixel are kept rather than aliased.
+    Where that average is above LAND_MIN_M the position is land and takes it; elsewhere it is sea and takes
+    `sea_reader`'s depth (never above SEA_CEILING_M). A missing tile counts as sea.
     """
-    if footprint_m <= 0:
+    lon_in = np.asarray(lon_deg, dtype=np.float64)
+    lat = np.asarray(lat_deg, dtype=np.float64)
+    footprint = np.broadcast_to(np.asarray(footprint_m, dtype=np.float64), lat.shape)
+    if not (footprint > 0).all():
         raise ValueError("footprint_m must be positive")
     tile_reader = tile_reader or copernicus_tile
     sea_reader = sea_reader or terrarium_sea
-    lon_in = np.asarray(lon_deg, dtype=np.float64)
-    lat = np.asarray(lat_deg, dtype=np.float64)
-    lon = _unwrap(lon_in)
-    half_lat = footprint_m / 2.0 / M_PER_DEG
+    half_lat = footprint / 2.0 / M_PER_DEG
     half_lon = half_lat / np.maximum(np.cos(np.radians(lat)), 1e-6)
     lat0, lat1 = lat - half_lat, lat + half_lat
-    lon0, lon1 = lon - half_lon, lon + half_lon
+    lon = _unwrap(lon_in)  # only to choose the tiles: positions within them come from lon_in
 
     total = np.zeros(lon.shape, dtype=np.float64)
     la_lo = max(int(math.floor(lat0.min() - TILE_SLACK_DEG)), -90)
     la_hi = min(int(math.floor(lat1.max() + TILE_SLACK_DEG)), 89)
-    lo_lo = int(math.floor(lon0.min() - TILE_SLACK_DEG))
-    lo_hi = int(math.floor(lon1.max() + TILE_SLACK_DEG))
+    lo_lo = int(math.floor((lon - half_lon).min() - TILE_SLACK_DEG))
+    lo_hi = int(math.floor((lon + half_lon).max() + TILE_SLACK_DEG))
     for la in range(la_lo, la_hi + 1):
         for lo in range(lo_lo, lo_hi + 1):
-            lo_wrapped = (lo + 180) % 360 - 180
-            got = tile_reader(la, lo_wrapped)
+            got = tile_reader(la, (lo + 180) % 360 - 180)
             if got is None:
                 continue  # open ocean: adds nothing to the average
-            heights, transform = got
-            tr = Affine.translation(lo - lo_wrapped, 0.0) @ transform  # into the unwrapped longitudes
+            heights, tr = got
             h, w = heights.shape
-            west, north = tr.c, tr.f
-            east, south = west + w * tr.a, north + h * tr.e
-            hit = (lon1 > west) & (lon0 < east) & (lat1 > south) & (lat0 < north)
+            # Columns and rows within the tile, from the caller's own longitudes, so a position
+            # gives the same numbers in every window that holds it, either side of 180
+            east_of_west = _wrap(lon_in - tr.c)
+            x0, x1 = (east_of_west - half_lon) / tr.a, (east_of_west + half_lon) / tr.a
+            y0, y1 = (lat1 - tr.f) / tr.e, (lat0 - tr.f) / tr.e  # tr.e < 0: the north edge is the lower row
+            hit = (x1 > 0) & (x0 < w) & (y1 > 0) & (y0 < h)
             if not hit.any():
                 continue
-            sat = np.zeros((h + 1, w + 1), dtype=np.float64)
-            np.cumsum(np.cumsum(heights, axis=0, dtype=np.float64), axis=1, out=sat[1:, 1:])
-            x0 = np.clip((lon0[hit] - west) / tr.a, 0, w)
-            x1 = np.clip((lon1[hit] - west) / tr.a, 0, w)
-            y0 = np.clip((lat1[hit] - north) / tr.e, 0, h)  # tr.e < 0: the north edge is the lower row
-            y1 = np.clip((lat0[hit] - north) / tr.e, 0, h)
+            x0, x1 = np.clip(x0[hit], 0, w), np.clip(x1[hit], 0, w)
+            y0, y1 = np.clip(y0[hit], 0, h), np.clip(y1[hit], 0, h)
+            # The summed-area table over only the rows and columns the boxes reach
+            c0, c1 = math.floor(x0.min()), min(math.ceil(x1.max()), w)
+            r0, r1 = math.floor(y0.min()), min(math.ceil(y1.max()), h)
+            c1, r1 = max(c1, c0 + 1), max(r1, r0 + 1)
+            sat = np.zeros((r1 - r0 + 1, c1 - c0 + 1), dtype=np.float64)
+            np.cumsum(np.cumsum(heights[r0:r1, c0:c1], axis=0, dtype=np.float64), axis=1, out=sat[1:, 1:])
+            x0, x1, y0, y1 = x0 - c0, x1 - c0, y0 - r0, y1 - r0
             area_px = _sat_at(sat, y1, x1) - _sat_at(sat, y0, x1) - _sat_at(sat, y1, x0) + _sat_at(sat, y0, x0)
             total[hit] += area_px * abs(tr.a * tr.e)
     mean = total / (4.0 * half_lat * half_lon)
 
     out = mean.astype(np.float32)
-    sea = ~(mean > 0.0)
+    sea = ~(mean > LAND_MIN_M)
     if sea.any():
         depth = np.asarray(sea_reader(lon_in[sea], lat[sea]), dtype=np.float64)
         out[sea] = np.minimum(depth, SEA_CEILING_M)
+    return out
+
+
+def blend_dateline(
+    terrarium: np.ndarray, lon_cols: np.ndarray, lat_rows: np.ndarray, footprint_m: float | np.ndarray
+) -> np.ndarray:
+    """A caller's Terrarium heights (rows at `lat_rows`, columns at `lon_cols`) with the strip's
+    ground blended in by `dateline_weight`: unchanged, and nothing read, away from 180 degrees.
+    `footprint_m` is one value, or one per row."""
+    lon_cols = np.asarray(lon_cols, dtype=np.float64)
+    if not touches_strip(float(lon_cols.min()), float(lon_cols.max())):
+        return terrarium
+    weight = dateline_weight(lon_cols)
+    cols = np.flatnonzero(weight > 0.0)
+    if cols.size == 0:
+        return terrarium
+    lon2, lat2 = np.meshgrid(lon_cols[cols], np.asarray(lat_rows, dtype=np.float64))
+    fp = np.asarray(footprint_m, dtype=np.float64)
+    fp = np.broadcast_to(fp[:, None] if fp.ndim == 1 else fp, lon2.shape)
+    ground = dateline_elevation(lon2, lat2, fp)
+    w = weight[cols][None, :]
+    out = terrarium.copy()
+    out[:, cols] = (w * ground + (1.0 - w) * terrarium[:, cols]).astype(terrarium.dtype)
     return out

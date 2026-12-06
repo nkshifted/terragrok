@@ -47,6 +47,7 @@ from earth_grid import (  # noqa: E402
     tile_centre_lonlat,
     tile_id,
 )
+import earth_dateline  # noqa: E402
 from earth_hydro import network_reach_px, network_rivers, real_lakes, seeded_lakes  # noqa: E402
 from earth_ice import RELIEF_K_MAX, RELIEF_TARGET, IceSample, apply_ice, base_exaggeration, ice_at, ice_tiles, relief_at, relief_grid  # noqa: E402
 from earth_ocean import dry_weight  # noqa: E402
@@ -332,7 +333,12 @@ def read_elevation(gi: int, gj: int, n: int = TILE_PX, margin: int = MARGIN_PX) 
     if step > 1.0:
         mosaic = gaussian_filter(mosaic, sigma=0.42 * step)
     yy, xx = np.meshgrid(sy - ty0 * 256, sx - tx0 * 256, indexing="ij")
-    return map_coordinates(mosaic, [yy, xx], order=1, mode="nearest").astype(np.float32)
+    elev = map_coordinates(mosaic, [yy, xx], order=1, mode="nearest").astype(np.float32)
+    # Terrarium is misplaced near 180 degrees: there the ground comes from earth_dateline, read at
+    # each row's own metres per pixel. Blended in last, so the filters above never see the shift.
+    lons = np.array([merc_to_lonlat(node_merc(gi, v, n), 0.5)[0] for v in k])
+    lats = np.array([merc_to_lonlat(0.5, node_merc(gj, v, n))[1] for v in k])
+    return earth_dateline.blend_dateline(elev, lons, lats, equator_m_per_px(n) * np.cos(np.radians(lats)))
 
 
 def read_climate(gi: int, gj: int, n: int = 512, margin: int = 16) -> dict[str, np.ndarray]:

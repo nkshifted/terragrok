@@ -42,6 +42,7 @@ from earth_bake import (  # noqa: E402
     _fetch,
     sea_level_water,
 )
+import earth_dateline  # noqa: E402
 from earth_grid import EARTH_CIRCUMFERENCE_M, WORLD_SPAN_M, lonlat_to_merc, merc_to_lonlat  # noqa: E402
 from earth_ice import apply_ice, ice_at  # noqa: E402
 from earth_hydro import RIVER_MIN_CMS, _hits, load_lakes, load_rivers  # noqa: E402
@@ -104,7 +105,11 @@ def read_elevation(u: np.ndarray, v: np.ndarray, real_m_per_px: float) -> np.nda
         mosaic = gaussian_filter(mosaic, sigma=0.42 * step)
     yy, xx = np.meshgrid(sy - ty0 * 256, sx - tx0 * 256, indexing="ij")
     print(f"  elevation: zoom {z}, {len(jobs)} source tiles, {step:.2f} source px per pixel", flush=True)
-    return map_coordinates(mosaic, [yy, xx], order=1, mode="nearest").astype(np.float32)
+    elev = map_coordinates(mosaic, [yy, xx], order=1, mode="nearest").astype(np.float32)
+    # Near 180 degrees Terrarium is misplaced: the ground there comes from earth_dateline
+    lons = np.asarray(u, dtype=np.float64) * 360.0 - 180.0
+    lats = np.array([merc_to_lonlat(0.5, float(b))[1] for b in v])
+    return earth_dateline.blend_dateline(elev, lons, lats, real_m_per_px)
 
 
 def read_climate(u: np.ndarray, v: np.ndarray) -> dict[str, np.ndarray]:
