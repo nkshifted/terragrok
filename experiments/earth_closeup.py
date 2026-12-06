@@ -43,6 +43,7 @@ from earth_bake import (  # noqa: E402
     sea_level_water,
 )
 from earth_grid import EARTH_CIRCUMFERENCE_M, WORLD_SPAN_M, lonlat_to_merc, merc_to_lonlat  # noqa: E402
+from earth_ice import apply_ice, ice_at  # noqa: E402
 from earth_hydro import RIVER_MIN_CMS, _hits, load_lakes, load_rivers  # noqa: E402
 from paths import VIEWER_WORLDS_DIR  # noqa: E402
 from tile_pack import pack_heights, pack_planes  # noqa: E402
@@ -259,6 +260,8 @@ def bake_closeup(
     u, v = cu + k, cv + k
 
     elev_m = read_elevation(u, v, real_m_per_px)
+    ice = ice_at(u, v)
+    elev_m, _ice_land = apply_ice(elev_m, ice)
     # Land to scale; the sea bed at half its real depth (a fjord is a kilometre deep), always
     # clear of the surface
     elev = np.where(elev_m >= 0.0, elev_m * units_per_m, np.clip(elev_m * units_per_m * 0.5, -120.0, -SEA_MIN_DEPTH)).astype(np.float32)
@@ -306,7 +309,11 @@ def bake_closeup(
     climate_n = 512
     height_offset = float(math.floor(float(carved.min())) - 8.0)
     assert float(carved.max()) - height_offset < 65535 * HEIGHT_STEP, "relief too great for the packed heights"
-    clim_rgba = pack_climate(temp_c, precip_mm, t_season, climate_n).reshape(climate_n, climate_n, 4)
+    ice_frac = ice_cover = None
+    if ice is not None:  # finite only: a NaN would pack as full ice
+        ice_cover = np.nan_to_num(np.ascontiguousarray(ice.cover[crop, crop]), nan=0.0)
+        ice_frac = np.nan_to_num(np.ascontiguousarray(ice.ice[crop, crop]), nan=0.0)
+    clim_rgba = pack_climate(temp_c, precip_mm, t_season, climate_n, ice=ice_frac, cover=ice_cover).reshape(climate_n, climate_n, 4)
     (worlds_dir / f"{world_id}.height.u16z").write_bytes(pack_heights(carved, height_offset, HEIGHT_STEP))
     (worlds_dir / f"{world_id}.masks.u8z").write_bytes(pack_planes(masks))
     (worlds_dir / f"{world_id}.climate.u8z").write_bytes(pack_planes(clim_rgba))

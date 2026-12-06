@@ -651,6 +651,12 @@ def _tint_permanent_ice(rgb: np.ndarray, elev: np.ndarray, size: int) -> np.ndar
     from scipy.ndimage import binary_closing, binary_fill_holes
 
     frozen = binary_fill_holes(binary_closing(frozen, iterations=4 * size // 2048))
+    # Where BedMachine speaks (Greenland, Antarctica) its ice class is the answer: no hole-filling
+    centres = (np.arange(size, dtype=np.float64) + 0.5) / size
+    sample = ice_at(centres, centres)
+    if sample is not None:
+        cover = np.nan_to_num(sample.cover, nan=0.0)
+        frozen = np.where(cover >= 0.5, np.nan_to_num(sample.ice, nan=0.0) >= 0.5, frozen)
     ice = gaussian_filter(frozen.astype(np.float32), sigma=1.2 * size / 2048.0)[..., None]
     return rgb * (1.0 - ice) + np.array([236.0, 242.0, 248.0], dtype=np.float32) * ice
 
