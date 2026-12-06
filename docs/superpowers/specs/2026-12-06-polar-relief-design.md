@@ -18,7 +18,9 @@ around the bare rock. Both changes need a re-bake of the same tiles, so they shi
 
 ## Goals
 
-- Greenland and Antarctica (the ground BedMachine covers) are drawn at 1.5× true steepness.
+- Greenland and Antarctica (the ground BedMachine covers) are drawn at 1.5× true steepness up to
+  about 81°, easing to about true near the pole (the cap below). No height reaches the height
+  file's ceiling.
 - Mountains there rise smoothly, with no terraces at the BedMachine pixel edges.
 - The explorer's elevation readout still shows true metres.
 - Tile edges still agree to within 1 m (apart from the river-carving pairs in terragrok-bmd).
@@ -32,8 +34,8 @@ around the bare rock. Both changes need a re-bake of the same tiles, so they shi
 ## Approaches
 
 1. **Per-pixel factor from latitude and coverage (chosen).** Each pixel's real height is
-   multiplied by `k_eff = 1 + (k(lat) − 1) × cover`, where `k(lat) = max(1, 1.5 / (3.13 × cos lat))`
-   and `cover` is BedMachine's coverage there, 0..1. It depends only on position, so neighbouring
+   multiplied by `k_eff = 1 + (k(lat) − 1) × cover`, where
+   `k(lat) = clip(1.5 / (3.13 × cos lat), 1, 3)` and `cover` is BedMachine's coverage there, 0..1. It depends only on position, so neighbouring
    tiles agree. Since the Ellesmere fix, coverage ends in the sea all round, so no land lies where
    it ramps.
 2. **One factor per tile.** Simpler, but neighbouring tiles at different latitudes would step
@@ -42,7 +44,12 @@ around the bare rock. Both changes need a re-bake of the same tiles, so they shi
    carving working on flat ground, and every height reader in the explorer would need the factor.
    Rejected.
 
-At these latitudes `k` runs from 1 (below about 61°) to about 3.0 at 84°S and 3.6 at 85°N.
+`k` is 1 below about 61.4°, 1.40 at 70°, 2.40 at Vinson (78.5°S), and reaches the cap of 3 at
+80.8°. **The cap is forced by the height file:** Earth tiles store heights from −64 to +448 world
+m (`tile_pack.HEIGHT_OFFSET`, `HEIGHT_STEP`), the same for every tile. Uncapped, `k` would be 4.6
+at 84°S and the Transantarctic Mountains (Mt Kirkpatrick, 4,528 m, 84.3°S) would come out near
+620 world m, clipped flat. Capped at 3, the highest ground lands near 407 m, and beyond 80.8°
+relief eases from 1.5× to about true (0.98× at 84°).
 
 ## The design
 
