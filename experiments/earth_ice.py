@@ -4,11 +4,14 @@ BedMachine (NSIDC-0645 Greenland v7 at 150 m, NSIDC-0756 Antarctica v4 at 500 m)
 polar stereographic grid, the class of every cell (ocean, free land, grounded ice, floating ice,
 Lake Vostok), the ice surface and the rock bed. Every tile reads it here by lon/lat (`ice_at_lonlat`)
 or by Mercator position (`ice_at`), never by tile, so two tiles get the same answer for a pixel
-they share. Reads are bilinear on class indicators and heights, so an edge is a straight line
-between cell centres and not a stair of 150-500 m steps.
+they share. Reads weight the 4 x 4 cells around a point by the cubic B-spline (`READ_REACH`), on
+class indicators and heights alike: an edge is a smooth curve and not a stair of 150-500 m steps,
+and a slope has no crease at the cells (a bilinear read is a plane per cell, and the lit ground
+showed every 500 m cell as a flat square facet). The weights are positive and sum to 1, so a
+fraction stays in 0..1 and the classes still split the cover.
 
 `cover` says how far BedMachine speaks for a point: inside a grid, on a cell with a surface. It
-fades to 0 over one cell past the grid's edge or a hole. `ice`, `floating` and `ocean` are
+fades to 0 over two cells past the grid's edge or a hole. `ice`, `floating` and `ocean` are
 fractions of the ground already multiplied by `cover`. `ice` is all ice, grounded (Lake Vostok
 included) and floating; `floating` is the part of it that floats. So floating <= ice and
 ice + ocean <= cover.
@@ -52,6 +55,7 @@ NO_DATA = -9999.0
 CHUNK_ROWS = 512
 ICE_MIN_M = 1.0  # ice and BedMachine land stand at least this far above the sea
 OCEAN_MIN_DEPTH_M = 40.0  # sea the source calls land is at least this deep
+READ_REACH = 2  # cells: a read takes cells less than this far from the point (cubic B-spline support)
 
 _GRIDS: list[IceGrid] | None = None
 
@@ -95,13 +99,13 @@ def _lat_range(grid: IceGrid) -> tuple[float, float]:
     from rasterio.warp import transform
 
     rows, cols = grid.mask.shape
-    r, c = np.meshgrid(np.linspace(-1.0, rows, 65), np.linspace(-1.0, cols, 65), indexing="ij")
+    r, c = np.meshgrid(np.linspace(-READ_REACH, rows - 1 + READ_REACH, 65), np.linspace(-READ_REACH, cols - 1 + READ_REACH, 65), indexing="ij")
     _, lat = transform(grid.crs, "EPSG:4326", (grid.x0 + c.ravel() * grid.dx).tolist(), (grid.y0 + r.ravel() * grid.dy).tolist())
     return min(lat) - 1.0, max(lat) + 1.0
 
 
 def sample_grid(grid: IceGrid, lon: np.ndarray, lat: np.ndarray) -> IceSample:
-    """Bilinear read of one grid at points (any shape). Pure: only the window the points touch is read."""
+    """Cubic B-spline read of one grid at points (any shape). Pure: only the window the points touch is read."""
     from rasterio.warp import transform
     from scipy.ndimage import map_coordinates
 
@@ -116,13 +120,14 @@ def sample_grid(grid: IceGrid, lon: np.ndarray, lat: np.ndarray) -> IceSample:
     r = (np.asarray(ys) - grid.y0) / grid.dy
     c = (np.asarray(xs) - grid.x0) / grid.dx
     rows, cols = grid.mask.shape
-    # Points more than a cell outside the grid have nothing to read (and would make a huge window)
-    near = (r > -1.0) & (r < rows) & (c > -1.0) & (c < cols)
+    # Points READ_REACH cells or more outside the grid have nothing to read (and would make a huge window)
+    near = (r > -READ_REACH) & (r < rows - 1 + READ_REACH) & (c > -READ_REACH) & (c < cols - 1 + READ_REACH)
     if not near.any():
         return out
     r, c = r[near], c[near]
-    r0, c0 = int(np.floor(r.min())), int(np.floor(c.min()))
-    r1, c1 = int(np.floor(r.max())) + 2, int(np.floor(c.max())) + 2
+    # The window holds every cell a point reads: floor - 1 to floor + 2
+    r0, c0 = int(np.floor(r.min())) - (READ_REACH - 1), int(np.floor(c.min())) - (READ_REACH - 1)
+    r1, c1 = int(np.floor(r.max())) + READ_REACH + 1, int(np.floor(c.max())) + READ_REACH + 1
     a, b, e, f = max(r0, 0), min(r1, rows), max(c0, 0), min(c1, cols)  # the part of the window inside the grid
     mask = grid.mask[a:b, e:f]
     surface = np.asarray(grid.surface[a:b, e:f], dtype=np.float32)
@@ -141,7 +146,9 @@ def sample_grid(grid: IceGrid, lon: np.ndarray, lat: np.ndarray) -> IceSample:
     at = [r - r0, c - c0]
 
     def read(win: np.ndarray) -> np.ndarray:
-        return map_coordinates(pad(win), at, order=1, mode="constant", cval=0.0).astype(np.float32)
+        # Without the prefilter the cells are the spline's coefficients: a local weighting of the
+        # 4 x 4 cells by position alone, so a pixel two tiles share reads the same
+        return map_coordinates(pad(win), at, order=3, prefilter=False, mode="grid-constant", cval=0.0).astype(np.float32)
 
     cover = read(ok)
     grounded = (mask == MASK_GROUNDED) | (mask == MASK_VOSTOK)
@@ -206,9 +213,13 @@ def apply_ice(elev_m: np.ndarray, s: IceSample | None) -> tuple[np.ndarray, np.n
     if s is None:
         return elev_m, None
     e = np.asarray(elev_m, dtype=np.float32)
-    e = e + s.ice * (s.surface_m - e)  # ice replaces the source's heights, fading in with cover
-    e = np.where(s.ice >= 0.5, np.maximum(e, ICE_MIN_M), e)
     free = s.cover - s.ice - s.ocean  # land the source may call sea
+    # BedMachine's surface replaces the source's heights on all its ground, ice and ice-free land
+    # alike, fading in with cover. Weighting by ice alone mixed the source's rock in wherever a
+    # cell of bare rock (a nunatak) sat in the ice: the source stands hundreds of metres off
+    # BedMachine there, so each cell became a square terrace 500 m across (84.2S 166E)
+    e = e + (s.ice + free) * (s.surface_m - e)
+    e = np.where(s.ice >= 0.5, np.maximum(e, ICE_MIN_M), e)
     e = np.where((free >= 0.5) & (e <= 0), np.maximum(s.surface_m, ICE_MIN_M), e)
     bed = np.where(np.isfinite(s.bed_m), np.minimum(s.bed_m, -OCEAN_MIN_DEPTH_M), -OCEAN_MIN_DEPTH_M)
     e = np.where((s.ocean >= 0.5) & (e > 0), bed, e).astype(np.float32)
@@ -236,7 +247,7 @@ def ice_tiles(grids: list[IceGrid] | None = None, margin_px: int | None = None, 
     """GRID x GRID booleans [gj, gi]: does the tile's padded ground (its bake margin) touch BedMachine
     cover > 0? With `land_only`, cover by a class other than ocean: only those tiles can hold ice or
     BedMachine land where the source has open sea. Errs only towards marking: each square of `block` cells that holds a cell with a surface
-    is grown by the one cell the bilinear read fades over, and its exact lon/lat range is taken (a
+    is grown by the READ_REACH cells a read fades over, and its exact lon/lat range is taken (a
     polar stereographic square's latitude extremes are its farthest corner and its point nearest the
     pole, its longitude extremes its corners; a square over the pole spans every longitude)."""
     from rasterio.warp import transform
@@ -252,11 +263,11 @@ def ice_tiles(grids: list[IceGrid] | None = None, margin_px: int | None = None, 
         br, bc = _covered_blocks(g, block, land_only)
         if len(br) == 0:
             continue
-        # The square's extent in projected metres, one cell wider on each side
-        xa = g.x0 + (bc * block - 1.0) * g.dx
-        xb = g.x0 + (np.minimum((bc + 1) * block, g.mask.shape[1]) - 1 + 1.0) * g.dx
-        ya = g.y0 + (br * block - 1.0) * g.dy
-        yb = g.y0 + (np.minimum((br + 1) * block, g.mask.shape[0]) - 1 + 1.0) * g.dy
+        # The square's extent in projected metres, READ_REACH cells wider on each side
+        xa = g.x0 + (bc * block - READ_REACH) * g.dx
+        xb = g.x0 + (np.minimum((bc + 1) * block, g.mask.shape[1]) - 1 + READ_REACH) * g.dx
+        ya = g.y0 + (br * block - READ_REACH) * g.dy
+        yb = g.y0 + (np.minimum((br + 1) * block, g.mask.shape[0]) - 1 + READ_REACH) * g.dy
         x_lo, x_hi = np.minimum(xa, xb), np.maximum(xa, xb)
         y_lo, y_hi = np.minimum(ya, yb), np.maximum(ya, yb)
         pole = (x_lo <= 0) & (x_hi >= 0) & (y_lo <= 0) & (y_hi >= 0)

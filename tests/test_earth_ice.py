@@ -35,13 +35,14 @@ def _lonlat(g, r, c):
     return np.array(lon).reshape(x.shape), np.array(lat).reshape(x.shape)
 
 
-def test_sample_inside_cell_is_bilinear():
+def test_sample_is_a_cubic_bspline_of_the_cells():
     g = _grid()
     lon, lat = _lonlat(g, np.array([2.0, 2.0]), np.array([1.5, 3.0]))
     s = ei.sample_grid(g, lon, lat)
+    # Halfway between columns 1 and 2 the four columns 0-3 weigh 1, 23, 23, 1 (/48)
     assert np.allclose(s.cover, 1.0, atol=1e-4)
     assert np.allclose(s.ice, [0.5, 1.0], atol=1e-4)
-    assert np.allclose(s.surface_m, [(100 + 2500) / 2, 2500.0], atol=0.5)
+    assert np.allclose(s.surface_m, [(0 * 1 + 100 * 23 + 2500 * 24) / 48, 2500.0], atol=0.5)
     assert np.allclose(s.floating, 0.0, atol=1e-4)
 
 
@@ -49,9 +50,11 @@ def test_classes_split_the_cover():
     g = _grid()
     lon, lat = _lonlat(g, np.array([2.0, 2.0, 2.0]), np.array([0.5, 4.5, 5.0]))
     s = ei.sample_grid(g, lon, lat)
-    assert np.allclose(s.ocean, [0.5, 0.0, 0.0], atol=1e-4)
-    assert np.allclose(s.floating, [0.0, 0.5, 1.0], atol=1e-4)
-    assert np.isclose(s.ice[2], 1.0, atol=1e-4)  # a floating cell is ice
+    # Columns -1 and 6 are off the grid: cover is short by their weight
+    assert np.allclose(s.cover, [47 / 48, 47 / 48, 5 / 6], atol=1e-4)
+    assert np.allclose(s.ocean, [23 / 48, 0.0, 0.0], atol=1e-4)
+    assert np.allclose(s.floating, [0.0, 23 / 48, 4 / 6], atol=1e-4)
+    assert np.isclose(s.ice[2], 5 / 6, atol=1e-4)  # a floating cell is ice
     assert np.all(s.ice + s.ocean <= s.cover + 1e-4)
     assert np.all(s.floating <= s.ice + 1e-4)
 
@@ -67,9 +70,11 @@ def test_outside_grid_is_not_covered():
 def test_fill_value_is_no_data():
     g = _grid()
     g.surface[3, 3] = -9999.0
-    lon, lat = _lonlat(g, np.array([3.0, 2.0]), np.array([3.0, 3.0]))
+    lon, lat = _lonlat(g, np.array([3.0, 1.0]), np.array([3.0, 3.0]))
     s = ei.sample_grid(g, lon, lat)
-    assert s.cover[0] == 0 and s.ice[0] == 0
+    # The hole's own cell weighs (4/6)^2 at its centre; its neighbours speak for the rest
+    assert np.isclose(s.cover[0], 1 - (4 / 6) ** 2, atol=1e-4) and np.isclose(s.ice[0], s.cover[0], atol=1e-4)
+    assert np.isclose(s.surface_m[0], 2500.0, atol=0.5)
     assert s.cover[1] > 0.99 and np.isclose(s.surface_m[1], 2500.0, atol=0.5)
 
 
@@ -84,11 +89,11 @@ def test_vostok_is_grounded_ice():
 def test_nan_surface_is_no_data():
     g = _grid()
     g.surface[3, 3] = np.nan
-    lon, lat = _lonlat(g, np.array([3.0, 3.2, 2.0]), np.array([3.0, 3.0, 3.0]))
+    lon, lat = _lonlat(g, np.array([3.0, 3.2, 1.0]), np.array([3.0, 3.0, 3.0]))
     s = ei.sample_grid(g, lon, lat)
-    assert s.cover[0] == 0
+    assert np.isclose(s.cover[0], 1 - (4 / 6) ** 2, atol=1e-4)
     assert np.all(np.isfinite(s.surface_m)) and np.all(np.isfinite(s.bed_m))
-    assert 0 < s.cover[1] < 1
+    assert 0 < s.cover[1] < 1 and s.cover[2] > 0.99
 
 
 def _antarctic():
@@ -294,7 +299,7 @@ def test_foreign_coast_is_covered_only_as_sea():
     g.bed[:, 3:] = np.nan
     r, c = np.meshgrid(np.linspace(0.5, 4.5, 9), np.linspace(0.0, 5.0, 41), indexing="ij")
     s = ei.sample_grid(g, *_lonlat(g, r, c))
-    assert (s.cover[:, c[0] > 3.0] == 0).all()
+    assert (s.cover[:, c[0] >= 4.0] == 0).all()  # two cells past the last sea cell
     covered = s.cover >= 0.5
     assert covered.any() and (s.ocean[covered] >= 0.5).all()
     out, ice_land = ei.apply_ice(np.full(s.cover.shape, 30.0, np.float32), s)
@@ -314,3 +319,61 @@ def test_nothing_foreign_when_no_land_runs_off_the_grid():
     land[:, :12] = False
     land[5:8, 14:17] = False
     assert not ei._foreign_land(land, home=[(20, 50)]).any()
+
+
+def test_rock_patches_in_the_ice_keep_the_surface_ramp():
+    """BedMachine's ice-free land (nunataks) has a surface too. A slope that runs linearly across
+    cells of ice and bare rock must stay linear when read between cell centres, whatever the
+    source's own heights there: blending the source's rock in where the ice fraction falls made
+    square terraces one cell (500 m) across at 84.2S 166E."""
+    rows, cols = 6, 8
+    mask = np.full((rows, cols), ei.MASK_GROUNDED, np.uint8)
+    mask[::2, ::2] = ei.MASK_FREE_LAND  # a chequer of nunataks in the ice
+    mask[1::2, 1::2] = ei.MASK_FREE_LAND
+    surface = np.tile(np.arange(cols, dtype=np.float32) * 100.0 + 2000.0, (rows, 1))  # 100 m a cell
+    g = ei.IceGrid(crs="EPSG:3031", x0=0.0, y0=1_000_000.0, dx=D, dy=-D, mask=mask, surface=surface, bed=surface - 300.0)
+    r, c = np.meshgrid(np.linspace(1.0, 4.0, 13), np.linspace(1.0, 6.0, 41), indexing="ij")
+    lon, lat = _lonlat(g, r, c)
+    s = ei.sample_grid(g, lon, lat)
+    source = np.full(r.shape, 1200.0, dtype=np.float32)  # the source's rock, far below BedMachine's surface
+    out, ice_land = ei.apply_ice(source, s)
+    np.testing.assert_allclose(out, 2000.0 + 100.0 * c, atol=0.5)
+    assert ice_land.all()
+
+
+def test_reads_have_no_crease_at_cell_centres():
+    """Heights and class fractions are drawn lit, so their slope must not jump at the cells: a
+    bilinear read is a plane per cell, and each 500 m cell showed as a flat square facet."""
+    rows, cols = 6, 10
+    mask = np.full((rows, cols), ei.MASK_FREE_LAND, np.uint8)
+    mask[:, 5:] = ei.MASK_GROUNDED
+    c = np.arange(cols, dtype=np.float32)
+    surface = np.tile(2000.0 + 100.0 * (c - 4.0) ** 2, (rows, 1)).astype(np.float32)  # a bowl
+    g = ei.IceGrid(crs="EPSG:3031", x0=0.0, y0=1_000_000.0, dx=D, dy=-D, mask=mask, surface=surface, bed=surface - 300.0)
+    step = 0.05
+    cc = np.arange(2.0, 7.0 + step / 2, step)
+    lon, lat = _lonlat(g, np.full(cc.shape, 2.5), cc)
+    s = ei.sample_grid(g, lon, lat)
+    # The bowl's slope changes by 200 m a cell per cell: by 0.5 m per sample, evenly
+    d2 = np.diff(s.surface_m.astype(np.float64), 2)
+    np.testing.assert_allclose(d2, 200.0 * step**2, atol=0.05)
+    # The ice fraction rises from the rock to the ice as a curve, with no corner
+    assert np.abs(np.diff(s.ice.astype(np.float64), 2)).max() < 0.25 * step
+
+
+def test_ice_tiles_marks_every_tile_the_read_reaches():
+    """A cell's read reaches READ_REACH cells: every point it gives cover lies in a marked tile."""
+    from earth_grid import GRID
+
+    g = _grid(x0=-150_000.0, y0=-1_350_000.0, d=100_000.0)  # cells of a few tiles each
+    g.surface[:] = np.nan
+    g.surface[2, 3] = 2500.0  # one cell with data
+    marked = ei.ice_tiles([g], margin_px=0, block=1)
+    r, c = np.meshgrid(np.linspace(-0.5, 5.5, 121), np.linspace(-0.5, 5.5, 121), indexing="ij")
+    lon, lat = _lonlat(g, r, c)
+    s = ei.sample_grid(g, lon, lat)
+    u = (lon + 180.0) / 360.0
+    v = 0.5 - np.log(np.tan(np.pi / 4 + np.radians(lat) / 2)) / (2 * np.pi)
+    hit = s.cover > 0
+    assert hit.any()
+    assert marked[(v[hit] * GRID).astype(int), (u[hit] * GRID).astype(int)].all()

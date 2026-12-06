@@ -103,8 +103,10 @@ The source elevation has flaws the bake cannot hide entirely. Small holes are fi
 (`fill_source_pits`).
 Over Greenland and Antarctica the source mixes ice surface with bedrock (false seas inside the
 ice, kilometre steps, trenches), so there the ice-sheet model decides instead: `earth_ice.py`
-reads BedMachine by position alone (`ice_at`, like `dry_weight`), and `apply_ice` puts ice at
-its surface, makes BedMachine's ice and land land whatever their height (`extra_land` in
+reads BedMachine by position alone (`ice_at`, like `dry_weight`; a cubic B-spline of its cells,
+so its 500 m cells show neither as steps nor as flat facets), and `apply_ice` puts its ground, ice
+and ice-free land alike, at its surface (blending the source's rock in by ice alone made square
+terraces around every nunatak cell), makes BedMachine's ice and land land whatever their height (`extra_land` in
 `to_world_heights`), and turns its ocean into sea, per pixel on the padded ground. Never patch
 the polar ground per tile. The Greenland grid also maps part of Ellesmere Island; its cache drops
 that land (`_foreign_land`), so its rim runs along Ellesmere's coast in the sea, never across land
