@@ -48,7 +48,7 @@ from earth_grid import (  # noqa: E402
     tile_id,
 )
 from earth_hydro import network_reach_px, network_rivers, real_lakes, seeded_lakes  # noqa: E402
-from earth_ice import apply_ice, ice_at, ice_tiles  # noqa: E402
+from earth_ice import IceSample, apply_ice, ice_at, ice_tiles  # noqa: E402
 from earth_ocean import dry_weight  # noqa: E402
 from river_carve import carve_channels  # noqa: E402
 from paths import OUT_DIR, VIEWER_WORLDS_DIR  # noqa: E402
@@ -567,9 +567,13 @@ def write_overview(worlds_dir: Path = VIEWER_WORLDS_DIR, size: int = 4096) -> Pa
     elev = np.vstack([np.hstack(tiles[r * side : (r + 1) * side]) for r in range(side)])
     k = elev.shape[0] // size
     elev = elev.reshape(size, k, size, k).mean(axis=(1, 3))
+    centres = (np.arange(size, dtype=np.float64) + 0.5) / size
+    # On the ice sheets BedMachine decides the heights and land against sea, as in the tiles: the
+    # ice surface's relief, and sea where the source has slabs of sea ice (82.14N 58.86W)
+    ice = ice_at(centres, centres)
+    elev, _ = apply_ice(elev.astype(np.float32), ice)
 
     # Dry basins below sea level are land (earth_ocean.py), not the sea their height suggests
-    centres = (np.arange(size, dtype=np.float64) + 0.5) / size
     dry = dry_weight(centres, centres)
     if dry is not None:
         elev = np.where((dry >= 0.5) & (elev <= 0.0), 1.0, elev)
@@ -583,7 +587,7 @@ def write_overview(worlds_dir: Path = VIEWER_WORLDS_DIR, size: int = 4096) -> Pa
         [[8, 22, 48], [14, 40, 84], [34, 84, 138], [70, 132, 176], [96, 132, 84], [122, 148, 92],
          [164, 160, 104], [158, 132, 96], [136, 116, 100], [206, 204, 204], [250, 250, 252]], dtype=np.float32)  # fmt: skip
     rgb = np.stack([np.interp(elev, stops_m, stops_rgb[:, c]) for c in range(3)], axis=-1)
-    rgb = _tint_permanent_ice(rgb, elev, size)
+    rgb = _tint_permanent_ice(rgb, elev, size, ice)
     rgb = rgb * (1.0 - lake[..., None]) + np.array(LAKE_RGB, dtype=np.float32) * lake[..., None]
     gy, gx = np.gradient(np.where(elev > 0, elev, elev * 0.15))
     shade = np.clip(1.0 + (-gx - gy) / (900.0 * 2048.0 / size), 0.55, 1.35)  # the same relief at any size
@@ -618,7 +622,7 @@ def _lake_coverage(size: int) -> np.ndarray:
     return (np.asarray(img, dtype=np.float32) / 255.0).reshape(size, 2, size, 2).mean(axis=(1, 3))
 
 
-def _tint_permanent_ice(rgb: np.ndarray, elev: np.ndarray, size: int) -> np.ndarray:
+def _tint_permanent_ice(rgb: np.ndarray, elev: np.ndarray, size: int, sample: IceSample | None) -> np.ndarray:
     """Whiten land that stays frozen through its summer (ice sheets, ice caps and shelves).
     Height alone cannot show them: Greenland's ice is no higher than the Rockies. Needs the
     local CHELSA files; without them the map is left as it is."""
@@ -651,9 +655,8 @@ def _tint_permanent_ice(rgb: np.ndarray, elev: np.ndarray, size: int) -> np.ndar
     from scipy.ndimage import binary_closing, binary_fill_holes
 
     frozen = binary_fill_holes(binary_closing(frozen, iterations=4 * size // 2048))
-    # Where BedMachine speaks (Greenland, Antarctica) its ice class is the answer: no hole-filling
-    centres = (np.arange(size, dtype=np.float64) + 0.5) / size
-    sample = ice_at(centres, centres)
+    # Where BedMachine speaks (Greenland, Antarctica) its ice class (`sample`, ice_at on the map's
+    # pixel centres) is the answer: no hole-filling
     if sample is not None:
         cover = np.nan_to_num(sample.cover, nan=0.0)
         frozen = np.where(cover >= 0.5, np.nan_to_num(sample.ice, nan=0.0) >= 0.5, frozen)
