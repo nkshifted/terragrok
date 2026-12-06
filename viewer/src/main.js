@@ -32,6 +32,7 @@ import {
   tileAt,
   tileKey,
 } from './seamAtlas.js';
+import { reliefFactor } from './earthRelief.js';
 
 // ---------- Renderer & Scene ----------
 const canvas = document.getElementById('scene');
@@ -1423,10 +1424,12 @@ function sampleClimate(x, z) {
   const { size, tempRange, precipRange } = world.meta;
   let t;
   let p;
+  let alpha = 255;
   if (atlas) {
     const c = sampleAtlasClimate(atlas, x, z);
     if (!c) return null;
     [t, p] = c;
+    alpha = c[3];
   } else {
     const climateSize = world.meta.climateSize || size;
     const { u, v } = worldToGrid(x, z);
@@ -1436,10 +1439,11 @@ function sampleClimate(x, z) {
     const idx = (Math.round(cv) * climateSize + Math.round(cu)) * 4;
     t = world.climate[idx];
     p = world.climate[idx + 1];
+    alpha = world.climate[idx + 3];
   }
   const tempC = tempRange[0] + (t / 255) * (tempRange[1] - tempRange[0]);
   const precipMm = precipRange[0] + (p / 255) * (precipRange[1] - precipRange[0]);
-  return { tempC, precipMm };
+  return { tempC, precipMm, alpha };
 }
 
 // ---------- Dispose Helper ----------
@@ -2409,7 +2413,13 @@ function updateTelemetry() {
   const metresPerUnit = scaleMeta?.closeup?.realMetresPerUnit ?? (scaleMeta?.earth?.vScale ? 1 / scaleMeta.earth.vScale : 1);
   // Dry land below sea level reads in real metres too (-130 m in the Qattara Depression)
   const onLand = shown > 0 || notSea(player.pos.x, player.pos.z);
-  const shownM = onLand ? (shown / (state.vScale || 1)) * metresPerUnit : shown;
+  let shownM = onLand ? (shown / (state.vScale || 1)) * metresPerUnit : shown;
+  // Ice-sheet land was stretched by the bake (earth.relief): read it back as true metres
+  const relief = scaleMeta?.earth?.relief;
+  if (onLand && relief) {
+    const where = explorerLatLon(pt.x, pt.z);
+    if (where) shownM /= reliefFactor(where.lat, clim && clim.alpha < 254.5 ? 1 : 0, relief);
+  }
   elElev.textContent = `${Math.round(shownM).toLocaleString('en-US')} m`;
   updateCloseupLink();
   const where = explorerLatLon(pt.x, pt.z);

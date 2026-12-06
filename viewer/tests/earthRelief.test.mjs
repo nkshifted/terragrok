@@ -1,0 +1,13 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+
+import { reliefFactor } from '../src/earthRelief.js';
+
+const relief = { target: 1.5, kMax: 3, base: 3.13086 };
+
+test('relief factor matches the bake: 1 at the equator, ~2.403 at Vinson, capped at kMax near the pole', () => {
+  assert.equal(reliefFactor(0, 1, relief), 1);
+  assert.ok(Math.abs(reliefFactor(-78.5, 1, relief) - 2.40309) < 1e-3);
+  assert.equal(reliefFactor(84, 1, relief), 3);
+  assert.equal(reliefFactor(84, 0, relief), 1);
+});
