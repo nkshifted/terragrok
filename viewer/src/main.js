@@ -2580,6 +2580,8 @@ async function init() {
   select.value = startId;
 
   revealAllowed(document, appMode);
+  // The close-up section also depends on the world (Earth only): keep it hidden until loadWorld decides
+  syncCloseupSection();
   if (!appMode.has('planets')) {
     const planetLink = document.getElementById('link-planet');
     planetLink.href = '/planet.html';
