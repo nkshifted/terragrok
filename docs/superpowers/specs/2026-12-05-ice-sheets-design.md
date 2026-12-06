@@ -32,8 +32,8 @@ was approved for its look: firn, bare blue ice, crevasses, nunataks, a moraine e
 
 - Glaciers outside the two ice sheets (step 3, from the RGI inventory): a later design.
 - Sea ice, permanent or seasonal. BedMachine does not map it. The slab at 82.14N 58.86W becomes
-  open sea here; drawing sea ice on it needs another source (e.g. an NSIDC climatology) and
-  its own bead.
+  open sea here; drawing sea ice on it needs another source (e.g. an NSIDC climatology):
+  `terragrok-fty`, agreed with the user 2026-12-05.
 - Anything south of 85S (`terragrok-3mb`).
 - Ice behaving differently in play (sliding vehicles, footing), seasons, water under shelves.
 - Crevasses placed from ice-velocity data. They come from surface slope here.
