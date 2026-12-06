@@ -104,12 +104,17 @@ def relief_factor(lat_deg: np.ndarray | float, cover: np.ndarray | float, v_scal
     A Mercator tile stretches east-west by 1/cos(lat), so the base exaggeration (`base_exaggeration`)
     looks flatter toward the poles. k brings the relief to RELIEF_TARGET times true
     steepness, never below 1 and never above RELIEF_K_MAX. Position alone decides it, so tiles agree.
+
+    It fades in with clip(2 cover - 1, 0, 1), not cover: land where cover is below 0.5 lies beyond
+    BedMachine's ground (land it left out, such as Ellesmere beside Greenland's covered sea), and
+    apply_ice keeps the source's heights there, so they must not be stretched. Ground BedMachine
+    makes land has cover of at least 0.5, and the explorer reads "covered" from the same threshold.
     """
     base = base_exaggeration(v_scale)
     cos_lat = np.maximum(np.cos(np.radians(np.asarray(lat_deg, dtype=np.float64))), 1e-9)
     k = np.clip(RELIEF_TARGET / (base * cos_lat), 1.0, RELIEF_K_MAX)
     c = np.nan_to_num(np.asarray(cover, dtype=np.float64), nan=0.0)
-    return 1.0 + (k - 1.0) * c
+    return 1.0 + (k - 1.0) * np.clip(2.0 * c - 1.0, 0.0, 1.0)
 
 
 def _empty(shape: tuple[int, ...]) -> IceSample:

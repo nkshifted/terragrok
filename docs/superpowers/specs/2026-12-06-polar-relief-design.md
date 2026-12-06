@@ -34,10 +34,12 @@ around the bare rock. Both changes need a re-bake of the same tiles, so they shi
 ## Approaches
 
 1. **Per-pixel factor from latitude and coverage (chosen).** Each pixel's real height is
-   multiplied by `k_eff = 1 + (k(lat) − 1) × cover`, where
+   multiplied by `k_eff = 1 + (k(lat) − 1) × clip(2 × cover − 1, 0, 1)`, where
    `k(lat) = clip(1.5 / (3.13 × cos lat), 1, 3)` and `cover` is BedMachine's coverage there, 0..1. It depends only on position, so neighbouring
-   tiles agree. Since the Ellesmere fix, coverage ends in the sea all round, so no land lies where
-   it ramps.
+   tiles agree. Coverage fades over about two cells, and it fades into land BedMachine leaves
+   out (Ellesmere, beside Greenland's covered sea), where the source's heights stay: land with
+   cover below 0.5 is that land, so it gets a factor of exactly 1 (the final review measured
+   factors up to 2.1 along that coast with a plain `cover` weight).
 2. **One factor per tile.** Simpler, but neighbouring tiles at different latitudes would step
    at their shared edge. Rejected.
 3. **A different factor in the explorer only.** It would leave the bake's slope limit and river

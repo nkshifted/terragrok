@@ -387,7 +387,11 @@ def test_relief_factor_values():
     assert abs(f(-78.5) - 2.40309) < 1e-3  # Vinson
     assert f(84.0) == 3.0  # capped
     assert f(84.0, 0.0) == 1.0  # not covered: unchanged
-    assert abs(f(84.0, 0.5) - 2.0) < 1e-9
+    # Cover fades in over the coast: land with cover below 0.5 is beyond BedMachine (it calls it
+    # sea or has no data), so the factor uses clip(2 cover - 1, 0, 1)
+    assert f(84.0, 0.5) == 1.0
+    assert f(84.0, 0.3) == 1.0
+    assert abs(f(84.0, 0.75) - 2.0) < 1e-9
     assert f(-70.0) == f(70.0)
 
 
@@ -397,3 +401,25 @@ def test_relief_keeps_heights_under_the_ceiling():
     ceiling = HEIGHT_OFFSET + 65535 * HEIGHT_STEP
     assert 4528 * 0.03 * float(ei.relief_factor(84.3, 1.0, 0.03)) < ceiling  # Mt Kirkpatrick
     assert 4892 * 0.03 * float(ei.relief_factor(-78.5, 1.0, 0.03)) < ceiling  # Vinson
+
+
+def test_foreign_land_coast_is_not_stretched():
+    """Land BedMachine leaves out (Ellesmere beside Greenland's grid: no surface there) next to
+    covered ocean reads a fractional cover below 0.5 near the coast. apply_ice keeps the source's
+    heights there, so the factor must be exactly 1."""
+    mask = np.zeros((6, 6), np.uint8)  # ocean, covered, in columns 0-2
+    surface = np.zeros((6, 6), np.float32)
+    surface[:, 3:] = np.nan  # columns 3-5: foreign land, no data
+    bed = np.full((6, 6), -100.0, np.float32)
+    bed[:, 3:] = np.nan
+    lat0 = 80.0
+    x0, y0 = transform("EPSG:4326", "EPSG:3413", [-75.0], [lat0])
+    g = ei.IceGrid(crs="EPSG:3413", x0=x0[0], y0=y0[0], dx=D, dy=-D, mask=mask, surface=surface, bed=bed)
+    lon, lat = _lonlat(g, np.array([2.0, 2.0]), np.array([3.0, 3.5]))  # on the foreign land's first two half-cells
+    s = ei.sample_grid(g, lon, lat)
+    assert np.all((s.cover > 0.0) & (s.cover < 0.5))  # fractional: the covered ocean is in reach
+    assert ei.relief_factor(lat, 1.0, 0.03).min() > 2.0  # where it covered, it would stretch
+    u = (lon + 180.0) / 360.0
+    v = 0.5 - np.log(np.tan(np.pi / 4 + np.radians(lat) / 2)) / (2 * np.pi)
+    for k in range(2):
+        assert ei.relief_at(float(u[k]), float(v[k]), 0.03, grids=[g]) == 1.0

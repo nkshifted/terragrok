@@ -14,7 +14,7 @@
 
 - Every Earth tile is the same world: the factor depends on position only (latitude and BedMachine coverage), never on a tile's own data. Tile edges agree to within 1 m real, apart from the river-carving pairs in terragrok-bmd.
 - Anything that looks at a neighbourhood runs on padded ground before the crop.
-- `relief_factor(lat, cover) = 1 + (k(lat) − 1) × cover`, `k(lat) = clip(RELIEF_TARGET / (BASE_EXAGGERATION × cos lat), 1, RELIEF_K_MAX)`, with `RELIEF_TARGET = 1.5`, `RELIEF_K_MAX = 3.0`, `BASE_EXAGGERATION = V_SCALE × EARTH_CIRCUMFERENCE_M / (GRID × WORLD_SPAN_M)` (= 3.13086).
+- `relief_factor(lat, cover) = 1 + (k(lat) − 1) × clip(2 × cover − 1, 0, 1)` (land with cover below 0.5 lies beyond BedMachine, such as Ellesmere's coast, and is not stretched), `k(lat) = clip(RELIEF_TARGET / (BASE_EXAGGERATION × cos lat), 1, RELIEF_K_MAX)`, with `RELIEF_TARGET = 1.5`, `RELIEF_K_MAX = 3.0`, `BASE_EXAGGERATION = V_SCALE × EARTH_CIRCUMFERENCE_M / (GRID × WORLD_SPAN_M)` (= 3.13086).
 - Only land is scaled; the sea floor is unchanged. Sea level stays at 0.
 - Earth heights keep the shared encoding (`tile_pack.HEIGHT_OFFSET = -64`, `HEIGHT_STEP = 1/128`, ceiling +448 world m). No height may clip.
 - Close-ups, generated planets, demo worlds and the overview map are unchanged.
@@ -65,7 +65,8 @@ def test_relief_factor_values():
     assert abs(f(-78.5) - 2.40309) < 1e-3      # Vinson
     assert f(84.0) == 3.0                      # capped
     assert f(84.0, 0.0) == 1.0                 # not covered: unchanged
-    assert abs(f(84.0, 0.5) - 2.0) < 1e-9
+    assert f(84.0, 0.5) == 1.0                 # cover below a half: beyond BedMachine (final review)
+    assert abs(f(84.0, 0.75) - 2.0) < 1e-9
     assert f(-70.0) == f(70.0)
 
 def test_relief_keeps_heights_under_the_ceiling():

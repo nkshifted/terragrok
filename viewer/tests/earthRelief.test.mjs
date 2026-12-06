@@ -11,3 +11,9 @@ test('relief factor matches the bake: 1 at the equator, ~2.403 at Vinson, capped
   assert.equal(reliefFactor(84, 1, relief), 3);
   assert.equal(reliefFactor(84, 0, relief), 1);
 });
+
+test('cover below a half is beyond BedMachine: the factor uses clip(2 cover - 1, 0, 1)', () => {
+  assert.equal(reliefFactor(84, 0.3, relief), 1);
+  assert.equal(reliefFactor(84, 0.5, relief), 1);
+  assert.ok(Math.abs(reliefFactor(84, 0.75, relief) - 2) < 1e-12);
+});
