@@ -71,7 +71,7 @@ MAX_SLOPE_DEG = 72.0
 MANIFEST_NAME = "earth_manifest.json"
 # Raised whenever a change here or in the steps a tile goes through alters what is baked. A tile
 # of an older version is baked again by the next run, so a planet is never left half and half.
-BAKE_VERSION = 6
+BAKE_VERSION = 7
 SOURCE_PAD_PX = 12  # source pixels read beyond a tile's outermost sample, for the filters below
 # The source has small bad patches: holes a few pixels across and hundreds of metres deep.
 SOURCE_PIT_M = 150.0
@@ -150,21 +150,25 @@ def dry_basin_tiles(margin_px: int = MARGIN_PX) -> np.ndarray:
     return out
 
 
-def upgrade_for_dry_basins(min_free_gb: float = 15.0) -> None:
-    """Bring a planet to this BAKE_VERSION without baking all of it again, when the version
-    changed only ground in the dry basins below sea level (5: basins are land; 6: they keep
-    their true height). Only the tiles that touch a basin differ: those are baked; every other
-    tile is the same under both versions and is just marked."""
-    touched = dry_basin_tiles()
+def upgrade_touched(min_free_gb: float = 15.0) -> None:
+    """Bring a planet to this BAKE_VERSION without baking all of it again. Versions 5 to 7
+    each changed only some tiles: 5 and 6 the ground in dry basins below sea level (land, then
+    at its true height), 7 the rivers and lakes beside the 180 degree join. Tiles that touch
+    either are baked; every other tile is the same under all four versions and is just marked."""
+    basin = dry_basin_tiles()
+    touched = basin.copy()
+    touched[:, 0] = touched[:, GRID - 1] = True  # the two columns that meet at the join
     sea_log = CACHE_DIR / "sea_tiles.json"
     sea = set(json.loads(sea_log.read_text())) if sea_log.exists() else set()
     todo = [(gi, gj) for gj in range(GRID) for gi in range(GRID) if touched[gj, gi]]
-    print(f"{len(todo)} tiles touch a dry basin", flush=True)
+    print(f"{len(todo)} tiles touch a dry basin or the 180 degree join", flush=True)
     done = 0
     for gi, gj in todo:
         wid = tile_id(gi, gj)
         if _is_baked(wid):
             continue
+        if not (VIEWER_WORLDS_DIR / f"{wid}.json").exists() and not basin[gj, gi]:
+            continue  # open sea at the join: never a tile, and this version does not make it one
         try:
             meta = bake_tile(gi, gj)
         except Exception as exc:
@@ -179,7 +183,7 @@ def upgrade_for_dry_basins(min_free_gb: float = 15.0) -> None:
             continue
         meta = json.loads(path.read_text())
         e = meta.get("earth") or {}
-        if e.get("bake") in (4, 5) and not touched[e["gj"], e["gi"]]:
+        if e.get("bake") in (4, 5, 6) and not touched[e["gj"], e["gi"]]:
             e["bake"] = BAKE_VERSION
             path.write_text(json.dumps(meta, indent=2))
             marked += 1
@@ -683,14 +687,14 @@ def main() -> None:
     ap.add_argument("--tile", help="gi,gj of the tile to bake")
     ap.add_argument("--ring", type=int, default=0, help="also bake this many rings of tiles around it")
     ap.add_argument("--force", action="store_true", help="re-bake tiles that already exist")
-    ap.add_argument("--upgrade-dry-basins", action="store_true", help="bake 4 or 5 -> 6: re-bake only the tiles that touch a dry basin")
+    ap.add_argument("--upgrade", action="store_true", help="bake 4, 5 or 6 -> 7: re-bake only the tiles those versions changed")
     ap.add_argument("--overview", action="store_true", help="write the map the globe page's Earth picker shows")
     args = ap.parse_args()
     if args.overview:
         print(f"wrote {write_overview()}")
         return
-    if args.upgrade_dry_basins:
-        upgrade_for_dry_basins(args.min_free_gb)
+    if args.upgrade:
+        upgrade_touched(args.min_free_gb)
         return
     if args.all:
         a, b = (int(v) for v in args.rows.split(","))

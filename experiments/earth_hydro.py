@@ -302,11 +302,13 @@ def load_lakes() -> dict[str, np.ndarray]:
 
 
 def _to_px(lonlat: np.ndarray, gi: int, gj: int, n: int, margin: int) -> np.ndarray:
-    """(lon, lat) -> (x, y) in the padded tile's pixels."""
+    """(lon, lat) -> (x, y) in the padded tile's pixels. The map joins up at 180 degrees: a
+    point just across the join from the tile is placed beside it, not a planet's width away."""
     u = (lonlat[:, 0].astype(np.float64) + 180.0) / 360.0
     lat = np.radians(np.clip(lonlat[:, 1].astype(np.float64), -85.0, 85.0))
     v = 0.5 - np.log(np.tan(np.pi / 4.0 + lat / 2.0)) / (2.0 * np.pi)
-    return np.stack([(u * GRID - gi) * (n - 1) + margin, (v * GRID - gj) * (n - 1) + margin], axis=1)
+    east = (u * GRID - gi + GRID / 2.0) % GRID - GRID / 2.0  # tiles east of this one, the short way round
+    return np.stack([east * (n - 1) + margin, (v * GRID - gj) * (n - 1) + margin], axis=1)
 
 
 def _tile_bounds(gi: int, gj: int, n: int, margin: int) -> tuple[float, float, float, float]:
@@ -317,7 +319,15 @@ def _tile_bounds(gi: int, gj: int, n: int, margin: int) -> tuple[float, float, f
 
 def _hits(bbox: np.ndarray, bounds: tuple[float, float, float, float]) -> np.ndarray:
     west, south, east, north = bounds
-    return np.nonzero((bbox[:, 2] >= west) & (bbox[:, 0] <= east) & (bbox[:, 3] >= south) & (bbox[:, 1] <= north))[0]
+    rows = (bbox[:, 3] >= south) & (bbox[:, 1] <= north)
+    cols = (bbox[:, 2] >= west) & (bbox[:, 0] <= east)
+    # A tile at the 180 degree join reaches past it (west of -180 or east of 180): shapes on the
+    # far side of the join lie there, at longitudes a full turn away
+    if west < -180.0:
+        cols |= bbox[:, 2] >= west + 360.0
+    if east > 180.0:
+        cols |= bbox[:, 0] <= east - 360.0
+    return np.nonzero(rows & cols)[0]
 
 
 def real_lakes(

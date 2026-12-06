@@ -243,3 +243,21 @@ def test_a_dry_basin_keeps_its_true_height():
     # The basin's fringe is one or the other, decided at the half-way mark
     assert np.array_equal(to_world_heights(elev, np.full_like(elev, 0.3)), sea)
     assert np.array_equal(to_world_heights(elev, np.full_like(elev, 0.6)), inside)
+
+
+def test_a_river_just_across_the_180_degree_join_is_placed_beside_the_tile():
+    import earth_hydro
+    from earth_grid import GRID
+
+    n, margin = 2048, 96
+    pts = np.array([[179.95, 65.0], [-179.95, 65.0]], dtype=np.float32)
+    gj = 20
+    first = earth_hydro._to_px(pts, 0, gj, n, margin)  # the first column: its west edge is the join
+    last = earth_hydro._to_px(pts, GRID - 1, gj, n, margin)  # the last column: its east edge is
+    # 0.05 degrees is 23 px here: both tiles see both points, close on either side of their shared edge
+    assert -30 < first[0, 0] - margin < 0 < first[1, 0] - margin < 30
+    assert -30 < last[0, 0] - (margin + n - 1) < 0 < last[1, 0] - (margin + n - 1) < 30
+    # and each finds a shape lying wholly on the far side
+    bbox = np.array([[179.9, 64.9, 179.99, 65.1], [-179.99, 64.9, -179.9, 65.1], [10.0, 64.9, 11.0, 65.1]], dtype=np.float32)
+    assert list(earth_hydro._hits(bbox, earth_hydro._tile_bounds(0, gj, n, margin))) == [0, 1]
+    assert list(earth_hydro._hits(bbox, earth_hydro._tile_bounds(GRID - 1, gj, n, margin))) == [0, 1]

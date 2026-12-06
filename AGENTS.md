@@ -110,8 +110,9 @@ height. What marks it as not sea is the lake mask: 255 is a lake's own water, an
 `INLAND_MASK` (32) is dry basin ground. The explorer's rule is in one place, `underSea` and
 `NOT_SEA_MASK` in `vehiclePhysics.js`: below the surface *and* not marked. Anything new that
 asks "is this sea?" must use it, in the bake (`dry`, `inland`) and in the explorer, and never
-test the height alone. Versions 5 and 6 changed only those basins; `--upgrade-dry-basins`
-re-bakes the 74 tiles touching one and marks the rest.
+test the height alone. Versions 5 and 6 changed only those basins, and 7 only the
+tiles beside the 180 degree join; `--upgrade` re-bakes just the tiles they touch and marks the
+rest.
 
 A lake's level comes from its HydroLAKES record, not from the tile's ground, so both tiles of
 a lake that crosses an edge agree. The solver's `lake_seed` argument and `HOLLOW_FOLLOW_M` were
