@@ -41,6 +41,8 @@ MASK_FLOATING = 3
 MASK_VOSTOK = 4  # Antarctica only: counts as grounded ice
 NO_DATA = -9999.0
 CHUNK_ROWS = 512
+ICE_MIN_M = 1.0  # ice and BedMachine land stand at least this far above the sea
+OCEAN_MIN_DEPTH_M = 40.0  # sea the source calls land is at least this deep
 
 _GRIDS: list[IceGrid] | None = None
 
@@ -183,6 +185,22 @@ def ice_at(u: np.ndarray, v: np.ndarray, grids: list[IceGrid] | None = None) -> 
     lon = np.broadcast_to(u[None, :] * 360.0 - 180.0, (len(v), len(u)))
     lat = np.degrees(np.arctan(np.sinh(np.pi * (1.0 - 2.0 * v))))[:, None] * np.ones((1, len(u)))
     return ice_at_lonlat(lon, lat, grids)
+
+
+def apply_ice(elev_m: np.ndarray, s: IceSample | None) -> tuple[np.ndarray, np.ndarray | None]:
+    """Heights corrected by what BedMachine says, per pixel (no neighbourhood, so tiles agree).
+    Returns (elev_m, ice_land): ice_land marks pixels that are land because of ice or BedMachine
+    land, whatever their height; None when there is no ice answer."""
+    if s is None:
+        return elev_m, None
+    e = np.asarray(elev_m, dtype=np.float32)
+    e = e + s.ice * (s.surface_m - e)  # ice replaces the source's heights, fading in with cover
+    e = np.where(s.ice >= 0.5, np.maximum(e, ICE_MIN_M), e)
+    free = s.cover - s.ice - s.ocean  # land the source may call sea
+    e = np.where((free >= 0.5) & (e <= 0), np.maximum(s.surface_m, ICE_MIN_M), e)
+    bed = np.where(np.isfinite(s.bed_m), np.minimum(s.bed_m, -OCEAN_MIN_DEPTH_M), -OCEAN_MIN_DEPTH_M)
+    e = np.where((s.ocean >= 0.5) & (e > 0), bed, e).astype(np.float32)
+    return e, (s.ice >= 0.5) | (free >= 0.5)
 
 
 def _read_grid(path: Path, crs: str) -> dict:

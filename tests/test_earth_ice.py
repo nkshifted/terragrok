@@ -148,3 +148,52 @@ def test_far_window_is_not_reprojected(monkeypatch):
     assert np.all(s.cover == 0)
     assert calls == [65 * 65]  # only the grid footprint was transformed, never the 64 points
     assert ei.ice_at(np.linspace(0.45, 0.55, 5), np.linspace(0.48, 0.52, 4), [g]) is None
+
+
+def _sample(cover, ice, floating, ocean, surface, bed):
+    f = lambda a: np.asarray(a, dtype=np.float32)  # noqa: E731
+    return ei.IceSample(f(cover), f(ice), f(floating), f(ocean), f(surface), f(bed))
+
+
+def test_trench_is_filled():
+    e = np.array([2500.0, 265.0, 2495.0], dtype=np.float32)
+    s = _sample([1, 1, 1], [1, 1, 1], [0, 0, 0], [0, 0, 0], [2500, 2498, 2495], [100, 100, 100])
+    out, ice_land = ei.apply_ice(e, s)
+    np.testing.assert_allclose(out, [2500, 2498, 2495])
+    assert ice_land.all()
+
+
+def test_false_sea_on_free_land_is_land():
+    s = _sample([1], [0], [0], [0], [12], [5])
+    out, ice_land = ei.apply_ice(np.array([-50.0], dtype=np.float32), s)
+    assert out[0] == 12.0
+    assert ice_land[0]
+
+
+def test_slab_on_ocean_is_sea():
+    s = _sample([1], [0], [0], [1], [0], [-490])
+    out, ice_land = ei.apply_ice(np.array([15.7], dtype=np.float32), s)
+    assert out[0] == -490.0
+    assert not ice_land[0]
+
+
+def test_ice_never_below_sea():
+    s = _sample([1], [1], [1], [0], [0.3], [-300])
+    out, ice_land = ei.apply_ice(np.array([-20.0], dtype=np.float32), s)
+    assert out[0] >= ei.ICE_MIN_M
+    assert ice_land[0]
+
+
+def test_apply_ice_cover_ramp_has_no_step():
+    ramp = np.linspace(0.0, 1.0, 8, dtype=np.float32)
+    e = np.full(8, 400.0, dtype=np.float32)
+    s = _sample(np.ones(8), ramp, np.zeros(8), np.zeros(8), np.full(8, 600.0), np.full(8, 300.0))
+    out, _ = ei.apply_ice(e, s)
+    assert np.abs(np.diff(out)).max() <= 30.0
+
+
+def test_none_sample_changes_nothing():
+    e = np.array([1.0, -5.0], dtype=np.float32)
+    out, ice_land = ei.apply_ice(e, None)
+    assert out is e
+    assert ice_land is None
