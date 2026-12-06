@@ -201,6 +201,23 @@ def test_pack_climate_ice_alpha():
     assert (pack_climate(t, p, s, 8)[..., 3] == 255).all()
 
 
+def test_pack_climate_nan_ice_is_no_data():
+    """A NaN ice or cover means BedMachine says nothing there: never ice (a NaN would pack as 0, all ice)."""
+    from chart import pack_climate
+
+    t = np.full((8, 8), 8.0, np.float32)
+    p = np.full((8, 8), 900.0, np.float32)
+    s = np.full((8, 8), 300.0, np.float32)
+    ice = np.full((8, 8), 0.5, np.float32)
+    cover = np.ones((8, 8), np.float32)
+    ice[0, :] = np.nan  # covered, ice unknown: bare
+    cover[1, :] = np.nan  # cover unknown: not covered
+    out = pack_climate(t, p, s, 8, ice=ice, cover=cover)[..., 3]
+    assert (out[0] == 254).all()
+    assert (out[1] == 255).all()
+    assert (out[2:] == 127).all()
+
+
 def test_viewer_to_dem_inverts_the_vertical_mapping_on_land():
     from chart import viewer_to_dem
 

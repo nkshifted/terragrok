@@ -115,7 +115,8 @@ def pack_climate(
 
     alpha = np.full((climate_n, climate_n), 255, dtype=np.uint8)
     if ice is not None and cover is not None:
-        c, i = fit(cover), fit(ice)
+        # NaN is no data: not covered, or no ice (a NaN fraction would round to 0, all ice)
+        c, i = fit(np.nan_to_num(cover, nan=0.0)), fit(np.nan_to_num(ice, nan=0.0))
         frac = np.clip(i / np.maximum(c, 1e-6), 0.0, 1.0)
         alpha = np.where(c >= 0.5, 254 - np.round(254.0 * frac), 255).astype(np.uint8)
 
