@@ -6,6 +6,7 @@ import sys
 from pathlib import Path
 
 import numpy as np
+from scipy.ndimage import binary_dilation
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "experiments"))
 
@@ -89,3 +90,31 @@ def test_lakes_on_ice_agree_across_a_tile_edge(monkeypatch):
     assert w_mask[:, -1].any(), "the open part of the lake should cross the shared edge"
     assert np.array_equal(w_mask[:, -1], e_mask[:, 0])
     assert np.array_equal(w_out[:, -1], e_out[:, 0])
+
+
+def test_lake_levels_take_the_relief_factor(monkeypatch):
+    """A lake on stretched ground sits at the stretched height: its shore is the ground around it, not a pit."""
+    from earth_hydro import real_lakes
+
+    n, margin, v_scale = 257, 96, 0.03
+    x0 = 40 * (n - 1)
+    _toy_lake(monkeypatch, n, (x0 + 60, x0 + 60, x0 + 160, x0 + 160))
+    ground = np.full((n + 2 * margin,) * 2, 100.0 * v_scale * 2.0, dtype=np.float32)  # the lake's 100 m, stretched x2
+    _, _, plain_level = real_lakes(ground, 40, 40, n, margin, v_scale=v_scale)
+    seen = []
+
+    def twice(u: float, v: float) -> float:
+        seen.append((u, v))
+        return 2.0
+
+    out, mask, level = real_lakes(ground, 40, 40, n, margin, v_scale=v_scale, relief_at=twice)
+    assert mask.any()
+    assert np.allclose(level[mask], 2.0 * plain_level[mask])
+    # The first outer-ring vertex decides: the same point whichever tile reads the lake
+    from earth_grid import GRID
+
+    assert len(seen) == 1
+    assert abs(seen[0][0] - (x0 + 60) / (n - 1) / GRID) < 1e-9 and abs(seen[0][1] - (x0 + 60) / (n - 1) / GRID) < 1e-9
+    shore = (~mask) & binary_dilation(mask, iterations=3)
+    assert np.abs(out[shore] - ground[shore]).max() <= 0.12 + 1e-4, "the shore stands at the ground around it"
+    assert (ground[mask] - out[mask]).max() <= 12.0, "no pit below the ground: the lake is no deeper than its depth"

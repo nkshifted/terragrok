@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import math
 import sys
+from collections.abc import Callable
 from pathlib import Path
 
 import numpy as np
@@ -37,8 +38,9 @@ LAKE_MAX_ICE = RIVER_MAX_ICE  # nor are lakes cut or drawn where BedMachine's ic
 # the point where it happens to get big enough: otherwise it starts in the open beside the lake
 HEAD_TO_LAKE_KM = 15.0
 # The last number is a version: raise it when drawn_reaches or the ice answer it reads changes, so the
-# cache is rebuilt (4: the Greenland ice grid keeps off Ellesmere Island)
-_DRAWN_RULES = np.array([RIVER_MIN_CMS, RIVER_MIN_SUMMER_C, HEAD_TO_LAKE_KM, 4.0, RIVER_MAX_ICE], dtype=np.float64)
+# cache is rebuilt (4: the Greenland ice grid keeps off Ellesmere Island; 5: the ice is read by cubic
+# B-spline, earth_ice.READ_REACH, not bilinearly)
+_DRAWN_RULES = np.array([RIVER_MIN_CMS, RIVER_MIN_SUMMER_C, HEAD_TO_LAKE_KM, 5.0, RIVER_MAX_ICE], dtype=np.float64)
 LAKE_MIN_KM2 = 1.0
 _RIVERS: dict[str, np.ndarray] | None = None
 
@@ -323,12 +325,17 @@ def load_lakes() -> dict[str, np.ndarray]:
     return out
 
 
+def _to_uv(lonlat: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """(lon, lat) -> Mercator (u, v); u is not wrapped."""
+    u = (lonlat[:, 0].astype(np.float64) + 180.0) / 360.0
+    lat = np.radians(np.clip(lonlat[:, 1].astype(np.float64), -85.0, 85.0))
+    return u, 0.5 - np.log(np.tan(np.pi / 4.0 + lat / 2.0)) / (2.0 * np.pi)
+
+
 def _to_px(lonlat: np.ndarray, gi: int, gj: int, n: int, margin: int) -> np.ndarray:
     """(lon, lat) -> (x, y) in the padded tile's pixels. The map joins up at 180 degrees: a
     point just across the join from the tile is placed beside it, not a planet's width away."""
-    u = (lonlat[:, 0].astype(np.float64) + 180.0) / 360.0
-    lat = np.radians(np.clip(lonlat[:, 1].astype(np.float64), -85.0, 85.0))
-    v = 0.5 - np.log(np.tan(np.pi / 4.0 + lat / 2.0)) / (2.0 * np.pi)
+    u, v = _to_uv(lonlat)
     east = (u * GRID - gi + GRID / 2.0) % GRID - GRID / 2.0  # tiles east of this one, the short way round
     return np.stack([east * (n - 1) + margin, (v * GRID - gj) * (n - 1) + margin], axis=1)
 
@@ -353,7 +360,14 @@ def _hits(bbox: np.ndarray, bounds: tuple[float, float, float, float]) -> np.nda
 
 
 def real_lakes(
-    elev: np.ndarray, gi: int, gj: int, n: int, margin: int, v_scale: float, ice: np.ndarray | None = None
+    elev: np.ndarray,
+    gi: int,
+    gj: int,
+    n: int,
+    margin: int,
+    v_scale: float,
+    ice: np.ndarray | None = None,
+    relief_at: Callable[[float, float], float] | None = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Cut the real lakes of a padded tile into `elev` (world metres): a basin at each lake's
     real surface height. Returns (elev, lake mask, lake surface level).
@@ -361,7 +375,11 @@ def real_lakes(
     `ice` is BedMachine's ice fraction (grounded and floating) at each padded pixel, a function
     of position alone (earth_ice.ice_at; NaN or None where it does not speak). No lake is cut or
     drawn where it is LAKE_MAX_ICE or more: HydroLAKES outlines melt ponds on the ice shelves,
-    and a basin cut there would read as sea through the ice."""
+    and a basin cut there would read as sea through the ice.
+
+    `relief_at(u, v)` is the factor the ground's heights were stretched by at a Mercator point
+    (earth_ice.relief_at), or None for 1 everywhere. A lake takes it at the first vertex of its
+    shore, whichever tile reads it, so its level and depth are the same in every tile."""
     from PIL import Image, ImageDraw
 
     from earth_ocean import lake_dry_weight
@@ -389,14 +407,18 @@ def real_lakes(
         if area < min_px_area:
             continue
         real_level = float(lakes["elev"][lake])
-        level = real_level * v_scale if real_level > 0.0 else max(real_level * 0.05, -55.0)
+        scale = v_scale
+        if relief_at is not None:
+            u, v = _to_uv(lakes["xy"][lakes["off"][r] : lakes["off"][r] + 1])
+            scale = v_scale * float(relief_at(float(u[0] % 1.0), float(v[0])))
+        level = real_level * scale if real_level > 0.0 else max(real_level * 0.05, -55.0)
         if real_level <= 0.0 and lake_dry_weight(lake) >= 0.5:
             # A lake in a dry basin (the Dead Sea, Chott Melrhir): its shore keeps its true
             # height there, so the lake keeps its own. On the coast it is a lagoon at the sea's.
-            level = real_level * v_scale
+            level = real_level * scale
         draw_m.polygon(poly, fill=255)
         draw_l.polygon(poly, fill=level)
-        draw_d.polygon(poly, fill=float(np.clip(float(lakes["depth"][lake]) * v_scale * 2.0, 1.5, 12.0)))
+        draw_d.polygon(poly, fill=float(np.clip(float(lakes["depth"][lake]) * scale * 2.0, 1.5, 12.0)))
     lake_mask = np.asarray(mask_img) > 0
     if ice is not None:
         lake_mask &= ~(np.nan_to_num(ice, nan=0.0) >= LAKE_MAX_ICE)  # per pixel, so tiles agree

@@ -104,16 +104,23 @@ The source elevation has flaws the bake cannot hide entirely. Small holes are fi
 Over Greenland and Antarctica the source mixes ice surface with bedrock (false seas inside the
 ice, kilometre steps, trenches), so there the ice-sheet model decides instead: `earth_ice.py`
 reads BedMachine by position alone (`ice_at`, like `dry_weight`; a cubic B-spline of its cells,
-so its 500 m cells show neither as steps nor as flat facets), and `apply_ice` puts its ground, ice
-and ice-free land alike, at its surface (blending the source's rock in by ice alone made square
-terraces around every nunatak cell), makes BedMachine's ice and land land whatever their height (`extra_land` in
-`to_world_heights`), and turns its ocean into sea, per pixel on the padded ground. Never patch
-the polar ground per tile. The Greenland grid also maps part of Ellesmere Island; its cache drops
-that land (`_foreign_land`), so its rim runs along Ellesmere's coast in the sea, never across land
-where the off-grid summer rule would meet BedMachine's classes in a straight line. The tile's climate raster carries the ice class in its alpha (255:
-not covered; `254 - round(254 * ice)`: covered, 0 = all ice, shelves included). Version 8
-changed only the tiles whose padded ground touches BedMachine (`ice_tiles`); `--upgrade`
-re-bakes those, makes the shelf tiles the source called sea (`land_only`), and marks the rest.
+so its 500 m cells show neither as steps nor as flat facets), and `apply_ice` puts its ground,
+ice and ice-free land alike, at its surface (blending the source's rock in by ice alone made
+square terraces around every nunatak cell), makes BedMachine's ice and land land whatever their
+height (`extra_land` in `to_world_heights`), and turns its ocean into sea, per pixel on the
+padded ground. Never patch the polar ground per tile. On Greenland's ice-free land this removes
+a step of about 55 m at every edge of ice and rock (the source stands that far above BedMachine
+there, likely ellipsoid against geoid), at the cost of some 25-30% of the fine relief on that
+rock. The Greenland grid also maps part of Ellesmere Island; its cache drops that land
+(`_foreign_land`), so its rim runs along Ellesmere's coast in the sea, never across land where
+the off-grid summer rule would meet BedMachine's classes in a straight line. The tile's climate
+raster carries the ice class in its alpha (255: not covered; `254 - round(254 * ice)`: covered,
+0 = all ice, shelves included). Version 8 changed only the tiles whose padded ground touches
+BedMachine (`ice_tiles`); `--upgrade` re-bakes those, makes the shelf tiles the source called
+sea (`land_only`), and marks the rest. Land BedMachine covers is also stretched by
+`relief_factor`, a function of latitude and cover alone, toward 1.5x true steepness (a Mercator
+tile draws the poles flatter); lakes take it at their first shore vertex (`relief_at`). Version
+9 again changed only the `ice_tiles`.
 Sea is not "below zero". Ground under sea level is sea only if the sea reaches it, and no tile
 can tell: the Qattara Depression, Chott Melrhir and the Caspian's shores are below sea level
 and dry. `earth_ocean.py` decides it once for the planet (`dry_basins.npz`) and tiles read the

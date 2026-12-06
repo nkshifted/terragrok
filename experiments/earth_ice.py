@@ -61,6 +61,7 @@ RELIEF_K_MAX = 3.0  # the most it is stretched (the height file's ceiling allows
 READ_REACH = 2  # cells: a read takes cells less than this far from the point (cubic B-spline support)
 
 _GRIDS: list[IceGrid] | None = None
+_LAT_RANGES: dict[int, tuple[IceGrid, tuple[float, float]]] = {}
 
 
 @dataclass(frozen=True)
@@ -91,14 +92,20 @@ class IceSample:
     bed_m: np.ndarray
 
 
+def base_exaggeration(v_scale: float) -> float:
+    """How much steeper than true a tile draws relief at the equator: heights are times `v_scale`,
+    and a tile's WORLD_SPAN_M stands for C / GRID real metres across."""
+    return v_scale * EARTH_CIRCUMFERENCE_M / (GRID * WORLD_SPAN_M)
+
+
 def relief_factor(lat_deg: np.ndarray | float, cover: np.ndarray | float, v_scale: float) -> np.ndarray:
     """How much to stretch land heights at a latitude, where BedMachine covers the ground (`cover`, 0..1).
 
-    A Mercator tile stretches east-west by 1/cos(lat), so the base exaggeration `v_scale * C / (GRID *
-    WORLD_SPAN_M)` looks flatter toward the poles. k brings the relief to RELIEF_TARGET times true
+    A Mercator tile stretches east-west by 1/cos(lat), so the base exaggeration (`base_exaggeration`)
+    looks flatter toward the poles. k brings the relief to RELIEF_TARGET times true
     steepness, never below 1 and never above RELIEF_K_MAX. Position alone decides it, so tiles agree.
     """
-    base = v_scale * EARTH_CIRCUMFERENCE_M / (GRID * WORLD_SPAN_M)
+    base = base_exaggeration(v_scale)
     cos_lat = np.maximum(np.cos(np.radians(np.asarray(lat_deg, dtype=np.float64))), 1e-9)
     k = np.clip(RELIEF_TARGET / (base * cos_lat), 1.0, RELIEF_K_MAX)
     c = np.nan_to_num(np.asarray(cover, dtype=np.float64), nan=0.0)
@@ -112,13 +119,18 @@ def _empty(shape: tuple[int, ...]) -> IceSample:
 def _lat_range(grid: IceGrid) -> tuple[float, float]:
     """Latitudes (degrees) a point can have and lie within a cell of the grid: from a lattice over the
     grid's extent, padded by a degree. A polar stereographic grid's latitude changes steadily from
-    the pole, so the lattice's extremes are the grid's."""
+    the pole, so the lattice's extremes are the grid's. Kept per grid: a bake asks once per lake."""
     from rasterio.warp import transform
 
+    kept = _LAT_RANGES.get(id(grid))
+    if kept is not None and kept[0] is grid:
+        return kept[1]
     rows, cols = grid.mask.shape
     r, c = np.meshgrid(np.linspace(-READ_REACH, rows - 1 + READ_REACH, 65), np.linspace(-READ_REACH, cols - 1 + READ_REACH, 65), indexing="ij")
     _, lat = transform(grid.crs, "EPSG:4326", (grid.x0 + c.ravel() * grid.dx).tolist(), (grid.y0 + r.ravel() * grid.dy).tolist())
-    return min(lat) - 1.0, max(lat) + 1.0
+    out = (min(lat) - 1.0, max(lat) + 1.0)
+    _LAT_RANGES[id(grid)] = (grid, out)  # the grid is held, so its id is never reused for another
+    return out
 
 
 def sample_grid(grid: IceGrid, lon: np.ndarray, lat: np.ndarray) -> IceSample:
@@ -221,6 +233,22 @@ def ice_at(u: np.ndarray, v: np.ndarray, grids: list[IceGrid] | None = None) -> 
     lon = np.broadcast_to(u[None, :] * 360.0 - 180.0, (len(v), len(u)))
     lat = np.degrees(np.arctan(np.sinh(np.pi * (1.0 - 2.0 * v))))[:, None] * np.ones((1, len(u)))
     return ice_at_lonlat(lon, lat, grids)
+
+
+def relief_grid(v: np.ndarray, s: IceSample | None, v_scale: float) -> np.ndarray | None:
+    """`relief_factor` for the grid `ice_at` sampled (rows at Mercator `v`), or None (a factor of 1)
+    when there is no ice answer."""
+    if s is None:
+        return None
+    lat = np.degrees(np.arctan(np.sinh(np.pi * (1.0 - 2.0 * np.asarray(v, dtype=np.float64)))))
+    return relief_factor(lat[:, None], s.cover, v_scale)
+
+
+def relief_at(u: float, v: float, v_scale: float, grids: list[IceGrid] | None = None) -> float:
+    """`relief_factor` at one Mercator point: the same value the pixel there gets (`relief_grid`)."""
+    v_arr = np.array([v], dtype=np.float64)
+    f = relief_grid(v_arr, ice_at(np.array([u], dtype=np.float64), v_arr, grids), v_scale)
+    return 1.0 if f is None else float(f[0, 0])
 
 
 def apply_ice(elev_m: np.ndarray, s: IceSample | None) -> tuple[np.ndarray, np.ndarray | None]:
