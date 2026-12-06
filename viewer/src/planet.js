@@ -2257,6 +2257,9 @@ async function boot() {
   // Before anything is revealed, so the view not chosen never shows
   document.body.classList.toggle('earth-view', view === 'earth');
   revealAllowed(document, appMode);
+  // Set up and shown first, so Earth's manifest and globe don't wait for planet generation
+  const earthView = setupEarthView({ onBack: planets ? startAnimating : null });
+  if (view === 'earth') earthView.show();
   if (planets) {
     buildExplorerAndBeacon();
     generatePlanetFromState(genState.seed);
@@ -2264,7 +2267,5 @@ async function boot() {
     window.setInterval(pollStage2Health, 4000);
     startAnimating();
   }
-  const earthView = setupEarthView({ onBack: planets ? startAnimating : null });
-  if (view === 'earth') earthView.show();
 }
 boot();
