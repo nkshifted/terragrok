@@ -535,6 +535,10 @@ def write_overview(worlds_dir: Path = VIEWER_WORLDS_DIR, size: int = 4096) -> Pa
     dry = dry_weight(centres, centres)
     if dry is not None:
         elev = np.where((dry >= 0.5) & (elev <= 0.0), 1.0, elev)
+    # Lakes are drawn from the lake data below; under one, the source may give its bed, which
+    # for the Caspian is below sea level and would be tinted as sea
+    lake = _lake_coverage(size)
+    elev = np.where((lake > 0.5) & (elev <= 0.0), 1.0, elev)
     # Height tints: sea by depth, land from lowland green through dry brown to snow
     stops_m = np.array([-8000, -4000, -200, 0, 1, 250, 900, 1800, 3000, 4500, 6500], dtype=np.float32)
     stops_rgb = np.array(
@@ -542,12 +546,38 @@ def write_overview(worlds_dir: Path = VIEWER_WORLDS_DIR, size: int = 4096) -> Pa
          [164, 160, 104], [158, 132, 96], [136, 116, 100], [206, 204, 204], [250, 250, 252]], dtype=np.float32)  # fmt: skip
     rgb = np.stack([np.interp(elev, stops_m, stops_rgb[:, c]) for c in range(3)], axis=-1)
     rgb = _tint_permanent_ice(rgb, elev, size)
+    rgb = rgb * (1.0 - lake[..., None]) + np.array(LAKE_RGB, dtype=np.float32) * lake[..., None]
     gy, gx = np.gradient(np.where(elev > 0, elev, elev * 0.15))
     shade = np.clip(1.0 + (-gx - gy) / (900.0 * 2048.0 / size), 0.55, 1.35)  # the same relief at any size
+    shade = shade + lake * (1.0 - shade)  # a lake's surface is flat
     out = np.clip(rgb * shade[..., None], 0, 255).astype(np.uint8)
     dest = worlds_dir / "earth_overview.jpg"
     Image.fromarray(out).save(dest, quality=86)
     return dest
+
+
+LAKE_RGB = (46, 102, 160)  # a little deeper than the shallow sea, so a lake reads against a coast
+
+
+def _lake_coverage(size: int) -> np.ndarray:
+    """How much of each pixel of the map HydroLAKES' lakes cover, 0..1. Height alone shows no
+    lakes: Lake Victoria is 1,100 m up and the Dead Sea 400 m down."""
+    from PIL import Image, ImageDraw
+
+    from earth_hydro import load_lakes
+
+    lakes = load_lakes()
+    big = size * 2  # drawn at twice the size and averaged down, for soft shores
+    img = Image.new("L", (big, big), 0)
+    draw = ImageDraw.Draw(img)
+    for r in range(len(lakes["bbox"])):
+        ll = lakes["xy"][lakes["off"][r] : lakes["off"][r + 1]].astype(np.float64)
+        u = (ll[:, 0] + 180.0) / 360.0
+        lat = np.radians(np.clip(ll[:, 1], -85.0, 85.0))
+        v = 0.5 - np.log(np.tan(np.pi / 4.0 + lat / 2.0)) / (2.0 * np.pi)
+        island = r > 0 and lakes["ring_lake"][r - 1] == lakes["ring_lake"][r]
+        draw.polygon([(float(a) * big, float(b) * big) for a, b in zip(u, v)], fill=0 if island else 255)
+    return (np.asarray(img, dtype=np.float32) / 255.0).reshape(size, 2, size, 2).mean(axis=(1, 3))
 
 
 def _tint_permanent_ice(rgb: np.ndarray, elev: np.ndarray, size: int) -> np.ndarray:
