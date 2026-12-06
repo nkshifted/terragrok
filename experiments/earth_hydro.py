@@ -30,11 +30,13 @@ from paths import OUT_DIR  # noqa: E402
 HYDRO_DIR = OUT_DIR / "earth_cache" / "hydro"
 RIVER_MIN_CMS = 8.0  # smaller rivers are not drawn
 RIVER_MIN_SUMMER_C = 1.5  # nor are those under ice that lasts the summer (the ice sheets' "rivers")
+# (where BedMachine covers a reach's start, its ice class decides that instead: see `drawn_reaches`)
+RIVER_MAX_ICE = 0.5
 # A river that reaches RIVER_MIN_CMS a short way below a lake is drawn from the lake, not from
 # the point where it happens to get big enough: otherwise it starts in the open beside the lake
 HEAD_TO_LAKE_KM = 15.0
 # The last number is a version: raise it when drawn_reaches changes, so the cache is rebuilt
-_DRAWN_RULES = np.array([RIVER_MIN_CMS, RIVER_MIN_SUMMER_C, HEAD_TO_LAKE_KM, 2.0], dtype=np.float64)
+_DRAWN_RULES = np.array([RIVER_MIN_CMS, RIVER_MIN_SUMMER_C, HEAD_TO_LAKE_KM, 3.0, RIVER_MAX_ICE], dtype=np.float64)
 LAKE_MIN_KM2 = 1.0
 _RIVERS: dict[str, np.ndarray] | None = None
 
@@ -91,6 +93,7 @@ def build_network(shapes: list[np.ndarray], q: list[float], ids: list[int], next
         "up_off": np.cumsum(up_off),
         "up_idx": by_down.astype(np.int64),
         "summer_c": np.full(len(ids_a), np.nan, dtype=np.float32),  # unknown: load_rivers fills it in
+        "ice": np.full(len(ids_a), np.nan, dtype=np.float32),  # NaN: not covered by BedMachine
     }
 
 
@@ -115,6 +118,18 @@ def _summer_temperature(lonlat: np.ndarray) -> np.ndarray:
     return (vals[0] + 1.4 * vals[1] / 100.0).astype(np.float32)
 
 
+def _ice_fraction(lonlat: np.ndarray) -> np.ndarray:
+    """Ice fraction (grounded and floating) at each point where BedMachine covers it (cover >= 0.5), else NaN."""
+    from earth_ice import ice_at_lonlat
+
+    out = np.full(len(lonlat), np.nan, dtype=np.float32)
+    s = ice_at_lonlat(lonlat[:, 0].astype(np.float64), lonlat[:, 1].astype(np.float64))
+    if s is not None:
+        covered = s.cover >= 0.5
+        out[covered] = s.ice[covered]
+    return out
+
+
 def drawn_reaches(net: dict[str, np.ndarray], lakes: dict[str, np.ndarray] | None) -> np.ndarray:
     """Which reaches of the network are drawn. Decided here, once, for the whole planet: a tile
     must never decide it, or two tiles would disagree about a river they share.
@@ -125,7 +140,9 @@ def drawn_reaches(net: dict[str, np.ndarray], lakes: dict[str, np.ndarray] | Non
     - a river that gets big enough a short way below a lake, from that lake.
     """
     q, down, off, xy = net["q"], net["down"], net["off"], net["xy"]
-    frozen = net["summer_c"] < RIVER_MIN_SUMMER_C
+    # The ice sheet model decides where it covers a reach; elsewhere the summer's warmth does
+    ice = net["ice"]
+    frozen = np.where(np.isnan(ice), net["summer_c"] < RIVER_MIN_SUMMER_C, ice >= RIVER_MAX_ICE)
     drawn = (q >= RIVER_MIN_CMS) & ~frozen
     if lakes is None or len(q) == 0:
         return drawn
@@ -222,6 +239,7 @@ def _subset(net: dict[str, np.ndarray], keep: np.ndarray) -> dict[str, np.ndarra
     nxt = np.where(net["down"][idx] >= 0, net["id"][np.maximum(net["down"][idx], 0)], 0)
     out = build_network(shapes, net["q"][idx], ids, nxt)
     out["summer_c"] = net["summer_c"][idx]
+    out["ice"] = net["ice"][idx]
     return out
 
 
@@ -253,7 +271,9 @@ def load_rivers() -> dict[str, np.ndarray]:
         print(f"  read {shp.name}: {len(shapes)} reaches so far", flush=True)
     full = build_network(shapes, q, ids, nxt)
     del shapes
-    full["summer_c"] = _summer_temperature(full["xy"][full["off"][:-1]])
+    heads = full["xy"][full["off"][:-1]]
+    full["summer_c"] = _summer_temperature(heads)
+    full["ice"] = _ice_fraction(heads)
     keep = drawn_reaches(full, load_lakes())
     out = _subset(full, keep)
     out["drawn_rules"] = _DRAWN_RULES
