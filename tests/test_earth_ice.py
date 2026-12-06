@@ -1,0 +1,131 @@
+import sys
+from pathlib import Path
+
+import numpy as np
+from rasterio.warp import transform
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "experiments"))
+
+import earth_ice as ei  # noqa: E402
+from earth_grid import merc_to_lonlat  # noqa: E402
+
+D = 500.0
+
+
+def _grid(crs="EPSG:3413", x0=0.0, y0=-1_000_000.0, d=D):
+    """6x6 block: ocean in column 0, free land in 1, grounded ice in 2-4 (surface 2500 m), floating in 5 (30 m)."""
+    mask = np.zeros((6, 6), np.uint8)
+    mask[:, 1] = ei.MASK_FREE_LAND
+    mask[:, 2:5] = ei.MASK_GROUNDED
+    mask[:, 5] = ei.MASK_FLOATING
+    surface = np.zeros((6, 6), np.float32)
+    surface[:, 1] = 100.0
+    surface[:, 2:5] = 2500.0
+    surface[:, 5] = 30.0
+    bed = np.full((6, 6), -100.0, np.float32)
+    bed[:, 1:5] = 50.0
+    return ei.IceGrid(crs=crs, x0=x0, y0=y0, dx=d, dy=-d, mask=mask, surface=surface, bed=bed)
+
+
+def _lonlat(g, r, c):
+    """lon/lat of (fractional) cell coordinates (r, c)."""
+    x = g.x0 + np.asarray(c, float) * g.dx
+    y = g.y0 + np.asarray(r, float) * g.dy
+    lon, lat = transform(g.crs, "EPSG:4326", x.ravel().tolist(), y.ravel().tolist())
+    return np.array(lon).reshape(x.shape), np.array(lat).reshape(x.shape)
+
+
+def test_sample_inside_cell_is_bilinear():
+    g = _grid()
+    lon, lat = _lonlat(g, np.array([2.0, 2.0]), np.array([1.5, 3.0]))
+    s = ei.sample_grid(g, lon, lat)
+    assert np.allclose(s.cover, 1.0, atol=1e-4)
+    assert np.allclose(s.ice, [0.5, 1.0], atol=1e-4)
+    assert np.allclose(s.surface_m, [(100 + 2500) / 2, 2500.0], atol=0.5)
+    assert np.allclose(s.floating, 0.0, atol=1e-4)
+
+
+def test_classes_split_the_cover():
+    g = _grid()
+    lon, lat = _lonlat(g, np.array([2.0, 2.0, 2.0]), np.array([0.5, 4.5, 5.0]))
+    s = ei.sample_grid(g, lon, lat)
+    assert np.allclose(s.ocean, [0.5, 0.0, 0.0], atol=1e-4)
+    assert np.allclose(s.floating, [0.0, 0.5, 1.0], atol=1e-4)
+    assert np.all(s.ice + s.floating + s.ocean <= s.cover + 1e-4)
+
+
+def test_outside_grid_is_not_covered():
+    g = _grid()
+    lon, lat = _lonlat(g, np.array([2.0, 2.0, -10.0]), np.array([20.0, -30.0, 2.0]))
+    s = ei.sample_grid(g, lon, lat)
+    assert np.all(s.cover == 0) and np.all(s.ice == 0)
+    assert np.all(np.isfinite(s.surface_m)) and np.all(np.isfinite(s.bed_m))
+
+
+def test_fill_value_is_no_data():
+    g = _grid()
+    g.surface[3, 3] = -9999.0
+    lon, lat = _lonlat(g, np.array([3.0, 2.0]), np.array([3.0, 3.0]))
+    s = ei.sample_grid(g, lon, lat)
+    assert s.cover[0] == 0 and s.ice[0] == 0
+    assert s.cover[1] > 0.99 and np.isclose(s.surface_m[1], 2500.0, atol=0.5)
+
+
+def test_vostok_is_grounded_ice():
+    g = _grid(crs="EPSG:3031")
+    g.mask[:, 2:5] = ei.MASK_VOSTOK
+    lon, lat = _lonlat(g, np.array([2.5]), np.array([3.0]))
+    s = ei.sample_grid(g, lon, lat)
+    assert np.isclose(s.ice[0], 1.0, atol=1e-4) and np.isclose(s.cover[0], 1.0, atol=1e-4)
+
+
+def test_nan_surface_is_no_data():
+    g = _grid()
+    g.surface[3, 3] = np.nan
+    lon, lat = _lonlat(g, np.array([3.0, 3.2, 2.0]), np.array([3.0, 3.0, 3.0]))
+    s = ei.sample_grid(g, lon, lat)
+    assert s.cover[0] == 0
+    assert np.all(np.isfinite(s.surface_m)) and np.all(np.isfinite(s.bed_m))
+    assert 0 < s.cover[1] < 1
+
+
+def _antarctic():
+    """A 3031 grid of 400 km cells over the pole, all grounded ice."""
+    g = _grid(crs="EPSG:3031", x0=-1_000_000.0, y0=1_000_000.0, d=400_000.0)
+    g.mask[:] = ei.MASK_GROUNDED
+    g.surface[:] = 2800.0
+    return g
+
+
+def test_ice_at_is_position_only():
+    g = _grid(crs="EPSG:3413", x0=-1250.0 - 600_000.0, y0=-1_250_000.0)
+    g.mask[:] = ei.MASK_GROUNDED
+    g.surface[:] = 2500.0
+    lon0, lat0 = _lonlat(g, np.array([2.5]), np.array([2.5]))
+    u0 = (lon0[0] + 180.0) / 360.0
+    v0 = 0.5 - np.log(np.tan(np.pi / 4 + np.radians(lat0[0]) / 2)) / (2 * np.pi)
+    step = 1e-5
+    ua = u0 + step * np.arange(-3, 4)
+    va = v0 + step * np.arange(-3, 4)
+    a = ei.ice_at(ua, va, [g])
+    b = ei.ice_at(ua[2:], va[1:6], [g])
+    assert a is not None and b is not None
+    assert a.cover.shape == (7, 7) and b.cover.shape == (5, 5)
+    assert np.array_equal(a.ice[1:6, 2:], b.ice)
+    assert np.array_equal(a.surface_m[1:6, 2:], b.surface_m)
+
+
+def test_ice_at_wraps_at_the_join():
+    g = _antarctic()
+    v = np.array([0.999])
+    a = ei.ice_at(np.array([0.0]), v, [g])
+    b = ei.ice_at(np.array([1.0]), v, [g])
+    assert merc_to_lonlat(0.0, 0.999)[1] < -84
+    assert a is not None and b is not None
+    assert np.allclose(a.cover, 1.0, atol=1e-4)
+    assert np.allclose(a.ice, b.ice, atol=1e-4) and np.allclose(a.surface_m, b.surface_m, atol=1e-2)
+
+
+def test_ice_at_none_far_from_ice():
+    g = _grid()
+    assert ei.ice_at(np.linspace(0.45, 0.55, 5), np.linspace(0.48, 0.52, 4), [g]) is None
