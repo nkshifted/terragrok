@@ -131,7 +131,8 @@ height. What marks it as not sea is the lake mask: 255 is a lake's own water, an
 asks "is this sea?" must use it, in the bake (`dry`, `inland`) and in the explorer, and never
 test the height alone. Versions 5 and 6 changed only those basins, and 7 only the
 tiles beside the 180 degree join; `--upgrade` re-bakes just the tiles they touch and marks the
-rest.
+rest. Bake 10 changed the ground within 1.40625 degrees of 180 (grid columns 79 and 0), now read
+from Copernicus DEM (terragrok-0cv).
 
 A lake's level comes from its HydroLAKES record, not from the tile's ground, so both tiles of
 a lake that crosses an edge agree. The solver's `lake_seed` argument and `HOLLOW_FOLLOW_M` were

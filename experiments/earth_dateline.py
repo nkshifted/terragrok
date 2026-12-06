@@ -7,6 +7,9 @@ their own Terrarium reading by `dateline_weight`, and skip the work when `touche
 
 Every value is a function of longitude and latitude only (plus the footprint), so windows that
 overlap agree, and so do the tiles either side of the line.
+
+A `.missing` marker in the cache records a 404 (open ocean); delete
+`out/earth_cache/copernicus/30m/*.missing` to fetch those tiles again.
 """
 
 from __future__ import annotations

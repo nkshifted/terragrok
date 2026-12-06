@@ -73,7 +73,7 @@ MAX_SLOPE_DEG = 72.0
 MANIFEST_NAME = "earth_manifest.json"
 # Raised whenever a change here or in the steps a tile goes through alters what is baked. A tile
 # of an older version is baked again by the next run, so a planet is never left half and half.
-BAKE_VERSION = 9
+BAKE_VERSION = 10
 SOURCE_PAD_PX = 12  # source pixels read beyond a tile's outermost sample, for the filters below
 # The source has small bad patches: holes a few pixels across and hundreds of metres deep.
 SOURCE_PIT_M = 150.0
@@ -152,34 +152,39 @@ def dry_basin_tiles(margin_px: int = MARGIN_PX) -> np.ndarray:
     return out
 
 
-def upgrade_action(bake: int | None, in_ice: bool, in_old: bool, may_exist: bool) -> str:
+def upgrade_action(bake: int | None, in_ice: bool, in_old: bool, may_exist: bool, in_join: bool = False) -> str:
     """What `upgrade_touched` does with one tile: "bake", "mark" (as this BAKE_VERSION) or "skip".
     `bake` is the tile's bake, None when there is no tile; `in_ice` that its padded ground touches
     BedMachine (`ice_tiles`); `in_old` that it is a dry basin or beside the 180 degree join (what
-    versions 5 to 7 changed); `may_exist` that land may stand there that the source calls sea (a
+    versions 5 to 7 changed); `in_join` that it is in a column that meets at the join (what version
+    10 changed: its ground there comes from Copernicus DEM); `may_exist` that land may stand there that the source calls sea (a
     dry basin, or ice and BedMachine land: `ice_tiles(land_only=True)`)."""
     if bake is None:
         return "bake" if may_exist else "skip"  # open sea: never a tile, and no version makes it one
     if bake == BAKE_VERSION:
         return "skip"
-    if in_ice or (in_old and bake < 7):
-        return "bake"  # versions 8 and 9 changed the ground BedMachine covers, 5 to 7 the basins and the join
+    if (in_ice and bake < 9) or (in_old and bake < 7) or in_join:
+        return "bake"  # 8 and 9 changed the ground BedMachine covers, 5 to 7 the basins and the join, 10 the join's ground
     return "skip" if bake < 4 else "mark"  # older than 4: `bake_all` bakes it in full
 
 
 def upgrade_touched(min_free_gb: float = 15.0) -> None:
-    """Bring a planet from bake 4-8 to this BAKE_VERSION without baking all of it again. Versions
-    5 to 9 each changed only some tiles: 5 and 6 the ground in dry basins below sea level (land,
+    """Bring a planet from bake 4-9 to this BAKE_VERSION without baking all of it again. Versions
+    5 to 10 each changed only some tiles: 5 and 6 the ground in dry basins below sea level (land,
     then at its true height), 7 the rivers and lakes beside the 180 degree join, 8 and 9 the ground
     BedMachine covers (Greenland, Antarctica and their seas: `ice_tiles`; 8 its surface and classes,
-    9 the relief factor, its smooth read and its surface on ice-free land). A tile is baked if a
-    version newer than its own touched it: one at bake 7 or 8 only if it touches the ice. A tile
+    9 the relief factor, its smooth read and its surface on ice-free land), 10 the ground within
+    1.40625 degrees of 180 (the two join columns; Copernicus DEM, terragrok-0cv). A tile is baked if
+    a version newer than its own touched it: one at bake 7 or 8 only if it touches the ice, one at
+    9 only if it is in a join column. A tile
     that does not exist yet is baked where ice or BedMachine land may stand on the source's sea (an
-    ice shelf) or where a dry basin is. Every other tile is the same under all six versions and is
+    ice shelf) or where a dry basin is. Every other tile is the same under all these versions and is
     just marked (`upgrade_action` decides)."""
     basin = dry_basin_tiles()
     old = basin.copy()  # what versions 5 to 7 changed
-    old[:, 0] = old[:, GRID - 1] = True  # the two columns that meet at the join
+    join = np.zeros_like(basin)
+    join[:, 0] = join[:, GRID - 1] = True  # the two columns that meet at the join
+    old |= join
     ice = ice_tiles(margin_px=MARGIN_PX)
     ice_land = ice_tiles(margin_px=MARGIN_PX, land_only=True)
     sea_log = CACHE_DIR / "sea_tiles.json"
@@ -190,7 +195,7 @@ def upgrade_touched(min_free_gb: float = 15.0) -> None:
         return (json.loads(p.read_text()).get("earth") or {}).get("bake") if p.exists() else None
 
     def action(gi: int, gj: int, bake: int | None) -> str:
-        return upgrade_action(bake, bool(ice[gj, gi]), bool(old[gj, gi]), bool(basin[gj, gi] or ice_land[gj, gi]))
+        return upgrade_action(bake, bool(ice[gj, gi]), bool(old[gj, gi]), bool(basin[gj, gi] or ice_land[gj, gi]), bool(join[gj, gi]))
 
     todo = [(gi, gj) for gj in range(GRID) for gi in range(GRID) if ice[gj, gi] or old[gj, gi]]
     print(f"{len(todo)} tiles touch BedMachine's ice, a dry basin or the 180 degree join ({int(ice.sum())} the ice)", flush=True)
@@ -763,7 +768,7 @@ def main() -> None:
     ap.add_argument("--tile", help="gi,gj of the tile to bake")
     ap.add_argument("--ring", type=int, default=0, help="also bake this many rings of tiles around it")
     ap.add_argument("--force", action="store_true", help="re-bake tiles that already exist")
-    ap.add_argument("--upgrade", action="store_true", help="bake 4-8 -> 9: re-bake only the tiles the newer versions changed")
+    ap.add_argument("--upgrade", action="store_true", help="bake 4-9 -> 10: re-bake only the tiles the newer versions changed")
     ap.add_argument("--overview", action="store_true", help="write the map the globe page's Earth picker shows")
     args = ap.parse_args()
     if args.overview:
