@@ -1,4 +1,4 @@
-// The "Earth" entry of the globe page: the real planet, as a globe or a flat map, to click on.
+// The Earth view of the landing page: the real planet, as a globe or a flat map, to click on.
 // Earth is baked, not generated (experiments/earth_bake.py), so this does not touch the
 // tectonic globe: it opens the explorer on the tile that holds the place picked.
 import * as THREE from 'three';
@@ -209,6 +209,11 @@ function createGlobe(canvas, imageUrl, { tileState, onHover, onPick }) {
       view.lon = lon;
       dirty = true;
     },
+    // Back to the whole Earth, still facing (lat, lon)
+    reset(lat = 25, lon = 10) {
+      view.dist = 4.3;
+      this.lookAt(lat, lon);
+    },
     setPin(lat, lon) {
       const d = dirFromLatLon(lat, lon);
       uniforms.uPin.value.set(d.x, d.y, d.z, 1);
@@ -217,74 +222,45 @@ function createGlobe(canvas, imageUrl, { tileState, onHover, onPick }) {
   };
 }
 
-/** Wires #btn-earth and #earth-overlay (see planet.html). */
-export async function setupEarthPicker() {
+/**
+ * The Earth view: the main view of the landing page in place of the generated planet (see
+ * #earth-view and the REAL PLANET section in planet.html). Showing it sets body.earth-view, which
+ * swaps the planet's canvas and panel sections for the map; planet.js pauses while it is set.
+ * `onBack` (mode full only) is called after "Back to my planet" or Escape has hidden the view;
+ * without it there is nothing to go back to, and Escape does nothing.
+ */
+export function setupEarthView({ onBack = null } = {}) {
   const button = document.getElementById('btn-earth');
-  const overlay = document.getElementById('earth-overlay');
   const map = document.getElementById('earth-map');
   const flat = document.getElementById('earth-flat');
   const canvas = document.getElementById('earth-globe');
   const marker = document.getElementById('earth-marker');
   const readout = document.getElementById('earth-readout');
   const places = document.getElementById('earth-places');
-  if (!button || !overlay) return;
 
-  const manifest = await fetch('/worlds/earth_manifest.json', { cache: 'no-store' })
-    .then((r) => (r.ok ? r.json() : null))
-    .catch(() => null);
-  if (!manifest?.tiles?.length) {
-    button.disabled = true;
-    button.title = 'Earth has not been baked here yet (experiments/earth_bake.py)';
-    return;
-  }
-  const baked = new Set(manifest.tiles.map(([gi, gj]) => gj * EARTH_GRID + gi));
-  const isBaked = (t) => baked.has(t.gj * EARTH_GRID + t.gi);
-
+  let isBaked = null; // set once the manifest is in
   let idleText = 'Click anywhere on land to explore it.';
   const describe = (place) => {
-    readout.textContent = place
-      ? `${formatLatLon(place.lat, place.lon)} · ${isBaked(place.tile) ? 'click to explore' : 'open sea'}`
-      : idleText;
+    readout.textContent =
+      place && isBaked
+        ? `${formatLatLon(place.lat, place.lon)} · ${isBaked(place.tile) ? 'click to explore' : 'open sea'}`
+        : idleText;
   };
   const go = (place) => {
-    if (isBaked(place.tile)) window.location.href = explorerUrl(place.tile, place.lat, place.lon);
+    if (isBaked?.(place.tile)) window.location.href = explorerUrl(place.tile, place.lat, place.lon);
   };
-
-  // ---- Flat map ----
-  const flatPlace = (ev) => {
-    const r = flat.getBoundingClientRect();
-    const u = Math.min(Math.max((ev.clientX - r.left) / r.width, 0), 0.999999);
-    const v = Math.min(Math.max((ev.clientY - r.top) / r.height, 0), 0.999999);
-    return { u, v, tile: earthTileAt(u, v), ...mercToLonLat(u, v) };
-  };
-  flat.addEventListener('mousemove', (ev) => {
-    const p = flatPlace(ev);
-    const cell = 100 / EARTH_GRID;
-    marker.style.display = 'block';
-    marker.style.left = `${p.tile.gi * cell}%`;
-    marker.style.top = `${p.tile.gj * cell}%`;
-    marker.classList.toggle('sea', !isBaked(p.tile));
-    describe(p);
-  });
-  flat.addEventListener('mouseleave', () => {
-    marker.style.display = 'none';
-    describe(null);
-  });
-  flat.addEventListener('click', (ev) => go(flatPlace(ev)));
 
   // ---- Globe (made the first time it is shown) ----
   let globe = null;
   let pinAt = null;
+  let shown = false;
   let mode = localStorage.getItem(VIEW_KEY) === 'flat' ? 'flat' : 'globe';
-  const isOpen = () => overlay.classList.contains('open');
 
-  function show(next) {
-    mode = next;
-    localStorage.setItem(VIEW_KEY, mode);
+  function syncMap() {
     map.classList.toggle('globe', mode === 'globe');
     document.querySelectorAll('[data-earth-view]').forEach((b) => b.classList.toggle('active', b.dataset.earthView === mode));
     describe(null);
-    if (mode === 'globe' && isOpen()) {
+    if (mode === 'globe' && shown && isBaked) {
       if (!globe) {
         globe = createGlobe(canvas, flat.querySelector('img').src, { tileState: isBaked, onHover: describe, onPick: go });
         if (pinAt) {
@@ -297,67 +273,56 @@ export async function setupEarthPicker() {
       globe.stop();
     }
   }
-  document.querySelectorAll('[data-earth-view]').forEach((b) => b.addEventListener('click', () => show(b.dataset.earthView)));
+  document.querySelectorAll('[data-earth-view]').forEach((b) =>
+    b.addEventListener('click', () => {
+      mode = b.dataset.earthView;
+      localStorage.setItem(VIEW_KEY, mode);
+      syncMap();
+    })
+  );
 
-  for (const [name, lat, lon] of EARTH_PLACES) {
-    const { u, v } = lonLatToMerc(lon, lat);
-    const tile = earthTileAt(u, v);
-    if (!isBaked(tile)) continue;
-    const a = document.createElement('a');
-    a.className = 'earth-place';
-    a.textContent = name;
-    a.href = explorerUrl(tile, lat, lon);
-    places.appendChild(a);
+  function show() {
+    shown = true;
+    document.body.classList.add('earth-view');
+    syncMap();
   }
-
-  // Close-ups: single places baked far finer than the planet's tiles (earth_closeup.py)
-  const closeups = await fetch('/worlds/earth_closeups.json', { cache: 'no-store' })
-    .then((r) => (r.ok ? r.json() : []))
-    .catch(() => []);
-  const closeupRow = document.getElementById('earth-closeups');
-  if (closeupRow && closeups.length) {
-    const label = document.createElement('span');
-    label.className = 'label';
-    label.textContent = 'Close-ups';
-    closeupRow.appendChild(label);
-    for (const c of closeups) {
-      const a = document.createElement('a');
-      a.className = 'earth-place closeup';
-      a.textContent = c.name;
-      a.title = `${c.name}: ${Math.round(c.km)} km across, in far more detail than the map's tiles`;
-      a.href = `/index.html?world=${encodeURIComponent(c.id)}`;
-      closeupRow.appendChild(a);
-    }
-  }
-
-  const open = () => {
-    overlay.classList.add('open');
-    show(mode);
-  };
-  const close = () => {
-    overlay.classList.remove('open');
+  function hide() {
+    shown = false;
+    document.body.classList.remove('earth-view');
     if (globe) globe.stop();
-    // Closed on purpose: a reload should show the generated planet, not the map again
+    // Left on purpose: a reload should show the generated planet, not the map again
     const url = new URL(window.location.href);
     if (url.searchParams.has('earth')) {
       url.searchParams.delete('earth');
       window.history.replaceState(null, '', `${url.pathname}?${url.searchParams.toString()}`);
     }
-  };
-  button.addEventListener('click', open);
-  document.getElementById('earth-close').addEventListener('click', close);
-  overlay.addEventListener('click', (ev) => {
-    if (ev.target === overlay) close();
-  });
-  window.addEventListener('keydown', (ev) => {
-    if (ev.key === 'Escape' && isOpen()) close();
-  });
+  }
 
-  // Coming back from exploring Earth (?earth=lat,lon): show Earth again, not the generated
-  // planet behind it, with a pin where the explorer was
-  const back = new URLSearchParams(window.location.search).get('earth');
-  if (back != null) {
-    const [lat, lon] = back.split(',').map(Number);
+  // Explore Earth: shows Earth, or when it is already shown, the whole globe again
+  button.addEventListener('click', () => {
+    if (!shown) {
+      show();
+      return;
+    }
+    if (globe) globe.reset(pinAt?.lat, pinAt?.lon);
+    describe(null);
+  });
+  if (onBack) {
+    const back = () => {
+      hide();
+      onBack();
+    };
+    document.getElementById('btn-planet-back').addEventListener('click', back);
+    window.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Escape' && shown) back();
+    });
+  }
+
+  // Coming back from exploring Earth (?earth=lat,lon): a pin where the explorer was
+  const backAt = new URLSearchParams(window.location.search).get('earth');
+  let resumeTile = null;
+  if (backAt != null) {
+    const [lat, lon] = backAt.split(',').map(Number);
     if (Number.isFinite(lat) && Number.isFinite(lon)) {
       pinAt = { lat, lon };
       const { u, v } = lonLatToMerc(lon, lat);
@@ -366,14 +331,91 @@ export async function setupEarthPicker() {
       pin.style.top = `${v * 100}%`;
       pin.style.display = 'block';
       idleText = `You were at ${formatLatLon(lat, lon)}. Click anywhere on land to explore it.`;
-      // The way back to that spot: Close leads to the generated planet, which is not it
+      resumeTile = { tile: earthTileAt(u, v), lat, lon };
+    }
+  }
+  describe(null);
+
+  loadEarth();
+
+  async function loadEarth() {
+    const manifest = await fetch('/worlds/earth_manifest.json', { cache: 'no-store' })
+      .then((r) => (r.ok ? r.json() : null))
+      .catch(() => null);
+    if (!manifest?.tiles?.length) {
+      idleText = 'Earth has not been baked here yet (experiments/earth_bake.py).';
+      describe(null);
+      if (!shown) {
+        button.disabled = true;
+        button.title = idleText;
+      }
+      return;
+    }
+    const baked = new Set(manifest.tiles.map(([gi, gj]) => gj * EARTH_GRID + gi));
+    const bakedTile = (t) => baked.has(t.gj * EARTH_GRID + t.gi);
+    isBaked = bakedTile;
+    syncMap(); // the globe can be made now
+
+    // The way back to the spot the explorer was at
+    const resume = document.getElementById('earth-resume');
+    if (resumeTile && resume && bakedTile(resumeTile.tile)) {
+      resume.href = explorerUrl(resumeTile.tile, resumeTile.lat, resumeTile.lon);
+      resume.hidden = false;
+    }
+
+    // ---- Flat map ----
+    const flatPlace = (ev) => {
+      const r = flat.getBoundingClientRect();
+      const u = Math.min(Math.max((ev.clientX - r.left) / r.width, 0), 0.999999);
+      const v = Math.min(Math.max((ev.clientY - r.top) / r.height, 0), 0.999999);
+      return { u, v, tile: earthTileAt(u, v), ...mercToLonLat(u, v) };
+    };
+    flat.addEventListener('mousemove', (ev) => {
+      const p = flatPlace(ev);
+      const cell = 100 / EARTH_GRID;
+      marker.style.display = 'block';
+      marker.style.left = `${p.tile.gi * cell}%`;
+      marker.style.top = `${p.tile.gj * cell}%`;
+      marker.classList.toggle('sea', !bakedTile(p.tile));
+      describe(p);
+    });
+    flat.addEventListener('mouseleave', () => {
+      marker.style.display = 'none';
+      describe(null);
+    });
+    flat.addEventListener('click', (ev) => go(flatPlace(ev)));
+
+    for (const [name, lat, lon] of EARTH_PLACES) {
+      const { u, v } = lonLatToMerc(lon, lat);
       const tile = earthTileAt(u, v);
-      const resume = document.getElementById('earth-resume');
-      if (resume && isBaked(tile)) {
-        resume.href = explorerUrl(tile, lat, lon);
-        resume.hidden = false;
+      if (!bakedTile(tile)) continue;
+      const a = document.createElement('a');
+      a.className = 'earth-place';
+      a.textContent = name;
+      a.href = explorerUrl(tile, lat, lon);
+      places.appendChild(a);
+    }
+
+    // Close-ups: single places baked far finer than the planet's tiles (earth_closeup.py)
+    const closeups = await fetch('/worlds/earth_closeups.json', { cache: 'no-store' })
+      .then((r) => (r.ok ? r.json() : []))
+      .catch(() => []);
+    const closeupRow = document.getElementById('earth-closeups');
+    if (closeupRow && closeups.length) {
+      const label = document.createElement('span');
+      label.className = 'label';
+      label.textContent = 'Close-ups';
+      closeupRow.appendChild(label);
+      for (const c of closeups) {
+        const a = document.createElement('a');
+        a.className = 'earth-place closeup';
+        a.textContent = c.name;
+        a.title = `${c.name}: ${Math.round(c.km)} km across, in far more detail than the map's tiles`;
+        a.href = `/index.html?world=${encodeURIComponent(c.id)}`;
+        closeupRow.appendChild(a);
       }
     }
-    open();
   }
+
+  return { show, hide };
 }

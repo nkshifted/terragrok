@@ -7,7 +7,9 @@ import {
   unitDirToFaceUV as tecUnitDirToFaceUV,
 } from './tectonics.js';
 import { coarseSizeForResolution, encodeChartTilePayload, extractChartTile } from './stage1Conditioning.js';
-import { setupEarthPicker } from './earthPicker.js';
+import { setupEarthView } from './earthPicker.js';
+import { loadAppMode, revealAllowed } from './appMode.js';
+import { landingView } from './landingMode.js';
 
 const CUBE_FACES = TEC_FACES.map((f) => ({
   name: f.name,
@@ -134,8 +136,13 @@ let pointerDownX = 0;
 let pointerDownY = 0;
 let pointerMoved = 0;
 
+// The Earth view (earthPicker.js) sets body.earth-view while it takes the main view: the planet
+// then neither draws nor listens
+const earthShown = () => document.body.classList.contains('earth-view');
+
 window.addEventListener('keydown', (e) => {
   if (e.target.tagName === 'INPUT' || e.target.tagName === 'SELECT') return;
+  if (earthShown()) return;
   const k = e.key.toLowerCase();
   keys.add(k);
   if (k === 'o') setMode(nav.mode === 'orbit' ? 'surface' : 'orbit');
@@ -2160,7 +2167,13 @@ function updateHUD(dir, forward) {
   }
 }
 
+let animating = false;
 function animate() {
+  if (earthShown()) {
+    animating = false; // paused; startAnimating() resumes
+    return;
+  }
+  animating = true;
   requestAnimationFrame(animate);
   const dt = Math.min(clock.getDelta(), 0.05);
   updateNavigation(dt);
@@ -2174,6 +2187,12 @@ function animate() {
     scene.background.set('#04070f');
   }
   renderer.render(scene, camera);
+}
+
+function startAnimating() {
+  if (animating) return;
+  clock.getDelta(); // no jump for the time spent away
+  animate();
 }
 
 window.addEventListener('resize', () => {
@@ -2225,9 +2244,27 @@ window.__terragrokPlanet = {
 document.getElementById('sel-archetype').value = genState.archetype;
 const selClimInit = document.getElementById('sel-climate');
 if (selClimInit) selClimInit.value = genState.climateMode;
-buildExplorerAndBeacon();
-generatePlanetFromState(genState.seed);
-pollStage2Health();
-window.setInterval(pollStage2Health, 4000);
-animate();
-setupEarthPicker();
+async function boot() {
+  const appMode = await loadAppMode();
+  const view = landingView(appMode, window.location.search);
+  const planets = appMode.has('planets');
+  if (!planets) {
+    // Earth only: the panel is Earth's menu
+    document.title = 'TerraGrok Earth';
+    document.getElementById('brand-title').textContent = 'TerraGrok Earth';
+    document.getElementById('planet-subtitle').textContent = 'Click anywhere on land to explore it';
+  }
+  // Before anything is revealed, so the view not chosen never shows
+  document.body.classList.toggle('earth-view', view === 'earth');
+  revealAllowed(document, appMode);
+  if (planets) {
+    buildExplorerAndBeacon();
+    generatePlanetFromState(genState.seed);
+    pollStage2Health();
+    window.setInterval(pollStage2Health, 4000);
+    startAnimating();
+  }
+  const earthView = setupEarthView({ onBack: planets ? startAnimating : null });
+  if (view === 'earth') earthView.show();
+}
+boot();

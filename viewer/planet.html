@@ -20,49 +20,49 @@
       .nav-link:hover {
         background: rgba(56, 132, 224, 0.26);
       }
-      #earth-overlay {
+      /* Which view is on screen: the generated planet, or Earth (body.earth-view) */
+      body.earth-view .planet-view,
+      body:not(.earth-view) .earth-view-only {
+        display: none !important;
+      }
+      /* Author display rules (.btn-row, #telemetry...) would otherwise override the UA [hidden] rule */
+      [data-needs][hidden] {
+        display: none !important;
+      }
+      /* Nothing in the panel shows until the mode is known (appMode.js sets body data-mode) */
+      body:not([data-mode]) #hud-left,
+      body:not([data-mode]) #scene,
+      body:not([data-mode]) #loading {
+        visibility: hidden;
+      }
+      /* Earth fills the main view, to the right of the panel */
+      #earth-view {
         position: fixed;
         inset: 0;
-        z-index: 50;
-        display: none;
-        align-items: center;
-        justify-content: center;
-        background: rgba(4, 8, 16, 0.72);
-      }
-      #earth-overlay.open {
-        display: flex;
-      }
-      #earth-dialog {
-        position: static;
-        /* Sized from the height too, so the square map never has to squash to fit */
-        width: min(calc(96vh - 150px), 92vw, 900px);
-        max-height: 96vh;
-        padding: 14px;
+        padding: 14px 14px 14px 316px;
         display: flex;
         flex-direction: column;
-        gap: 10px;
+        gap: 8px;
+        background: radial-gradient(circle at 50% 45%, #0c1a30 0%, #04070f 75%);
+      }
+      @media (max-width: 720px) {
+        #earth-view {
+          padding-left: 14px;
+        }
       }
       #earth-head {
         display: flex;
-        justify-content: space-between;
-        align-items: flex-start;
+        justify-content: center;
+        align-items: center;
         gap: 12px;
-      }
-      #earth-head h2 {
-        margin: 0;
-        font-size: 16px;
-        color: #eaf3ff;
+        flex: none;
+        min-height: 26px;
       }
       #earth-readout {
-        margin: 2px 0 0;
-        font-size: 12px;
+        margin: 0;
+        font-size: 13px;
         color: #a8bed8;
         font-variant-numeric: tabular-nums;
-      }
-      #earth-close {
-        width: auto;
-        flex: none;
-        padding: 5px 10px;
       }
       /* Shown after coming here from exploring Earth: the way back to that spot */
       #earth-resume {
@@ -82,12 +82,20 @@
       #earth-resume[hidden] {
         display: none;
       }
+      /* Holds the square map as large as the space allows */
+      #earth-stage {
+        flex: 1;
+        min-height: 0;
+        container-type: size;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+      }
       /* The whole Mercator square the tile grid is cut from: 85N to 85S */
       #earth-map {
         position: relative;
-        width: 100%;
-        aspect-ratio: 1 / 1;
-        flex: none;
+        width: min(100cqw, 100cqh);
+        height: min(100cqw, 100cqh);
         overflow: hidden;
         border-radius: 8px;
         cursor: crosshair;
@@ -110,7 +118,7 @@
         cursor: grabbing;
       }
       #earth-map.globe {
-        background: radial-gradient(circle at 50% 45%, #10203a 0%, #060b16 70%);
+        background: none;
         cursor: default;
       }
       #earth-map.globe #earth-flat {
@@ -119,16 +127,16 @@
       #earth-map.globe #earth-globe {
         display: block;
       }
-      #earth-tools {
-        display: flex;
-        gap: 8px;
-        flex: none;
+      /* Earth is on screen: Explore Earth shows as selected */
+      body.earth-view #btn-earth {
+        background: rgba(45, 168, 128, 0.5) !important;
+        box-shadow: inset 0 0 0 1px rgba(150, 255, 215, 0.75);
       }
       #earth-view-toggle {
         display: flex;
       }
       #earth-view-toggle button {
-        width: auto;
+        flex: 1;
         padding: 5px 10px;
         border-radius: 0;
         white-space: nowrap;
@@ -549,25 +557,16 @@
     </style>
   </head>
   <body>
-    <canvas id="scene"></canvas>
+    <canvas id="scene" class="planet-view"></canvas>
 
-    <!-- Earth: a map of the baked real planet to pick a starting place on (earthPicker.js) -->
-    <div id="earth-overlay">
-      <div id="earth-dialog" class="panel">
-        <div id="earth-head">
-          <div>
-            <h2>Earth</h2>
-            <p id="earth-readout">Click anywhere on land to explore it.</p>
-          </div>
-          <div id="earth-tools">
-            <div id="earth-view-toggle">
-              <button type="button" data-earth-view="globe">Globe</button>
-              <button type="button" data-earth-view="flat">Flat map</button>
-            </div>
-            <a id="earth-resume" href="#" hidden>← Back to exploring</a>
-            <button id="earth-close" type="button" aria-label="Close">Close</button>
-          </div>
-        </div>
+    <!-- Earth: a map of the baked real planet to pick a starting place on (earthPicker.js).
+         It takes the main view in place of the generated planet. -->
+    <main id="earth-view" class="earth-view-only">
+      <div id="earth-head">
+        <p id="earth-readout">Click anywhere on land to explore it.</p>
+        <a id="earth-resume" href="#" hidden>← Back to exploring</a>
+      </div>
+      <div id="earth-stage">
         <div id="earth-map">
           <div id="earth-flat">
             <img src="/worlds/earth_overview.jpg" alt="Map of the Earth" draggable="false" />
@@ -576,17 +575,15 @@
           </div>
           <canvas id="earth-globe"></canvas>
         </div>
-        <div id="earth-places"></div>
-        <div id="earth-closeups"></div>
       </div>
-    </div>
+    </main>
 
     <!-- Top-left Controls Panel -->
     <aside id="hud-left" class="panel">
       <div class="brand">
-        <h1>TerraGrok Planet</h1>
+        <h1 id="brand-title">TerraGrok Planet</h1>
         <p id="planet-subtitle">Generating spherical plate-tectonics world…</p>
-        <a class="nav-link" href="/index.html">← Flat Worlds Explorer</a>
+        <a class="nav-link" href="/index.html" data-needs="planets" hidden>← Flat Worlds Explorer</a>
       </div>
 
       <div class="section">
@@ -594,9 +591,18 @@
         <div class="btn-row">
           <button id="btn-earth" class="btn-accent" title="Pick a place on the real Earth and explore it">Explore Earth</button>
         </div>
+        <div class="btn-row earth-view-only" data-needs="planets" hidden>
+          <button id="btn-planet-back" class="btn-primary" title="Back to the generated planet (Esc)">← Back to my planet</button>
+        </div>
+        <div id="earth-view-toggle" class="earth-view-only">
+          <button type="button" data-earth-view="globe">Globe</button>
+          <button type="button" data-earth-view="flat">Flat map</button>
+        </div>
+        <div id="earth-places" class="earth-view-only"></div>
+        <div id="earth-closeups" class="earth-view-only"></div>
       </div>
 
-      <div class="section">
+      <div class="section planet-view" data-needs="planets" hidden>
         <div class="section-label">TECTONIC PLANET GENERATOR</div>
         <div class="btn-row">
           <button id="btn-reroll" class="btn-primary">Try Again (New Planet)</button>
@@ -630,7 +636,7 @@
         </div>
       </div>
 
-      <div class="section">
+      <div class="section planet-view" data-needs="planets" hidden>
         <div class="stage2-card">
           <div class="stage2-head">
             <div class="section-label" style="margin:0;">STAGE 2 · AI 30m TERRAIN</div>
@@ -694,7 +700,7 @@
         </div>
       </div>
 
-      <div class="section">
+      <div class="section planet-view" data-needs="planets" hidden>
         <div class="section-label">LAND ON CONTINENT</div>
         <div id="continent-buttons" class="btn-grid">
           <button data-land="0">Continent 1</button>
@@ -702,7 +708,7 @@
         </div>
       </div>
 
-      <div class="section sliders">
+      <div class="section sliders planet-view" data-needs="planets" hidden>
         <label>
           <span>Sea Level <strong id="sea-val">Normal</strong></span>
           <input id="sea-slider" type="range" min="-0.14" max="0.14" step="0.02" value="0.0" />
@@ -741,7 +747,7 @@
     </aside>
 
     <!-- Top-right Live Magnetic Compass -->
-    <div id="compass-wrap" class="panel">
+    <div id="compass-wrap" class="panel planet-view" data-needs="planets" hidden>
       <div id="compass-dial">
         <div id="compass-needle"></div>
       </div>
@@ -749,7 +755,7 @@
     </div>
 
     <!-- Bottom-left Planetary Telemetry -->
-    <div id="telemetry" class="panel">
+    <div id="telemetry" class="panel planet-view" data-needs="planets" hidden>
       <div class="stat">
         <span class="k">Mode</span>
         <span id="stat-mode" class="v badge diorama">ORBIT</span>
@@ -777,13 +783,13 @@
     </div>
 
     <!-- Bottom-right Controls Help -->
-    <div id="controls-help" class="panel">
+    <div id="controls-help" class="panel planet-view" data-needs="planets" hidden>
       <div><strong>Orbit:</strong> Drag Spin · Scroll Zoom · Double-Click Land</div>
       <div><strong>Surface:</strong> WASD Great-Circle Walk · Drag Look · Shift Fast</div>
       <div><strong>O</strong> Orbit / Surface · <strong>R</strong> Try Again · <strong>H</strong> Hide UI</div>
     </div>
 
-    <div id="loading">Building zero-seam 3D planet…</div>
+    <div id="loading" class="planet-view">Building zero-seam 3D planet…</div>
     <script type="module" src="/src/planet.js"></script>
   </body>
 </html>
