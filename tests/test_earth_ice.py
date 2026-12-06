@@ -377,3 +377,23 @@ def test_ice_tiles_marks_every_tile_the_read_reaches():
     hit = s.cover > 0
     assert hit.any()
     assert marked[(v[hit] * GRID).astype(int), (u[hit] * GRID).astype(int)].all()
+
+
+def test_relief_factor_values():
+    f = lambda lat, c=1.0: float(ei.relief_factor(lat, c, 0.03))
+    assert f(0.0) == 1.0
+    assert f(61.0) == 1.0  # base exaggeration still above 1.5
+    assert abs(f(70.0) - 1.40080) < 1e-3
+    assert abs(f(-78.5) - 2.40309) < 1e-3  # Vinson
+    assert f(84.0) == 3.0  # capped
+    assert f(84.0, 0.0) == 1.0  # not covered: unchanged
+    assert abs(f(84.0, 0.5) - 2.0) < 1e-9
+    assert f(-70.0) == f(70.0)
+
+
+def test_relief_keeps_heights_under_the_ceiling():
+    from tile_pack import HEIGHT_OFFSET, HEIGHT_STEP
+
+    ceiling = HEIGHT_OFFSET + 65535 * HEIGHT_STEP
+    assert 4528 * 0.03 * float(ei.relief_factor(84.3, 1.0, 0.03)) < ceiling  # Mt Kirkpatrick
+    assert 4892 * 0.03 * float(ei.relief_factor(-78.5, 1.0, 0.03)) < ceiling  # Vinson

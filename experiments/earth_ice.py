@@ -29,6 +29,7 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+from earth_grid import EARTH_CIRCUMFERENCE_M, GRID, WORLD_SPAN_M  # noqa: E402
 from paths import OUT_DIR  # noqa: E402
 
 CACHE_DIR = OUT_DIR / "earth_cache"
@@ -55,6 +56,8 @@ NO_DATA = -9999.0
 CHUNK_ROWS = 512
 ICE_MIN_M = 1.0  # ice and BedMachine land stand at least this far above the sea
 OCEAN_MIN_DEPTH_M = 40.0  # sea the source calls land is at least this deep
+RELIEF_TARGET = 1.5  # ice-sheet relief is drawn at least this steep (times true), where the base scale is flatter
+RELIEF_K_MAX = 3.0  # the most it is stretched (the height file's ceiling allows it for Vinson and Kirkpatrick)
 READ_REACH = 2  # cells: a read takes cells less than this far from the point (cubic B-spline support)
 
 _GRIDS: list[IceGrid] | None = None
@@ -86,6 +89,20 @@ class IceSample:
     ocean: np.ndarray
     surface_m: np.ndarray
     bed_m: np.ndarray
+
+
+def relief_factor(lat_deg: np.ndarray | float, cover: np.ndarray | float, v_scale: float) -> np.ndarray:
+    """How much to stretch land heights at a latitude, where BedMachine covers the ground (`cover`, 0..1).
+
+    A Mercator tile stretches east-west by 1/cos(lat), so the base exaggeration `v_scale * C / (GRID *
+    WORLD_SPAN_M)` looks flatter toward the poles. k brings the relief to RELIEF_TARGET times true
+    steepness, never below 1 and never above RELIEF_K_MAX. Position alone decides it, so tiles agree.
+    """
+    base = v_scale * EARTH_CIRCUMFERENCE_M / (GRID * WORLD_SPAN_M)
+    cos_lat = np.maximum(np.cos(np.radians(np.asarray(lat_deg, dtype=np.float64))), 1e-9)
+    k = np.clip(RELIEF_TARGET / (base * cos_lat), 1.0, RELIEF_K_MAX)
+    c = np.nan_to_num(np.asarray(cover, dtype=np.float64), nan=0.0)
+    return 1.0 + (k - 1.0) * c
 
 
 def _empty(shape: tuple[int, ...]) -> IceSample:
