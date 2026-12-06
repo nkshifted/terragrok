@@ -327,7 +327,6 @@ def real_lakes(
     real surface height. Returns (elev, lake mask, lake surface level)."""
     from PIL import Image, ImageDraw
 
-    from earth_bake import dry_height
     from earth_ocean import lake_dry_weight
 
     pad_n = elev.shape[0]
@@ -354,12 +353,10 @@ def real_lakes(
             continue
         real_level = float(lakes["elev"][lake])
         level = real_level * v_scale if real_level > 0.0 else max(real_level * 0.05, -55.0)
-        in_basin = lake_dry_weight(lake)
-        if in_basin > 0.0:
-            # A lake in a dry basin stands on ground stored by earth_bake.to_world_heights' rule
-            # for basins; its surface must be stored the same way (the Dead Sea, Chott Melrhir)
-            raised = max(dry_height(real_level), real_level * v_scale)
-            level = raised if real_level <= 0.0 and in_basin >= 0.5 else (level + in_basin * (raised - level) if real_level > 0.0 else level)
+        if real_level <= 0.0 and lake_dry_weight(lake) >= 0.5:
+            # A lake in a dry basin (the Dead Sea, Chott Melrhir): its shore keeps its true
+            # height there, so the lake keeps its own. On the coast it is a lagoon at the sea's.
+            level = real_level * v_scale
         draw_m.polygon(poly, fill=255)
         draw_l.polygon(poly, fill=level)
         draw_d.polygon(poly, fill=float(np.clip(float(lakes["depth"][lake]) * v_scale * 2.0, 1.5, 12.0)))
@@ -685,7 +682,12 @@ def network_rivers(
 
 
 def seeded_lakes(
-    ground: np.ndarray, lake_mask: np.ndarray, lake_level: np.ndarray, world_span_m: float, grid: int = 1024
+    ground: np.ndarray,
+    lake_mask: np.ndarray,
+    lake_level: np.ndarray,
+    world_span_m: float,
+    grid: int = 1024,
+    inland: np.ndarray | None = None,
 ) -> tuple[np.ndarray, list[dict], int]:
     """The explorer's lakes for a (cropped) tile whose lakes are known in advance: the lake
     mask at the tile's size, and each lake's flat surface as cells of a `grid`-sized raster, in
@@ -701,6 +703,8 @@ def seeded_lakes(
     border = set(np.unique(np.concatenate([sea_lbl[0], sea_lbl[-1], sea_lbl[:, 0], sea_lbl[:, -1]])))
     border.discard(0)
     is_ocean = np.isin(sea_lbl, list(border))
+    if inland is not None:  # dry ground below sea level is not ocean, though it may reach the edge
+        is_ocean &= ~(zoom(inland.astype(np.uint8), f, order=0) > 0 if g != n else inland)
     lbl, count = label(mask & ~is_ocean, structure=conn8)
     lake_id = np.zeros((g, g), dtype=np.int32)
     lakes: list[dict] = []

@@ -36,6 +36,15 @@ const RAMP_SECONDS = 6;
 // drawn as sea and yet stop a boat like dry land.
 const SEA_DEPTH = -0.1;
 const LAKE_MASK = 0.4;
+// The lake mask also carries "this is not sea": a lake's own water, and (at a low value,
+// INLAND_MASK in earth_bake.py) dry ground below sea level, like the Qattara Depression or the
+// Dead Sea's shore. Above this the sea is not there, however low the ground.
+export const NOT_SEA_MASK = 0.05;
+
+/** Is the ground here under the sea: below its surface, and not cut off from it? */
+export function underSea(terrain, x, z) {
+  return terrain.height(x, z) < SEA_DEPTH && terrain.lake(x, z) <= NOT_SEA_MASK;
+}
 // Rivers are a blurred mask: this low a value is the reedy margin of a creek, which a canoe
 // still floats over (walking counts as "in the river" only above 0.42)
 const RIVER_MASK = 0.12;
@@ -45,7 +54,7 @@ const TAKEOFF_RATE = 25;
 
 /** Open water or a lake; with `rivers`, a river channel too. */
 export function isWater(terrain, x, z, rivers = false) {
-  if (terrain.height(x, z) < SEA_DEPTH || terrain.lake(x, z) > LAKE_MASK) return true;
+  if (underSea(terrain, x, z) || terrain.lake(x, z) > LAKE_MASK) return true;
   return rivers && Boolean(terrain.river) && terrain.river(x, z) > RIVER_MASK;
 }
 
@@ -57,7 +66,7 @@ export function waterLevel(terrain, x, z) {
     const level = terrain.lakeLevel ? terrain.lakeLevel(x, z) : null;
     return level != null && level > h ? level : h + 0.5;
   }
-  if (h < SEA_DEPTH) return 0;
+  if (underSea(terrain, x, z)) return 0;
   return h + 0.3;
 }
 
@@ -197,14 +206,15 @@ function stepAirborne(s, cfg, dt, terrain) {
   }
   s.y += s.vy * dt;
   const bed = terrain.height(s.x, s.z);
-  const ground = Math.max(bed, -cfg.wadeDepth);
+  const sea = underSea(terrain, s.x, s.z); // dry ground below sea level is just ground
+  const ground = sea ? Math.max(bed, -cfg.wadeDepth) : bed;
   if (s.y <= ground) {
     s.y = ground;
     s.vy = 0;
     s.vyGround = 0;
     s.air = false;
     s.speed *= 0.92;
-    if (bed < -cfg.wadeDepth) {
+    if (sea && bed < -cfg.wadeDepth) {
       // Came down in water it cannot drive or wade out of
       s.swamped = true;
       s.speed = 0;
@@ -221,14 +231,14 @@ function stepLand(s, cfg, input, dt, terrain) {
     const nz = s.z + Math.cos(s.heading) * s.speed * dt;
     // Water it would wade into is a barrier; water at the foot of a drop is not (it goes over)
     const bedAhead = terrain.height(nx, nz);
-    const tooDeep = bedAhead < -cfg.wadeDepth && s.y - bedAhead < 3 + cfg.wadeDepth;
+    const tooDeep = underSea(terrain, nx, nz) && bedAhead < -cfg.wadeDepth && s.y - bedAhead < 3 + cfg.wadeDepth;
     const climb = slopeDegAlong(terrain, nx, nz, s.heading) * Math.sign(s.speed);
     if (tooDeep || climb > cfg.maxSlope) {
       s.blocked = 'terrain';
       s.speed = 0;
     } else advance(s, terrain, nx, nz);
   }
-  const ground = Math.max(terrain.height(s.x, s.z), -cfg.wadeDepth);
+  const ground = underSea(terrain, s.x, s.z) ? Math.max(terrain.height(s.x, s.z), -cfg.wadeDepth) : terrain.height(s.x, s.z);
   // Where momentum alone would carry it this frame, against where the ground now is
   const coasting = y0 + s.vyGround * dt;
   if (input.action && cfg.jump) {

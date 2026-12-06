@@ -324,3 +324,13 @@ test('the shallowest sea a baker leaves still floats a canoe', async () => {
   assert.equal(isWater(at(0.0), 0, 0), false);
   assert.equal(isWater(at(0.05), 0, 0), false);
 });
+
+test('dry ground below sea level is not water, and a lake below sea level is', async () => {
+  const { isWater, waterLevel, NOT_SEA_MASK } = await import('../src/vehiclePhysics.js');
+  const at = (h, lake, level = null) => ({ height: () => h, lake: () => lake, river: () => 0, lakeLevel: () => level });
+  assert.equal(isWater(at(-4, 0), 0, 0), true); // open sea
+  assert.equal(isWater(at(-4, 32 / 255), 0, 0), false); // the Qattara Depression's floor
+  assert.ok(32 / 255 > NOT_SEA_MASK);
+  assert.equal(isWater(at(-14, 1, -12.9), 0, 0), true); // the Dead Sea
+  assert.equal(waterLevel(at(-14, 1, -12.9), 0, 0), -12.9);
+});

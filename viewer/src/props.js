@@ -75,7 +75,8 @@ export function buildWorldProps(worldData, vScale = 1.0, opts = {}) {
     const moisture = masks[mIdx + 3] / 255;
 
     const hNorm = elev / Math.max(maxElev, 1);
-    if (elev < 5.5 || lake > 0.2 || river > 0.26) continue;
+    // (lake above 0.05 and no lake: dry ground below sea level, which is not a shore)
+    if ((elev < 5.5 && lake <= 0.05) || lake > 0.2 || river > 0.26) continue;
     if (onYoungLava(gx, gy)) continue;
 
     let tempC = 14.0 - hNorm * 18.0;
@@ -130,7 +131,7 @@ export function buildWorldProps(worldData, vScale = 1.0, opts = {}) {
     const mIdx = idx * 4;
     const river = masks[mIdx] / 255;
     const lake = masks[mIdx + 1] / 255;
-    if (elev < 1.5 || lake > 0.4) continue;
+    if ((elev < 1.5 && lake <= 0.05) || lake > 0.4) continue;
     if (onYoungLava(gx, gy)) continue;
 
     const dzx = (heights[idx + 1] - heights[idx - 1]) / (2 * cellSize);

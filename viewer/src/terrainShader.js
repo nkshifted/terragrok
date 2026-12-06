@@ -336,6 +336,9 @@ export function createTerrainMaterial(
         float baseSlope = 1.0 - clamp(baseN.y, 0.0, 1.0);
         float elev = vElevRaw;
         float hNorm = clamp(elev / max(uMaxElev, 1.0), 0.0, 1.0);
+        // Dry ground below sea level (the lake mask marks it: NOT_SEA_MASK in vehiclePhysics.js)
+        // is coloured as the inland ground it is, not as the beach and sea bed its height suggests
+        if (lake > 0.05 && lake < 0.35) elev = max(elev, 9.0);
 
         // Triplanar rock & soil detail normal in High-Detail mode
         float rockMask = smoothstep(0.08, 0.22, baseSlope) * smoothstep(1.2, 6.5, elev);

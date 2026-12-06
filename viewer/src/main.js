@@ -20,7 +20,7 @@ import {
 } from './earthGrid.js';
 import { CHARACTER_PRESETS, createCharacter } from './character.js';
 import { createVehicles } from './vehicles.js';
-import { VEHICLES } from './vehiclePhysics.js';
+import { NOT_SEA_MASK, VEHICLES } from './vehiclePhysics.js';
 import {
   buildSeamAtlas,
   sampleAtlasClimate,
@@ -734,7 +734,7 @@ function relocateExplorerTo(x, z) {
   // A pin dropped on a ghost / unsynthesized tile is ignored rather than snapped elsewhere
   if (atlas && !canWalk(x, z)) return false;
   const { x: cx, z: cz } = clampToWalkable(x, z);
-  const cy = Math.max(sampleHeight(cx, cz), 0.2);
+  const cy = standHeight(cx, cz);
   player.pos.set(cx, cy, cz);
   player.velY = 0;
   player.grounded = true;
@@ -844,6 +844,18 @@ function worldBounds() {
   }
   const lim = world.meta.worldSpan * 0.5;
   return { minX: -lim, maxX: lim, minZ: -lim, maxZ: lim };
+}
+
+/** Dry ground below sea level (a desert basin, the Dead Sea's shore): the lake mask marks it,
+ *  as it marks a lake, as somewhere the sea is not. See NOT_SEA_MASK in vehiclePhysics.js. */
+function notSea(x, z) {
+  return sampleMasks(x, z).lake > NOT_SEA_MASK;
+}
+
+/** Where feet rest at (x, z): on the ground, or just over the sea's surface where it is sea. */
+function standHeight(x, z) {
+  const h = sampleHeight(x, z);
+  return h >= 0.2 || notSea(x, z) ? h : 0.2;
 }
 
 function canWalk(x, z) {
@@ -1020,7 +1032,7 @@ function rebuildChart() {
   setStyleMode(state.styleMode);
   syncFogDensity();
   updatePropsTransformAll();
-  if (player.grounded) player.pos.y = Math.max(sampleHeight(player.pos.x, player.pos.z), 0.2);
+  if (player.grounded) player.pos.y = standHeight(player.pos.x, player.pos.z);
   refreshVolcanoFx();
   console.info(
     `[seam-atlas] centre ${win.centerQi},${win.centerQj} · ${win.tiles.size} tiles · ` +
@@ -1797,7 +1809,7 @@ function setCameraMode(mode) {
     const { x, z } = clampToWalkable(player.pos.x, player.pos.z);
     player.pos.x = x;
     player.pos.z = z;
-    player.pos.y = Math.max(sampleHeight(x, z), 0.2);
+    player.pos.y = standHeight(x, z);
   }
 
   if (mode === 'diorama') {
@@ -1930,7 +1942,7 @@ document.getElementById('vscale-slider').addEventListener('input', (e) => {
     l.material.uniforms.uVScale.value = state.vScale;
   }
   if (grassObj) grassObj.material.uniforms.uVScale.value = state.vScale;
-  if (world) player.pos.y = Math.max(sampleHeight(player.pos.x, player.pos.z), 0.2);
+  if (world) player.pos.y = standHeight(player.pos.x, player.pos.z);
   updatePropsTransformAll();
   rebuildDrillBoxOverlay();
   rebuildCloseupBox();
@@ -2086,7 +2098,7 @@ function updateMovement(dt) {
     setCameraNear(THREE.MathUtils.clamp(camRig.dioramaDist * 0.06, CAMERA_NEAR, 30));
 
     // Keep explorer & high-contrast map pin synced to player.pos, scaled nicely for current zoom
-    const groundAtPlayer = Math.max(sampleHeight(player.pos.x, player.pos.z), 0.2);
+    const groundAtPlayer = standHeight(player.pos.x, player.pos.z);
     player.pos.y = groundAtPlayer;
     explorer.position.copy(player.pos);
     // Aboard, the rider stays in the seat at life size; on foot the figure is enlarged to be seen
@@ -2174,7 +2186,7 @@ function updateOnFoot(dt, forwardInput, rightInput, sprint) {
   const slopeDeg = sampleSlopeDeg(player.pos.x, player.pos.z);
   const m = sampleMasks(player.pos.x, player.pos.z);
   const groundY = sampleHeight(player.pos.x, player.pos.z);
-  const inWater = groundY < 0.8 || m.river > 0.42 || m.lake > 0.4;
+  const inWater = (groundY < 0.8 && m.lake <= NOT_SEA_MASK) || m.river > 0.42 || m.lake > 0.4;
   const climbing = slopeDeg > 28 && !inWater && groundY > 2.0;
 
   let speed = sprint ? 60 : 28;
@@ -2202,7 +2214,9 @@ function updateOnFoot(dt, forwardInput, rightInput, sprint) {
   const bedY = sampleHeight(player.pos.x, player.pos.z);
   const lakeTop = sampleMasks(player.pos.x, player.pos.z).lake > 0.4 ? lakeLevelAt(player.pos.x, player.pos.z) : null;
   const lakeDepth = lakeTop === null ? 0 : lakeTop - bedY;
-  const floorY = Math.max(bedY, lakeDepth > 1.1 ? lakeTop - 0.4 : -0.4);
+  // Feet reach no deeper than a wade in the sea or a lake; dry ground below sea level is just ground
+  const seaFloor = m.lake > NOT_SEA_MASK ? -Infinity : -0.4;
+  const floorY = Math.max(bedY, lakeDepth > 1.1 ? lakeTop - 0.4 : seaFloor);
   if (keys.has(' ') && player.grounded) {
     player.velY = 22;
     player.grounded = false;
@@ -2226,7 +2240,7 @@ function updateOnFoot(dt, forwardInput, rightInput, sprint) {
   // Deep enough to float: the sea below the shoreline shallows, or a lake over waist depth
   // (a lake whose level is not known counts as one, with its surface guessed just above the bed)
   const inLake = lakeDepth > 1.1 || (lakeTop === null && m.lake > 0.4);
-  const swimming = player.grounded && (inLake || groundY < -0.25);
+  const swimming = player.grounded && (inLake || (groundY < -0.25 && m.lake <= NOT_SEA_MASK));
   if (!player.grounded) character.setMotion('jump');
   else if (swimming) character.setMotion(moving ? 'swim' : 'tread', sprint ? 1.5 : 1.0);
   else if (!moving) character.setMotion('idle');
@@ -2359,7 +2373,9 @@ function updateTelemetry() {
   // squeezed separately, so only land is converted)
   const scaleMeta = world?.meta;
   const metresPerUnit = scaleMeta?.closeup?.realMetresPerUnit ?? (scaleMeta?.earth?.vScale ? 1 / scaleMeta.earth.vScale : 1);
-  const shownM = shown > 0 ? (shown / (state.vScale || 1)) * metresPerUnit : shown;
+  // Dry land below sea level reads in real metres too (-130 m in the Qattara Depression)
+  const onLand = shown > 0 || notSea(player.pos.x, player.pos.z);
+  const shownM = onLand ? (shown / (state.vScale || 1)) * metresPerUnit : shown;
   elElev.textContent = `${Math.round(shownM).toLocaleString('en-US')} m`;
   updateCloseupLink();
   elSlope.textContent = `${Math.round(slope)}°`;
@@ -2373,7 +2389,8 @@ function updateTelemetry() {
   else if (player.activity.includes('DIORAMA')) elActivity.classList.add('diorama');
 
   let zone = 'Meadow Plains';
-  if (elev <= 0.5) zone = 'Ocean Shallows';
+  if (elev <= 0.5 && m.lake <= NOT_SEA_MASK) zone = 'Ocean Shallows';
+  else if (elev < 0 && m.lake <= 0.4) zone = 'Basin Below Sea Level';
   else if (m.river > 0.35) zone = 'River Valley';
   else if (m.lake > 0.4) zone = 'Highland Lake';
   else if (clim) {

@@ -184,7 +184,8 @@ export function createGrassField(
         // Grass validity mask: above beach, below alpine snow/rock, off cliffs, out of rivers/lakes,
         // AND strictly gated by biome moisture (0 grass in deserts & frozen glaciers!)
         float valid = inBounds ? 1.0 : 0.0;
-        valid *= smoothstep(3.8, 8.2, elevRaw);
+        // (Dry ground below sea level, marked in the lake mask, is not a beach)
+        valid *= (lake > 0.05 && lake < 0.35) ? 1.0 : smoothstep(3.8, 8.2, elevRaw);
         valid *= smoothstep(0.18, 0.42, moisture);
         // How well grass does here, 0..1: sets its height. Follows the terrain shader's own
         // climate rules (terrainShader.js), so blades never stand on what it paints as snow,

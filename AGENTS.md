@@ -105,11 +105,13 @@ where the source switches between ice surface and bedrock; those are still there
 Sea is not "below zero". Ground under sea level is sea only if the sea reaches it, and no tile
 can tell: the Qattara Depression, Chott Melrhir and the Caspian's shores are below sea level
 and dry. `earth_ocean.py` decides it once for the planet (`dry_basins.npz`) and tiles read the
-answer by position (`dry_weight`), so neighbours agree. Everything that reads a tile still
-takes a height under zero for sea, so a dry basin is stored just above it
-(`to_world_heights`): do not add a rule that tests `elev < 0` on Earth without it. Version 5
-changed only those basins; `--upgrade-dry-basins` re-baked the 74 tiles touching one and
-marked the rest.
+answer by position (`dry_weight`), so neighbours agree. A dry basin keeps its true, negative
+height. What marks it as not sea is the lake mask: 255 is a lake's own water, and
+`INLAND_MASK` (32) is dry basin ground. The explorer's rule is in one place, `underSea` and
+`NOT_SEA_MASK` in `vehiclePhysics.js`: below the surface *and* not marked. Anything new that
+asks "is this sea?" must use it, in the bake (`dry`, `inland`) and in the explorer, and never
+test the height alone. Versions 5 and 6 changed only those basins; `--upgrade-dry-basins`
+re-bakes the 74 tiles touching one and marks the rest.
 
 A lake's level comes from its HydroLAKES record, not from the tile's ground, so both tiles of
 a lake that crosses an edge agree. The solver's `lake_seed` argument and `HOLLOW_FOLLOW_M` were
