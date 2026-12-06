@@ -8,6 +8,8 @@ import { createVolcanoFx } from './volcanoFx.js';
 import { buildTerrainClipmapGeometry } from './clipmap.js';
 import { createTileStreamController } from './tileStream.js';
 import { loadTileRasters } from './tilePack.js';
+import { loadAppMode, parseAppMode, revealAllowed } from './appMode.js';
+import { EARTH_WORLD_ID, startWorld, worldsForMode } from './explorerMode.js';
 import {
   EARTH_GRID,
   EARTH_WORLD_SPAN,
@@ -91,6 +93,9 @@ scene.add(skyDome);
 
 // ---------- World State ----------
 let catalog = [];
+// The app's mode (app-config.json). Until it has loaded, the mode with the least server, so
+// nothing server-bound can start early.
+let appMode = parseAppMode('');
 let earthCloseups = []; // earth_closeups.json: single places baked far finer than the planet's tiles
 let world = null; // { meta, heights: Float32Array, masks: Uint8Array, splines }
 let terrainMesh = null;
@@ -481,7 +486,7 @@ function rebuildCloseupBox() {
 function syncCloseupSection() {
   const section = document.getElementById('section-closeup');
   if (!section) return;
-  section.hidden = !world?.meta?.earth;
+  section.hidden = !(appMode.has('closeups') && world?.meta?.earth);
   if (section.hidden) closeupUi.aiming = false;
   document.getElementById('btn-closeup-aim')?.classList.toggle('active', closeupUi.aiming);
   rebuildCloseupBox();
@@ -492,7 +497,7 @@ async function createCloseupAtPin() {
   const button = document.getElementById('btn-closeup-create');
   const name = document.getElementById('closeup-name').value.trim();
   const at = explorerLatLon();
-  if (!at || !world?.meta?.earth || closeupUi.busy) return;
+  if (!appMode.has('closeups') || !at || !world?.meta?.earth || closeupUi.busy) return;
   if (!name) {
     status.textContent = 'Give it a name first.';
     return;
@@ -583,17 +588,9 @@ function rebuildDrillChildrenOverlay() {
 }
 
 async function refreshCatalogData() {
-  const baseCatalog = await fetch('/worlds/catalog.json', { cache: 'no-store' }).then((r) => r.json());
-  let synthCatalog = [];
-  try {
-    const r = await fetch('/worlds/synthesized_catalog.json', { cache: 'no-store' });
-    if (r.ok) synthCatalog = await r.json();
-  } catch {
-    // ignore
-  }
-  const seenIds = new Set(baseCatalog.map((w) => w.id));
-  // Streamed tiles and ghosts belong to their home world; they are not worlds to open on their own
-  catalog = [...baseCatalog, ...synthCatalog.filter((w) => !seenIds.has(w.id) && !w.tileOrigin)];
+  if (!appMode.has('planets')) return;
+  const { baseCatalog, synthCatalog } = await fetchCatalogs();
+  catalog = worldsForMode(baseCatalog, synthCatalog, appMode);
   const select = document.getElementById('world-select');
   if (select) {
     const curVal = world?.meta?.id || select.value;
@@ -603,7 +600,7 @@ async function refreshCatalogData() {
 }
 
 async function runDrillDownAtPin() {
-  if (!DRILLDOWN_UI_ENABLED || !world || drillState.running) return;
+  if (!DRILLDOWN_UI_ENABLED || !appMode.has('planets') || !world || drillState.running) return;
   const btn = document.getElementById('btn-drill-run');
   const progWrap = document.getElementById('drill-progress-wrap');
   const progFill = document.getElementById('drill-progress-fill');
@@ -1679,7 +1676,7 @@ async function loadWorld(worldId) {
       // Earth was picked from the globe page's map, so that is where "back" goes; the link is
       // filled in when clicked, with wherever the explorer has walked to since
       planetLink.href = '/planet.html?earth=1';
-      planetLink.textContent = '← Earth Map';
+      planetLink.textContent = appMode.has('planets') ? '← Earth Map' : '← Earth';
       planetLink.onclick = () => {
         const { gi, gj } = meta.earth;
         const u = (gi + 0.5 + player.pos.x / EARTH_WORLD_SPAN) / EARTH_GRID;
@@ -1690,7 +1687,7 @@ async function loadWorld(worldId) {
     } else if (meta.closeup) {
       // A close-up of a place on Earth: back to the Earth map, pinned there
       planetLink.href = `/planet.html?earth=${meta.closeup.latDeg.toFixed(4)},${meta.closeup.lonDeg.toFixed(4)}`;
-      planetLink.textContent = '← Earth Map';
+      planetLink.textContent = appMode.has('planets') ? '← Earth Map' : '← Earth';
     } else if (meta.planetOrigin) {
       const { seed, archetype, geoTimeMyr } = meta.planetOrigin;
       // Back to the same moment of the planet's history this world was cut from
@@ -1699,7 +1696,7 @@ async function loadWorld(worldId) {
       planetLink.textContent = `← Planet #${seed}`;
     } else {
       planetLink.href = '/planet.html';
-      planetLink.textContent = 'Spherical Planet Mode →';
+      planetLink.textContent = appMode.has('planets') ? 'Spherical Planet Mode →' : '← Earth';
     }
   }
   const parentLink = document.getElementById('link-parent');
@@ -1722,6 +1719,8 @@ async function loadWorld(worldId) {
   // (Demo worlds and drill-down children are not part of a planet chart; start() ignores them.)
   if (!tileStream) {
     tileStream = createTileStreamController({
+      // A generated planet's neighbours come from the server (/api/tiles/stream); Earth's are static files
+      serverTiles: () => appMode.has('planets'),
       onChange: () => {
         atlasDirty = true;
       },
@@ -1977,7 +1976,7 @@ function syncWorldCacheActions() {
   const wrap = document.getElementById('world-cache-actions');
   const bmBtn = document.getElementById('btn-bookmark-world');
   if (!wrap || !world) return;
-  const isSynth = Boolean(world.meta?.planetOrigin || world.meta?.drillOrigin);
+  const isSynth = appMode.has('planets') && Boolean(world.meta?.planetOrigin || world.meta?.drillOrigin);
   wrap.style.display = isSynth ? 'flex' : 'none';
   if (bmBtn) {
     bmBtn.textContent = world.meta?.bookmarked ? '★ Bookmarked' : '☆ Bookmark';
@@ -1985,7 +1984,7 @@ function syncWorldCacheActions() {
 }
 
 document.getElementById('btn-bookmark-world')?.addEventListener('click', async () => {
-  if (!world?.meta?.id) return;
+  if (!appMode.has('planets') || !world?.meta?.id) return;
   try {
     const next = !world.meta.bookmarked;
     const resp = await fetch(`/api/worlds/${encodeURIComponent(world.meta.id)}`, {
@@ -2005,7 +2004,7 @@ document.getElementById('btn-bookmark-world')?.addEventListener('click', async (
 });
 
 document.getElementById('btn-delete-world')?.addEventListener('click', async () => {
-  if (!world?.meta?.id) return;
+  if (!appMode.has('planets') || !world?.meta?.id) return;
   if (!world.meta.planetOrigin && !world.meta.drillOrigin) {
     window.alert('Only synthesized / drilled worlds can be deleted from here.');
     return;
@@ -2527,7 +2526,8 @@ function animate() {
 }
 
 // ---------- Boot ----------
-async function init() {
+/** The demo worlds and the locally synthesized ones, as listed on disk. */
+async function fetchCatalogs() {
   const baseCatalog = await fetch('/worlds/catalog.json', { cache: 'no-store' }).then((r) => r.json());
   let synthCatalog = [];
   try {
@@ -2536,30 +2536,55 @@ async function init() {
   } catch {
     // No locally synthesized worlds yet
   }
-  const seenIds = new Set(baseCatalog.map((w) => w.id));
-  // Streamed tiles and ghosts belong to their home world; they are not worlds to open on their own
-  catalog = [...baseCatalog, ...synthCatalog.filter((w) => !seenIds.has(w.id) && !w.tileOrigin)];
+  return { baseCatalog, synthCatalog };
+}
+
+async function init() {
+  appMode = await loadAppMode();
+  if (appMode.has('planets')) {
+    const { baseCatalog, synthCatalog } = await fetchCatalogs();
+    catalog = worldsForMode(baseCatalog, synthCatalog, appMode);
+  } else {
+    catalog = worldsForMode([], [], appMode);
+  }
 
   earthCloseups = await fetch('/worlds/earth_closeups.json', { cache: 'no-store' })
     .then((r) => (r.ok ? r.json() : []))
     .catch(() => []);
+  // Without the demo worlds, the list offers Earth's close-ups (plus the tile opened, below)
+  if (!appMode.has('planets')) {
+    for (const c of earthCloseups) catalog.push({ id: c.id, title: `Close-up · ${c.name}` });
+  }
 
   const reqWorld = new URLSearchParams(window.location.search).get('world');
   // Earth has thousands of tiles and any of them can be the starting point, so they are not
   // listed: the one asked for is added when it is opened
   // (A close-up of a place on Earth, from earth_closeup.py, is opened the same way.)
-  if (reqWorld && /^earth_(x\d+_y\d+|closeup_[a-z0-9_]+)$/.test(reqWorld) && !catalog.some((w) => w.id === reqWorld)) {
+  if (reqWorld && EARTH_WORLD_ID.test(reqWorld) && !catalog.some((w) => w.id === reqWorld)) {
     const earthMeta = await fetch(`/worlds/${reqWorld}.json`, { cache: 'no-store' })
       .then((r) => (r.ok ? r.json() : null))
       .catch(() => null);
     if (earthMeta?.earth || earthMeta?.closeup) catalog.push(earthMeta);
   }
 
+  const start = startWorld(reqWorld, catalog, appMode);
+  if (start.landing) {
+    // This mode doesn't offer that world (or none was asked for): Earth's landing page instead
+    window.location.replace('/planet.html');
+    return;
+  }
+  const startId = start.worldId;
+
   const select = document.getElementById('world-select');
   select.innerHTML = catalog.map((w) => `<option value="${w.id}">${w.title}</option>`).join('');
-
-  const startId = reqWorld && catalog.some((w) => w.id === reqWorld) ? reqWorld : catalog[0].id;
   select.value = startId;
+
+  revealAllowed(document, appMode);
+  if (!appMode.has('planets')) {
+    const planetLink = document.getElementById('link-planet');
+    planetLink.href = '/planet.html';
+    planetLink.textContent = '← Earth';
+  }
 
   await loadWorld(startId);
   // An Earth link can name the place inside the tile to start at: &at=lat,lon

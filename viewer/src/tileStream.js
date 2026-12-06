@@ -95,9 +95,12 @@ function makeFarCopy(entry) {
  * synthesizing the tiles nearest the player (experiments/tile_stream.py) and answers with what
  * exists; this module loads those tiles and maintains the 3×3 window the explorer stitches.
  *
- * @param {{ onChange: () => void, getPlayerPos: () => {x: number, z: number} }} deps
+ * Earth's tiles are static files and never touch the server; a generated planet's are only
+ * streamed when `serverTiles()` says the app's mode has the planet server.
+ *
+ * @param {{ onChange: () => void, getPlayerPos: () => {x: number, z: number}, serverTiles?: () => boolean }} deps
  */
-export function createTileStreamController({ onChange, getPlayerPos }) {
+export function createTileStreamController({ onChange, getPlayerPos, serverTiles = () => true }) {
   let homeWorldId = null;
   let worldSpan = 4800;
   let timer = null;
@@ -368,7 +371,7 @@ export function createTileStreamController({ onChange, getPlayerPos }) {
         .catch(() => {
           e.have = new Set();
         });
-    } else if (!homeMeta?.planetOrigin || homeMeta.drillOrigin || homeMeta.tileOrigin) return;
+    } else if (!serverTiles() || !homeMeta?.planetOrigin || homeMeta.drillOrigin || homeMeta.tileOrigin) return;
     homeWorldId = homeMeta.id;
     worldSpan = homeMeta.worldSpan || 4800;
     const size = homeMeta.size;
