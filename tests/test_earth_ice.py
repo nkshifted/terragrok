@@ -51,7 +51,9 @@ def test_classes_split_the_cover():
     s = ei.sample_grid(g, lon, lat)
     assert np.allclose(s.ocean, [0.5, 0.0, 0.0], atol=1e-4)
     assert np.allclose(s.floating, [0.0, 0.5, 1.0], atol=1e-4)
-    assert np.all(s.ice + s.floating + s.ocean <= s.cover + 1e-4)
+    assert np.isclose(s.ice[2], 1.0, atol=1e-4)  # a floating cell is ice
+    assert np.all(s.ice + s.ocean <= s.cover + 1e-4)
+    assert np.all(s.floating <= s.ice + 1e-4)
 
 
 def test_outside_grid_is_not_covered():

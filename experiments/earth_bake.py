@@ -452,10 +452,10 @@ def bake_tile(gi: int, gj: int, n: int = TILE_PX, worlds_dir: Path = VIEWER_WORL
     t_season = np.ascontiguousarray(t_season[crop, crop])
     ice_frac = ice_cover = None
     if ice is not None:
-        # The climate raster's alpha holds the ice class (chart.pack_climate). Shelves are ice too:
-        # the tile does not tell floating from grounded. Finite only: a NaN would pack as full ice
+        # The climate raster's alpha holds the ice class (chart.pack_climate); `ice` includes the
+        # shelves. Finite only: a NaN would pack as full ice
         ice_cover = np.nan_to_num(np.ascontiguousarray(ice.cover[crop, crop]), nan=0.0)
-        ice_frac = np.nan_to_num(np.minimum(ice.ice + ice.floating, ice.cover)[crop, crop], nan=0.0)
+        ice_frac = np.nan_to_num(np.ascontiguousarray(ice.ice[crop, crop]), nan=0.0)
 
     hydro_prof = compute_biome_hydrology_profile(carved, temp_c, precip_mm, (n / 512.0) ** 2)
     inland = None if dry is None else np.ascontiguousarray(dry[crop, crop] >= 0.5)

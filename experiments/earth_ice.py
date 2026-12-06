@@ -9,7 +9,9 @@ between cell centres and not a stair of 150-500 m steps.
 
 `cover` says how far BedMachine speaks for a point: inside a grid, on a cell with a surface. It
 fades to 0 over one cell past the grid's edge or a hole. `ice`, `floating` and `ocean` are
-fractions of the ground already multiplied by `cover`.
+fractions of the ground already multiplied by `cover`. `ice` is all ice, grounded (Lake Vostok
+included) and floating; `floating` is the part of it that floats. So floating <= ice and
+ice + ocean <= cover.
 
     uv run python experiments/earth_ice.py        # build the cache and check a few places
 """
@@ -64,6 +66,9 @@ class IceGrid:
 
 @dataclass
 class IceSample:
+    """Per point: cover, then ice (all of it), floating (a part of ice) and ocean as fractions of the ground
+    (ice + ocean <= cover), and the surface and bed heights in metres."""
+
     cover: np.ndarray
     ice: np.ndarray
     floating: np.ndarray
@@ -135,7 +140,7 @@ def sample_grid(grid: IceGrid, lon: np.ndarray, lat: np.ndarray) -> IceSample:
     grounded = (mask == MASK_GROUNDED) | (mask == MASK_VOSTOK)
     got = {
         "cover": cover,
-        "ice": read(grounded & ok),
+        "ice": read((grounded | (mask == MASK_FLOATING)) & ok),  # all ice: floating is a part of it
         "floating": read((mask == MASK_FLOATING) & ok),
         "ocean": read((mask == MASK_OCEAN) & ok),
     }
