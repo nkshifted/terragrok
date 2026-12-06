@@ -48,12 +48,18 @@ float iceCrevassePhase(vec3 wp) {
   return wp.y * 5.0 + fbm3(wp.xz * 0.05) * 1.2;
 }
 
+// 0..1 how much of the ice is calving face: steep ice just above the sea
+float iceCliffFace(float slope, float elev) {
+  return smoothstep(0.10, 0.30, slope) * (1.0 - smoothstep(3.0, 10.0, elev)) * smoothstep(-0.5, 0.4, elev);
+}
+
 // Colour of the ice surface: firn, bare ice (banded, crusted, dusty), crevasses and, just above
-// the sea, a calving face. wp: world position; fw: fwidth(wp); crevFw: fwidth(iceCrevassePhase(wp));
-// n: the smooth terrain normal. Patterns fade to their average before they get smaller than a
-// pixel. cliffFace (out): 0..1 how much of this is calving face.
-vec3 iceSurfaceColor(vec3 wp, vec3 fw, float crevFw, vec3 n, float summerC, float slope, float elev,
-                     float macroNoise, float midNoise, float fineNoise, out float cliffFace) {
+// the sea, a calving face. wp: world position; fw: fwidth(wp); crevPhase: the crevasse phase at wp
+// and crevFw its fwidth (the caller takes derivatives before branching); n: the smooth terrain
+// normal; cliffFace: iceCliffFace(). Patterns fade to their average before they get smaller than
+// a pixel.
+vec3 iceSurfaceColor(vec3 wp, vec3 fw, float crevPhase, float crevFw, vec3 n, float summerC,
+                     float macroNoise, float midNoise, float fineNoise, float cliffFace) {
   vec2 xz = wp.xz;
   float px = max(fw.x, fw.z);
   // Cold enough that summer never melts it: firn (old snow). Warmer: bare ice (ablation)
@@ -79,7 +85,7 @@ vec3 iceSurfaceColor(vec3 wp, vec3 fw, float crevFw, vec3 n, float summerC, floa
 
   // Crevasses: dark blue cracks where the ice surface slopes (it speeds up or is pulled apart)
   float crevZone = smoothstep(0.008, 0.03, length(n.xz));
-  float along = iceCrevassePhase(wp);
+  float along = crevPhase;
   float crevFade = 1.0 - smoothstep(0.12, 0.45, crevFw);
   if (crevZone > 0.01 && crevFade > 0.01) {
     float crack = smoothstep(0.88, 0.97, abs(fract(along) - 0.5) * 2.0);
@@ -89,7 +95,6 @@ vec3 iceSurfaceColor(vec3 wp, vec3 fw, float crevFw, vec3 n, float summerC, floa
   }
 
   // Ice cliff at the sea: steep ice just above the water is a pale-blue calving face
-  cliffFace = smoothstep(0.10, 0.30, slope) * (1.0 - smoothstep(3.0, 10.0, elev)) * smoothstep(-0.5, 0.4, elev);
   float cliffStreak = vnoise(vec2((xz.x + xz.y) * 0.9, wp.y * 0.05));
   vec3 calving = mix(vec3(0.48, 0.72, 0.86), vec3(0.85, 0.93, 0.97), cliffStreak * 0.6);
   return mix(iceCol, calving, cliffFace);

@@ -428,6 +428,7 @@ ${ICE_GLSL}
         float summerC = 20.0;
         float iceMask = 0.0;
         float edgeWobble = 0.0;
+        float iceAlpha = 1.0;
         vec3 grassCol = mix(warmGround, lushGround, smoothstep(0.30, 0.65, effMoist));
         if (uHasClimate == 1) {
           // True Hot Sand Desert (Sahara / Namib / Arabian ergs with subtle wind ripples!)
@@ -448,7 +449,8 @@ ${ICE_GLSL}
             vec4 clI = texture2D(uClimate, vUv);
             summerC = iceSummerC(tempC, clI.b);
             edgeWobble = iceEdgeWobble(macroNoise, midNoise);
-            iceMask = earthIceMask(clI.a, summerC, edgeWobble);
+            iceAlpha = clI.a;
+            iceMask = earthIceMask(iceAlpha, summerC, edgeWobble);
             glacierMask = iceMask;
           } else {
             // Polar frozen ice sheet / glacier (right down to sea level!)
@@ -562,21 +564,32 @@ ${ICE_GLSL}
         // Earth: the ice sheet's surface, nunataks, ice front and moraine (iceShading.js)
         float iceSurf = 0.0;
         if (uHasClimate == 1 && uEarthIce == 1) {
-          float cliffFace;
-          vec3 iceCol = iceSurfaceColor(vWorldPos, fwidth(vWorldPos), fwidth(iceCrevassePhase(vWorldPos)), baseN,
-                                        summerC, baseSlope, elev, macroNoise, midNoise, fineNoise, cliffFace);
+          // Derivatives first, for every fragment: fwidth inside a branch that neighbouring pixels
+          // take differently is undefined
+          vec3 iceFw = fwidth(vWorldPos);
+          float crevPhase = iceCrevassePhase(vWorldPos);
+          float crevFw = fwidth(crevPhase);
           // Nunataks: steep rock pokes through the ice (not the calving face)
+          float cliffFace = iceCliffFace(baseSlope, elev);
           float nunatak = smoothstep(0.30, 0.48, baseSlope) * (1.0 - cliffFace);
-          iceSurf = iceMask * smoothstep(-0.3, 0.6, elev) * (1.0 - nunatak) * (1.0 - smoothstep(0.35, 0.6, lake));
-          albedo = mix(albedo, rockCol, iceMask * nunatak * smoothstep(0.5, 2.0, elev));
-          albedo = mix(albedo, iceCol, iceSurf);
+          // The surface's noise only where there is ice (most of Earth has none)
+          if (iceMask > 0.001) {
+            vec3 iceCol = iceSurfaceColor(vWorldPos, iceFw, crevPhase, crevFw, baseN,
+                                          summerC, macroNoise, midNoise, fineNoise, cliffFace);
+            iceSurf = iceMask * smoothstep(-0.3, 0.6, elev) * (1.0 - nunatak) * (1.0 - smoothstep(0.35, 0.6, lake));
+            albedo = mix(albedo, rockCol, iceMask * nunatak * smoothstep(0.5, 2.0, elev));
+            albedo = mix(albedo, iceCol, iceSurf);
+          }
 
-          float bandPos;
-          float moraine = moraineAmount(uClimate, vUv, 1.0 / uWorldSpan, iceMask, texture2D(uClimate, vUv).a,
-                                        summerC, edgeWobble, elev, bandPos);
-          if (moraine > 0.01) {
-            float flowAmt = smoothstep(0.004, 0.03, length(baseN.xz));
-            albedo = mix(albedo, moraineColor(vWorldPos.xz, bandPos, flowAmt), moraine * (1.0 - nunatak * 0.5));
+          // Moraine is on land and outside full ice: the sea and the ice interior skip its taps
+          if (elev > 0.5 && iceMask < 0.99) {
+            float bandPos;
+            float moraine = moraineAmount(uClimate, vUv, 1.0 / uWorldSpan, iceMask, iceAlpha,
+                                          summerC, edgeWobble, elev, bandPos);
+            if (moraine > 0.01) {
+              float flowAmt = smoothstep(0.004, 0.03, length(baseN.xz));
+              albedo = mix(albedo, moraineColor(vWorldPos.xz, bandPos, flowAmt), moraine * (1.0 - nunatak * 0.5));
+            }
           }
         }
 
