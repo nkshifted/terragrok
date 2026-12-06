@@ -4,6 +4,7 @@ import {
   ATLAS_TILES,
   buildSeamAtlas,
   prepareTileSlot,
+  sampleAtlasClimate,
   sampleAtlasHeight,
   seamOffsetAt,
   tileAt,
@@ -137,4 +138,29 @@ test('the window follows its centre tile', () => {
   assert.ok(Math.abs(sampleAtlasHeight(atlas, 3 * SPAN, -SPAN) - 77) < 1e-6);
   assert.equal(sampleAtlasHeight(atlas, SPAN, -SPAN), -30, 'no tile west of centre yet, so open sea');
   assert.equal(sampleAtlasHeight(atlas, 0, 0), null, 'home is outside this window');
+});
+
+/** Tile carrying a climate raster whose every texel is (100, 110, 120, alpha). */
+function climateTile(qi, qj, alpha, { ghost = false } = {}) {
+  const size = 33;
+  const climate = new Uint8Array(size * size * 4);
+  for (let i = 0; i < size * size; i++) climate.set([100, 110, 120, alpha], i * 4);
+  const heights = new Float32Array(size * size).fill(20);
+  return { qi, qj, ghost, slot: prepareTileSlot({ heights, size, climate, climateSize: size }, N, 16) };
+}
+
+test('keepClimateAlpha carries a tile ice class through; ghosts and empty slots read as uncovered', () => {
+  const tiles = tileMap(climateTile(0, 0, 127), climateTile(1, 0, 40, { ghost: true }));
+  const atlas = buildSeamAtlas({ ...OPTS, tiles, keepClimateAlpha: true });
+  assert.deepEqual(sampleAtlasClimate(atlas, 0, 0), [100, 110, 120, 127], 'real tile keeps its alpha');
+  assert.equal(sampleAtlasClimate(atlas, 4800, 0)[3], 255, 'ghost reads as not covered');
+  assert.equal(sampleAtlasClimate(atlas, 0, 4800)[3], 255, 'empty slot reads as not covered');
+});
+
+test('by default the climate alpha is the ghost flag, whatever the tile carries', () => {
+  const tiles = tileMap(climateTile(0, 0, 127), climateTile(1, 0, 40, { ghost: true }));
+  const atlas = buildSeamAtlas({ ...OPTS, tiles });
+  assert.deepEqual(sampleAtlasClimate(atlas, 0, 0), [100, 110, 120, 255], 'real tile');
+  assert.equal(sampleAtlasClimate(atlas, 4800, 0)[3], 0, 'ghost');
+  assert.equal(sampleAtlasClimate(atlas, 0, 4800)[3], 0, 'empty slot');
 });

@@ -8,11 +8,125 @@ export function iceCoverFromAlpha(a) {
   return Math.min(1, Math.max(0, (254 - a) / 254));
 }
 
-/** GLSL counterpart: takes the texture's 0..1 alpha, returns -1.0 for "not covered". */
+/**
+ * GLSL for Earth's ice (used where the terrain / grass shaders' uEarthIce is 1).
+ * The including shader must already declare `float vnoise(vec2)` and `float fbm3(vec2)` (as
+ * terrainShader.js does). Nothing here calls fwidth / dFdx, so a vertex shader can include it:
+ * screen-space sizes come in as arguments.
+ */
 export const ICE_GLSL = /* glsl */ `
+// Takes the texture's 0..1 alpha, returns -1.0 for "not covered"
 float iceCoverFromAlpha(float a01) {
   float a = a01 * 255.0;
   if (a >= 254.5) return -1.0;
   return clamp((254.0 - a) / 254.0, 0.0, 1.0);
+}
+
+// Warmest month, roughly: the mean plus 1.4 standard deviations of the months (the climate's
+// blue channel holds the deviation / 15 C), as the overview map's ice tint
+float iceSummerC(float tempC, float season01) {
+  return tempC + 1.4 * season01 * 15.0;
+}
+
+// Low-frequency wobble of the ice edge, in degrees of summer warmth. macroNoise and midNoise are
+// fbm3(xz * 0.008) and fbm3(xz * 0.045) of world XZ, as the terrain shader's
+float iceEdgeWobble(float macroNoise, float midNoise) {
+  return (macroNoise - 0.5) * 1.4 + (midNoise - 0.5) * 0.6;
+}
+
+// 0..1 ice. Where BedMachine covers the point, its ice fraction (the edge nudged by the wobble);
+// elsewhere (Svalbard, Arctic Canada, Iceland, Patagonia...) ice wherever summer stays below ~4 C
+float earthIceMask(float alpha01, float summerC, float wobble) {
+  float cover = iceCoverFromAlpha(alpha01);
+  if (cover < 0.0) return 1.0 - smoothstep(3.7, 4.3, summerC + wobble);
+  return smoothstep(0.38, 0.62, cover + wobble * 0.22);
+}
+
+// Crevasses run across the flow, i.e. along the contours: height is their phase (a per-pixel
+// flow direction times world position swirled). The caller passes fwidth() of this.
+float iceCrevassePhase(vec3 wp) {
+  return wp.y * 5.0 + fbm3(wp.xz * 0.05) * 1.2;
+}
+
+// Colour of the ice surface: firn, bare ice (banded, crusted, dusty), crevasses and, just above
+// the sea, a calving face. wp: world position; fw: fwidth(wp); crevFw: fwidth(iceCrevassePhase(wp));
+// n: the smooth terrain normal. Patterns fade to their average before they get smaller than a
+// pixel. cliffFace (out): 0..1 how much of this is calving face.
+vec3 iceSurfaceColor(vec3 wp, vec3 fw, float crevFw, vec3 n, float summerC, float slope, float elev,
+                     float macroNoise, float midNoise, float fineNoise, out float cliffFace) {
+  vec2 xz = wp.xz;
+  float px = max(fw.x, fw.z);
+  // Cold enough that summer never melts it: firn (old snow). Warmer: bare ice (ablation)
+  float accum = 1.0 - smoothstep(-1.0, 1.2, summerC + (midNoise - 0.5) * 1.2);
+
+  // Firn: bright snow carved by the wind into long low ridges (sastrugi)
+  vec2 wind = normalize(vec2(0.82, 0.57));
+  float sastFade = 1.0 - smoothstep(0.15, 0.9, px * 1.4);
+  float sast = 0.5 + 0.5 * sin(dot(xz, wind) * 2.4 + fbm3(xz * vec2(0.06, 0.18)) * 7.0);
+  vec3 firn = mix(vec3(0.90, 0.93, 0.98), vec3(0.98, 0.99, 1.0), mix(0.5, sast, sastFade) * 0.7 + macroNoise * 0.3);
+
+  // Bare ice: blue-grey, banded, streaked with dust
+  float bandCoord = fbm3(xz * vec2(0.004, 0.012)) * 9.0 + wp.y * 0.15;
+  float foliation = 0.5 + 0.5 * sin(bandCoord) * (1.0 - smoothstep(0.3, 1.4, px * 0.3));
+  vec3 blueIce = mix(vec3(0.52, 0.68, 0.78), vec3(0.74, 0.85, 0.91), foliation * 0.35 + fineNoise * 0.08 + macroNoise * 0.35);
+  // White weathering crust on the flats between
+  blueIce = mix(blueIce, vec3(0.86, 0.90, 0.93), smoothstep(0.55, 0.75, fbm3(xz * 0.03 + 5.0)) * 0.6);
+  // Dust (cryoconite) collects lower down, nearer the margin
+  float dirty = smoothstep(2.4, 4.0, summerC) * smoothstep(0.45, 0.7, fbm3(xz * vec2(0.02, 0.05) + 17.0));
+  blueIce = mix(blueIce, vec3(0.42, 0.44, 0.44), dirty * 0.55);
+
+  vec3 iceCol = mix(blueIce, firn, accum);
+
+  // Crevasses: dark blue cracks where the ice surface slopes (it speeds up or is pulled apart)
+  float crevZone = smoothstep(0.008, 0.03, length(n.xz));
+  float along = iceCrevassePhase(wp);
+  float crevFade = 1.0 - smoothstep(0.12, 0.45, crevFw);
+  if (crevZone > 0.01 && crevFade > 0.01) {
+    float crack = smoothstep(0.88, 0.97, abs(fract(along) - 0.5) * 2.0);
+    // Break them into staggered segments rather than endless lines
+    crack *= smoothstep(0.5, 0.62, vnoise(xz * 0.16 + floor(along + 0.5) * 7.3));
+    iceCol = mix(iceCol, vec3(0.12, 0.24, 0.36), crack * crevZone * crevFade * 0.85);
+  }
+
+  // Ice cliff at the sea: steep ice just above the water is a pale-blue calving face
+  cliffFace = smoothstep(0.10, 0.30, slope) * (1.0 - smoothstep(3.0, 10.0, elev)) * smoothstep(-0.5, 0.4, elev);
+  float cliffStreak = vnoise(vec2((xz.x + xz.y) * 0.9, wp.y * 0.05));
+  vec3 calving = mix(vec3(0.48, 0.72, 0.86), vec3(0.85, 0.93, 0.97), cliffStreak * 0.6);
+  return mix(iceCol, calving, cliffFace);
+}
+
+// 0..1 moraine: a band of rubble just outside the ice, on land. Where BedMachine covers the
+// point, "just outside" is ice within ~3 climate texels (eight taps of the raster around uv;
+// uvPerM converts world units to uv); elsewhere a band of summer warmth above the ice's.
+// bandPos (out): 0 at the ice, 1 at the band's outer edge.
+float moraineAmount(sampler2D clim, vec2 uv, float uvPerM, float iceHere, float alpha01,
+                    float summerC, float wobble, float elev, out float bandPos) {
+  float land = smoothstep(0.5, 2.0, elev);
+  if (iceCoverFromAlpha(alpha01) < 0.0) {
+    float sW = summerC + wobble;
+    bandPos = clamp((sW - 3.9) / 1.4, 0.0, 1.0);
+    return smoothstep(3.9, 4.25, sW) * (1.0 - smoothstep(4.4, 5.3, sW)) * land;
+  }
+  float near = 0.0;
+  for (int k = 0; k < 8; k++) {
+    float ang = float(k) * 0.785398 + (k >= 4 ? 0.392699 : 0.0);
+    float r = (k >= 4 ? 28.0 : 14.0) * uvPerM;
+    float c = iceCoverFromAlpha(texture2D(clim, uv + r * vec2(cos(ang), sin(ang))).a);
+    near += max(c, 0.0) * (k >= 4 ? 0.6 : 1.0);
+  }
+  near /= 6.4;
+  bandPos = clamp(1.0 - near / 0.5, 0.0, 1.0);
+  return smoothstep(0.06, 0.2, near + wobble * 0.05) * (1.0 - iceHere) * land;
+}
+
+// Rubble colour: grey, in low ridges along the band, crossed by meltwater channels where the
+// ground slopes (flowAmt)
+vec3 moraineColor(vec2 xz, float bandPos, float flowAmt) {
+  float rub = vnoise(xz * 0.9) * 0.5 + vnoise(xz * 0.23 + 3.0) * 0.5;
+  vec3 rubble = mix(vec3(0.33, 0.32, 0.30), vec3(0.58, 0.55, 0.50), rub);
+  float ridge = 0.5 + 0.5 * sin(bandPos * 25.0 + fbm3(xz * 0.05) * 3.0);
+  rubble *= mix(0.85, 1.1, ridge);
+  float melt = 1.0 - smoothstep(0.02, 0.08, abs(fract(fbm3(xz * 0.012) * 6.0) - 0.5));
+  return mix(rubble, vec3(0.20, 0.30, 0.34), melt * flowAmt * 0.7);
 }
 `;

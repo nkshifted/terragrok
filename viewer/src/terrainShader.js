@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { ICE_GLSL } from './iceShading.js';
 
 let blankRock = null;
 /** A 1×1 rock map of plain sediment, for worlds that have no rock raster. */
@@ -51,6 +52,9 @@ export function createTerrainMaterial(
       // 0..1: bedrock is red sandstone whatever the climate (a close-up of canyon country).
       // Rock colour otherwise follows the climate, and real red rock is geology.
       uRedRock: { value: 0.0 },
+      // 1 on Earth (and its close-ups): the climate alpha is the ice class (iceShading.js), not
+      // the ghost flag, and polar ice follows it
+      uEarthIce: { value: 0 },
       uTempRange: { value: new THREE.Vector2(tempRange[0], tempRange[1]) },
       uPrecipRange: { value: new THREE.Vector2(precipRange[0], precipRange[1]) },
       uWorldSpan: { value: worldSpan },
@@ -164,6 +168,7 @@ export function createTerrainMaterial(
       uniform int uHasRock;
       uniform float uSnowShiftC;
       uniform float uRedRock;
+      uniform int uEarthIce;
       uniform vec2 uTempRange;
       uniform vec2 uPrecipRange;
       uniform float uWorldSpan;
@@ -220,7 +225,7 @@ export function createTerrainMaterial(
         }
         return v;
       }
-
+${ICE_GLSL}
       // Ridged craggy rock height for triplanar cliff detail
       float rockPattern(vec2 p) {
         float strata = sin(p.y * 2.6 + fbm3(p * 0.6) * 3.8) * 0.5 + 0.5;
@@ -419,6 +424,10 @@ export function createTerrainMaterial(
 
         float desertMask = 0.0;
         float glacierMask = 0.0;
+        // Earth only (uEarthIce): warmest month, ice from the ice class, and the edge's wobble
+        float summerC = 20.0;
+        float iceMask = 0.0;
+        float edgeWobble = 0.0;
         vec3 grassCol = mix(warmGround, lushGround, smoothstep(0.30, 0.65, effMoist));
         if (uHasClimate == 1) {
           // True Hot Sand Desert (Sahara / Namib / Arabian ergs with subtle wind ripples!)
@@ -434,8 +443,17 @@ export function createTerrainMaterial(
           grassCol = mix(grassCol, borealPine, coolBoreal * 0.62);
           float coldTundra = 1.0 - smoothstep(-1.5, 4.2, tempC);
           grassCol = mix(grassCol, mix(tundraMoss, alpineTund, midNoise), coldTundra * 0.85);
-          // Polar frozen ice sheet / glacier (right down to sea level!)
-          glacierMask = 1.0 - smoothstep(-5.5, -1.8, tempC);
+          if (uEarthIce == 1) {
+            // Earth: the ice sheets as BedMachine maps them, elsewhere where summer stays cold
+            vec4 clI = texture2D(uClimate, vUv);
+            summerC = iceSummerC(tempC, clI.b);
+            edgeWobble = iceEdgeWobble(macroNoise, midNoise);
+            iceMask = earthIceMask(clI.a, summerC, edgeWobble);
+            glacierMask = iceMask;
+          } else {
+            // Polar frozen ice sheet / glacier (right down to sea level!)
+            glacierMask = 1.0 - smoothstep(-5.5, -1.8, tempC);
+          }
           grassCol = mix(grassCol, mix(snowCol * 0.94, glacierIce, midNoise * 0.35), glacierMask * 0.96);
         } else {
           grassCol = mix(grassCol, alpineTund, smoothstep(0.42, 0.72, hNorm));
@@ -541,6 +559,27 @@ export function createTerrainMaterial(
         snowMask *= 1.0 - sinter; // warm ground around a hot spring holds no snow
         albedo = mix(albedo, snowCol, snowMask);
 
+        // Earth: the ice sheet's surface, nunataks, ice front and moraine (iceShading.js)
+        float iceSurf = 0.0;
+        if (uHasClimate == 1 && uEarthIce == 1) {
+          float cliffFace;
+          vec3 iceCol = iceSurfaceColor(vWorldPos, fwidth(vWorldPos), fwidth(iceCrevassePhase(vWorldPos)), baseN,
+                                        summerC, baseSlope, elev, macroNoise, midNoise, fineNoise, cliffFace);
+          // Nunataks: steep rock pokes through the ice (not the calving face)
+          float nunatak = smoothstep(0.30, 0.48, baseSlope) * (1.0 - cliffFace);
+          iceSurf = iceMask * smoothstep(-0.3, 0.6, elev) * (1.0 - nunatak) * (1.0 - smoothstep(0.35, 0.6, lake));
+          albedo = mix(albedo, rockCol, iceMask * nunatak * smoothstep(0.5, 2.0, elev));
+          albedo = mix(albedo, iceCol, iceSurf);
+
+          float bandPos;
+          float moraine = moraineAmount(uClimate, vUv, 1.0 / uWorldSpan, iceMask, texture2D(uClimate, vUv).a,
+                                        summerC, edgeWobble, elev, bandPos);
+          if (moraine > 0.01) {
+            float flowAmt = smoothstep(0.004, 0.03, length(baseN.xz));
+            albedo = mix(albedo, moraineColor(vWorldPos.xz, bandPos, flowAmt), moraine * (1.0 - nunatak * 0.5));
+          }
+        }
+
         // Wet riverbanks & gravel bed under the 3D flowing river ribbons
         float wetSpec = 0.0;
         if (riverWet > 0.05 && elev > -1.0) {
@@ -582,7 +621,7 @@ export function createTerrainMaterial(
           vec3 V = normalize(cameraPosition - vWorldPos);
           vec3 H = normalize(sunDir + V);
           float specPow = mix(24.0, 64.0, wetSpec);
-          float specAmt = (wetSpec * 0.65 + snowMask * 0.22 + rockMask * (0.08 + wMeta * 0.16));
+          float specAmt = (wetSpec * 0.65 + max(snowMask, iceSurf) * 0.22 + rockMask * (0.08 + wMeta * 0.16));
           vec3 spec = sunColor * pow(max(dot(N, H), 0.0), specPow) * specAmt * directShadow;
 
           color = albedo * (ambient + direct) + spec;
@@ -630,11 +669,14 @@ export function createTerrainMaterial(
           color = mix(color, uFogColor, clamp(fogFactor, 0.0, 0.88));
         }
 
-        // Not-yet-synthesized "ghost" tiles (climate alpha 0) read as hazy, washed-out terrain
-        float ghostAmt = 1.0 - texture2D(uClimate, vUv).a;
-        if (ghostAmt > 0.01) {
-          vec3 washed = mix(vec3(dot(color, vec3(0.30, 0.59, 0.11))), uMistColor, 0.42);
-          color = mix(color, washed, ghostAmt * 0.72);
+        // Not-yet-synthesized "ghost" tiles (climate alpha 0) read as hazy, washed-out terrain.
+        // (On Earth the alpha is the ice class, and Earth has no ghosts.)
+        if (uEarthIce == 0) {
+          float ghostAmt = 1.0 - texture2D(uClimate, vUv).a;
+          if (ghostAmt > 0.01) {
+            vec3 washed = mix(vec3(dot(color, vec3(0.30, 0.59, 0.11))), uMistColor, 0.42);
+            color = mix(color, washed, ghostAmt * 0.72);
+          }
         }
         gl_FragColor = vec4(color, 1.0);
       }

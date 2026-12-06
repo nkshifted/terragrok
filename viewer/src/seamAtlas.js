@@ -102,7 +102,8 @@ export function prepareTileSlot(tile, tileN = 1024, climN = 512) {
         climate[di] = tile.climate[si];
         climate[di + 1] = tile.climate[si + 1];
         climate[di + 2] = tile.climate[si + 2];
-        climate[di + 3] = 255;
+        // Earth's ice class (see iceShading.js); buildSeamAtlas decides whether it is used
+        climate[di + 3] = tile.climate[si + 3];
       }
     }
   }
@@ -197,6 +198,9 @@ function tileWeight(t) {
  * @param {Map<string, {qi:number, qj:number, ghost:boolean, slot:object}>} opts.tiles
  *        tiles keyed by tileKey(); `slot` from prepareTileSlot(); missing tiles are open sea
  * @param {number[]} [opts.fallbackClimate]  RGB used where a tile has no climate raster
+ * @param {boolean} [opts.keepClimateAlpha]  Earth: the climate alpha is the ice class
+ *        (iceShading.js), so copy a real tile's own alpha and give ghosts and empty slots 255
+ *        ("not covered"). Otherwise the alpha is the ghost flag: 255 real, 0 ghost / empty.
  */
 export function buildSeamAtlas({
   centerQi = 0,
@@ -210,7 +214,9 @@ export function buildSeamAtlas({
   cornerM = 1300,
   smoothM = 70,
   fallbackClimate = [128, 128, 128],
+  keepClimateAlpha = false,
 }) {
+  const blankAlpha = keepClimateAlpha ? 255 : 0;
   const W = ATLAS_TILES * tileN;
   const CW = ATLAS_TILES * climN;
   const heights = new Float32Array(W * W);
@@ -273,7 +279,7 @@ export function buildSeamAtlas({
       if (!t) {
         for (let r = 0; r < tileN; r++) heights.fill(EMPTY_HEIGHT, (r0 + r) * W + c0, (r0 + r) * W + c0 + tileN);
         fillMasks(masks, W, c0, r0, tileN, null);
-        fillClimate(climate, CW, si * climN, sj * climN, climN, null, fallbackClimate, 0);
+        fillClimate(climate, CW, si * climN, sj * climN, climN, null, fallbackClimate, blankAlpha);
         continue;
       }
 
@@ -343,7 +349,8 @@ export function buildSeamAtlas({
         }
       }
       fillMasks(masks, W, c0, r0, tileN, own.masks);
-      fillClimate(climate, CW, si * climN, sj * climN, climN, own.climate, fallbackClimate, t.ghost ? 0 : 255);
+      const alpha = t.ghost ? blankAlpha : keepClimateAlpha && own.climate ? null : 255;
+      fillClimate(climate, CW, si * climN, sj * climN, climN, own.climate, fallbackClimate, alpha);
       if (own.rock) {
         hasRock = true;
         for (let r = 0; r < climN; r++) {
@@ -404,8 +411,9 @@ function fillClimate(climate, CW, c0, r0, climN, src, fallback, alpha) {
         climate[di + 1] = fallback[1];
         climate[di + 2] = fallback[2];
       }
-      // Alpha marks real terrain (255) vs ghost / empty (0); the terrain shader hazes ghosts
-      climate[di + 3] = alpha;
+      // Alpha marks real terrain (255) vs ghost / empty (0), and the terrain shader hazes ghosts;
+      // null keeps the tile's own alpha (Earth's ice class)
+      climate[di + 3] = alpha === null ? src[si + 3] : alpha;
     }
   }
 }

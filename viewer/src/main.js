@@ -945,6 +945,11 @@ function replaceTextureData(tex, data) {
   tex.needsUpdate = true;
 }
 
+/** Earth and its close-ups: the climate alpha is the ice class (iceShading.js), not the ghost flag. */
+function isEarthIce() {
+  return Boolean(world?.meta.earth || world?.meta.closeup);
+}
+
 /** Re-stitch the 3×3 window around the player and rebuild whatever decor it invalidated. */
 function rebuildChart() {
   atlasDirty = false;
@@ -961,6 +966,7 @@ function rebuildChart() {
     climN: tileStream.climN,
     worldSpan: span,
     fallbackClimate: homeMeanClimate,
+    keepClimateAlpha: isEarthIce(),
   });
   const { size: W, climateSize: CW, atlasSpan, centerX, centerZ } = atlas.meta;
 
@@ -1147,16 +1153,22 @@ function rebuildFarTiles() {
       }
     }
     const mTex = makeAtlasTexture(masks, n, THREE.RGBAFormat, THREE.UnsignedByteType, true);
+    const earthIce = isEarthIce();
     let climate = e.climate;
     if (!climate || e.ghost) {
-      // Ghosts carry no climate: borrow the home's average and flag them (alpha 0) for the haze
+      // Ghosts carry no climate: borrow the home's average and flag them (alpha 0) for the haze.
+      // On Earth the alpha is the ice class: 255, not covered.
       climate = new Uint8Array(cn * cn * 4);
       for (let i = 0; i < cn * cn; i++) {
         climate[i * 4] = homeMeanClimate[0];
         climate[i * 4 + 1] = homeMeanClimate[1];
         climate[i * 4 + 2] = homeMeanClimate[2];
-        climate[i * 4 + 3] = e.ghost ? 0 : 255;
+        climate[i * 4 + 3] = e.ghost && !earthIce ? 0 : 255;
       }
+    } else if (!earthIce) {
+      // The tile's own alpha only means something on Earth: elsewhere it is real terrain (255)
+      climate = climate.slice();
+      for (let i = 3; i < climate.length; i += 4) climate[i] = 255;
     }
     const cTex = makeAtlasTexture(climate, cn, THREE.RGBAFormat, THREE.UnsignedByteType, true);
 
@@ -1177,6 +1189,7 @@ function rebuildFarTiles() {
       mat.uniforms.uHasRock.value = 1;
     }
     mat.uniforms.uCellReg.value = 1;
+    mat.uniforms.uEarthIce.value = earthIce ? 1 : 0;
     mat.uniforms.uTileOrigin.value.set(ox, oz);
     // Until the first frame sets the focus (see the render loop): centred on its own tile
     mat.uniforms.uFocusPos.value.set(ox, 0, oz);
@@ -1610,6 +1623,8 @@ async function loadWorld(worldId) {
   }
   const snowShiftC = meta.closeup ? 4.5 : 0.0;
   terrainMat.uniforms.uSnowShiftC.value = snowShiftC;
+  const earthIce = meta.earth || meta.closeup ? 1 : 0;
+  terrainMat.uniforms.uEarthIce.value = earthIce;
   terrainMat.uniforms.uRedRock.value = meta.closeup?.redRock ?? 0.0;
   syncFogDensity();
 
@@ -1622,6 +1637,7 @@ async function loadWorld(worldId) {
   });
   grassObj.material.uniforms.uVScale.value = state.vScale;
   grassObj.material.uniforms.uSnowShiftC.value = snowShiftC;
+  grassObj.material.uniforms.uEarthIce.value = earthIce;
   if (rockTex) grassObj.material.uniforms.uRock.value = rockTex;
   scene.add(grassObj.mesh);
 

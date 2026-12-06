@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { ICE_GLSL } from './iceShading.js';
 import { blankRockTexture } from './terrainShader.js';
 
 /**
@@ -86,6 +87,7 @@ export function createGrassField(
       uTempRange: { value: new THREE.Vector2(climate.tempRange[0], climate.tempRange[1]) },
       uPrecipRange: { value: new THREE.Vector2(climate.precipRange[0], climate.precipRange[1]) },
       uSnowShiftC: { value: 0.0 }, // as the terrain's
+      uEarthIce: { value: 0 }, // as the terrain's: no blades on Earth's ice
       uBladeHeight: { value: BLADE_HEIGHT },
       uVScale: { value: 1.0 },
       uRingSize: { value: ringSize },
@@ -112,6 +114,7 @@ export function createGrassField(
       uniform vec2 uTempRange;
       uniform vec2 uPrecipRange;
       uniform float uSnowShiftC;
+      uniform int uEarthIce;
       uniform float uBladeHeight;
       uniform float uVScale;
       uniform float uRingSize;
@@ -141,6 +144,20 @@ export function createGrassField(
         return mix(mix(hash21(i), hash21(i + vec2(1.0, 0.0)), u.x),
                    mix(hash21(i + vec2(0.0, 1.0)), hash21(i + vec2(1.0, 1.0)), u.x), u.y);
       }
+
+      // As the terrain shader's (the ice edge's wobble must match it)
+      float fbm3(vec2 p) {
+        float v = 0.0;
+        float a = 0.5;
+        mat2 rot = mat2(0.8, 0.6, -0.6, 0.8);
+        for (int i = 0; i < 3; i++) {
+          v += a * vnoise(p);
+          p = rot * p * 2.04;
+          a *= 0.5;
+        }
+        return v;
+      }
+${ICE_GLSL}
 
       float sampleH(vec2 xz) {
         vec2 uv = (xz - uTexOrigin) / uWorldSpan + 0.5;
@@ -205,6 +222,10 @@ export function createGrassField(
           valid *= 1.0 - smoothstep(0.25, 0.6, desert);
           float warmDry = smoothstep(9.0, 17.0, tempC) * (1.0 - smoothstep(0.22, 0.54, precipNorm));
           vigour = (1.0 - 0.55 * cold) * (1.0 - 0.45 * warmDry);
+          if (uEarthIce == 1) {
+            float wobble = iceEdgeWobble(fbm3(wxz * 0.008), fbm3(wxz * 0.045));
+            valid *= 1.0 - earthIceMask(cl.a, iceSummerC(tempC, cl.b), wobble);
+          }
         } else {
           // No climate rasters: snow is taken to start high on this world's own relief
           valid *= (1.0 - smoothstep(0.48, 0.60, hNorm));
