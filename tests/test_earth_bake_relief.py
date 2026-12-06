@@ -35,16 +35,40 @@ def test_relief_none_is_the_plain_scale():
     assert np.array_equal(eb.to_world_heights(elev_m, relief=None), eb.to_world_heights(elev_m))
 
 
+def _fractional_grid() -> ei.IceGrid:
+    """A small Greenland-style grid at about 80N (k = 3 there): covered ground in columns 0-3,
+    no data in 4-7, so cover falls through every fraction across columns 3-4."""
+    from rasterio.warp import transform
+
+    mask = np.full((8, 8), ei.MASK_GROUNDED, np.uint8)
+    surface = np.full((8, 8), 1500.0, np.float32)
+    surface[:, 4:] = np.nan
+    bed = np.where(np.isfinite(surface), 200.0, np.nan).astype(np.float32)
+    x0, y0 = transform("EPSG:4326", "EPSG:3413", [-40.0], [80.0])
+    return ei.IceGrid(crs="EPSG:3413", x0=x0[0], y0=y0[0], dx=500.0, dy=-500.0, mask=mask, surface=surface, bed=bed)
+
+
 def test_point_relief_matches_the_pixel_factor():
-    """A lake's factor (one point) is the factor of the pixel at that position, so tiles agree."""
-    u = np.array([0.30, 0.31])
-    v = np.array([0.95, 0.96])
-    for uu in u:
-        for vv in v:
-            lat = np.degrees(np.arctan(np.sinh(np.pi * (1.0 - 2.0 * vv))))
-            s = ei.ice_at(np.array([uu]), np.array([vv]))
-            want = float(ei.relief_factor(lat, 0.0 if s is None else s.cover[0, 0], 0.03))
-            assert ei.relief_at(uu, vv, 0.03) == want
+    """A lake's factor (one point, relief_at) is the factor the bake gives the pixel at that
+    position (relief_grid over ice_at), so tiles agree: checked where cover is fractional."""
+    from rasterio.warp import transform
+
+    g = _fractional_grid()
+    # A Mercator lattice across the cover's fade: grid cells (r, c) in 2..5 x 2..6
+    xs = g.x0 + np.linspace(2.0, 6.0, 9) * g.dx
+    ys = g.y0 + np.linspace(2.0, 5.0, 4) * g.dy
+    lon, lat = transform(g.crs, "EPSG:4326", xs.tolist(), [float(ys.mean())] * len(xs))
+    u = (np.asarray(lon) + 180.0) / 360.0
+    _, lat_c = transform(g.crs, "EPSG:4326", [float(xs.mean())] * len(ys), ys.tolist())
+    v = 0.5 - np.log(np.tan(np.pi / 4 + np.radians(np.asarray(lat_c)) / 2)) / (2 * np.pi)
+    s = ei.ice_at(u, v, grids=[g])
+    assert s is not None
+    pixel = ei.relief_grid(v, s, eb.V_SCALE)
+    assert ((s.cover > 0.5) & (s.cover < 0.999)).any()  # fractional cover the factor depends on
+    assert (pixel > 1.0).any() and (pixel < pixel.max()).any() and (pixel == 1.0).any()
+    for j, vv in enumerate(v):
+        for i, uu in enumerate(u):
+            assert ei.relief_at(float(uu), float(vv), eb.V_SCALE, grids=[g]) == pixel[j, i]
 
 
 def test_relief_base_is_shared():
