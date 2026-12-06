@@ -53,3 +53,17 @@ test('a close-up is found where the explorer stands, and maps the spot both ways
   const back = closeupLatLon(list[0], p.x, p.z);
   assert.ok(Math.abs(back.lat - 46.02) < 1e-6 && Math.abs(back.lon - 7.75) < 1e-6);
 });
+
+test('a typed latitude and longitude is read in the usual ways', async () => {
+  const { parseLatLon, formatLatLonPrecise } = await import('../src/earthGrid.js');
+  assert.deepEqual(parseLatLon('45.98, 7.66'), { lat: 45.98, lon: 7.66 });
+  assert.deepEqual(parseLatLon(' 45.98 7.66 '), { lat: 45.98, lon: 7.66 });
+  assert.deepEqual(parseLatLon('33.9S 18.4E'), { lat: -33.9, lon: 18.4 });
+  assert.deepEqual(parseLatLon('36.1° N, 112.1° W'), { lat: 36.1, lon: -112.1 });
+  assert.deepEqual(parseLatLon('-33.9,-70.6'), { lat: -33.9, lon: -70.6 });
+  assert.equal(parseLatLon('Matterhorn'), null);
+  assert.equal(parseLatLon('95, 10'), null);
+  assert.equal(parseLatLon('45.98'), null);
+  assert.equal(formatLatLonPrecise(45.9766, 7.6585), '45.9766°N 7.6585°E');
+  assert.equal(formatLatLonPrecise(-33.9, -70.6), '33.9000°S 70.6000°W');
+});

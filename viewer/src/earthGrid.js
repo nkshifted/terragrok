@@ -105,3 +105,23 @@ export function closeupAt(list, lat, lon, margin = 0.06) {
   }
   return best;
 }
+
+/** "45.9766°N 7.6585°E": four decimals is about ten metres. */
+export function formatLatLonPrecise(lat, lon) {
+  return `${Math.abs(lat).toFixed(4)}°${lat >= 0 ? 'N' : 'S'} ${Math.abs(lon).toFixed(4)}°${lon >= 0 ? 'E' : 'W'}`;
+}
+
+/**
+ * A place someone typed, as { lat, lon }, or null if it does not read as one. Latitude first:
+ * "45.98, 7.66", "45.98 7.66", "45.98N 7.66E", "33.9° S, 18.4° E", "-33.9 18.4".
+ */
+export function parseLatLon(text) {
+  const m = /^\s*(-?\d+(?:\.\d+)?)\s*°?\s*([NSns])?[\s,;]+(-?\d+(?:\.\d+)?)\s*°?\s*([EWew])?\s*$/.exec(String(text));
+  if (!m) return null;
+  let lat = Number(m[1]);
+  let lon = Number(m[3]);
+  if (m[2] && /s/i.test(m[2])) lat = -Math.abs(lat);
+  if (m[4] && /w/i.test(m[4])) lon = -Math.abs(lon);
+  if (!(Math.abs(lat) <= 90) || !(Math.abs(lon) <= 180)) return null;
+  return { lat, lon };
+}

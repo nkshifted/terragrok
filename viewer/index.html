@@ -179,6 +179,16 @@
       <div id="compass-heading">N 000°</div>
     </div>
 
+    <!-- Earth only: where you are, and a way to go anywhere by latitude and longitude -->
+    <div id="geo" class="panel" hidden>
+      <div id="geo-here" title="Latitude and longitude: where you stand, or in the isometric view where the pointer is">—</div>
+      <form id="geo-form">
+        <input id="geo-input" type="text" placeholder="Go to: 45.98, 7.66" title="Latitude, longitude. For example 45.98, 7.66 or 33.9S 18.4E" />
+        <button id="geo-go" type="submit" class="mini">Go</button>
+      </form>
+      <div id="geo-status"></div>
+    </div>
+
     <!-- Bottom-right Controls Help -->
     <div id="controls-help" class="panel">
       <div><strong>WASD / Arrows</strong> Move or Pan</div>

@@ -15,8 +15,10 @@ import {
   closeupLatLon,
   closeupXZ,
   earthTileAt,
+  formatLatLonPrecise,
   lonLatToMerc,
   mercToLonLat,
+  parseLatLon,
 } from './earthGrid.js';
 import { CHARACTER_PRESETS, createCharacter } from './character.js';
 import { createVehicles } from './vehicles.js';
@@ -1524,6 +1526,7 @@ async function loadWorld(worldId) {
   if (sel) sel.value = worldId;
   syncWorldCacheActions();
   syncCloseupSection();
+  syncGeoPanel();
 
   const { size, worldSpan, maxElev } = meta;
   const climateSize = meta.climateSize || size;
@@ -2033,6 +2036,21 @@ function setCameraNear(near) {
   camera.updateProjectionMatrix();
 }
 
+document.getElementById('geo-form')?.addEventListener('submit', (e) => {
+  e.preventDefault();
+  const input = document.getElementById('geo-input');
+  const place = parseLatLon(input.value);
+  if (!place) {
+    document.getElementById('geo-status').textContent = 'Type latitude then longitude, like 45.98, 7.66';
+    return;
+  }
+  input.blur();
+  goToLatLon(place.lat, place.lon);
+});
+for (const type of ['keydown', 'keyup']) {
+  document.getElementById('geo-input')?.addEventListener(type, (e) => e.stopPropagation());
+}
+
 document.getElementById('btn-closeup-aim')?.addEventListener('click', () => {
   closeupUi.aiming = !closeupUi.aiming;
   if (closeupUi.aiming && state.camMode !== 'diorama') setCameraMode('diorama');
@@ -2378,6 +2396,12 @@ function updateTelemetry() {
   const shownM = onLand ? (shown / (state.vScale || 1)) * metresPerUnit : shown;
   elElev.textContent = `${Math.round(shownM).toLocaleString('en-US')} m`;
   updateCloseupLink();
+  const where = explorerLatLon(pt.x, pt.z);
+  const elHere = document.getElementById('geo-here');
+  if (elHere && where) {
+    const text = formatLatLonPrecise(where.lat, where.lon);
+    if (elHere.textContent !== text) elHere.textContent = text;
+  }
   elSlope.textContent = `${Math.round(slope)}°`;
   if (elTemp) {
     elTemp.textContent = clim ? `${Math.round(clim.tempC)}°C` : '—';
@@ -2518,7 +2542,8 @@ async function init() {
     const p = closeupXZ({ lat: c.latDeg, lon: c.lonDeg, km: c.km }, at[0], at[1]);
     if (p.inside) relocateExplorerTo(p.x, p.z);
   }
-  setCameraMode('third');
+  // &view=iso: arrive in the isometric view ("Go to" from the map keeps you on the map)
+  setCameraMode(new URLSearchParams(window.location.search).get('view') === 'iso' ? 'diorama' : 'third');
   setStyleMode(0);
   state.sunElevDeg = 26;
   document.getElementById('sun-slider').value = '26';
@@ -2526,19 +2551,65 @@ async function init() {
   animate();
 }
 
-/** Where the explorer stands on Earth, or null on a world that is not Earth. */
-function explorerLatLon() {
+/** The latitude and longitude of a point of the world (the explorer's, if none is given), or
+ *  null on a world that is not Earth. Exact, not estimated: Earth's tiles and close-ups are
+ *  cut from the Mercator map, so position in one is position on the globe. */
+function explorerLatLon(x = player.pos.x, z = player.pos.z) {
   const meta = world?.meta;
   if (meta?.earth) {
     const { gi, gj } = meta.earth;
-    const u = (gi + 0.5 + player.pos.x / EARTH_WORLD_SPAN) / EARTH_GRID;
-    const v = Math.min(Math.max((gj + 0.5 + player.pos.z / EARTH_WORLD_SPAN) / EARTH_GRID, 0), 1);
+    const u = (gi + 0.5 + x / EARTH_WORLD_SPAN) / EARTH_GRID;
+    const v = Math.min(Math.max((gj + 0.5 + z / EARTH_WORLD_SPAN) / EARTH_GRID, 0), 1);
     return mercToLonLat(((u % 1) + 1) % 1, v);
   }
   if (meta?.closeup) {
-    return closeupLatLon({ lat: meta.closeup.latDeg, lon: meta.closeup.lonDeg, km: meta.closeup.km }, player.pos.x, player.pos.z);
+    return closeupLatLon({ lat: meta.closeup.latDeg, lon: meta.closeup.lonDeg, km: meta.closeup.km }, x, z);
   }
   return null;
+}
+
+/** Where (lat, lon) is in this world's own coordinates, or null on a world that is not Earth. */
+function worldXZAt(lat, lon) {
+  const meta = world?.meta;
+  if (meta?.earth) {
+    const m = lonLatToMerc(lon, lat);
+    // East of the home tile the short way round: the map joins up at 180 degrees
+    const east = ((((m.u * EARTH_GRID - meta.earth.gi - 0.5 + EARTH_GRID / 2) % EARTH_GRID) + EARTH_GRID) % EARTH_GRID) - EARTH_GRID / 2;
+    return { x: east * EARTH_WORLD_SPAN, z: (m.v * EARTH_GRID - meta.earth.gj - 0.5) * EARTH_WORLD_SPAN };
+  }
+  if (meta?.closeup) {
+    const p = closeupXZ({ lat: meta.closeup.latDeg, lon: meta.closeup.lonDeg, km: meta.closeup.km }, lat, lon);
+    return p.inside ? { x: p.x, z: p.z } : null;
+  }
+  return null;
+}
+
+function syncGeoPanel() {
+  const panel = document.getElementById('geo');
+  if (panel) panel.hidden = !(world?.meta?.earth || world?.meta?.closeup);
+}
+
+/** Put the pin at a latitude and longitude: here if that ground is loaded, else by opening
+ *  the Earth tile that holds it. */
+async function goToLatLon(lat, lon) {
+  const status = document.getElementById('geo-status');
+  status.textContent = '';
+  const here = worldXZAt(lat, lon);
+  if (here && canWalk(here.x, here.z) && relocateExplorerTo(here.x, here.z) !== false) {
+    if (state.camMode === 'diorama') camRig.dioramaCenter.set(player.pos.x, getDioramaPlaneY(), player.pos.z);
+    return;
+  }
+  const m = lonLatToMerc(lon, lat);
+  const tile = earthTileAt(m.u, m.v);
+  const baked = await fetch(`/worlds/${tile.id}.json`, { method: 'HEAD', cache: 'no-store' })
+    .then((r) => r.ok && (r.headers.get('content-type') || '').includes('json'))
+    .catch(() => false);
+  if (!baked) {
+    status.textContent = 'That is open sea: there is no ground to stand on.';
+    return;
+  }
+  const view = state.camMode === 'diorama' ? '&view=iso' : '';
+  window.location.href = `/index.html?world=${tile.id}&at=${lat.toFixed(5)},${lon.toFixed(5)}${view}`;
 }
 
 // On Earth, offer the close-up of where the explorer stands, if there is one; inside a
