@@ -74,6 +74,18 @@ def _empty(shape: tuple[int, ...]) -> IceSample:
     return IceSample(*(np.zeros(shape, dtype=np.float32) for _ in range(6)))
 
 
+def _lat_range(grid: IceGrid) -> tuple[float, float]:
+    """Latitudes (degrees) a point can have and lie within a cell of the grid: from a lattice over the
+    grid's extent, padded by a degree. A polar stereographic grid's latitude changes steadily from
+    the pole, so the lattice's extremes are the grid's."""
+    from rasterio.warp import transform
+
+    rows, cols = grid.mask.shape
+    r, c = np.meshgrid(np.linspace(-1.0, rows, 65), np.linspace(-1.0, cols, 65), indexing="ij")
+    _, lat = transform(grid.crs, "EPSG:4326", (grid.x0 + c.ravel() * grid.dx).tolist(), (grid.y0 + r.ravel() * grid.dy).tolist())
+    return min(lat) - 1.0, max(lat) + 1.0
+
+
 def sample_grid(grid: IceGrid, lon: np.ndarray, lat: np.ndarray) -> IceSample:
     """Bilinear read of one grid at points (any shape). Pure: only the window the points touch is read."""
     from rasterio.warp import transform
@@ -81,7 +93,12 @@ def sample_grid(grid: IceGrid, lon: np.ndarray, lat: np.ndarray) -> IceSample:
 
     lon, lat = np.asarray(lon, dtype=np.float64), np.asarray(lat, dtype=np.float64)
     out = _empty(lon.shape)
-    xs, ys = transform("EPSG:4326", grid.crs, lon.ravel().tolist(), lat.ravel().tolist())
+    # Most tiles are nowhere near a polar grid: skip the reprojection of points outside its latitudes
+    lat_lo, lat_hi = _lat_range(grid)
+    cand = np.nonzero((lat.ravel() >= lat_lo) & (lat.ravel() <= lat_hi))[0]
+    if len(cand) == 0:
+        return out
+    xs, ys = transform("EPSG:4326", grid.crs, lon.ravel()[cand].tolist(), lat.ravel()[cand].tolist())
     r = (np.asarray(ys) - grid.y0) / grid.dy
     c = (np.asarray(xs) - grid.x0) / grid.dx
     rows, cols = grid.mask.shape
@@ -128,7 +145,7 @@ def sample_grid(grid: IceGrid, lon: np.ndarray, lat: np.ndarray) -> IceSample:
     got["surface_m"] = np.where(cover >= 1e-6, surf, 0.0)
     got["bed_m"] = np.where(cover >= 1e-6, bed_m, 0.0)
 
-    flat = np.nonzero(near)[0]
+    flat = cand[near]
     for name, vals in got.items():
         if name in ("cover", "ice", "floating", "ocean"):
             vals = np.where(vals < 1e-6, 0.0, np.minimum(vals, 1.0))  # the reprojection leaves ~1e-11 of noise

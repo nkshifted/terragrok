@@ -129,3 +129,22 @@ def test_ice_at_wraps_at_the_join():
 def test_ice_at_none_far_from_ice():
     g = _grid()
     assert ei.ice_at(np.linspace(0.45, 0.55, 5), np.linspace(0.48, 0.52, 4), [g]) is None
+
+
+def test_far_window_is_not_reprojected(monkeypatch):
+    import rasterio.warp
+
+    g = _grid()
+    lon, lat = np.meshgrid(np.linspace(-10, 10, 8), np.linspace(-5, 5, 8))  # the equator
+    real = rasterio.warp.transform
+    calls = []
+
+    def spy(src, dst, xs, ys):
+        calls.append(len(xs))
+        return real(src, dst, xs, ys)
+
+    monkeypatch.setattr(rasterio.warp, "transform", spy)
+    s = ei.sample_grid(g, lon, lat)
+    assert np.all(s.cover == 0)
+    assert calls == [65 * 65]  # only the grid footprint was transformed, never the 64 points
+    assert ei.ice_at(np.linspace(0.45, 0.55, 5), np.linspace(0.48, 0.52, 4), [g]) is None
