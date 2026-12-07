@@ -10,8 +10,8 @@
  * the rider's origin goes, in the vehicle's frame. The builders make a stand-in from primitives
  * that is on screen at once. MODELS then swaps in a downloaded glTF (packed by
  * experiments/pack_vehicles.py) when it has loaded; the glider and the canoe have none and are
- * simply what their builders make, as are the car skins whose MODELS entry has `build` and no
- * `url`. A builder may also set `hideRider` (a closed cab).
+ * simply what their builders make, as is the open jeep (a car skin whose MODELS entry has
+ * `build` and no `url`). A builder may also set `hideRider` (a closed cab).
  */
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
@@ -256,113 +256,6 @@ function buildGlider() {
   return { group, seat: new THREE.Vector3(0, 0, 0.4), animate() {} };
 }
 
-/** Wheels (front towards -Z) that roll with the speed; returns their animate step. */
-function wheelSet(group, spots, radius, width, tyre, hub) {
-  const geo = new THREE.CylinderGeometry(radius, radius, width, 14);
-  geo.rotateZ(Math.PI / 2);
-  const wheels = spots.map(([x, z, r = radius]) => {
-    const w = new THREE.Mesh(r === radius ? geo : geo.clone().scale(1, r / radius, r / radius), tyre);
-    w.position.set(x, r, z);
-    w.castShadow = true;
-    w.userData.r = r;
-    group.add(w);
-    box(w, width + 0.06, r * 0.5, r * 0.5, hub, 0, 0, 0); // hub, so the spin is visible
-    return w;
-  });
-  return (state, dt) => {
-    for (const w of wheels) w.rotation.x -= (state.speed / w.userData.r) * dt;
-  };
-}
-
-const lamp = () => mat('#fff3c4', { emissive: '#665b2a' });
-const glassMat = () => mat('#9fd0e6', { transparent: true, opacity: 0.45 });
-
-/** A delivery van: one tall closed box, the driver inside. */
-function buildVan() {
-  const group = new THREE.Group();
-  const paint = mat('#e8e4da');
-  const dark = mat('#23272b');
-  const tint = mat('#2b3a46', { roughness: 0.3 });
-  box(group, 3.5, 3.0, 6.0, paint, 0, 2.95, 0.9); // the load box and cab, one shell
-  box(group, 3.4, 1.7, 1.7, paint, 0, 2.3, -2.95); // the short bonnet
-  const screen = box(group, 3.2, 1.35, 0.12, tint, 0, 3.75, -2.25);
-  screen.rotation.x = -0.35;
-  box(group, 3.56, 0.9, 1.9, tint, 0, 3.75, -1.15); // side windows of the cab
-  box(group, 3.56, 0.5, 6.0, mat('#3d7fb8'), 0, 2.1, 0.9); // a stripe along the side
-  box(group, 3.6, 0.35, 0.4, dark, 0, 1.45, -3.85); // bumpers
-  box(group, 3.6, 0.35, 0.4, dark, 0, 1.45, 3.95);
-  for (const x of [-1.15, 1.15]) box(group, 0.55, 0.4, 0.1, lamp(), x, 2.6, -3.82);
-  const roll = wheelSet(group, [[-1.6, -2.6], [1.6, -2.6], [-1.6, 2.6], [1.6, 2.6]], 0.85, 0.6, dark, mat('#8d949b'));
-  return { group, seat: new THREE.Vector3(-0.8, 1.6, -1.0), hideRider: true, animate: roll };
-}
-
-/** A box lorry: a cab up front, a tall cargo box behind, twin rear axles. */
-function buildTruck() {
-  const group = new THREE.Group();
-  const cab = mat('#b8322a');
-  const dark = mat('#23272b');
-  const tint = mat('#2b3a46', { roughness: 0.3 });
-  box(group, 3.2, 0.45, 10.2, dark, 0, 1.35, 0.6); // the chassis
-  box(group, 3.6, 3.1, 2.9, cab, 0, 3.0, -3.3); // cab
-  box(group, 3.3, 1.2, 0.12, tint, 0, 3.75, -4.78); // windscreen
-  box(group, 3.66, 1.0, 1.4, tint, 0, 3.75, -3.5); // cab side windows
-  box(group, 3.8, 3.9, 6.6, mat('#d7d9dc'), 0, 3.7, 1.95); // the cargo box
-  box(group, 3.86, 0.45, 6.6, mat('#2f5f9e'), 0, 4.6, 1.95); // a band of livery on it
-  box(group, 3.7, 0.4, 0.4, dark, 0, 1.25, -4.9);
-  for (const x of [-1.2, 1.2]) box(group, 0.55, 0.4, 0.1, lamp(), x, 2.0, -4.78);
-  const roll = wheelSet(group, [[-1.6, -3.4], [1.6, -3.4], [-1.6, 2.6], [1.6, 2.6], [-1.6, 4.4], [1.6, 4.4]], 0.95, 0.7, dark, mat('#8d949b'));
-  return { group, seat: new THREE.Vector3(-0.8, 1.95, -3.2), hideRider: true, animate: roll };
-}
-
-/** A wheel loader: big tyres, a glass cab on top and a bucket on two arms out front. */
-function buildTractorShovel() {
-  const group = new THREE.Group();
-  const yellow = mat('#e2a21b');
-  const dark = mat('#23272b');
-  const steel = mat('#6f757b');
-  box(group, 3.0, 1.6, 6.2, yellow, 0, 2.2, 0.4); // the body
-  box(group, 3.1, 1.3, 2.0, yellow, 0, 2.3, 3.3); // the engine and counterweight at the back
-  box(group, 2.7, 0.2, 2.4, dark, 0, 3.1, 0.6); // the cab floor
-  const glass = glassMat();
-  box(group, 2.7, 2.4, 0.1, glass, 0, 4.3, -0.6);
-  box(group, 2.7, 2.4, 0.1, glass, 0, 4.3, 1.8);
-  box(group, 0.1, 2.4, 2.4, glass, -1.35, 4.3, 0.6);
-  box(group, 0.1, 2.4, 2.4, glass, 1.35, 4.3, 0.6);
-  box(group, 3.0, 0.22, 2.8, yellow, 0, 5.6, 0.6); // the cab roof
-  for (const [x, z] of [[-1.3, -0.55], [1.3, -0.55], [-1.3, 1.75], [1.3, 1.75]]) tube(group, 0.07, [x, 3.2, z], [x, 5.5, z], dark);
-  box(group, 1.1, 0.3, 1.0, mat('#3b2f26'), 0, 3.4, 0.95); // the seat
-  box(group, 1.1, 1.1, 0.25, mat('#3b2f26'), 0, 3.95, 1.4);
-  tube(group, 0.12, [0, 5.0, 2.9], [0, 6.1, 2.9], dark); // exhaust
-  // The loader arms and bucket: lifted a little when driving, so it clears the ground
-  const arms = new THREE.Group();
-  arms.position.set(0, 2.8, -1.4);
-  group.add(arms);
-  for (const x of [-1.25, 1.25]) {
-    const arm = box(arms, 0.3, 0.4, 3.6, yellow, x, -0.5, -1.6);
-    arm.rotation.x = 0.35;
-  }
-  const bucket = new THREE.Group();
-  bucket.position.set(0, -1.55, -3.6);
-  arms.add(bucket);
-  box(bucket, 3.9, 0.18, 1.6, steel, 0, -0.55, -0.5); // floor
-  box(bucket, 3.9, 1.5, 0.18, steel, 0, 0.15, 0.25); // back
-  box(bucket, 0.18, 1.3, 1.6, steel, -1.9, 0.0, -0.5);
-  box(bucket, 0.18, 1.3, 1.6, steel, 1.9, 0.0, -0.5);
-  for (const x of [-1.0, 1.0]) box(group, 0.5, 0.4, 0.1, lamp(), x, 5.35, -0.75);
-  const roll = wheelSet(group, [[-1.9, -1.6, 1.15], [1.9, -1.6, 1.15], [-1.9, 2.9, 1.15], [1.9, 2.9, 1.15]], 1.15, 0.95, dark, yellow);
-  let lift = 0;
-  return {
-    group,
-    seat: new THREE.Vector3(0, 2.55, 0.75),
-    animate(state, dt) {
-      roll(state, dt);
-      // The bucket rides up off the ground once it is moving, and rocks a little on its arms
-      lift += ((Math.abs(state.speed) > 2 ? 0.22 : 0) - lift) * Math.min(1, dt * 3);
-      arms.rotation.x = lift + Math.sin(performance.now() / 260) * 0.01 * Math.min(1, Math.abs(state.speed) / 20);
-    },
-  };
-}
-
 const BUILDERS = { boat: buildBoat, canoe: buildCanoe, horse: buildHorse, jeep: buildJeep, glider: buildGlider };
 
 /**
@@ -370,6 +263,8 @@ const BUILDERS = { boat: buildBoat, canoe: buildCanoe, horse: buildHorse, jeep: 
  * explorer units; `yaw` turns its front to -Z; `seat` replaces the stand-in's; `view` is the
  * nearest the third-person camera may come, for a model too big for the usual distance.
  */
+// The Car Kit's road wheels (not the SUV's spare, `wheel-back`)
+const CAR_WHEELS = /^wheel-(front|back)-(left|right)$/;
 const MODELS = {
   // Several skins: summoning a boat while aboard one switches to the next
   boat: [
@@ -382,15 +277,15 @@ const MODELS = {
     { label: 'Tall ship', url: '/vehicles/watercraft/ship-large.glb', fit: { length: 33.9 }, yaw: Math.PI, y: -1.2, seat: [0, 5.0, 8.0], hideRider: true, view: 62 },
     { label: 'Ocean liner', url: '/vehicles/watercraft/ship-ocean-liner.glb', fit: { length: 55.0 }, yaw: Math.PI, y: -1.5, seat: [0, 12.0, -12.0], hideRider: true, view: 95 },
   ],
-  // Several skins too: J while driving switches to the next. The SUV has a closed cab, so the
-  // driver is inside and not drawn. The rest are built here from primitives: the open jeep that
-  // was the SUV's stand-in, and the tractor shovel, truck and van.
+  // Several skins too: J while driving switches to the next. The Kenney ones have closed cabs, so
+  // the driver is inside and not drawn; they keep the kit's sizes relative to the SUV (whose
+  // 2.70 is 8.0 here). The open jeep, the SUV's stand-in, is built here and has no model.
   jeep: [
-    { label: 'SUV', url: '/vehicles/car/suv.glb', fit: { length: 8.0 }, yaw: Math.PI, y: 0, seat: [0, 1.0, 0], hideRider: true, wheels: /^wheel-(front|back)-(left|right)$/ },
+    { label: 'SUV', url: '/vehicles/car/suv.glb', fit: { length: 8.0 }, yaw: Math.PI, y: 0, seat: [0, 1.0, 0], hideRider: true, wheels: CAR_WHEELS },
     { label: 'Jeep', build: buildJeep },
-    { label: 'Tractor shovel', build: buildTractorShovel },
-    { label: 'Truck', build: buildTruck },
-    { label: 'Van', build: buildVan },
+    { label: 'Tractor shovel', url: '/vehicles/car/tractor-shovel.glb', fit: { length: 7.32 }, yaw: Math.PI, y: 0, seat: [0, 1.6, 0.6], hideRider: true, wheels: CAR_WHEELS },
+    { label: 'Truck', url: '/vehicles/car/truck.glb', fit: { length: 8.74 }, yaw: Math.PI, y: 0, seat: [0, 1.0, -1.5], hideRider: true, wheels: CAR_WHEELS },
+    { label: 'Van', url: '/vehicles/car/van.glb', fit: { length: 8.15 }, yaw: Math.PI, y: 0, seat: [0, 1.0, -1.0], hideRider: true, wheels: CAR_WHEELS },
   ],
   horse: [{ url: '/vehicles/horse/horse.glb', fit: { height: 4.5 }, yaw: Math.PI, y: 0, seat: [0, 2.05, -0.55], clips: { idle: 'Idle', walk: 'Walk', gallop: 'Gallop', jump: 'Gallop_Jump', jumpStand: 'Jump_toIdle' }, saddleBone: 'Torso', jumpSpan: { jump: [0.33, 1.15], jumpStand: [0.3, 1.2] } }],
 };
@@ -431,10 +326,11 @@ async function upgradeModel(model, kind, stillWanted) {
   if (spec.wheels) {
     const wheels = [];
     root.traverse((o) => spec.wheels.test(o.name) && wheels.push(o));
-    const radius = 0.3 * root.scale.x; // the kit's wheels
+    // A wheel sits on the ground, so its hub's height is its radius (a tractor's differ)
+    for (const w of wheels) w.userData.radius = Math.max(0.05, w.position.y) * root.scale.x;
     model.animate = (state, dt) => {
       // The model is turned half a circle, so rolling forward is +X here
-      for (const w of wheels) w.rotation.x += (state.speed / radius) * dt;
+      for (const w of wheels) w.rotation.x += (state.speed / w.userData.radius) * dt;
     };
   } else if (spec.clips) {
     const mixer = new THREE.AnimationMixer(root);
