@@ -62,7 +62,7 @@
           <button class="seg" data-vehicle="boat">Boat</button>
           <button class="seg" data-vehicle="canoe">Canoe</button>
           <button class="seg" data-vehicle="horse">Horse</button>
-          <button class="seg" data-vehicle="jeep">Jeep</button>
+          <button class="seg" data-vehicle="jeep" title="J again while driving changes the car: SUV, jeep, tractor shovel, truck, van">Car</button>
           <button class="seg" data-vehicle="glider">Glider</button>
         </div>
       </div>
@@ -189,7 +189,7 @@
 
     <!-- Earth only: where you are, and a way to go anywhere by latitude and longitude -->
     <div id="geo" class="panel" hidden>
-      <div id="geo-here" title="Latitude and longitude: where you stand, or in the isometric view where the pointer is">—</div>
+      <button id="geo-here" type="button" title="Latitude and longitude: where you stand, or in the isometric view where the pointer is. Click to copy">—</button>
       <form id="geo-form">
         <input id="geo-input" type="text" placeholder="Go to: 45.98, 7.66" title="Latitude, longitude. For example 45.98, 7.66 or 33.9S 18.4E" />
         <button id="geo-go" type="submit" class="mini">Go</button>
@@ -202,9 +202,9 @@
       <div><strong>WASD / Arrows</strong> Move or Pan</div>
       <div><strong>Drag</strong> Rotate Camera · <strong>Scroll</strong> Zoom</div>
       <div><strong>Shift</strong> Sprint · <strong>Space</strong> Jump · <strong>`</strong> Auto-walk</div>
-      <div><strong>B / K / R / J / G</strong> Boat · Canoe · Horse · Jeep · Glider · <strong>E</strong> On / Off</div>
-      <div><strong>Space</strong> Horse / Jeep Jump · Glider: Catch the Wind</div>
-      <div><strong>C</strong> Change Explorer</div>
+      <div><strong>B / K / R / J / G</strong> Boat · Canoe · Horse · Car · Glider · <strong>E</strong> On / Off</div>
+      <div><strong>Space</strong> Horse / Car Jump · Glider: Catch the Wind</div>
+      <div><strong>C</strong> Change Explorer · <strong>X</strong> Sit / Stand</div>
       <div><strong>Isometric:</strong> <strong>T</strong> / Dbl-Click Move Pin · <strong>F</strong> Find Pin</div>
       <div><strong>1 / 2 / 3</strong> Camera · <strong>V</strong> Shader · <strong>H</strong> Hide UI</div>
     </div>

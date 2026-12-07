@@ -645,11 +645,45 @@ body.hud-hidden #geo {
   pointer-events: none;
 }
 #geo-here {
+  position: relative;
+  display: block;
+  width: 100%;
+  padding: 2px 0;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  font: inherit;
   font-size: 11.5px;
   font-variant-numeric: tabular-nums;
   text-align: center;
   color: #dce9fa;
   white-space: nowrap;
+  cursor: copy;
+}
+#geo-here:hover {
+  background: rgba(255, 255, 255, 0.08);
+}
+/* "Copied", over the readout for a moment after a click */
+#geo-here[data-copied]::after {
+  content: attr(data-copied);
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  border-radius: 6px;
+  background: rgba(46, 125, 91, 0.92);
+  color: #fff;
+  font-weight: 600;
+  animation: geo-copied 1.4s ease forwards;
+}
+@keyframes geo-copied {
+  0%,
+  70% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+  }
 }
 #geo-form {
   display: flex;

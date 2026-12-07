@@ -111,6 +111,16 @@ export function formatLatLonPrecise(lat, lon) {
   return `${Math.abs(lat).toFixed(4)}°${lat >= 0 ? 'N' : 'S'} ${Math.abs(lon).toFixed(4)}°${lon >= 0 ? 'E' : 'W'}`;
 }
 
+/** "64.123456, -22.123456": for the clipboard, in the form parseLatLon and map sites read. */
+export function formatLatLonCopy(lat, lon) {
+  const wrapped = ((((lon + 180) % 360) + 360) % 360) - 180;
+  const fix = (v) => {
+    const t = v.toFixed(6);
+    return Number(t) === 0 ? (0).toFixed(6) : t;
+  };
+  return `${fix(lat)}, ${fix(wrapped)}`;
+}
+
 /**
  * A place someone typed, as { lat, lon }, or null if it does not read as one. Latitude first:
  * "45.98, 7.66", "45.98 7.66", "45.98N 7.66E", "33.9° S, 18.4° E", "-33.9 18.4".

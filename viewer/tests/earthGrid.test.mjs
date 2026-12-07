@@ -67,3 +67,16 @@ test('a typed latitude and longitude is read in the usual ways', async () => {
   assert.equal(formatLatLonPrecise(45.9766, 7.6585), '45.9766°N 7.6585°E');
   assert.equal(formatLatLonPrecise(-33.9, -70.6), '33.9000°S 70.6000°W');
 });
+
+test('coordinates copy as signed decimal degrees, latitude first', async () => {
+  const { formatLatLonCopy } = await import('../src/earthGrid.js');
+  assert.equal(formatLatLonCopy(64.1234564, -22.1234566), '64.123456, -22.123457');
+  assert.equal(formatLatLonCopy(-33.9, 18.4), '-33.900000, 18.400000');
+  // No "-0.000000" for a hair south of the equator
+  assert.equal(formatLatLonCopy(-0.0000001, -0.0000002), '0.000000, 0.000000');
+  // Longitude wraps into -180..180
+  assert.equal(formatLatLonCopy(10, 190), '10.000000, -170.000000');
+  // And the copy reads back where it came from
+  const { parseLatLon } = await import('../src/earthGrid.js');
+  assert.deepEqual(parseLatLon(formatLatLonCopy(65.5, -23.25)), { lat: 65.5, lon: -23.25 });
+});

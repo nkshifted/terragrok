@@ -6,7 +6,8 @@
  * is the direction of travel as atan2(dx, dz): forward is (sin h, cos h), the same convention as
  * `player.yaw`. Steering right DEcreases it (x is east, z is south, seen from above).
  * `blocked` is false, 'terrain' (too steep, too deep, no water) or 'edge' (the loaded world ends).
- * `swamped` is set when a land vehicle comes down in water too deep for it: it is lost.
+ * `swamped` is set when a land vehicle comes down in water too deep for it, or drives into a
+ * lake deeper than it can wade: it is lost.
  *
  * The world is reached through a `terrain` object:
  *   height(x, z)            ground height (viewer metres, sea level 0)
@@ -21,7 +22,7 @@ export const VEHICLES = {
   // Paddled, so slower than a person sprinting; light enough for rivers, and turns on the spot
   canoe: { label: 'Canoe', key: 'k', medium: 'water', rivers: true, portage: 14, maxSpeed: 22, reverse: 10, accel: 14, coast: 0.9, turn: 1.7, activity: 'PADDLING', rider: 'sit' },
   horse: { label: 'Horse', key: 'r', medium: 'land', maxSpeed: 62, boost: 1.75, reverse: 14, accel: 85, coast: 2.2, turn: 2.3, maxSlope: 62, wadeDepth: 1.6, jump: 27, activity: 'RIDING', rider: 'sit' },
-  jeep: { label: 'Jeep', key: 'j', medium: 'land', maxSpeed: 135, reverse: 38, accel: 52, coast: 0.9, turn: 1.35, steerNeedsSpeed: true, maxSlope: 50, wadeDepth: 0.7, jump: 21, activity: 'DRIVING', rider: 'drive' },
+  jeep: { label: 'Car', key: 'j', medium: 'land', maxSpeed: 135, reverse: 38, accel: 52, coast: 0.9, turn: 1.35, steerNeedsSpeed: true, maxSlope: 50, wadeDepth: 0.7, jump: 21, activity: 'DRIVING', rider: 'drive' },
   glider: { label: 'Glider', key: 'g', medium: 'air', cruise: 72, dive: 128, flare: 42, sinkCruise: 6.5, sinkDive: 24, sinkFlare: 3.2, climb: 13, ceiling: 700, turn: 0.85, launch: 34, activity: 'GLIDING', rider: 'swim' },
 };
 
@@ -68,6 +69,42 @@ export function waterLevel(terrain, x, z) {
   }
   if (underSea(terrain, x, z)) return 0;
   return h + 0.3;
+}
+
+/**
+ * How deep a lake is here: its surface over the bed, 0 outside a lake (the sea and rivers are not
+ * lakes). A lake whose surface the terrain does not know counts as deep, as it does on foot.
+ */
+export function lakeDepth(terrain, x, z) {
+  if (!(terrain.lake(x, z) > LAKE_MASK)) return 0;
+  const level = terrain.lakeLevel ? terrain.lakeLevel(x, z) : null;
+  if (level == null) return Infinity;
+  return Math.max(0, level - terrain.height(x, z));
+}
+
+// A lake deeper than this floats the explorer on foot (main.js swims there)
+export const LAKE_SWIM_DEPTH = 1.1;
+
+/**
+ * Out of its depth: a land vehicle in a lake deeper than it wades, or than the explorer could
+ * stand in (a lake has no shallows to wade out of: past there it only gets deeper).
+ */
+function swampedInLake(s, cfg, terrain) {
+  if (lakeDepth(terrain, s.x, s.z) <= Math.min(cfg.wadeDepth, LAKE_SWIM_DEPTH)) return false;
+  s.swamped = true;
+  s.speed = 0;
+  return true;
+}
+
+// Forward speed kept on stepping off a glider in the air: air drag that grows with speed, plus a
+// steady part so that it comes to a stop in a few seconds instead of creeping on for ever.
+const CARRY_DRAG = 0.8; // per second, proportional
+const CARRY_BRAKE = 10; // m/s per second, constant
+
+/** The carried forward speed after `dt` more seconds of falling; never below zero. */
+export function decayCarry(speed, dt) {
+  if (!(dt > 0) || !(speed > 0)) return Math.max(0, speed || 0);
+  return Math.max(0, speed - (CARRY_DRAG * speed + CARRY_BRAKE) * dt);
 }
 
 export function slopeDegAlong(terrain, x, z, heading, reach = 6) {
@@ -218,7 +255,7 @@ function stepAirborne(s, cfg, dt, terrain) {
       // Came down in water it cannot drive or wade out of
       s.swamped = true;
       s.speed = 0;
-    }
+    } else swampedInLake(s, cfg, terrain);
   }
   s.pitch = approach(s.pitch, Math.atan2(s.vy, Math.abs(s.speed) + 20) * 0.6, dt * 3);
   s.roll = approach(s.roll, 0, dt * 2);
@@ -238,6 +275,8 @@ function stepLand(s, cfg, input, dt, terrain) {
       s.speed = 0;
     } else advance(s, terrain, nx, nz);
   }
+  // A lake is no barrier: driven or ridden in past wading depth, the vehicle is lost
+  if (swampedInLake(s, cfg, terrain)) return;
   const ground = underSea(terrain, s.x, s.z) ? Math.max(terrain.height(s.x, s.z), -cfg.wadeDepth) : terrain.height(s.x, s.z);
   // Where momentum alone would carry it this frame, against where the ground now is
   const coasting = y0 + s.vyGround * dt;

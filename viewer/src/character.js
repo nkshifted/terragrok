@@ -54,8 +54,16 @@ const MOTIONS = {
   tread: 'Swim_Idle_Loop',
   jump: 'Jump_Loop',
   sit: 'Sitting_Idle_Loop',
+  // Sitting on the ground: the chair pose, with the knees straightened so the legs lie out in
+  // front and the body lowered until the seat is on the ground (see update())
+  sitGround: 'Sitting_Idle_Loop',
   drive: 'Driving_Loop',
 };
+
+// How far above the thighs the seat of the trousers is, in model metres: the body is lowered
+// until the thighs are this high off the ground
+const SEAT_ABOVE_GROUND_M = 0.11;
+const LEG_BONES = ['calf_l', 'calf_r', 'foot_l', 'foot_r'];
 
 const loader = new GLTFLoader();
 let clipsPromise = null;
@@ -209,6 +217,11 @@ export function createCharacter({ parent, height, onReady }) {
   let motion = 'idle';
   let presetIndex = -1;
   let loadToken = 0;
+  // Sitting on the ground: the leg bones' rest rotations (a straight leg), and how far into the
+  // pose the body is, 0..1, so that sitting down and getting up are eased
+  let legRest = [];
+  let sitBlend = 0;
+  const thighPos = new THREE.Vector3();
 
   function play(name, fade) {
     const next = actions.get(name) || actions.get('idle');
@@ -248,6 +261,8 @@ export function createCharacter({ parent, height, onReady }) {
     }
     model = root;
     holder.add(model);
+    legRest = LEG_BONES.map((name) => model.getObjectByName(name)).filter(Boolean).map((bone) => ({ bone, rest: bone.quaternion.clone() }));
+    sitBlend = 0;
     mixer = new THREE.AnimationMixer(model);
     actions = new Map();
     for (const [name, clipName] of Object.entries(MOTIONS)) {
@@ -276,7 +291,27 @@ export function createCharacter({ parent, height, onReady }) {
       if (current) current.timeScale = rate;
     },
     update(dt) {
-      if (mixer) mixer.update(dt);
+      if (!mixer) return;
+      mixer.update(dt);
+      sitBlend = THREE.MathUtils.clamp(sitBlend + (motion === 'sitGround' ? 1 : -1) * dt * 2.5, 0, 1);
+      if (sitBlend === 0) {
+        model.position.y = 0;
+        return;
+      }
+      const k = sitBlend * sitBlend * (3 - 2 * sitBlend);
+      for (const { bone, rest } of legRest) bone.quaternion.slerp(rest, k);
+      // Lower the body so the thighs lie just over the ground the holder stands on
+      model.position.y = 0;
+      model.updateMatrixWorld(true);
+      const thigh = model.getObjectByName('thigh_l');
+      if (thigh) {
+        holder.worldToLocal(thigh.getWorldPosition(thighPos));
+        model.position.y = -(thighPos.y - SEAT_ABOVE_GROUND_M) * k;
+      }
+    },
+    /** True once the body is all the way down in a ground sit. */
+    get seated() {
+      return sitBlend === 1;
     },
   };
 }

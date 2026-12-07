@@ -17,6 +17,7 @@ import {
   closeupLatLon,
   closeupXZ,
   earthTileAt,
+  formatLatLonCopy,
   formatLatLonPrecise,
   lonLatToMerc,
   mercToLonLat,
@@ -24,7 +25,7 @@ import {
 } from './earthGrid.js';
 import { CHARACTER_PRESETS, createCharacter } from './character.js';
 import { createVehicles } from './vehicles.js';
-import { NOT_SEA_MASK, VEHICLES } from './vehiclePhysics.js';
+import { LAKE_SWIM_DEPTH, NOT_SEA_MASK, VEHICLES, decayCarry } from './vehiclePhysics.js';
 import {
   buildSeamAtlas,
   sampleAtlasClimate,
@@ -320,6 +321,12 @@ const player = {
   velY: 0,
   yaw: 0,
   grounded: true,
+  // Forward speed kept from a glider let go of in mid-air, along carryHeading, dying away
+  carry: 0,
+  carryHeading: 0,
+  // Sitting on the ground (X); `swimming` is last frame's, to refuse a sit in deep water
+  sitting: false,
+  swimming: false,
   activity: 'WALKING',
 };
 
@@ -765,6 +772,7 @@ window.addEventListener('keydown', (e) => {
   if (k === 'h') document.body.classList.toggle('hud-hidden');
   if (k === 'c') setCharacter(character.presetIndex + 1);
   if (k === 'e') toggleMount();
+  if (k === 'x' && !e.repeat) toggleSit();
   if (k === '`') setAutoWalk(!state.autoWalk);
   if ((k === 's' || k === 'arrowdown') && state.autoWalk) setAutoWalk(false); // pulling back stops it
   for (const [kind, cfg] of Object.entries(VEHICLES)) {
@@ -2226,6 +2234,13 @@ function updateOnFoot(dt, forwardInput, rightInput, sprint) {
   const inWater = (groundY < 0.8 && m.lake <= NOT_SEA_MASK) || m.river > 0.42 || m.lake > 0.4;
   const climbing = slopeDeg > 28 && !inWater && groundY > 2.0;
 
+  // Any walking key gets a sitter up, as X does; Space does nothing until they are up
+  if (player.sitting && (forwardInput !== 0 || rightInput !== 0)) player.sitting = false;
+  if (player.sitting) {
+    forwardInput = 0;
+    rightInput = 0;
+  }
+
   let speed = sprint ? 60 : 28;
   if (climbing) speed *= 0.46;
   else if (inWater) speed *= 0.62;
@@ -2253,10 +2268,24 @@ function updateOnFoot(dt, forwardInput, rightInput, sprint) {
   const lakeDepth = lakeTop === null ? 0 : lakeTop - bedY;
   // Feet reach no deeper than a wade in the sea or a lake; dry ground below sea level is just ground
   const seaFloor = m.lake > NOT_SEA_MASK ? -Infinity : -0.4;
-  const floorY = Math.max(bedY, lakeDepth > 1.1 ? lakeTop - 0.4 : seaFloor);
-  if (keys.has(' ') && player.grounded) {
+  const floorY = Math.max(bedY, lakeDepth > LAKE_SWIM_DEPTH ? lakeTop - 0.4 : seaFloor);
+  if (keys.has(' ') && player.grounded && !player.sitting) {
     player.velY = 22;
     player.grounded = false;
+  }
+  // Let go of a glider in the air: still flying forward, slowing until the fall is straight down
+  if (!player.grounded && player.carry > 0) {
+    const next = decayCarry(player.carry, dt);
+    const dist = ((player.carry + next) / 2) * dt;
+    const step = resolveWalk(
+      player.pos.x,
+      player.pos.z,
+      player.pos.x + Math.sin(player.carryHeading) * dist,
+      player.pos.z + Math.cos(player.carryHeading) * dist
+    );
+    player.carry = step.blocked ? 0 : next;
+    player.pos.x = step.x;
+    player.pos.z = step.z;
   }
   player.velY -= 58 * dt;
   player.pos.y += player.velY * dt;
@@ -2265,6 +2294,7 @@ function updateOnFoot(dt, forwardInput, rightInput, sprint) {
     player.velY = 0;
     player.grounded = true;
   }
+  if (player.grounded) player.carry = 0;
 
   const t = clock.elapsedTime;
   const moving = move.lengthSq() > 0.01;
@@ -2273,12 +2303,16 @@ function updateOnFoot(dt, forwardInput, rightInput, sprint) {
   if (moving && player.grounded && !character.ready) {
     explorer.position.y += Math.abs(Math.sin(t * (sprint ? 13 : 9))) * (climbing ? 0.22 : 0.4);
   }
+  if (player.sitting && !character.ready) explorer.position.y -= 0.9; // Pip has no legs to fold
 
   // Deep enough to float: the sea below the shoreline shallows, or a lake over waist depth
   // (a lake whose level is not known counts as one, with its surface guessed just above the bed)
-  const inLake = lakeDepth > 1.1 || (lakeTop === null && m.lake > 0.4);
+  const inLake = lakeDepth > LAKE_SWIM_DEPTH || (lakeTop === null && m.lake > 0.4);
   const swimming = player.grounded && (inLake || (groundY < -0.25 && m.lake <= NOT_SEA_MASK));
+  player.swimming = swimming;
+  if (swimming) player.sitting = false; // the tide came in
   if (!player.grounded) character.setMotion('jump');
+  else if (player.sitting) character.setMotion('sitGround');
   else if (swimming) character.setMotion(moving ? 'swim' : 'tread', sprint ? 1.5 : 1.0);
   else if (!moving) character.setMotion('idle');
   else if (climbing) character.setMotion('walk', sprint ? 1.5 : 1.1);
@@ -2287,7 +2321,7 @@ function updateOnFoot(dt, forwardInput, rightInput, sprint) {
   // Swim clips are authored with the water surface at the model's origin, while the player
   // stands on the bed: lift the body to the surface (sea level is 0; a lake has its own level)
   // Measured from where the player stands, which is clamped and so not always the bed itself
-  const surfaceY = lakeDepth > 1.1 ? lakeTop : inLake ? player.pos.y + 0.5 : 0;
+  const surfaceY = lakeDepth > LAKE_SWIM_DEPTH ? lakeTop : inLake ? player.pos.y + 0.5 : 0;
   const lift = swimming ? surfaceY - player.pos.y : 0;
   character.holder.position.y += (lift - character.holder.position.y) * Math.min(1, dt * 6);
   character.update(dt);
@@ -2295,6 +2329,7 @@ function updateOnFoot(dt, forwardInput, rightInput, sprint) {
   if (cape) cape.rotation.x = 0.2 + (moving ? 0.35 : 0.05) + Math.sin(t * 6) * 0.08;
 
   if (!player.grounded) player.activity = 'JUMPING';
+  else if (player.sitting) player.activity = 'SITTING';
   else if (hitMapEdge && moving) player.activity = atlas ? 'TERRAIN LOADING' : 'MAP EDGE';
   else if (inWater) player.activity = m.river > 0.42 ? 'CROSSING RIVER' : 'WADING';
   else if (climbing) player.activity = 'CLIMBING';
@@ -2331,18 +2366,38 @@ function summonVehicle(kind, heading) {
   player.grounded = true;
   camRig.yaw = vehicles.state.heading + Math.PI; // start out looking over the vehicle's tail
   const cfg = VEHICLES[kind];
-  const extra = cfg.jump ? ', Space jumps' : cfg.climb ? ', hold Space to catch the wind' : res.skins > 1 ? `, ${cfg.key.toUpperCase()} again changes boat` : '';
+  const extra =
+    (cfg.jump ? ', Space jumps' : cfg.climb ? ', hold Space to catch the wind' : '') +
+    (res.skins > 1 ? `, ${cfg.key.toUpperCase()} again changes ${cfg.label.toLowerCase()}` : '');
   showToast(`${res.label}: W/S speed, A/D steer${extra}, E to get off`);
 }
 
-function leaveVehicle() {
-  const out = vehicles.dismount();
+/** @param {{inPlace?: boolean}} [opts] passed on to vehicles.dismount */
+function leaveVehicle(opts) {
+  const out = vehicles.dismount(opts);
   if (!out) return;
   player.pos.set(out.x, out.y, out.z);
   player.yaw = out.heading;
   player.velY = out.vy;
   player.grounded = !out.airborne;
+  player.carry = out.airborne ? out.speed || 0 : 0;
+  player.carryHeading = out.heading;
   explorer.visible = state.camMode !== 'first';
+}
+
+/** X: sit down on the ground where you stand, or get up again. On foot only. */
+function toggleSit() {
+  if (player.sitting) {
+    player.sitting = false;
+    return;
+  }
+  if (!world || vehicles.riding || state.camMode === 'diorama' || !player.grounded) return;
+  if (player.swimming) {
+    showToast('Nowhere to sit in deep water');
+    return;
+  }
+  if (state.autoWalk) setAutoWalk(false);
+  player.sitting = true;
 }
 
 function toggleMount() {
@@ -2353,6 +2408,7 @@ function toggleMount() {
 }
 
 function updateRiding(dt, forwardInput, rightInput, sprint) {
+  player.sitting = false;
   // Steering, as on foot: hold W and turn the camera, and the vehicle comes round to face where
   // you look, as fast as it can turn. A/D still steer directly, and then the camera follows.
   // Not while stopped or reversing (you can look around freely), nor in the air.
@@ -2384,12 +2440,44 @@ function updateRiding(dt, forwardInput, rightInput, sprint) {
   character.update(dt);
   if (res.landed) leaveVehicle();
   else if (res.swamped) {
-    // Driven or ridden off into deep water: the rider swims, the vehicle is gone
-    leaveVehicle();
+    // Driven or ridden into deep water: the rider swims, the vehicle is gone
+    leaveVehicle({ inPlace: true });
     vehicles.release();
     showToast(`The ${cfg.label.toLowerCase()} is lost to the water. ${cfg.key.toUpperCase()} summons another on land`);
   }
 }
+
+// The place the lat/lon readout shows; clicking the readout copies it
+let shownLatLon = null;
+let copiedTimer = 0;
+
+async function copyText(text) {
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch {
+    // No async clipboard (not a secure page, or refused): the old way
+    const area = document.createElement('textarea');
+    area.value = text;
+    area.style.position = 'fixed';
+    area.style.opacity = '0';
+    document.body.appendChild(area);
+    area.select();
+    const ok = document.execCommand('copy');
+    area.remove();
+    return ok;
+  }
+}
+
+document.getElementById('geo-here')?.addEventListener('click', async (e) => {
+  const el = e.currentTarget;
+  el.blur(); // so Space, the jump key, cannot press it again
+  if (!shownLatLon) return;
+  const ok = await copyText(formatLatLonCopy(shownLatLon.lat, shownLatLon.lon));
+  el.dataset.copied = ok ? 'Copied' : 'Copy failed';
+  window.clearTimeout(copiedTimer);
+  copiedTimer = window.setTimeout(() => delete el.dataset.copied, 1400);
+});
 
 function updateTelemetry() {
   if (!world) return;
@@ -2429,6 +2517,7 @@ function updateTelemetry() {
   const where = explorerLatLon(pt.x, pt.z);
   const elHere = document.getElementById('geo-here');
   if (elHere && where) {
+    shownLatLon = where;
     const text = formatLatLonPrecise(where.lat, where.lon);
     if (elHere.textContent !== text) elHere.textContent = text;
   }

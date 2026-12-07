@@ -334,3 +334,75 @@ test('dry ground below sea level is not water, and a lake below sea level is', a
   assert.equal(isWater(at(-14, 1, -12.9), 0, 0), true); // the Dead Sea
   assert.equal(waterLevel(at(-14, 1, -12.9), 0, 0), -12.9);
 });
+
+// A lake east of x = 40: its bed shelves gently from the shore to 6 under a surface at 10
+const LAKE = {
+  ...world((x) => (x < 40 ? 10 + (40 - x) * 0.02 : 10 - Math.min(6, (x - 40) * 0.1)), { lake: (x) => (x > 40 ? 1 : 0) }),
+  lakeLevel: (x) => (x > 40 ? 10 : null),
+};
+
+test('lake depth is the surface over the bed, and nothing outside a lake', async () => {
+  const { lakeDepth } = await import('../src/vehiclePhysics.js');
+  assert.equal(lakeDepth(LAKE, 0, 0), 0);
+  assert.ok(Math.abs(lakeDepth(LAKE, 50, 0) - 1) < 1e-9);
+  assert.equal(lakeDepth(LAKE, 150, 0), 6);
+  // A lake whose surface the terrain does not know counts as deep (the explorer swims in one)
+  const unknown = world(() => 3, { lake: () => 1 });
+  assert.equal(lakeDepth(unknown, 0, 0), Infinity);
+  // Sea and rivers are not lakes
+  assert.equal(lakeDepth(COAST, 30, 0), 0);
+});
+
+test('a jeep or a horse driven into a deep lake is lost, but both cross its shallow edge', () => {
+  for (const kind of ['jeep', 'horse']) {
+    const s = createVehicleState(kind, 0, 0, EAST, LAKE);
+    let t = 0;
+    let deepest = 0;
+    while (!s.swamped && t < 10) {
+      stepVehicle(s, { throttle: 1, steer: 0, boost: false, action: false }, DT, LAKE);
+      if (!s.swamped && !s.air) deepest = Math.max(deepest, 10 - LAKE.height(s.x));
+      t += DT;
+    }
+    assert.ok(s.swamped, `${kind} never left the lake bed (x=${s.x})`);
+    // It went in past the wading depth, and no further than one frame beyond it
+    // (a horse wades deeper in the sea, but not deeper than a person stands in a lake)
+    const limit = Math.min(VEHICLES[kind].wadeDepth, 1.1);
+    assert.ok(deepest > 0.2 && deepest <= limit + 0.1, `${kind} deepest ${deepest}`);
+    assert.ok(s.speed === 0);
+  }
+});
+
+test('a jeep jumping into a deep lake is lost when it comes down', () => {
+  const s = createVehicleState('jeep', 38, 0, EAST, LAKE);
+  s.speed = 90;
+  stepVehicle(s, { throttle: 1, steer: 0, boost: false, action: true }, DT, LAKE);
+  assert.ok(s.air);
+  let t = 0;
+  while (s.air && t < 5) {
+    stepVehicle(s, { throttle: 1, steer: 0, boost: false, action: false }, DT, LAKE);
+    t += DT;
+  }
+  assert.ok(s.swamped, `landed at x=${s.x} in ${10 - LAKE.height(s.x)} of water`);
+});
+
+test('forward momentum after leaving a glider dies away, then stops', async () => {
+  const { decayCarry } = await import('../src/vehiclePhysics.js');
+  let v = VEHICLES.glider.cruise;
+  let t = 0;
+  let dist = 0;
+  const seen = [];
+  while (v > 0 && t < 30) {
+    const next = decayCarry(v, DT);
+    assert.ok(next < v && next >= 0, 'always slowing, never reversing');
+    dist += ((v + next) / 2) * DT;
+    v = next;
+    t += DT;
+    seen.push(v);
+  }
+  assert.equal(v, 0, 'it reaches zero rather than creeping forever');
+  assert.ok(t > 1.5 && t < 4, `stopped after ${t} s`);
+  assert.ok(dist > 30 && dist < 120, `carried ${dist} forward`);
+  assert.ok(seen[Math.round(0.5 / DT)] > VEHICLES.glider.cruise * 0.5, 'most of the speed is still there half a second in');
+  assert.equal(decayCarry(0, DT), 0);
+  assert.equal(decayCarry(10, 0), 10);
+});
