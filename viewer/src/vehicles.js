@@ -10,7 +10,8 @@
  * the rider's origin goes, in the vehicle's frame. The builders make a stand-in from primitives
  * that is on screen at once. MODELS then swaps in a downloaded glTF (packed by
  * experiments/pack_vehicles.py) when it has loaded; the glider and the canoe have none and are
- * simply what their builders make.
+ * simply what their builders make, as is the open jeep (a car skin whose MODELS entry has
+ * `build` and no `url`).
  */
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
@@ -276,11 +277,12 @@ const MODELS = {
     { label: 'Tall ship', url: '/vehicles/watercraft/ship-large.glb', fit: { length: 33.9 }, yaw: Math.PI, y: -1.2, seat: [0, 5.0, 8.0], hideRider: true, view: 62 },
     { label: 'Ocean liner', url: '/vehicles/watercraft/ship-ocean-liner.glb', fit: { length: 55.0 }, yaw: Math.PI, y: -1.5, seat: [0, 12.0, -12.0], hideRider: true, view: 95 },
   ],
-  // Several skins too: J while driving switches to the next. All have closed cabs, so the
-  // driver is inside and not drawn; they keep the kit's sizes relative to the SUV (whose 2.70
-  // is 8.0 here). The open jeep buildJeep makes is only the stand-in while one loads.
+  // Several skins too: J while driving switches to the next. The Kenney ones have closed cabs,
+  // so the driver is inside and not drawn; they keep the kit's sizes relative to the SUV (whose
+  // 2.70 is 8.0 here). The open jeep is built here (it is also every car's loading stand-in).
   jeep: [
     { label: 'SUV', url: '/vehicles/car/suv.glb', fit: { length: 8.0 }, yaw: Math.PI, y: 0, seat: [0, 1.0, 0], hideRider: true, wheels: CAR_WHEELS },
+    { label: 'Jeep', build: buildJeep },
     { label: 'Tractor shovel', url: '/vehicles/car/tractor-shovel.glb', fit: { length: 7.32 }, yaw: Math.PI, y: 0, seat: [0, 1.6, 0.6], hideRider: true, wheels: CAR_WHEELS },
     { label: 'Truck', url: '/vehicles/car/truck.glb', fit: { length: 8.74 }, yaw: Math.PI, y: 0, seat: [0, 1.0, -1.5], hideRider: true, wheels: CAR_WHEELS },
     { label: 'Van', url: '/vehicles/car/van.glb', fit: { length: 8.15 }, yaw: Math.PI, y: 0, seat: [0, 1.0, -1.0], hideRider: true, wheels: CAR_WHEELS },
@@ -475,7 +477,7 @@ export function createVehicles({ scene, terrain }) {
         state = createVehicleState(kind, spot.x, spot.z, heading, terrain);
         state.steer = 0;
       }
-      const built = BUILDERS[kind]();
+      const built = (skinOf(kind)?.build || BUILDERS[kind])();
       model = built;
       scene.add(model.group);
       riding = true;
