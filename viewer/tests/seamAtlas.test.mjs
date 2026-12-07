@@ -113,6 +113,20 @@ test('a ghost bends to meet real terrain; real terrain does not move', () => {
   assert.ok(Math.abs(sampleAtlasHeight(atlas, 4800, 0) - 200) < 1e-6, 'ghost interior untouched');
 });
 
+test('a made-up open-sea tile bends to meet a real coast; the coast does not sink', () => {
+  // An Earth grid position that was not baked is filled with a flat sea floor (tileStream.js
+  // oceanTile, meta.ocean). It is a placeholder, not data: a real tile's land near that edge
+  // must keep its height, or it is drawn under the sea while its trees still stand on it.
+  const coast = makeTile(0, 0, (x, z) => (z < -1500 ? -5 : 12));
+  const sea = { ...makeTile(0, -1, () => -55), meta: { ocean: true } };
+  const atlas = buildSeamAtlas({ ...OPTS, tiles: tileMap(coast, sea) });
+  for (const z of [-1400, -800, 0]) {
+    assert.ok(Math.abs(sampleAtlasHeight(atlas, 0, z) - 12) < 0.5, `coast moved at z=${z}`);
+  }
+  assert.ok(Math.abs(sampleAtlasHeight(atlas, 0, -2390) + 5) < 0.5, 'the real sea bed at the edge stays put');
+  assert.ok(Math.abs(sampleAtlasHeight(atlas, 0, -4800) + 55) < 1e-6, 'open-sea interior untouched');
+});
+
 test('seamOffsetAt reports exactly what the atlas added', () => {
   const fa = (x, z) => 40 + 0.01 * x + 15 * Math.sin(z / 300);
   const fb = (x, z) => 95 - 0.02 * z + 10 * Math.cos(x / 250);

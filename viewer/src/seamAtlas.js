@@ -16,7 +16,8 @@
  *  correction that makes both sides of every shared edge equal to a common target:
  *    - the smooth part of the mismatch is spread over a wide band (no cliffs, no ramps you notice)
  *    - the remaining fine detail is cross-faded over a narrow one
- *  Real terrain outweighs ghosts, so a ghost bends to meet real terrain rather than warping it.
+ *  Real terrain outweighs ghosts and made-up open-sea tiles, so they bend to meet real terrain
+ *  rather than warping it.
  *  The same correction is exposed through `seamOffsetAt` so rivers, lakes and props move with
  *  the ground they sit on.
  */
@@ -188,14 +189,20 @@ function edgeProfile(raw, c0, c1, n, cornerPx, smoothPx) {
   return { low, high };
 }
 
+/**
+ * How firmly a tile holds its edges. A ghost is a sketch, and an Earth grid position nobody
+ * baked is a flat placeholder sea floor made on the spot (tileStream.js oceanTile, meta.ocean):
+ * both bend to meet real terrain. Held at full weight, that placeholder dragged a real coast
+ * near it halfway down to its floor, sinking the land under the sea (terragrok-to1).
+ */
 function tileWeight(t) {
-  return t.ghost ? GHOST_WEIGHT : 1;
+  return t.ghost || t.meta?.ocean ? GHOST_WEIGHT : 1;
 }
 
 /**
  * @param {object} opts
  * @param {number} opts.centerQi, opts.centerQj  centre tile of the 3×3 window
- * @param {Map<string, {qi:number, qj:number, ghost:boolean, slot:object}>} opts.tiles
+ * @param {Map<string, {qi:number, qj:number, ghost:boolean, meta?:{ocean?:boolean}, slot:object}>} opts.tiles
  *        tiles keyed by tileKey(); `slot` from prepareTileSlot(); missing tiles are open sea
  * @param {number[]} [opts.fallbackClimate]  RGB used where a tile has no climate raster
  * @param {boolean} [opts.keepClimateAlpha]  Earth: the climate alpha is the ice class
