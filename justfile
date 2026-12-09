@@ -91,3 +91,7 @@ infra-output name:
 # Upload the Earth tiles to R2 and purge the Cloudflare cache (after tofu apply)
 deploy-tiles:
     uv run python scripts/deploy_tiles.py
+
+# Build the Earth explorer and publish it to Cloudflare Pages (after deploy-tiles)
+deploy-site:
+    bash scripts/deploy_site.sh
