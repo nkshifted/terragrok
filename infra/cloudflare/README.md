@@ -1,10 +1,13 @@
 # Cloudflare hosting for the Earth explorer
 
-OpenTofu module for the zone, the R2 tile bucket and its public domain, the Pages project and
-the deploy token. The site lives at `https://terragrok.moviesgonebad.com` and the tiles at
+OpenTofu module for the zone, the R2 tile bucket and its public domain, the Pages project, a
+ruleset that sets `Access-Control-Allow-Origin: *` on cached tiles, and the deploy token. The site lives at `https://terragrok.moviesgonebad.com` and the tiles at
 `https://terragrok-tiles.moviesgonebad.com`.
 
 Run everything from the main checkout, which holds the tile files and the state.
+
+Requirements: OpenTofu (pinned by mise), the AWS CLI (the tile upload uses `aws s3`) and
+Wrangler (the site deploy).
 
 ## Steps
 
@@ -25,14 +28,24 @@ Run everything from the main checkout, which holds the tile files and the state.
    cp infra/cloudflare/terraform.tfvars.secret.example infra/cloudflare/terraform.tfvars.secret
    ```
    It holds the setup token and the account id. It is git-ignored: the repository is public.
-4. **Run `just infra-init` and `just infra-apply`.**
+4. **Run `mise install`** so tofu 1.13.9 is on PATH, then **`just infra-init` and
+   `just infra-apply`.**
 5. **At GoDaddy,** set moviesgonebad.com's nameservers to the output of
    `just infra-output name_servers`.
 6. **Wait for the zone to become active.** That takes from minutes to a few hours; the zone's
    Overview page in the dashboard shows its status.
 7. **Run `just infra-apply` again** if anything was created before the zone was active.
 8. **Run `just deploy-tiles`, then `just deploy-site`.**
-9. **Open `https://terragrok.moviesgonebad.com`.**
+9. **Check the result.** Open `https://terragrok.moviesgonebad.com` in a private window. In
+   DevTools, confirm the tiles load from `terragrok-tiles.moviesgonebad.com` and carry a
+   `cf-cache-status` header. Then check CORS on a cached tile, first with no Origin and then
+   with one; both must print `access-control-allow-origin: *`:
+   ```sh
+   url=https://terragrok-tiles.moviesgonebad.com/<a tile file>
+   curl -sI "$url" | grep -i access-control-allow-origin
+   curl -sI -H 'Origin: https://terragrok.moviesgonebad.com' "$url" | grep -i access-control-allow-origin
+   ```
+   If something stale is cached, `just deploy-tiles` uploads again and purges the cache.
 
 ## Troubleshooting
 

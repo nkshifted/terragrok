@@ -10,7 +10,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 
-from deploy_tiles import public_closeups, read_closeup_ids, select_files  # noqa: E402
+from deploy_tiles import child_env, public_closeups, read_closeup_ids, select_files  # noqa: E402
 
 
 def test_ids_skip_blanks_and_comments(tmp_path):
@@ -47,3 +47,21 @@ def test_select_files():
 def test_select_files_refuses_missing_closeup():
     with pytest.raises(SystemExit, match="everest"):
         select_files(["earth_manifest.json"], ["everest"])
+
+
+def test_child_env_drops_stray_aws_settings_and_sets_r2_keys():
+    base = {
+        "PATH": "/bin",
+        "AWS_PROFILE": "p",
+        "AWS_SESSION_TOKEN": "t",
+        "AWS_DEFAULT_PROFILE": "d",
+        "AWS_ACCESS_KEY_ID": "old",
+    }
+    env = child_env(base, "id", "secret")
+    assert env == {
+        "PATH": "/bin",
+        "AWS_ACCESS_KEY_ID": "id",
+        "AWS_SECRET_ACCESS_KEY": "secret",
+        "AWS_DEFAULT_REGION": "auto",
+    }
+    assert "AWS_PROFILE" in base

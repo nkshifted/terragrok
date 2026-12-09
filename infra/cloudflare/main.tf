@@ -49,6 +49,26 @@ resource "cloudflare_ruleset" "tiles_cache" {
   }]
 }
 
+# R2 answers with Access-Control-Allow-Origin for the request's Origin, and the cache rule above
+# doesn't vary on Origin, so a cached copy could carry no header or the wrong one. The tiles are
+# public: a fixed `*` makes every cached copy valid for every origin.
+resource "cloudflare_ruleset" "tiles_cors_header" {
+  zone_id = cloudflare_zone.site.id
+  name    = "terragrok tiles CORS header"
+  kind    = "zone"
+  phase   = "http_response_headers_transform"
+  rules = [{
+    description = "Fixed Access-Control-Allow-Origin on the tile host"
+    expression  = "(http.host eq \"${var.tiles_host}\")"
+    action      = "rewrite"
+    action_parameters = {
+      headers = {
+        "Access-Control-Allow-Origin" = { operation = "set", value = "*" }
+      }
+    }
+  }]
+}
+
 # Direct upload: no `source`, so no Git connection.
 resource "cloudflare_pages_project" "site" {
   account_id        = var.cloudflare_account_id
@@ -66,7 +86,7 @@ resource "cloudflare_dns_record" "site" {
   zone_id = cloudflare_zone.site.id
   name    = var.site_host
   type    = "CNAME"
-  content = "${var.pages_project}.pages.dev"
+  content = cloudflare_pages_project.site.subdomain
   proxied = true
   ttl     = 1
 }

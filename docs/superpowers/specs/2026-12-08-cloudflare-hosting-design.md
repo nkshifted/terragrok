@@ -102,10 +102,13 @@ Git ignores `.terraform/`, `*.tfstate*` and `terraform.tfvars.secret`. The lock 
   - for the tile hostname, cache everything (eligible for cache) and respect the origin's
     `Cache-Control`;
   - without it, Cloudflare doesn't cache `.json`, `.u16z` or `.u8z` files.
+- `cloudflare_ruleset` (phase `http_response_headers_transform`) on the zone: for the tile
+  hostname, set `Access-Control-Allow-Origin: *`, so a cached copy is valid for every origin
+  (R2 sets the header per request Origin and the cache doesn't vary on it).
 - `cloudflare_pages_project` `terragrok`: direct upload (no Git connection), production branch
   `main`.
 - `cloudflare_pages_domain` `terragrok.moviesgonebad.com`, plus a `cloudflare_dns_record` CNAME
-  to `terragrok.pages.dev`, proxied.
+  to the project's `subdomain` (normally `terragrok.pages.dev`), proxied.
 - `cloudflare_account_token` `terragrok-deploy`:
   - R2 write on the bucket, Pages edit on the account, and Cache Purge on the zone;
   - its outputs (sensitive) are the R2 S3 access key (the token's ID), its secret (the SHA-256

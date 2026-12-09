@@ -27,6 +27,7 @@ done
 if [ -z "$tiles_url" ]; then
   tiles_url="$(tofu -chdir="$infra" output -raw tiles_url)"
 fi
+: "${tiles_url:?tiles_url is empty}"
 
 cd "$root/viewer"
 npm ci

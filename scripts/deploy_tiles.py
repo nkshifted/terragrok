@@ -76,6 +76,17 @@ def upload_commands(bucket: str, endpoint: str, worlds: Path, ids: list[str], st
     ]  # fmt: skip
 
 
+def child_env(base: dict[str, str], access_key_id: str, secret_access_key: str) -> dict[str, str]:
+    """The upload's environment: R2 keys set, stray AWS settings that could break R2 auth dropped."""
+    env = {k: v for k, v in base.items() if k not in ("AWS_PROFILE", "AWS_SESSION_TOKEN", "AWS_DEFAULT_PROFILE")}
+    env.update(
+        AWS_ACCESS_KEY_ID=access_key_id,
+        AWS_SECRET_ACCESS_KEY=secret_access_key,
+        AWS_DEFAULT_REGION="auto",
+    )
+    return env
+
+
 def tofu_output(name: str) -> str:
     result = subprocess.run(
         ["tofu", f"-chdir={TF_DIR}", "output", "-raw", name], cwd=ROOT, capture_output=True, text=True
@@ -134,12 +145,7 @@ def main() -> None:
 
         bucket = tofu_output("bucket_name")
         endpoint = tofu_output("r2_endpoint")
-        env = {
-            **os.environ,
-            "AWS_ACCESS_KEY_ID": tofu_output("r2_access_key_id"),
-            "AWS_SECRET_ACCESS_KEY": tofu_output("r2_secret_access_key"),
-            "AWS_DEFAULT_REGION": "auto",
-        }
+        env = child_env(os.environ, tofu_output("r2_access_key_id"), tofu_output("r2_secret_access_key"))
         for command in upload_commands(bucket, endpoint, worlds, ids, staged):
             subprocess.run(command, env=env, check=True)
 
