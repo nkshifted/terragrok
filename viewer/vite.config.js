@@ -1,5 +1,6 @@
 import { resolve } from 'path';
 import { defineConfig } from 'vite';
+import { copyPublicPlugin } from './build/copyPublic.js';
 
 export default defineConfig({
   server: {
@@ -10,7 +11,9 @@ export default defineConfig({
       },
     },
   },
+  plugins: [copyPublicPlugin()],
   build: {
+    copyPublicDir: false,
     rollupOptions: {
       input: {
         main: resolve(__dirname, 'index.html'),
