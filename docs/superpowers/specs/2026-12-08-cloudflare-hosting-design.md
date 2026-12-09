@@ -119,9 +119,10 @@ Git ignores `.terraform/`, `*.tfstate*` and `terraform.tfvars.secret`. The lock 
 **Manual steps** (the README lists them in order):
 1. In the Cloudflare dashboard, turn on R2 (this needs a payment card).
 2. Create the bootstrap API token. The README lists its permissions:
-   - account level: Zone Edit, Workers R2 Storage Edit, Cloudflare Pages Edit, Account API
-     Tokens Edit;
-   - zone level for all zones: DNS Edit, Cache Rules Edit, Zone Settings Edit.
+   - account level: Account Settings Read, Zone Edit, Workers R2 Storage Edit, Cloudflare Pages
+     Edit, Account API Tokens Edit;
+   - zone level for all zones: Zone Edit, DNS Edit, Cache Rules Edit, SSL and Certificates
+     Edit, Cache Purge (a token can only grant the deploy token permissions it holds itself).
 3. Copy `terraform.tfvars.secret.example` to `terraform.tfvars.secret` and fill it in.
 4. Run `just infra-init` and `just infra-apply`.
 5. At GoDaddy, set moviesgonebad.com's nameservers to the `name_servers` output.

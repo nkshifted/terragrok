@@ -77,20 +77,40 @@ data "cloudflare_account_api_token_permission_groups_list" "all" {
 }
 
 locals {
+  account_scope = "com.cloudflare.api.account"
+  zone_scope    = "com.cloudflare.api.account.zone"
+
+  # Names have been reused across scopes, so match on name and scope. Each list must
+  # hold exactly one id; the token's precondition fails otherwise.
   permission_group_ids = {
-    for g in data.cloudflare_account_api_token_permission_groups_list.all.result : g.name => g.id
+    for pair in [
+      { name = "Workers R2 Storage Write", scope = local.account_scope },
+      { name = "Pages Write", scope = local.account_scope },
+      { name = "Cache Purge", scope = local.zone_scope },
+      ] : pair.name => [
+      for g in data.cloudflare_account_api_token_permission_groups_list.all.result : g.id
+      if g.name == pair.name && contains(g.scopes, pair.scope)
+    ]
   }
 }
 
 resource "cloudflare_account_token" "deploy" {
   account_id = var.cloudflare_account_id
   name       = "terragrok-deploy"
+
+  lifecycle {
+    precondition {
+      condition     = alltrue([for ids in values(local.permission_group_ids) : length(ids) == 1])
+      error_message = "Workers R2 Storage Write and Pages Write (account scope) and Cache Purge (zone scope) must each match exactly one permission group; got ${jsonencode(local.permission_group_ids)}. List them with tofu console."
+    }
+  }
+
   policies = [
     {
       effect = "allow"
       permission_groups = [
-        { id = local.permission_group_ids["Workers R2 Storage Write"] },
-        { id = local.permission_group_ids["Pages Write"] },
+        { id = local.permission_group_ids["Workers R2 Storage Write"][0] },
+        { id = local.permission_group_ids["Pages Write"][0] },
       ]
       resources = jsonencode({
         "com.cloudflare.api.account.${var.cloudflare_account_id}" = "*"
@@ -99,7 +119,7 @@ resource "cloudflare_account_token" "deploy" {
     {
       effect = "allow"
       permission_groups = [
-        { id = local.permission_group_ids["Cache Purge"] },
+        { id = local.permission_group_ids["Cache Purge"][0] },
       ]
       resources = jsonencode({
         "com.cloudflare.api.account.zone.${cloudflare_zone.site.id}" = "*"

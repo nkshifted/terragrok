@@ -15,7 +15,11 @@ Run everything from the main checkout, which holds the tile files and the state.
    - account level: Account Settings Read, Zone Edit, Workers R2 Storage Edit, Cloudflare Pages
      Edit, Account API Tokens Edit;
    - zone level, all zones: Zone Edit, DNS Edit, Cache Rules Edit (Zone Rulesets Edit),
-     SSL and Certificates Edit.
+     SSL and Certificates Edit, Cache Purge.
+
+   A token can only grant permissions it holds. The deploy token gets R2 write, Pages write and
+   Cache Purge, so the R2 and Pages Edit permissions above, and Cache Purge, must be on this
+   token or the first apply fails at the deploy token.
 3. **Copy the secrets example and fill it in:**
    ```sh
    cp infra/cloudflare/terraform.tfvars.secret.example infra/cloudflare/terraform.tfvars.secret
@@ -34,7 +38,7 @@ Run everything from the main checkout, which holds the tile files and the state.
 
 - **The zone already exists** (apply fails with "already exists"): import it, then apply again.
   ```sh
-  mise exec -- tofu -chdir=infra/cloudflare import -var-file=terraform.tfvars.secret cloudflare_zone.site <zone_id>
+  tofu -chdir=infra/cloudflare import -var-file=terraform.tfvars.secret cloudflare_zone.site <zone_id>
   ```
 - **A custom domain stays pending** (the tile host or the Pages domain): it can't validate until
   the zone is active, which needs step 5. Wait for the zone, then run `just infra-apply` again.
