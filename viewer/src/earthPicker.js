@@ -3,6 +3,7 @@
 // tectonic globe: it opens the explorer on the tile that holds the place picked.
 import * as THREE from 'three';
 import { EARTH_GRID, EARTH_PLACES, earthTileAt, formatLatLon, lonLatToMerc, mercToLonLat } from './earthGrid.js';
+import { worldsUrl } from './worldsUrl.js';
 
 const VIEW_KEY = 'terragrok.earthView';
 const DEG = Math.PI / 180;
@@ -88,7 +89,7 @@ function createGlobe(canvas, imageUrl, { tileState, onHover, onPick }) {
   const camera = new THREE.PerspectiveCamera(30, 1, 0.1, 50);
   const view = { lat: 25, lon: 10, dist: 4.3 };
 
-  const map = new THREE.TextureLoader().load(imageUrl, () => (dirty = true));
+  const map = new THREE.TextureLoader().setCrossOrigin('anonymous').load(imageUrl, () => (dirty = true));
   map.colorSpace = THREE.NoColorSpace; // shown as the flat map shows it: no conversion either way
   map.wrapS = THREE.RepeatWrapping;
   map.anisotropy = renderer.capabilities.getMaxAnisotropy();
@@ -235,6 +236,9 @@ export function setupEarthView({ onBack = null, developerHints = true } = {}) {
   const button = document.getElementById('btn-earth');
   const map = document.getElementById('earth-map');
   const flat = document.getElementById('earth-flat');
+  const overview = flat.querySelector('img');
+  overview.crossOrigin = 'anonymous';
+  overview.src = worldsUrl('earth_overview.jpg');
   const canvas = document.getElementById('earth-globe');
   const marker = document.getElementById('earth-marker');
   const readout = document.getElementById('earth-readout');
@@ -264,7 +268,7 @@ export function setupEarthView({ onBack = null, developerHints = true } = {}) {
     describe(null);
     if (mode === 'globe' && shown && isBaked) {
       if (!globe) {
-        globe = createGlobe(canvas, flat.querySelector('img').src, { tileState: isBaked, onHover: describe, onPick: go });
+        globe = createGlobe(canvas, overview.src, { tileState: isBaked, onHover: describe, onPick: go });
         if (pinAt) {
           globe.setPin(pinAt.lat, pinAt.lon);
           globe.lookAt(pinAt.lat, pinAt.lon);
@@ -342,7 +346,7 @@ export function setupEarthView({ onBack = null, developerHints = true } = {}) {
   loadEarth();
 
   async function loadEarth() {
-    const manifest = await fetch('/worlds/earth_manifest.json', { cache: 'no-store' })
+    const manifest = await fetch(worldsUrl('earth_manifest.json'), { cache: 'no-store' })
       .then((r) => (r.ok ? r.json() : null))
       .catch(() => null);
     if (!manifest?.tiles?.length) {
@@ -402,7 +406,7 @@ export function setupEarthView({ onBack = null, developerHints = true } = {}) {
     }
 
     // Close-ups: single places baked far finer than the planet's tiles (earth_closeup.py)
-    const closeups = await fetch('/worlds/earth_closeups.json', { cache: 'no-store' })
+    const closeups = await fetch(worldsUrl('earth_closeups.json'), { cache: 'no-store' })
       .then((r) => (r.ok ? r.json() : []))
       .catch(() => []);
     const closeupRow = document.getElementById('earth-closeups');

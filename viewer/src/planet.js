@@ -8,6 +8,7 @@ import {
 } from './tectonics.js';
 import { coarseSizeForResolution, encodeChartTilePayload, extractChartTile } from './stage1Conditioning.js';
 import { setupEarthView } from './earthPicker.js';
+import { worldsUrl } from './worldsUrl.js';
 import { loadAppMode, revealAllowed } from './appMode.js';
 import { landingView } from './landingMode.js';
 
@@ -1238,7 +1239,7 @@ async function loadCachedRegionsForPlanet({ focusFreshId = null, freshData = nul
       const data = await apiResp.json();
       all = Array.isArray(data.worlds) ? data.worlds : [];
     } else {
-      const resp = await fetch('/worlds/synthesized_catalog.json', { cache: 'no-store' });
+      const resp = await fetch(worldsUrl('synthesized_catalog.json'), { cache: 'no-store' });
       if (resp.ok) all = (await resp.json()).filter((w) => !w.tileOrigin);
     }
     const targetSeed = Number(genState.seed);

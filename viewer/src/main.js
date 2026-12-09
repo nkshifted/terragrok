@@ -8,6 +8,7 @@ import { createVolcanoFx } from './volcanoFx.js';
 import { buildTerrainClipmapGeometry } from './clipmap.js';
 import { createTileStreamController } from './tileStream.js';
 import { loadTileRasters } from './tilePack.js';
+import { worldsUrl } from './worldsUrl.js';
 import { loadAppMode, parseAppMode, revealAllowed } from './appMode.js';
 import { EARTH_WORLD_ID, startWorld, worldsForMode } from './explorerMode.js';
 import {
@@ -524,7 +525,7 @@ async function createCloseupAtPin() {
       status.textContent = out?.error ? `Could not make it: ${out.error}` : 'This needs the terrain server: start it with "just dev".';
       return;
     }
-    earthCloseups = await fetch('/worlds/earth_closeups.json', { cache: 'no-store' })
+    earthCloseups = await fetch(worldsUrl('earth_closeups.json'), { cache: 'no-store' })
       .then((r) => (r.ok ? r.json() : earthCloseups))
       .catch(() => earthCloseups);
     status.textContent = '';
@@ -1520,19 +1521,19 @@ async function loadWorld(worldId) {
   const loader = document.getElementById('loading');
   loader.classList.remove('hidden');
 
-  const meta = await fetch(`/worlds/${worldId}.json`).then((r) => r.json());
+  const meta = await fetch(worldsUrl(`${worldId}.json`)).then((r) => r.json());
   const getBuffer = (url) =>
     fetch(url).then((r) => {
       if (!r.ok) throw new Error(`${url}: HTTP ${r.status}`);
       return r.arrayBuffer();
     });
   const fetches = [
-    loadTileRasters(`/worlds/${worldId}`, meta, getBuffer),
-    fetch(`/worlds/${worldId}.rivers.json`).then((r) => r.json()),
-    fetch(`/worlds/${worldId}.lakes.json`).then((r) => r.json()),
+    loadTileRasters(worldsUrl(worldId), meta, getBuffer),
+    fetch(worldsUrl(`${worldId}.rivers.json`)).then((r) => r.json()),
+    fetch(worldsUrl(`${worldId}.lakes.json`)).then((r) => r.json()),
   ];
   if (meta.hasRock) {
-    fetches.push(fetch(`/worlds/${worldId}.rock.u8`).then((r) => (r.ok ? r.arrayBuffer() : null)));
+    fetches.push(fetch(worldsUrl(`${worldId}.rock.u8`)).then((r) => (r.ok ? r.arrayBuffer() : null)));
   }
   const [{ heights, masks, climate }, splines, lakes, rockBuf] = await Promise.all(fetches);
 
@@ -2617,10 +2618,10 @@ function animate() {
 // ---------- Boot ----------
 /** The demo worlds and the locally synthesized ones, as listed on disk. */
 async function fetchCatalogs() {
-  const baseCatalog = await fetch('/worlds/catalog.json', { cache: 'no-store' }).then((r) => r.json());
+  const baseCatalog = await fetch(worldsUrl('catalog.json'), { cache: 'no-store' }).then((r) => r.json());
   let synthCatalog = [];
   try {
-    const r = await fetch('/worlds/synthesized_catalog.json', { cache: 'no-store' });
+    const r = await fetch(worldsUrl('synthesized_catalog.json'), { cache: 'no-store' });
     if (r.ok) synthCatalog = await r.json();
   } catch {
     // No locally synthesized worlds yet
@@ -2642,7 +2643,7 @@ async function init() {
     catalog = worldsForMode([], [], appMode);
   }
 
-  earthCloseups = await fetch('/worlds/earth_closeups.json', { cache: 'no-store' })
+  earthCloseups = await fetch(worldsUrl('earth_closeups.json'), { cache: 'no-store' })
     .then((r) => (r.ok ? r.json() : []))
     .catch(() => []);
   // Without the demo worlds, the list offers Earth's close-ups (plus the tile opened, below)
@@ -2655,7 +2656,7 @@ async function init() {
   // listed: the one asked for is added when it is opened
   // (A close-up of a place on Earth, from earth_closeup.py, is opened the same way.)
   if (reqWorld && EARTH_WORLD_ID.test(reqWorld) && !catalog.some((w) => w.id === reqWorld)) {
-    const earthMeta = await fetch(`/worlds/${reqWorld}.json`, { cache: 'no-store' })
+    const earthMeta = await fetch(worldsUrl(`${reqWorld}.json`), { cache: 'no-store' })
       .then((r) => (r.ok ? r.json() : null))
       .catch(() => null);
     if (earthMeta?.earth || earthMeta?.closeup) catalog.push(earthMeta);
@@ -2753,7 +2754,7 @@ async function goToLatLon(lat, lon) {
   }
   const m = lonLatToMerc(lon, lat);
   const tile = earthTileAt(m.u, m.v);
-  const baked = await fetch(`/worlds/${tile.id}.json`, { method: 'HEAD', cache: 'no-store' })
+  const baked = await fetch(worldsUrl(`${tile.id}.json`), { method: 'HEAD', cache: 'no-store' })
     .then((r) => r.ok && (r.headers.get('content-type') || '').includes('json'))
     .catch(() => false);
   if (!baked) {

@@ -1,5 +1,6 @@
 import { prepareTileSlot, tileAt, tileKey } from './seamAtlas.js';
 import { loadTileRasters } from './tilePack.js';
+import { worldsUrl } from './worldsUrl.js';
 
 const HEARTBEAT_MS = 2000;
 const ATLAS_TILE_N = 1024;
@@ -188,7 +189,7 @@ export function createTileStreamController({ onChange, getPlayerPos, serverTiles
 
   async function loadTile(st) {
     if (st.ocean) return oceanTile(st);
-    const base = `/worlds/${encodeURIComponent(st.tileId)}`;
+    const base = worldsUrl(encodeURIComponent(st.tileId));
     const meta = await fetch(`${base}.json`, { cache: 'no-store' }).then((r) => {
       if (!r.ok) throw new Error(`${base}.json: HTTP ${r.status}`);
       return r.json();
@@ -363,7 +364,7 @@ export function createTileStreamController({ onChange, getPlayerPos, serverTiles
     if (homeMeta?.earth) {
       const e = { gi: homeMeta.earth.gi, gj: homeMeta.earth.gj, grid: homeMeta.earth.grid, have: null };
       earth = e;
-      fetch('/worlds/earth_manifest.json', { cache: 'no-store' })
+      fetch(worldsUrl('earth_manifest.json'), { cache: 'no-store' })
         .then((r) => r.json())
         .then((m) => {
           e.have = new Set((m.tiles || []).map(([gi, gj]) => `${gi},${gj}`));
