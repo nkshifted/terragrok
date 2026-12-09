@@ -87,3 +87,7 @@ infra-apply:
 # Print one output of the hosting module, e.g. `just infra-output name_servers`
 infra-output name:
     tofu -chdir=infra/cloudflare output -raw {{name}} 2>/dev/null || tofu -chdir=infra/cloudflare output {{name}}
+
+# Upload the Earth tiles to R2 and purge the Cloudflare cache (after tofu apply)
+deploy-tiles:
+    uv run python scripts/deploy_tiles.py

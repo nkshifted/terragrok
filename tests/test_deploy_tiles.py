@@ -1,0 +1,49 @@
+"""The tile upload picks the right files and refuses a close-up list that doesn't match the tiles."""
+
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts"))
+
+from deploy_tiles import public_closeups, read_closeup_ids, select_files  # noqa: E402
+
+
+def test_ids_skip_blanks_and_comments(tmp_path):
+    p = tmp_path / "ids.txt"
+    p.write_text("# shipped\neverest\n\nfuji\n")
+    assert read_closeup_ids(p) == ["everest", "fuji"]
+
+
+def test_public_closeups_keeps_list_order():
+    entries = [{"id": "earth_closeup_fuji"}, {"id": "earth_closeup_baikal_olkhon"}, {"id": "earth_closeup_everest"}]
+    assert [e["id"] for e in public_closeups(entries, ["everest", "fuji"])] == [
+        "earth_closeup_fuji",
+        "earth_closeup_everest",
+    ]
+
+
+def test_public_closeups_refuses_unknown_id():
+    with pytest.raises(SystemExit, match="matterhorn"):
+        public_closeups([{"id": "earth_closeup_fuji"}], ["matterhorn"])
+
+
+def test_select_files():
+    names = [
+        "earth_x40_y30.json", "earth_x40_y30.height.u16z", "earth_manifest.json", "earth_overview.jpg",
+        "earth_closeups.json", "earth_closeup_fuji.json", "earth_closeup_fuji.height.u16z",
+        "earth_closeup_baikal_olkhon.json", "planet_s1_x.json", "tile_s1_x.json", "catalog.json",
+    ]  # fmt: skip
+    assert sorted(select_files(names, ["fuji"])) == sorted([
+        "earth_x40_y30.json", "earth_x40_y30.height.u16z", "earth_manifest.json", "earth_overview.jpg",
+        "earth_closeup_fuji.json", "earth_closeup_fuji.height.u16z",
+    ])  # fmt: skip
+
+
+def test_select_files_refuses_missing_closeup():
+    with pytest.raises(SystemExit, match="everest"):
+        select_files(["earth_manifest.json"], ["everest"])
