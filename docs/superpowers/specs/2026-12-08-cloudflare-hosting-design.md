@@ -145,7 +145,7 @@ credentials from `tofu output`. The AWS CLI is already installed.
 - **What it uploads:**
   - every `earth_x*` tile file;
   - `earth_manifest.json` and `earth_overview.*`;
-  - the six public close-ups (see below);
+  - the seven public close-ups (see below);
   - not the generated planets (`planet_*`, `tile_*`, the catalogs), which only `full` mode uses.
 - **Re-bakes:** they keep the same file names, and `sync` re-uploads only changed files
   (compared by size and time).
@@ -168,8 +168,10 @@ credentials from `tofu output`. The AWS CLI is already installed.
 
 ## Close-ups on the public site (decided)
 
-Six close-ups ship: Everest, Fuji, Grand Canyon, Kilimanjaro, Como and Matterhorn
-(`earth_closeup_everest`, `_fuji`, `_grand_canyon`, `_kilimanjaro`, `_lake_como`, `_matterhorn`).
+Seven close-ups ship: Everest, Fuji, Grand Canyon, Kilimanjaro, Como, Matterhorn and Mt Rainier
+(`earth_closeup_everest`, `_fuji`, `_grand_canyon`, `_kilimanjaro`, `_lake_como`, `_matterhorn`,
+`_mt_ranier`). The Mt Rainier id is spelled `mt_ranier`, as its files are named. Its files are
+uncommitted and live only in the main checkout, which is where `deploy-tiles` reads from.
 - A committed list, `infra/public_closeups.txt`, names their ids.
 - `deploy-tiles` uploads only those close-ups' files.
 - It also uploads an `earth_closeups.json` filtered from the main checkout's list, keeping its
