@@ -1,0 +1,44 @@
+# Cloudflare hosting for the Earth explorer
+
+OpenTofu module for the zone, the R2 tile bucket and its public domain, the Pages project and
+the deploy token. The site lives at `https://terragrok.moviesgonebad.com` and the tiles at
+`https://terragrok-tiles.moviesgonebad.com`.
+
+Run everything from the main checkout, which holds the tile files and the state.
+
+## Steps
+
+1. **Turn on R2** in the Cloudflare dashboard. It needs a payment card; the cost is about
+   $0.05 a month for 13 GB.
+2. **Create the setup token** (Manage Account > Account API Tokens, or My Profile > API Tokens),
+   with these permissions:
+   - account level: Account Settings Read, Zone Edit, Workers R2 Storage Edit, Cloudflare Pages
+     Edit, Account API Tokens Edit;
+   - zone level, all zones: Zone Edit, DNS Edit, Cache Rules Edit (Zone Rulesets Edit),
+     SSL and Certificates Edit.
+3. **Copy the secrets example and fill it in:**
+   ```sh
+   cp infra/cloudflare/terraform.tfvars.secret.example infra/cloudflare/terraform.tfvars.secret
+   ```
+   It holds the setup token and the account id. It is git-ignored: the repository is public.
+4. **Run `just infra-init` and `just infra-apply`.**
+5. **At GoDaddy,** set moviesgonebad.com's nameservers to the output of
+   `just infra-output name_servers`.
+6. **Wait for the zone to become active.** That takes from minutes to a few hours; the zone's
+   Overview page in the dashboard shows its status.
+7. **Run `just infra-apply` again** if anything was created before the zone was active.
+8. **Run `just deploy-tiles`, then `just deploy-site`.**
+9. **Open `https://terragrok.moviesgonebad.com`.**
+
+## Troubleshooting
+
+- **The zone already exists** (apply fails with "already exists"): import it, then apply again.
+  ```sh
+  mise exec -- tofu -chdir=infra/cloudflare import -var-file=terraform.tfvars.secret cloudflare_zone.site <zone_id>
+  ```
+- **A custom domain stays pending** (the tile host or the Pages domain): it can't validate until
+  the zone is active, which needs step 5. Wait for the zone, then run `just infra-apply` again.
+- **A permission group is not found** in `cloudflare_account_token.deploy`: the names are
+  `Workers R2 Storage Write`, `Pages Write` and `Cache Purge`. List the real ones with
+  `tofu console` and the expression
+  `data.cloudflare_account_api_token_permission_groups_list.all.result[*].name`.

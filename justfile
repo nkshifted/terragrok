@@ -71,3 +71,19 @@ test:
 # Remove generated outputs
 clean:
     rm -rf out
+
+# Download the Cloudflare provider for the hosting module
+infra-init:
+    tofu -chdir=infra/cloudflare init
+
+# Show what the Cloudflare hosting module would change
+infra-plan:
+    tofu -chdir=infra/cloudflare plan -var-file=terraform.tfvars.secret
+
+# Create or update the Cloudflare hosting (zone, R2, Pages, deploy token)
+infra-apply:
+    tofu -chdir=infra/cloudflare apply -var-file=terraform.tfvars.secret
+
+# Print one output of the hosting module, e.g. `just infra-output name_servers`
+infra-output name:
+    tofu -chdir=infra/cloudflare output -raw {{name}} 2>/dev/null || tofu -chdir=infra/cloudflare output {{name}}

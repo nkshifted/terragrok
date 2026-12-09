@@ -1,0 +1,6 @@
+domain            = "moviesgonebad.com"
+site_host         = "terragrok.moviesgonebad.com"
+tiles_host        = "terragrok-tiles.moviesgonebad.com"
+bucket_name       = "terragrok-worlds"
+pages_project     = "terragrok"
+production_branch = "main"
