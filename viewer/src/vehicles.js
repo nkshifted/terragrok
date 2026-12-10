@@ -294,15 +294,20 @@ const skinOf = (kind) => MODELS[kind]?.[(skinIndex[kind] || 0) % MODELS[kind].le
 const loader = new GLTFLoader();
 
 /** Replace a stand-in's meshes with its downloaded model. Resolves false if there is none. */
-async function upgradeModel(model, kind, stillWanted) {
-  const spec = skinOf(kind);
+async function upgradeModel(model, kind, spec, stillWanted) {
   if (!spec?.url) return false;
   const gltf = await loader.loadAsync(spec.url);
-  const root = gltf.scene;
   if (!stillWanted()) {
-    disposeTree(root);
+    disposeTree(gltf.scene);
     return false;
   }
+  fitModel(model, kind, spec, gltf);
+  return true;
+}
+
+/** Put a loaded model (`gltf`, for skin `spec`) in place of a stand-in's meshes. */
+function fitModel(model, kind, spec, gltf) {
+  const root = gltf.scene;
   root.rotation.y = spec.yaw;
   root.updateMatrixWorld(true);
   const size = new THREE.Box3().setFromObject(root).getSize(new THREE.Vector3());
@@ -391,7 +396,6 @@ async function upgradeModel(model, kind, stillWanted) {
   } else {
     model.animate = standInAnimate;
   }
-  return true;
 }
 
 function disposeTree(root) {
@@ -431,7 +435,35 @@ export function createVehicles({ scene, terrain }) {
     g.updateMatrixWorld(true);
   }
 
+  // Bumped by every summon and release, so a skin still downloading knows it is no longer wanted
+  let swapToken = 0;
+
+  /** Same vehicle, next look: the current one stays until the next is ready, then it changes. */
+  function swapSkin(kind) {
+    const spec = skinOf(kind);
+    const token = ++swapToken;
+    const finish = (gltf) => {
+      if (token !== swapToken || !riding || state?.kind !== kind) {
+        if (gltf) disposeTree(gltf.scene);
+        return;
+      }
+      const built = (spec.build || BUILDERS[kind])();
+      if (gltf) fitModel(built, kind, spec, gltf);
+      scene.remove(model.group);
+      disposeTree(model.group);
+      model = built;
+      scene.add(model.group);
+      pose();
+    };
+    if (!spec.url) return finish(null);
+    loader.loadAsync(spec.url).then(finish, (err) => {
+      console.warn(`[vehicles] ${kind} model failed to load, using the stand-in:`, err.message);
+      finish(null);
+    });
+  }
+
   function release() {
+    swapToken++;
     if (model) {
       scene.remove(model.group);
       disposeTree(model.group);
@@ -468,21 +500,22 @@ export function createVehicles({ scene, terrain }) {
       if (swap) {
         // Already aboard one: same vehicle, next look
         skinIndex[kind] = ((skinIndex[kind] || 0) + 1) % skins.length;
-        scene.remove(model.group);
-        disposeTree(model.group);
+        swapSkin(kind);
       } else {
         const spot = summonSpot(kind, terrain, x, z);
         if (!spot.ok) return spot;
         release();
         state = createVehicleState(kind, spot.x, spot.z, heading, terrain);
         state.steer = 0;
+        // A new vehicle comes at once: its stand-in until its model has downloaded
+        const spec = skinOf(kind);
+        const built = (spec?.build || BUILDERS[kind])();
+        model = built;
+        scene.add(model.group);
+        riding = true;
+        pose();
+        upgradeModel(built, kind, spec, () => model === built).catch((err) => console.warn(`[vehicles] ${kind} model failed to load, keeping the stand-in:`, err.message));
       }
-      const built = (skinOf(kind)?.build || BUILDERS[kind])();
-      model = built;
-      scene.add(model.group);
-      riding = true;
-      pose();
-      upgradeModel(built, kind, () => model === built).catch((err) => console.warn(`[vehicles] ${kind} model failed to load, keeping the stand-in:`, err.message));
       return { ok: true, label: skinOf(kind)?.label || VEHICLES[kind].label, swapped: swap, skins: skins.length };
     },
 
