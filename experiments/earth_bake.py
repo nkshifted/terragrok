@@ -426,7 +426,11 @@ def read_climate(gi: int, gj: int, n: int = 512, margin: int = 16) -> dict[str, 
             rr, cc = np.meshgrid(row, col, indexing="ij")
             out[key] = map_coordinates(val, [rr, cc], order=1, mode="nearest").astype(np.float32)
     cache.parent.mkdir(parents=True, exist_ok=True)
-    np.savez_compressed(cache, **out)
+    # Written aside and moved in whole: another bake process baking the same tile reads it
+    # meanwhile, and a half-written file failed it (BadZipFile)
+    tmp = cache.with_name(f"{cache.stem}.{os.getpid()}.tmp.npz")
+    np.savez_compressed(tmp, **out)
+    tmp.replace(cache)
     return out
 
 
