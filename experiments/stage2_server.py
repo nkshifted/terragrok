@@ -109,10 +109,12 @@ def _apply_biome_surface_refinement(
     world_span_m: float,
     seed: int,
     origin_px: tuple[float, float] = (0.0, 0.0),
+    min_weight: float = 0.05,
 ) -> np.ndarray:
     """
     Biome-aware micro-terrain refinement (`origin_px` keeps procedural detail continuous
-    across the tiles of one chart):
+    across the tiles of one chart; `min_weight`: a tile whose desert or glacier weight never
+    passes it skips that pass, which tiles that must agree at their edges set to 0):
       - Hot arid deserts: smooth wind-sculpted sand dune ripples instead of rocky alpine chatter
       - Polar glaciers: sweeping smooth glacial snowfields & crevasse swells
       - Temperate / alpine / coastal rock: crag & gully micro-detail at 1K (at 2K/4K Terrain Diffusion
@@ -131,7 +133,7 @@ def _apply_biome_surface_refinement(
     land = (elev_viewer > 2.0).astype(np.float32)
 
     out = craggy
-    if float(desert_w.max()) > 0.05:
+    if float(desert_w.max()) > min_weight:
         yy, xx = np.mgrid[0:ny, 0:nx].astype(np.float32)
         xx += np.float32(origin_px[0])
         yy += np.float32(origin_px[1])
@@ -153,7 +155,7 @@ def _apply_biome_surface_refinement(
         blend = desert_w * flat_desert * land * 0.85
         out = out * (1.0 - blend) + sand_surface * blend
 
-    if float(glacier_w.max()) > 0.05:
+    if float(glacier_w.max()) > min_weight:
         sigma_scale = max(1.0, nx / 1024.0)
         smooth_ice = gaussian_filter(elev_viewer, sigma=2.0 * sigma_scale, mode="nearest")
         blend = glacier_w * land * 0.72

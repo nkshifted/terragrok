@@ -107,9 +107,10 @@ def test_a_river_is_not_cut_to_the_floor_of_a_hollow_it_crosses():
     assert cut.max() < 3.0, f"river cut {cut.max():.1f} m below the ground downstream of the hollow"
 
 
-def _toy_world(monkeypatch, reaches):
+def _toy_world(monkeypatch, reaches, ground_at=None):
     """A made-up river network and ground that is a function of global position, so any tile's
-    padded ground can be produced. Returns bake(gi, gj) -> (carved, wet, rivers), cropped."""
+    padded ground can be produced (`ground_at(xx, yy)`, global pixels, or the winding valley
+    below). Returns bake(gi, gj) -> (carved, wet, rivers), cropped."""
     import earth_hydro
     from earth_grid import GRID, merc_to_lonlat
     from river_carve import carve_channels
@@ -127,6 +128,8 @@ def _toy_world(monkeypatch, reaches):
     def ground(gi, gj):
         k = np.arange(-margin, n + margin, dtype=np.float64)
         yy, xx = np.meshgrid(gj * (n - 1) + k, gi * (n - 1) + k, indexing="ij")
+        if ground_at is not None:
+            return ground_at(xx, yy).astype(np.float32)
         x = xx - 40 * (n - 1)
         valley = 40 * (n - 1) + 128 + 14 * np.sin(x / 31.0)  # the river's valley, which winds
         g = 60.0 - 0.02 * x + 0.08 * np.abs(yy - valley) + 0.3 * np.cos(xx / 17.0)
@@ -173,6 +176,27 @@ def test_two_tiles_cut_a_shared_river_identically(monkeypatch):
     start_e = [r["points"][0] for r in rivers_e if r["source"] == "inflow"]
     assert end_w and start_e
     assert any(abs(a[1] - b[1]) < 12 and abs(a[2] - b[2]) < 0.5 for a in end_w for b in start_e)
+
+
+def test_a_long_reach_is_as_wide_in_both_tiles_whatever_its_far_end_does(monkeypatch):
+    # One reach crosses from tile (40, 40) into (41, 40) and runs on far past the west tile's
+    # margin, into a steep drop only the east tile sees. A width taken from the whole reach's
+    # fall differs between the tiles, and so does the channel cut at the shared edge.
+    n = 257
+    x0, y0 = 40 * (n - 1), 40 * (n - 1) + 128
+    reach = [(x0 + x, y0 + 2.0) for x in range(140, 640, 5)]
+
+    def ground_at(xx, yy):
+        x = xx - x0
+        fall = np.where(x < 420, 0.004 * x, 0.004 * 420 + 0.25 * (x - 420))
+        return 60.0 - fall + 0.08 * np.abs(yy - y0)
+
+    bake, _ = _toy_world(monkeypatch, [{"id": 7, "down": 0, "q": 400.0, "px": reach}], ground_at)
+    west, wet_w, _, _ = bake(40, 40)
+    east, wet_e, _, _ = bake(41, 40)
+    assert (wet_w[:, -1] > 0).sum() > 3, "the river should cross the shared edge"
+    assert np.array_equal(wet_w[:, -1], wet_e[:, 0])
+    assert np.array_equal(west[:, -1], east[:, 0])
 
 
 def test_a_river_cuts_through_a_low_ridge_and_never_climbs_far(monkeypatch):

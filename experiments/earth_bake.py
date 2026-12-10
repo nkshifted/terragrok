@@ -61,8 +61,8 @@ TERRARIUM_Z = 10  # 153 m per pixel at the equator: a little finer than a tile's
 CHELSA_URL = "https://os.zhdk.cloud.switch.ch/chelsav2/GLOBAL/climatologies/1981-2010/bio/CHELSA_{name}_1981-2010_V.2.1.tif"
 
 # Neighbourhood filters run on this much extra ground, cropped afterwards. A tile's rivers depend
-# on the ground up to network_reach_px (91) beyond it, which is what sets the size.
-MARGIN_PX = 96
+# on the ground up to network_reach_px (103) beyond it, which is what sets the size.
+MARGIN_PX = 112
 # Real metres -> world metres, one factor for the whole planet, so real heights compare
 # everywhere and a lake's flat surface stays flat. Against the map's horizontal scale this draws
 # mountains about 3x taller than true proportion at the equator, 2.2x at 45 degrees and 1.6x at
@@ -73,7 +73,7 @@ MAX_SLOPE_DEG = 72.0
 MANIFEST_NAME = "earth_manifest.json"
 # Raised whenever a change here or in the steps a tile goes through alters what is baked. A tile
 # of an older version is baked again by the next run, so a planet is never left half and half.
-BAKE_VERSION = 12  # 11: flat sea from the coarse soundings, rivers stamped segment by segment; 12: those stamps rounded alike in every tile
+BAKE_VERSION = 13  # 11: flat sea from the coarse soundings, rivers stamped segment by segment; 12: those stamps rounded alike in every tile; 13: river slopes, climate and refinement alike in neighbouring tiles
 SOURCE_PAD_PX = 12  # source pixels read beyond a tile's outermost sample, for the filters below
 # The source has small bad patches: holes a few pixels across and hundreds of metres deep.
 SOURCE_PIT_M = 150.0
@@ -163,8 +163,8 @@ def upgrade_action(bake: int | None, in_ice: bool, in_old: bool, may_exist: bool
         return "bake" if may_exist else "skip"  # open sea: never a tile, and no version makes it one
     if bake == BAKE_VERSION:
         return "skip"
-    if bake < 12:
-        return "skip"  # 11 and 12 changed every tile with a river or flat sea: `bake_all` bakes it in full
+    if bake < 13:
+        return "skip"  # 11 to 13 changed every tile with a river or flat sea (13: every tile): `bake_all` bakes it in full
     if (in_ice and bake < 9) or (in_old and bake < 7) or in_join:
         return "bake"  # 8 and 9 changed the ground BedMachine covers, 5 to 7 the basins and the join, 10 the join's ground
     return "skip" if bake < 4 else "mark"  # older than 4: `bake_all` bakes it in full
@@ -457,6 +457,21 @@ def to_world_heights(
     return np.where(land, elev_m * scale, np.clip(elev_m * 0.05, -55.0, -SEA_MIN_DEPTH)).astype(np.float32)
 
 
+def climate_on_tile(grid: np.ndarray, n: int, margin: int, clim_margin: int) -> np.ndarray:
+    """A climate raster from read_climate (a tile of c samples a side plus `clim_margin`)
+    at the tile's own pixels plus `margin`. Pixel k of the tile lies at coarse sample
+    clim_margin + k (c - 1) / (n - 1): placed so, neighbours read the same climate where they
+    meet. (A plain zoom of the padded raster stretches the margins too, a few hundredths of a
+    sample off at the edge, and the two sides of an edge disagreed.)"""
+    c = grid.shape[0] - 2 * clim_margin
+    pos = clim_margin + np.arange(-margin, n + margin, dtype=np.float64) * (c - 1) / (n - 1)
+    i0 = np.clip(np.floor(pos).astype(np.int64), 0, grid.shape[0] - 2)
+    w = (pos - i0).astype(np.float32)
+    g = grid.astype(np.float32)
+    rows = g[i0] * (1.0 - w)[:, None] + g[i0 + 1] * w[:, None]
+    return np.ascontiguousarray(rows[:, i0] * (1.0 - w)[None, :] + rows[:, i0 + 1] * w[None, :])
+
+
 def bake_tile(gi: int, gj: int, n: int = TILE_PX, worlds_dir: Path = VIEWER_WORLDS_DIR) -> dict:
     # Imported here: these live beside the diffusion engine, and importing that module loads torch
     from basins import dry_landlocked_basins
@@ -501,10 +516,7 @@ def bake_tile(gi: int, gj: int, n: int = TILE_PX, worlds_dir: Path = VIEWER_WORL
 
     clim_margin = margin * 512 // n
     clim = read_climate(gi, gj, 512, clim_margin)
-    f = pad_n / float(clim["temp"].shape[0])
-    temp_c = zoom(clim["temp"], f, order=1).astype(np.float32)
-    precip_mm = zoom(clim["precip"], f, order=1).astype(np.float32)
-    t_season = zoom(clim["season"], f, order=1).astype(np.float32)
+    temp_c, precip_mm, t_season = (climate_on_tile(clim[k], n, margin, clim_margin) for k in ("temp", "precip", "season"))
 
     # The refinement smooths ground colder than -2.5 C into snowfields, which suits invented
     # terrain; real ice is already in the heights, and smoothing it flattens every high summit
@@ -515,6 +527,7 @@ def bake_tile(gi: int, gj: int, n: int = TILE_PX, worlds_dir: Path = VIEWER_WORL
         world_span_m=WORLD_SPAN_M * pad_n / n,
         seed=DETAIL_SEED,
         origin_px=(float(gi * (n - 1) - margin), float(gj * (n - 1) - margin)),
+        min_weight=0.0,  # a pass any weight at all calls for, or two tiles disagree at their edge
     )
     # Lakes and rivers are cut in on the padded ground, from data that is the same for every
     # tile, so what is cut near an edge is the same in the tile beyond it

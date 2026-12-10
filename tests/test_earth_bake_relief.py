@@ -85,11 +85,27 @@ def test_relief_constants_match_the_explorer_defaults():
 
 def test_upgrade_action():
     act = eb.upgrade_action
-    assert eb.BAKE_VERSION == 12
-    # 11 and 12 changed every tile with a river or flat sea: nothing older is upgraded, `bake_all` bakes it
-    for bake in (4, 8, 9, 10, 11):
+    assert eb.BAKE_VERSION == 13
+    # 11 to 13 changed every tile with a river or flat sea: nothing older is upgraded, `bake_all` bakes it
+    for bake in (4, 8, 9, 10, 11, 12):
         assert act(bake, in_ice=False, in_old=False, may_exist=True) == "skip"
         assert act(bake, in_ice=True, in_old=True, in_join=True, may_exist=True) == "skip"
-    assert act(12, in_ice=True, in_old=True, in_join=True, may_exist=True) == "skip"
+    assert act(13, in_ice=True, in_old=True, in_join=True, may_exist=True) == "skip"
     assert act(None, in_ice=True, in_old=False, may_exist=True) == "bake"  # a shelf the source called sea
     assert act(None, in_ice=True, in_old=False, may_exist=False) == "skip"  # open sea
+
+
+def test_neighbours_read_the_same_climate_on_their_shared_edge():
+    # Each tile's climate is sampled on its own coarse grid (tiles 511 coarse samples apart) and
+    # spread to the tile's pixels (2047 apart). Both tiles must land on the same world points.
+    n, m, cn = eb.TILE_PX, eb.MARGIN_PX, 512
+    cm = m * cn // n
+
+    def coarse(gi):  # a climate that varies along x only, sampled where read_climate samples it
+        x = gi * (cn - 1) + np.arange(-cm, cn + cm, dtype=np.float64)
+        return np.tile(np.sin(x / 40.0) * 10.0 + x * 0.01, (cn + 2 * cm, 1)).astype(np.float32)
+
+    west, east = eb.climate_on_tile(coarse(40), n, m, cm), eb.climate_on_tile(coarse(41), n, m, cm)
+    assert west.shape == (n + 2 * m, n + 2 * m)
+    edge = m + n - 1
+    np.testing.assert_allclose(west[:, edge - 40 : edge + m], east[:, m - 40 : m + m], atol=1e-4)

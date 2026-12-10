@@ -448,6 +448,10 @@ RIVER_WINDOW_PX = 32  # a river's bed is the lowest ground along this much of it
 SNAP_PX = 3  # the lines sit on a coarser grid than the ground: move each point to the valley floor
 SNAP_COST_M = 0.25  # per pixel moved, so a line on flat ground stays where it is
 SMOOTH_CONTEXT = 8  # points of the reaches before and after that a reach is smoothed with
+# A river's slope at a point is its water's fall over this many points either side. Taken over a
+# whole reach instead, it would depend on how much of the reach a tile sees, and two tiles would
+# cut the same river to different widths at their shared edge.
+SLOPE_CONTEXT = 12
 MAX_RIVER_WIDTH_M = 60.0
 RIVER_RECESS_M = 0.15  # the drawn water sits this far below the bed's rim
 VALLEY_SCAN_M = 72.0
@@ -458,15 +462,16 @@ def network_reach_px(world_m_per_px: float) -> int:
     from river_carve import reach_px
 
     scan = int(math.ceil(VALLEY_SCAN_M / world_m_per_px))
-    along = RIVER_WINDOW_PX + 3 * SMOOTH_CONTEXT
+    along = RIVER_WINDOW_PX + 3 * SMOOTH_CONTEXT + SLOPE_CONTEXT
     return reach_px(MAX_RIVER_WIDTH_M, world_m_per_px) + along + max(SNAP_PX, scan // 4) + 2
 
 
-def river_width_m(q_cms: float, slope: float) -> tuple[float, float]:
+def river_width_m(q_cms: float, slope):
     """(width by discharge alone, width on this slope), world metres. Far wider than true scale:
-    at a hundred metres a pixel a real river would not show. Steep rivers run narrow."""
+    at a hundred metres a pixel a real river would not show. Steep rivers run narrow. `slope`
+    may be an array (one per point), and the second width is then one too."""
     w_q = 2.2 + 1.3 * q_cms**0.38
-    slope_factor = float(np.clip((0.045 / float(np.clip(slope, 0.004, 0.38))) ** 0.24, 0.62, 2.35))
+    slope_factor = np.clip((0.045 / np.clip(slope, 0.004, 0.38)) ** 0.24, 0.62, 2.35)
     return w_q, w_q * slope_factor
 
 
@@ -523,20 +528,20 @@ def network_rivers(
             memo[key] = make(r)
         return memo[key]
 
-    def with_context(r: int, fn) -> tuple[np.ndarray, int, int]:
-        """`fn` of the reach with SMOOTH_CONTEXT points of the course before and after it (the
-        reaches share their end points). Smoothing reaches no further than that, so a reach and
-        the next one are smoothed alike where they join."""
+    def with_context(r: int, fn, reach: int = SMOOTH_CONTEXT) -> tuple[np.ndarray, int, int]:
+        """`fn` of the reach with `reach` points of the course before and after it (the reaches
+        share their end points). Smoothing reaches no further than that, so a reach and the
+        next one are smoothed alike where they join."""
         own = fn(r)
         before: list[np.ndarray] = []
-        need, u = SMOOTH_CONTEXT, main_up(r)
+        need, u = reach, main_up(r)
         while need > 0 and u >= 0:
             part = fn(u)[:-1][-need:]
             before.insert(0, part)
             need -= len(part)
             u = main_up(u)
         after: list[np.ndarray] = []
-        need, d = SMOOTH_CONTEXT, dn(r)
+        need, d = reach, dn(r)
         while need > 0 and d >= 0:
             part = fn(d)[1:][:need]
             after.append(part)
@@ -640,13 +645,17 @@ def network_rivers(
 
     scan_steps = np.arange(1, max(4, int(round(VALLEY_SCAN_M / world_m_per_px))) + 1, dtype=np.float64)[None, :]
 
-    def _slope(r: int) -> float:
-        wy, rc = water(r), course(r)
-        fin = np.nonzero(np.isfinite(wy))[0]
-        if len(fin) < 2:
-            return 0.0
-        length = float(np.hypot(np.diff(rc[:, 0]), np.diff(rc[:, 1])).sum()) * world_m_per_px
-        return float(np.clip((wy[fin[0]] - wy[fin[-1]]) / max(length, world_m_per_px), 0.0, 1.0))
+    def _slope(r: int) -> np.ndarray:
+        """At each point: the water's fall over SLOPE_CONTEXT points either side (fewer at a
+        spring or a mouth), per metre along the course; 0 where the tile cannot see both ends."""
+        wy, i0, m = with_context(r, water, SLOPE_CONTEXT)
+        rc, _, _ = with_context(r, course, SLOPE_CONTEXT)
+        along = np.concatenate([[0.0], np.cumsum(np.hypot(np.diff(rc[:, 0]), np.diff(rc[:, 1])))]) * world_m_per_px
+        k = np.arange(i0, i0 + m)
+        a, b = np.maximum(k - SLOPE_CONTEXT, 0), np.minimum(k + SLOPE_CONTEXT, len(wy) - 1)
+        with np.errstate(invalid="ignore"):
+            fall = np.where(np.isfinite(wy[a]) & np.isfinite(wy[b]), wy[a] - wy[b], 0.0)
+        return np.clip(fall / np.maximum(along[b] - along[a], world_m_per_px), 0.0, 1.0)
 
     def _width_raw(r: int) -> np.ndarray:
         wy, rc = water(r), course(r)
@@ -702,7 +711,7 @@ def network_rivers(
         rc = np.concatenate([course(r)[(1 if k else 0) :] for k, r in enumerate(chain)])
         wy = np.concatenate([water(r)[(1 if k else 0) :] for k, r in enumerate(chain)])
         wd = np.concatenate([width(r)[(1 if k else 0) :] for k, r in enumerate(chain)])
-        sl = np.concatenate([np.full(len(course(r)) - (1 if k else 0), cached("slope", r, _slope)) for k, r in enumerate(chain)])
+        sl = np.concatenate([cached("slope", r, _slope)[(1 if k else 0) :] for k, r in enumerate(chain)])
         ir = np.clip(np.rint(rc[:, 0]).astype(np.int64), 0, pad_n - 1)
         ic = np.clip(np.rint(rc[:, 1]).astype(np.int64), 0, pad_n - 1)
         inside = (rc[:, 0] >= lo) & (rc[:, 0] <= hi) & (rc[:, 1] >= lo) & (rc[:, 1] <= hi) & np.isfinite(wy)
