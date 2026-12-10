@@ -13,12 +13,14 @@ Wrangler (the site deploy).
 
 1. **Turn on R2** in the Cloudflare dashboard. It needs a payment card; the cost is about
    $0.05 a month for 13 GB.
-2. **Create the setup token** (Manage Account > Account API Tokens, or My Profile > API Tokens),
-   with these permissions:
-   - account level: Account Settings Read, Zone Edit, Workers R2 Storage Edit, Cloudflare Pages
-     Edit, Account API Tokens Edit;
-   - zone level, all zones: Zone Edit, DNS Edit, Cache Rules Edit (Zone Rulesets Edit),
-     SSL and Certificates Edit, Cache Purge.
+2. **Create the setup token** (Manage Account > Account API Tokens > Create token). It needs two
+   policies, because a policy's scope decides which permissions it lists:
+   - scope **Entire Account**: Account Settings Read, Workers R2 Storage Edit, Cloudflare Pages
+     Edit, and the API Tokens permission (Edit);
+   - scope **All Domains** (the zone doesn't exist yet, so not a specific domain): Zone Edit,
+     DNS Edit, Cache Rules Edit, Transform Rules Edit, SSL and Certificates Edit, Cache Purge.
+
+   The dashboard may say Write where this list says Edit.
 
    A token can only grant permissions it holds. The deploy token gets R2 write, Pages write and
    Cache Purge, so the R2 and Pages Edit permissions above, and Cache Purge, must be on this
