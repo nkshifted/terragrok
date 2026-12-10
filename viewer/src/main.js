@@ -2666,6 +2666,8 @@ function minimapShowing() {
 
 function syncMinimapUi() {
   const showing = minimapShowing();
+  // The compass is the minimap's ring: it comes and goes with the map
+  if (elCompass) elCompass.hidden = !showing;
   elCompass?.classList.toggle('map-on', showing);
   document.body.classList.toggle('minimap-on', showing);
   const can = zoomButtons(minimapSettings.zoom);

@@ -91,9 +91,8 @@ const EXPLORER_SECTIONS = [
     rows: [
       ['V', 'Look: high detail, faceted, topographic map'],
       ['H', 'Hide or show the panels (not the minimap)'],
-      ['M', 'Minimap: the land around you from above, up the way you face; + and − zoom it'],
+      ['M', 'Minimap and compass: the land around you from above, up the way you face; + and − zoom it'],
       ['Sliders', 'Height of the sun; how tall the land is drawn'],
-      ['Top right', 'Compass: the notch is where you are looking'],
       ['Bottom left', 'What you are doing, elevation, slope, temperature, zone'],
       ['?', 'This help (? or Esc closes it)'],
     ],

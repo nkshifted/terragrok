@@ -628,6 +628,10 @@ button.pill {
   opacity: 0.35;
   cursor: default;
 }
+/* In the explorer the compass is the minimap's ring, so it is hidden whenever the map is */
+#compass[hidden] {
+  display: none;
+}
 /* H hides the rest of the screen, not the map */
 body.hud-hidden #compass.map-on {
   opacity: 1;
@@ -722,9 +726,9 @@ body.minimap-on #geo {
   color: #ffd58a;
 }
 
-/* Where you are on Earth, and "go to" by latitude and longitude: under the compass */
+/* Where you are on Earth, and "go to" by latitude and longitude: top right, under the minimap when it is on */
 #geo {
-  top: 152px;
+  top: 14px;
   right: 14px;
   width: 190px;
   padding: 8px 9px;
