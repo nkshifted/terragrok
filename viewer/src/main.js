@@ -10,6 +10,7 @@ import { createTileStreamController } from './tileStream.js';
 import { loadTileRasters } from './tilePack.js';
 import { worldsUrl } from './worldsUrl.js';
 import { loadAppMode, parseAppMode, revealAllowed } from './appMode.js';
+import { installHelpScreen } from './helpScreen.js';
 import { EARTH_WORLD_ID, startWorld, worldsForMode } from './explorerMode.js';
 import {
   EARTH_GRID,
@@ -2689,6 +2690,7 @@ async function init() {
   select.value = startId;
 
   revealAllowed(document, appMode);
+  installHelpScreen(appMode, 'explorer');
   // The close-up section also depends on the world (Earth only): keep it hidden until loadWorld decides
   syncCloseupSection();
   if (!appMode.has('planets')) {

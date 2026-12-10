@@ -11,6 +11,7 @@ import { setupEarthView } from './earthPicker.js';
 import { worldsUrl } from './worldsUrl.js';
 import { loadAppMode, revealAllowed } from './appMode.js';
 import { landingView } from './landingMode.js';
+import { installHelpScreen } from './helpScreen.js';
 
 const CUBE_FACES = TEC_FACES.map((f) => ({
   name: f.name,
@@ -2258,6 +2259,7 @@ async function boot() {
   // Before anything is revealed, so the view not chosen never shows
   document.body.classList.toggle('earth-view', view === 'earth');
   revealAllowed(document, appMode);
+  installHelpScreen(appMode, 'landing');
   // Set up and shown first, so Earth's manifest and globe don't wait for planet generation
   const earthView = setupEarthView({ onBack: planets ? startAnimating : null, developerHints: planets });
   if (view === 'earth') earthView.show();

@@ -1,0 +1,61 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+
+import { parseAppMode } from '../src/appMode.js';
+import { helpContent } from '../src/helpScreen.js';
+
+const mode = (m) => parseAppMode(JSON.stringify({ mode: m }));
+const titles = (c) => c.sections.map((s) => s.title);
+const text = (c) => JSON.stringify(c);
+
+test('the explorer help covers moving, views, explorers, rides, Earth and the screen in every mode', () => {
+  for (const m of ['earth', 'closeups', 'full']) {
+    const t = titles(helpContent(mode(m), 'explorer'));
+    for (const want of ['Getting around', 'Views', 'Rides', 'Gliding', 'Exploring Earth', 'On screen']) {
+      assert.ok(t.includes(want), `${m}: missing ${want}`);
+    }
+  }
+});
+
+test('earth mode shows how to visit close-ups, but not how to make them, nor generated planets', () => {
+  const c = helpContent(mode('earth'), 'explorer');
+  assert.ok(titles(c).includes('Close-ups'));
+  assert.ok(!titles(c).includes('Generated worlds'));
+  assert.doesNotMatch(text(c), /Create Close-up|terrain server|planet generator|synthesi/i);
+});
+
+test('closeups mode adds making close-ups but not generated planets', () => {
+  const c = helpContent(mode('closeups'), 'explorer');
+  assert.match(text(c), /Create Close-up/);
+  assert.ok(!titles(c).includes('Generated worlds'));
+});
+
+test('full mode adds generated worlds', () => {
+  const t = titles(helpContent(mode('full'), 'explorer'));
+  assert.ok(t.includes('Close-ups'));
+  assert.ok(t.includes('Generated worlds'));
+});
+
+test('the landing page help is about picking a place, and the generator only in full', () => {
+  const earth = helpContent(mode('earth'), 'landing');
+  assert.ok(titles(earth).includes('Picking a place'));
+  assert.ok(!titles(earth).includes('Planet generator'));
+  assert.ok(titles(helpContent(mode('full'), 'landing')).includes('Planet generator'));
+});
+
+test('each section has rows of keys and what they do, and the subtitle names the mode', () => {
+  for (const m of ['earth', 'closeups', 'full']) {
+    for (const page of ['explorer', 'landing']) {
+      const c = helpContent(mode(m), page);
+      assert.ok(c.subtitle.length > 0);
+      for (const s of c.sections) {
+        assert.ok(s.rows.length > 0, `${m}/${page}/${s.title} is empty`);
+        for (const row of s.rows) {
+          assert.equal(row.length, 2);
+          assert.ok(typeof row[0] === 'string' && row[1].length > 0);
+        }
+      }
+    }
+  }
+  assert.match(helpContent(mode('earth'), 'explorer').subtitle, /Earth/);
+});
