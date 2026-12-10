@@ -85,11 +85,11 @@ def test_relief_constants_match_the_explorer_defaults():
 
 def test_upgrade_action():
     act = eb.upgrade_action
-    assert eb.BAKE_VERSION == 11
-    # 11 changed every tile with a river or flat sea: nothing older is upgraded, `bake_all` bakes it
-    for bake in (4, 8, 9, 10):
+    assert eb.BAKE_VERSION == 12
+    # 11 and 12 changed every tile with a river or flat sea: nothing older is upgraded, `bake_all` bakes it
+    for bake in (4, 8, 9, 10, 11):
         assert act(bake, in_ice=False, in_old=False, may_exist=True) == "skip"
         assert act(bake, in_ice=True, in_old=True, in_join=True, may_exist=True) == "skip"
-    assert act(11, in_ice=True, in_old=True, in_join=True, may_exist=True) == "skip"
+    assert act(12, in_ice=True, in_old=True, in_join=True, may_exist=True) == "skip"
     assert act(None, in_ice=True, in_old=False, may_exist=True) == "bake"  # a shelf the source called sea
     assert act(None, in_ice=True, in_old=False, may_exist=False) == "skip"  # open sea

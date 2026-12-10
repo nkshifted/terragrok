@@ -73,7 +73,7 @@ MAX_SLOPE_DEG = 72.0
 MANIFEST_NAME = "earth_manifest.json"
 # Raised whenever a change here or in the steps a tile goes through alters what is baked. A tile
 # of an older version is baked again by the next run, so a planet is never left half and half.
-BAKE_VERSION = 11  # 11: flat sea from the coarse soundings, rivers stamped segment by segment
+BAKE_VERSION = 12  # 11: flat sea from the coarse soundings, rivers stamped segment by segment; 12: those stamps rounded alike in every tile
 SOURCE_PAD_PX = 12  # source pixels read beyond a tile's outermost sample, for the filters below
 # The source has small bad patches: holes a few pixels across and hundreds of metres deep.
 SOURCE_PIT_M = 150.0
@@ -163,8 +163,8 @@ def upgrade_action(bake: int | None, in_ice: bool, in_old: bool, may_exist: bool
         return "bake" if may_exist else "skip"  # open sea: never a tile, and no version makes it one
     if bake == BAKE_VERSION:
         return "skip"
-    if bake < 11:
-        return "skip"  # 11 changed every tile with a river or flat sea: `bake_all` bakes it in full
+    if bake < 12:
+        return "skip"  # 11 and 12 changed every tile with a river or flat sea: `bake_all` bakes it in full
     if (in_ice and bake < 9) or (in_old and bake < 7) or in_join:
         return "bake"  # 8 and 9 changed the ground BedMachine covers, 5 to 7 the basins and the join, 10 the join's ground
     return "skip" if bake < 4 else "mark"  # older than 4: `bake_all` bakes it in full

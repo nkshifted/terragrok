@@ -66,8 +66,11 @@ def carve_channels(
                 return a[i] + f * (a[i + 1] - a[i])
 
         wy_s = along(water_y)
-        ir = np.rint(along(rc[:, 0])).astype(np.int64)
-        ic = np.rint(along(rc[:, 1])).astype(np.int64)
+        # Halves round up, the same way in every tile. np.rint rounds them to even, and tiles
+        # are N - 1 (odd) pixels apart, so a stamp on a half pixel went opposite ways in two
+        # neighbours; the margin keeps float noise near a half from splitting them too
+        ir = np.floor(along(rc[:, 0]) + (0.5 + 1e-6)).astype(np.int64)
+        ic = np.floor(along(rc[:, 1]) + (0.5 + 1e-6)).astype(np.int64)
         ok = (ir >= 0) & (ir < ny) & (ic >= 0) & (ic < nx) & np.isfinite(wy_s)
         if not ok.any():
             continue

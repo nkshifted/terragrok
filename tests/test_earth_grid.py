@@ -216,6 +216,23 @@ def test_a_course_is_cut_alike_whatever_it_does_out_of_sight():
     assert np.array_equal(whole[:, 120:], part[:, 20:])
 
 
+def test_a_course_on_half_pixels_is_cut_alike_by_tiles_an_odd_number_of_pixels_apart():
+    # Neighbouring tiles are N - 1 = 2047 px apart. Stamps half way between whole-pixel points
+    # fall on exact halves: rounded half to even, they went one way in one tile and the other
+    # way in its neighbour, and the two cut the river a pixel apart at their shared edge.
+    from river_carve import carve_channels
+
+    rng = np.random.default_rng(6)
+    ground = (40.0 + rng.random((120, 300)) * 2.0).astype(np.float32)
+    cols = np.arange(0.0, 300.0, 3.0)
+    rc = np.stack([60.0 + np.round(8.0 * np.sin(cols / 17.0)), cols], axis=1)  # whole-pixel points
+    water, width = np.linspace(38.0, 36.0, len(rc)), np.full(len(rc), 9.0)
+    for shift in (101, 47):
+        whole, _ = carve_channels(ground, [(rc, water, width)], 2.34)
+        part, _ = carve_channels(ground[:, shift:], [(rc - [0.0, shift], water, width)], 2.34)
+        assert np.array_equal(whole[:, shift + 20 : 280], part[:, 20 : 280 - shift]), shift
+
+
 def test_a_river_of_many_short_reaches_is_followed_without_deep_recursion(monkeypatch):
     # Real rivers are thousands of reaches a few points long
     n = 257
