@@ -291,7 +291,7 @@ N, MARGIN = 256, 4
 
 
 def _flat_terrarium(monkeypatch, value=100.0):
-    monkeypatch.setattr(eb, "_terrarium_tile", lambda x, y: np.full((256, 256), value, dtype=np.float32))
+    monkeypatch.setattr(eb, "_terrarium_tile", lambda x, y, z=eb.TERRARIUM_Z: np.full((256, 256), value, dtype=np.float32))
     monkeypatch.setattr(ec, "_source_tile", lambda z, x, y: np.full((256, 256), value, dtype=np.float32))
 
 

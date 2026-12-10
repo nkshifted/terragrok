@@ -200,6 +200,22 @@ def test_carving_depends_only_on_the_nearest_river_point():
     assert np.array_equal(whole[:60], ground[:60]), "ground far from the river is untouched"
 
 
+def test_a_course_is_cut_alike_whatever_it_does_out_of_sight():
+    # Each tile sees only part of a long river, and the parts it cannot see differ between
+    # neighbours (snapped to ground in one, not in the other). Where both see it, it is cut alike.
+    from river_carve import carve_channels
+
+    rng = np.random.default_rng(4)
+    ground = (40.0 + rng.random((200, 300)) * 2.0).astype(np.float32)
+    rc = np.stack([100.0 + 20.0 * np.sin(np.arange(300) / 25.0), np.arange(300.0)], axis=1)
+    water, width = np.linspace(38.0, 36.0, 300), np.full(300, 14.0)
+    whole, _ = carve_channels(ground, [(rc, water, width)], 2.34)
+    seen_differently = rc.copy()
+    seen_differently[:60, 0] += 1.7  # far west of the window below, beyond any carving reach of it
+    part, _ = carve_channels(ground[:, 100:], [(seen_differently - [0.0, 100.0], water, width)], 2.34)
+    assert np.array_equal(whole[:, 120:], part[:, 20:])
+
+
 def test_a_river_of_many_short_reaches_is_followed_without_deep_recursion(monkeypatch):
     # Real rivers are thousands of reaches a few points long
     n = 257
@@ -212,21 +228,86 @@ def test_a_river_of_many_short_reaches_is_followed_without_deep_recursion(monkey
 
 
 def test_flat_zero_water_gets_a_bed_and_real_ground_is_left_alone():
-    from earth_bake import SEA_WATER_MAX_M, sea_level_water
+    from earth_bake import FLAT_SEA_UNSOUNDED_M, sea_level_water
 
     rng = np.random.default_rng(5)
     land = (50.0 + rng.random((80, 120)) * 30.0).astype(np.float32)
     land[30:50, :] = 0.0  # a fjord: the source's flat sheet of exactly 0
     land[10, 10] = 0.0  # one stray zero on land is not water
     land[60:, 100:] = -80.0  # open sea with soundings
-    out = sea_level_water(land)
+    coarse = np.full(land.shape, 60.0, dtype=np.float32)  # the fjord is narrower than a coarse pixel
+    out = sea_level_water(land, coarse)
     assert out[10, 10] == 0.0
     assert np.array_equal(out[60:, 100:], land[60:, 100:]) and np.array_equal(out[:29], land[:29])
     assert float(out[30:50].max()) < 0.0, "all of the fjord is under water"
-    assert float(out[40, 60]) <= -SEA_WATER_MAX_M + 1e-3 and float(out[30, 60]) > float(out[34, 60]), "shelving from the shore"
+    assert float(out[40, 60]) == -FLAT_SEA_UNSOUNDED_M and float(out[30, 60]) >= float(out[34, 60]), "shelving from the shore"
     # The same water seen through a different window is given the same bed
-    part = sea_level_water(land[:, 20:])
+    part = sea_level_water(land[:, 20:], coarse[:, 20:])
     assert np.array_equal(part[:, 15:-1], out[:, 35:-1])
+
+
+def test_flat_sea_takes_its_depth_from_the_coarse_soundings():
+    # The source pastes in blocks whose sea is one flat value (0 m, +1 m, +6.2 m) beside sea with
+    # soundings. Such water is as deep as the coarse source says, not a trench of made-up depth.
+    from earth_bake import sea_level_water
+
+    rng = np.random.default_rng(6)
+    src = (50.0 + rng.random((80, 120)) * 30.0).astype(np.float32)
+    coarse = np.full(src.shape, 30.0, dtype=np.float32)  # the coarse source: land on the left...
+    coarse[:, 40:] = -82.0  # ...sea further out
+    src[:, 40:] = 1.0  # a block of flat +1 m sea
+    src[:, 70:] = 0.0  # and one of flat 0 m
+    src[:, 100:] = -85.0 + rng.random((80, 20)).astype(np.float32)  # and real soundings
+    out = sea_level_water(src, coarse)
+    assert float(out[:, 41:].max()) < 0.0, "both flat blocks are under water"
+    assert float(out[:, 60:].min()) >= -86.0, "never far deeper than the soundings beside them"
+    assert abs(float(out[40, 85]) + 82.0) < 1.0 and abs(float(out[40, 55]) + 82.0) < 1.0
+    assert float(out[40, 41]) > float(out[40, 45]), "shelving from the shore"
+    assert np.array_equal(out[:, :40], src[:, :40]) and np.array_equal(out[:, 100:], src[:, 100:])
+    # The same water seen through another window gets the same bed
+    part = sea_level_water(src[:, 20:], coarse[:, 20:])
+    assert np.array_equal(part[:, 15:-1], out[:, 35:-1])
+
+
+def test_a_sheet_that_wavers_by_a_few_centimetres_is_still_flat_sea():
+    # Kane Basin: the sheet is 6.2 and 6.3 m in patches, not one value
+    from earth_bake import sea_level_water
+
+    rng = np.random.default_rng(7)
+    src = (6.2 + 0.1 * (rng.random((60, 60)) > 0.5)).astype(np.float32)
+    out = sea_level_water(src, np.full(src.shape, -200.0, dtype=np.float32))
+    assert float(out.max()) < 0.0, "no speck of the sheet is left standing as land"
+
+
+def test_low_coastal_land_a_hair_above_the_sea_stays_land():
+    # The Netherlands: land at 0.1-0.2 m beside water at exactly 0, where the coarse source sits
+    # just below sea level along the shore. Only exactly 0 is the flat sea there.
+    from earth_bake import sea_level_water
+
+    rng = np.random.default_rng(8)
+    src = (0.1 + 0.1 * rng.random((60, 60))).astype(np.float32)
+    src[:, 40:] = 0.0
+    out = sea_level_water(src, np.full(src.shape, -3.0, dtype=np.float32))
+    assert np.array_equal(out[:, :39], src[:, :39])
+
+
+def test_a_flat_sheet_the_coarse_source_calls_land_stays_land():
+    # A lake or salt flat is flat too: it stays as it is unless the coarse source has sea there
+    from earth_bake import sea_level_water
+
+    src = np.full((40, 40), 3.0, dtype=np.float32)
+    coarse = np.full(src.shape, 4.0, dtype=np.float32)
+    assert np.array_equal(sea_level_water(src, coarse), src)
+
+
+def test_flat_zero_water_the_coarse_source_calls_land_is_still_water():
+    # A fjord narrower than a coarse pixel: water of a modest depth, not bare ground
+    from earth_bake import FLAT_SEA_UNSOUNDED_M, sea_level_water
+
+    src = np.full((60, 60), 200.0, dtype=np.float32)
+    src[25:35, :] = 0.0
+    out = sea_level_water(src, np.full(src.shape, 40.0, dtype=np.float32))
+    assert float(out[25:35].max()) < 0.0 and float(out[30, 30]) == -FLAT_SEA_UNSOUNDED_M
 
 
 def test_a_dry_basin_keeps_its_true_height():

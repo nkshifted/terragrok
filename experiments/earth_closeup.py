@@ -40,6 +40,7 @@ from earth_bake import (  # noqa: E402
     SEA_MIN_DEPTH,
     TERRARIUM_URL,
     _fetch,
+    coarse_on_mosaic,
     sea_level_water,
 )
 import earth_dateline  # noqa: E402
@@ -99,7 +100,7 @@ def read_elevation(u: np.ndarray, v: np.ndarray, real_m_per_px: float) -> np.nda
         tiles = list(pool.map(lambda j: _source_tile(*j), jobs))
     w = tx1 - tx0 + 1
     mosaic = np.vstack([np.hstack(tiles[r * w : (r + 1) * w]) for r in range(ty1 - ty0 + 1)])
-    mosaic = sea_level_water(mosaic)  # fjords and coastal water are a flat 0 in the source
+    mosaic = sea_level_water(mosaic, coarse_on_mosaic(tx0, ty0, mosaic.shape, z))  # flat sea in the source
     step = float(sx[1] - sx[0])
     if step > 1.0:
         mosaic = gaussian_filter(mosaic, sigma=0.42 * step)

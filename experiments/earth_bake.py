@@ -73,7 +73,7 @@ MAX_SLOPE_DEG = 72.0
 MANIFEST_NAME = "earth_manifest.json"
 # Raised whenever a change here or in the steps a tile goes through alters what is baked. A tile
 # of an older version is baked again by the next run, so a planet is never left half and half.
-BAKE_VERSION = 10
+BAKE_VERSION = 11  # 11: flat sea from the coarse soundings, rivers stamped segment by segment
 SOURCE_PAD_PX = 12  # source pixels read beyond a tile's outermost sample, for the filters below
 # The source has small bad patches: holes a few pixels across and hundreds of metres deep.
 SOURCE_PIT_M = 150.0
@@ -99,16 +99,16 @@ def _fetch(url: str, dest: Path, tries: int = 4) -> None:
             time.sleep(1.5 * (attempt + 1))
 
 
-def _terrarium_tile(x: int, y: int) -> np.ndarray:
+def _terrarium_tile(x: int, y: int, z: int = TERRARIUM_Z) -> np.ndarray:
     from PIL import Image
 
-    n = 2**TERRARIUM_Z
-    dest = CACHE_DIR / "terrarium" / str(TERRARIUM_Z) / str(x % n) / f"{y}.png"
-    _fetch(TERRARIUM_URL.format(z=TERRARIUM_Z, x=x % n, y=y), dest)
+    n = 2**z
+    dest = CACHE_DIR / "terrarium" / str(z) / str(x % n) / f"{y}.png"
+    _fetch(TERRARIUM_URL.format(z=z, x=x % n, y=y), dest)
     try:
         data = dest.read_bytes()
     except FileNotFoundError:  # another bake process cleared it from the cache: fetch it again
-        _fetch(TERRARIUM_URL.format(z=TERRARIUM_Z, x=x % n, y=y), dest)
+        _fetch(TERRARIUM_URL.format(z=z, x=x % n, y=y), dest)
         data = dest.read_bytes()
     rgb = np.asarray(Image.open(io.BytesIO(data)).convert("RGB")).astype(np.float32)
     return rgb[..., 0] * 256.0 + rgb[..., 1] + rgb[..., 2] / 256.0 - 32768.0
@@ -163,6 +163,8 @@ def upgrade_action(bake: int | None, in_ice: bool, in_old: bool, may_exist: bool
         return "bake" if may_exist else "skip"  # open sea: never a tile, and no version makes it one
     if bake == BAKE_VERSION:
         return "skip"
+    if bake < 11:
+        return "skip"  # 11 changed every tile with a river or flat sea: `bake_all` bakes it in full
     if (in_ice and bake < 9) or (in_old and bake < 7) or in_join:
         return "bake"  # 8 and 9 changed the ground BedMachine covers, 5 to 7 the basins and the join, 10 the join's ground
     return "skip" if bake < 4 else "mark"  # older than 4: `bake_all` bakes it in full
@@ -260,27 +262,52 @@ def land_tiles() -> np.ndarray:
 
 
 SEA_MIN_DEPTH = 0.2  # world metres
-SEA_WATER_SHELVE_M = 40.0  # depth given to sea-level water, per source pixel from the shore...
-SEA_WATER_MAX_M = 400.0  # ...up to this (so it never looks further than SOURCE_PAD_PX)
+SEA_WATER_SHELVE_M = 40.0  # depth given to flat water, per source pixel from the shore...
+SEA_WATER_MAX_M = 400.0  # ...up to this (so it never looks further than SOURCE_PAD_PX)...
+FLAT_SEA_UNSOUNDED_M = 20.0  # ...and no deeper than the coarse soundings, or this where they have none
+FLAT_SEA_RANGE_M = (-5.0, 10.0)  # a flat sheet at these heights is sea where the coarse source has sea
+COARSE_Z = 7  # the coarse source, 8x coarser than TERRARIUM_Z: its sea has soundings (Kane Basin is flat to z8)
+FLAT_SHEET_TOL_M = 0.25  # where the coarse sea is deep, neighbours this close are one sheet (Kane Basin's wavers 6.2-6.3 m);
+# elsewhere only equal ones are: low coast a few centimetres above the sea is land
 
 
-def sea_level_water(mosaic: np.ndarray) -> np.ndarray:
-    """Give depth to water the source records at exactly 0 m.
+def _same_as_neighbours(a: np.ndarray, tol: np.ndarray) -> np.ndarray:
+    """How many of each pixel's eight neighbours are within `tol` of it (edges: nearest)."""
+    p = np.pad(a, 1, mode="edge")
+    h, w = a.shape
+    return sum((np.abs(p[1 + dy : 1 + dy + h, 1 + dx : 1 + dx + w] - a) <= tol).astype(np.int8) for dy in (-1, 0, 1) for dx in (-1, 0, 1) if dy or dx)
 
-    Open sea has soundings (negative heights), but fjords, estuaries, lagoons and much coastal
-    water are a flat sheet of exactly 0: no lower than the beach, so they baked as bare ground
-    level with the sea. A pixel that is 0 with at least six of its eight neighbours also 0 is
-    water, and so are the zeros touching it; they get a bed that shelves away from the land. Both rules look only a few pixels
-    around, so tiles agree.
+
+def sea_level_water(mosaic: np.ndarray, coarse: np.ndarray) -> np.ndarray:
+    """Give depth to sea the source records as a flat sheet.
+
+    Open sea has soundings, but fjords, estuaries, much coastal water and whole blocks of the
+    source (Nova Scotia, the Gulf of St Lawrence, Kane Basin) are one flat value: 0 m, or a little
+    above or below. They baked as bare ground, or as a trench of made-up depth beside the real
+    sea floor. `coarse` is the source at COARSE_Z on the same pixels, whose sea has soundings. A
+    pixel with at least six of its eight neighbours at its own value (within FLAT_SHEET_TOL_M where
+    the coarse sea is deeper than FLAT_SEA_UNSOUNDED_M) is
+    water if that value is 0, or is in FLAT_SEA_RANGE_M where the coarse source has sea; so are the
+    pixels of that value touching it. The water shelves away from the land, no deeper than the coarse soundings (or
+    FLAT_SEA_UNSOUNDED_M where they have none). The rules look only a few pixels around, and the
+    coarse source is read by position, so tiles agree.
     """
-    zero = mosaic == 0.0
-    if not zero.any():
+    lo, hi = FLAT_SEA_RANGE_M
+    candidate = (mosaic == 0.0) | ((mosaic >= lo) & (mosaic <= hi) & (coarse < 0.0))
+    if not candidate.any():
         return mosaic
-    count = uniform_filter(zero.astype(np.float32), size=3, mode="nearest") * 9.0
-    water = zero & (count >= 6.5)
-    if not water.any():
+    tol = np.where(coarse < -FLAT_SEA_UNSOUNDED_M, FLAT_SHEET_TOL_M, 0.0).astype(np.float32)
+    seed = candidate & (_same_as_neighbours(mosaic, tol) >= 6)
+    if not seed.any():
         return mosaic
-    water = zero & binary_dilation(water, structure=np.ones((3, 3), bool))  # and its rim, up to the shore
+    # And its rim, up to the shore: pixels of the same value beside the water
+    p, ps = np.pad(mosaic, 1, mode="edge"), np.pad(seed, 1)
+    h, w = mosaic.shape
+    rim = np.zeros(mosaic.shape, dtype=bool)
+    for dy in (-1, 0, 1):
+        for dx in (-1, 0, 1):
+            rim |= ps[1 + dy : 1 + dy + h, 1 + dx : 1 + dx + w] & (np.abs(p[1 + dy : 1 + dy + h, 1 + dx : 1 + dx + w] - mosaic) <= tol)
+    water = candidate & (seed | rim)
     reach = int(math.ceil(SEA_WATER_MAX_M / SEA_WATER_SHELVE_M))
     # Distance to the nearest ground that is not this water, capped, by repeated erosion: the
     # same answer whatever part of the world the mosaic happens to cover
@@ -289,7 +316,9 @@ def sea_level_water(mosaic: np.ndarray) -> np.ndarray:
     for _ in range(reach):
         dist += inside
         inside = binary_erosion(inside, border_value=1)
-    return np.where(water, -np.minimum(dist * SEA_WATER_SHELVE_M, SEA_WATER_MAX_M), mosaic).astype(mosaic.dtype)
+    floor = np.minimum(coarse, -FLAT_SEA_UNSOUNDED_M)
+    depth = np.maximum(-np.minimum(dist * SEA_WATER_SHELVE_M, SEA_WATER_MAX_M), floor)
+    return np.where(water, depth, mosaic).astype(mosaic.dtype)
 
 
 def fill_source_pits(mosaic: np.ndarray) -> np.ndarray:
@@ -317,6 +346,26 @@ def fill_source_pits(mosaic: np.ndarray) -> np.ndarray:
     return np.where(edge, rim, out).astype(mosaic.dtype)
 
 
+def coarse_on_mosaic(tx0: int, ty0: int, shape: tuple[int, int], z: int = TERRARIUM_Z) -> np.ndarray:
+    """The source at COARSE_Z, read at the pixels of a zoom-`z` mosaic whose first tile is
+    (tx0, ty0). By position alone, so every mosaic over a place reads the same values there."""
+    f = 2.0 ** (z - COARSE_Z)
+    h, w = shape
+    # Mosaic pixel centres in coarse pixels
+    cy = (ty0 * 256 + np.arange(h) + 0.5) / f - 0.5
+    cx = (tx0 * 256 + np.arange(w) + 0.5) / f - 0.5
+    cty0, cty1 = int(math.floor((cy[0] - 1) / 256)), int(math.floor((cy[-1] + 1) / 256))
+    ctx0, ctx1 = int(math.floor((cx[0] - 1) / 256)), int(math.floor((cx[-1] + 1) / 256))
+    max_ty = 2**COARSE_Z - 1
+    jobs = [(tx, min(max(ty, 0), max_ty)) for ty in range(cty0, cty1 + 1) for tx in range(ctx0, ctx1 + 1)]
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        tiles = list(pool.map(lambda j: _terrarium_tile(j[0], j[1], COARSE_Z), jobs))
+    cw = ctx1 - ctx0 + 1
+    grid = np.vstack([np.hstack(tiles[r * cw : (r + 1) * cw]) for r in range(cty1 - cty0 + 1)])
+    yy, xx = np.meshgrid(cy - cty0 * 256, cx - ctx0 * 256, indexing="ij")
+    return map_coordinates(grid, [yy, xx], order=1, mode="nearest").astype(np.float32)
+
+
 def read_elevation(gi: int, gj: int, n: int = TILE_PX, margin: int = MARGIN_PX) -> np.ndarray:
     """Real elevation (metres, sea floor negative) at the tile's samples plus `margin` around."""
     world_px = 256 * 2**TERRARIUM_Z
@@ -332,7 +381,7 @@ def read_elevation(gi: int, gj: int, n: int = TILE_PX, margin: int = MARGIN_PX) 
         tiles = list(pool.map(lambda j: _terrarium_tile(*j), jobs))
     w = tx1 - tx0 + 1
     mosaic = np.vstack([np.hstack(tiles[r * w : (r + 1) * w]) for r in range(ty1 - ty0 + 1)])
-    mosaic = sea_level_water(fill_source_pits(mosaic))
+    mosaic = sea_level_water(fill_source_pits(mosaic), coarse_on_mosaic(tx0, ty0, mosaic.shape))
     # The source is ~1.6x finer than the tile: soften it by that much before point sampling
     step = float(sx[1] - sx[0])
     if step > 1.0:

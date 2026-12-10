@@ -85,20 +85,11 @@ def test_relief_constants_match_the_explorer_defaults():
 
 def test_upgrade_action():
     act = eb.upgrade_action
-    assert eb.BAKE_VERSION == 10
-    assert act(8, in_ice=False, in_old=False, may_exist=True) == "mark"
-    assert act(8, in_ice=True, in_old=False, may_exist=True) == "bake"
-    assert act(8, in_ice=False, in_old=True, may_exist=True) == "mark"  # bake 8 has the basins and the join
-    assert act(7, in_ice=True, in_old=False, may_exist=True) == "bake"
-    assert act(7, in_ice=False, in_old=True, may_exist=True) == "mark"
-    assert act(6, in_ice=False, in_old=True, may_exist=True) == "bake"
-    assert act(4, in_ice=False, in_old=False, may_exist=True) == "mark"
-    assert act(10, in_ice=True, in_old=True, in_join=True, may_exist=True) == "skip"
-    assert act(9, in_ice=False, in_old=True, in_join=True, may_exist=True) == "bake"  # bake 10: Copernicus beside 180
-    assert act(9, in_ice=False, in_old=True, in_join=False, may_exist=True) == "mark"  # a dry basin, unchanged at 10
-    assert act(9, in_ice=False, in_old=False, in_join=False, may_exist=True) == "mark"
-    assert act(9, in_ice=True, in_old=False, in_join=False, may_exist=True) == "mark"  # ice changed at 8 and 9 only
-    assert act(8, in_ice=False, in_old=False, in_join=True, may_exist=True) == "bake"
+    assert eb.BAKE_VERSION == 11
+    # 11 changed every tile with a river or flat sea: nothing older is upgraded, `bake_all` bakes it
+    for bake in (4, 8, 9, 10):
+        assert act(bake, in_ice=False, in_old=False, may_exist=True) == "skip"
+        assert act(bake, in_ice=True, in_old=True, in_join=True, may_exist=True) == "skip"
+    assert act(11, in_ice=True, in_old=True, in_join=True, may_exist=True) == "skip"
     assert act(None, in_ice=True, in_old=False, may_exist=True) == "bake"  # a shelf the source called sea
     assert act(None, in_ice=True, in_old=False, may_exist=False) == "skip"  # open sea
-    assert act(3, in_ice=False, in_old=False, may_exist=True) == "skip"  # too old to upgrade: bake it in full

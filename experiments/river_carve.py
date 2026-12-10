@@ -50,19 +50,30 @@ def carve_channels(
     for rc, water_y, width_m in courses:
         if len(rc) < 2:
             continue
-        s = np.concatenate([[0.0], np.cumsum(np.hypot(np.diff(rc[:, 0]), np.diff(rc[:, 1])))])
-        if s[-1] <= 0.0:
+        # Stamped segment by segment, each from its own two points: spacing the stamps along the
+        # whole course would let a part a window cannot see (which differs between windows) move
+        # every stamp, and so the cut, where both windows see the river
+        seg = np.hypot(np.diff(rc[:, 0]), np.diff(rc[:, 1]))
+        if seg.sum() <= 0.0:
             continue
-        t = np.linspace(0.0, s[-1], max(2, int(np.ceil(s[-1] / RASTER_STEP_PX)) + 1))
-        ir = np.rint(np.interp(t, s, rc[:, 0])).astype(np.int64)
-        ic = np.rint(np.interp(t, s, rc[:, 1])).astype(np.int64)
-        ok = (ir >= 0) & (ir < ny) & (ic >= 0) & (ic < nx)
-        ok &= np.isfinite(np.interp(t, s, water_y))
+        k = np.maximum(1, np.ceil(seg / RASTER_STEP_PX)).astype(np.int64)
+        i = np.append(np.repeat(np.arange(len(seg)), k), len(seg) - 1)
+        f = np.append((np.arange(int(k.sum())) - np.repeat(np.cumsum(k) - k, k)) / np.repeat(k, k), 1.0)
+
+        def along(a: np.ndarray) -> np.ndarray:
+            a = np.asarray(a, dtype=np.float64)
+            with np.errstate(invalid="ignore"):
+                return a[i] + f * (a[i + 1] - a[i])
+
+        wy_s = along(water_y)
+        ir = np.rint(along(rc[:, 0])).astype(np.int64)
+        ic = np.rint(along(rc[:, 1])).astype(np.int64)
+        ok = (ir >= 0) & (ir < ny) & (ic >= 0) & (ic < nx) & np.isfinite(wy_s)
         if not ok.any():
             continue
         on[ir[ok], ic[ok]] = True
-        wy_r[ir[ok], ic[ok]] = np.interp(t, s, water_y)[ok]
-        w_r[ir[ok], ic[ok]] = np.interp(t, s, width_m)[ok]
+        wy_r[ir[ok], ic[ok]] = wy_s[ok]
+        w_r[ir[ok], ic[ok]] = along(width_m)[ok]
 
     carved = ground.astype(np.float32, copy=True)
     wet = np.zeros((ny, nx), dtype=np.float32)
