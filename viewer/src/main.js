@@ -2200,7 +2200,7 @@ function updateMovement(dt) {
 
     player.activity = 'DIORAMA VIEW';
     character.holder.position.y = 0;
-    character.setMotion(vehicles.riding ? VEHICLES[vehicles.kind].rider : 'idle');
+    character.setMotion(vehicles.riding ? vehicles.riderMotion : 'idle');
     character.update(dt);
     return;
   }
@@ -2447,8 +2447,11 @@ function updateRiding(dt, forwardInput, rightInput, sprint) {
   vehicles.placeRider(explorer);
   explorer.visible = state.camMode !== 'first' && !vehicles.hideRider;
   character.holder.position.y = 0;
-  // A glider pilot hangs level: the swim pose, held still
-  character.setMotion(cfg.rider, cfg.rider === 'swim' ? 0.02 : 1);
+  // Lying face down on the swim pose: a glider pilot hangs still in it; on an air mattress the
+  // arms paddle as fast as it moves
+  const riderMotion = vehicles.riderMotion;
+  const paddle = v.kind === 'canoe' ? Math.min(1, Math.abs(v.speed) / cfg.maxSpeed) : 0;
+  character.setMotion(riderMotion, riderMotion === 'swim' ? 0.02 + 1.2 * paddle : 1);
   character.update(dt);
   if (res.landed) leaveVehicle();
   else if (res.swamped) {

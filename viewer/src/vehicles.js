@@ -10,8 +10,9 @@
  * the rider's origin goes, in the vehicle's frame. The builders make a stand-in from primitives
  * that is on screen at once. MODELS then swaps in a downloaded glTF (packed by
  * experiments/pack_vehicles.py) when it has loaded; the glider and the canoe have none and are
- * simply what their builders make, as is the open jeep (a car skin whose MODELS entry has
- * `build` and no `url`).
+ * simply what their builders make, as are the open jeep, the inner tube and the air mattress
+ * (skins whose MODELS entry has `build` and no `url`). A builder may also set `rider`, the
+ * pose to ride in, in place of the vehicle's.
  */
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
@@ -117,6 +118,64 @@ function buildCanoe() {
       // The paddle dips side to side with the stroke
       const stroke = Math.min(1, Math.abs(state.speed) / 12);
       paddle.rotation.z = Math.sin(t * 4.2) * 0.45 * stroke;
+    },
+  };
+}
+
+/** A truck inner tube: the rider sits in the hole, knees over the front of the ring. */
+function buildInnerTube() {
+  const group = new THREE.Group();
+  const rubber = mat('#2a2c2f', { roughness: 0.6, flatShading: false });
+  const ring = new THREE.Mesh(new THREE.TorusGeometry(0.95, 0.38, 14, 32), rubber);
+  ring.rotation.x = Math.PI / 2;
+  ring.position.y = 0.12;
+  ring.castShadow = true;
+  group.add(ring);
+  // The valve stem, pointing up off the inner edge
+  tube(group, 0.05, [0.62, 0.3, 0.2], [0.68, 0.5, 0.22], mat('#9aa0a6', { metalness: 0.6, roughness: 0.4 }));
+  return {
+    group,
+    // The sitting pose has its hips a little behind the rider's origin: this puts them in the
+    // hole, low in the ring
+    seat: new THREE.Vector3(0, -0.6, -0.2),
+    rider: 'sit',
+    animate(state, dt, t) {
+      group.position.y += Math.sin(t * 1.9) * 0.07;
+      group.rotation.z += Math.sin(t * 1.3) * 0.05;
+      group.rotation.x += Math.sin(t * 1.1 + 1) * 0.04;
+    },
+  };
+}
+
+/** An inflatable pool mattress: ribbed, with a pillow at the head. The rider lies on it face down
+ * and paddles with their arms. */
+function buildAirMattress() {
+  const group = new THREE.Group();
+  const LENGTH = 3.6;
+  const WIDTH = 1.4;
+  const RIBS = 5;
+  const vinyl = [mat('#2f8fd8', { roughness: 0.45, flatShading: false }), mat('#f2f4f6', { roughness: 0.45, flatShading: false })];
+  const r = WIDTH / RIBS / 2;
+  for (let k = 0; k < RIBS; k++) {
+    const rib = new THREE.Mesh(new THREE.CapsuleGeometry(r, LENGTH - 2 * r - 0.5, 4, 10), vinyl[k % 2]);
+    rib.rotation.x = Math.PI / 2;
+    rib.position.set(-WIDTH / 2 + r * (2 * k + 1), 0.1, 0.25);
+    rib.castShadow = true;
+    group.add(rib);
+  }
+  const pillow = new THREE.Mesh(new THREE.CapsuleGeometry(0.26, WIDTH - 0.52, 4, 10), vinyl[0]);
+  pillow.rotation.z = Math.PI / 2;
+  pillow.position.set(0, 0.2, -LENGTH / 2 + 0.3);
+  pillow.castShadow = true;
+  group.add(pillow);
+  return {
+    group,
+    seat: new THREE.Vector3(0, 0.55, 0.35),
+    rider: 'swim',
+    animate(state, dt, t) {
+      group.position.y += Math.sin(t * 1.7) * 0.05;
+      group.rotation.z += Math.sin(t * 1.2) * 0.025;
+      group.rotation.x += Math.sin(t * 0.9 + 2) * 0.02;
     },
   };
 }
@@ -286,6 +345,12 @@ const MODELS = {
     { label: 'Tractor shovel', url: '/vehicles/car/tractor-shovel.glb', fit: { length: 7.32 }, yaw: Math.PI, y: 0, seat: [0, 1.6, 0.6], hideRider: true, wheels: CAR_WHEELS },
     { label: 'Truck', url: '/vehicles/car/truck.glb', fit: { length: 8.74 }, yaw: Math.PI, y: 0, seat: [0, 1.0, -1.5], hideRider: true, wheels: CAR_WHEELS },
     { label: 'Van', url: '/vehicles/car/van.glb', fit: { length: 8.15 }, yaw: Math.PI, y: 0, seat: [0, 1.0, -1.0], hideRider: true, wheels: CAR_WHEELS },
+  ],
+  // Built here, no downloads: K while paddling switches to the next. Each sets its rider's pose
+  canoe: [
+    { label: 'Canoe', build: buildCanoe },
+    { label: 'Inner tube', build: buildInnerTube },
+    { label: 'Air mattress', build: buildAirMattress },
   ],
   horse: [{ url: '/vehicles/horse/horse.glb', fit: { height: 4.5 }, yaw: Math.PI, y: 0, seat: [0, 2.05, -0.55], clips: { idle: 'Idle', walk: 'Walk', gallop: 'Gallop', jump: 'Gallop_Jump', jumpStand: 'Jump_toIdle' }, saddleBone: 'Torso', jumpSpan: { jump: [0.33, 1.15], jumpStand: [0.3, 1.2] } }],
 };
@@ -486,6 +551,10 @@ export function createVehicles({ scene, terrain }) {
     /** True while the rider is inside a closed vehicle and should not be drawn. */
     get hideRider() {
       return riding && Boolean(model?.hideRider);
+    },
+    /** The rider's pose on the current look (the vehicle's own, unless the look sets one). */
+    get riderMotion() {
+      return riding ? model?.rider || VEHICLES[state.kind].rider : null;
     },
     /** The nearest the third-person camera may come to the vehicle being ridden (0: no limit). */
     get viewDistance() {
