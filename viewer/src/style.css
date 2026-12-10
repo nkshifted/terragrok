@@ -543,6 +543,101 @@ button.pill {
   font-variant-numeric: tabular-nums;
 }
 
+/* ---------- Minimap (minimap.js): the compass grows into a round map ---------- */
+/* The map is drawn on the canvas under this panel, so the panel itself goes see-through and
+   the dial keeps only a dark ring for the compass points, the zoom buttons and the heading */
+#minimap,
+#minimap-zoom {
+  display: none;
+}
+#compass.map-on {
+  width: 190px;
+  padding: 0 0 4px;
+  background: none;
+  border-color: transparent;
+  box-shadow: none;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+#compass.map-on #compass-dial {
+  width: 172px;
+  height: 172px;
+  border: 0;
+  background: none;
+}
+#compass.map-on #minimap {
+  display: block;
+  position: absolute;
+  inset: 15px;
+  border-radius: 50%;
+  box-shadow:
+    0 0 0 15px rgba(15, 22, 33, 0.84),
+    0 0 0 16.5px rgba(255, 255, 255, 0.26),
+    0 8px 26px 16px rgba(0, 0, 0, 0.3);
+}
+#compass.map-on #compass-needle {
+  display: none;
+}
+#compass.map-on #compass-notch {
+  top: -2px;
+}
+#compass.map-on #compass-heading {
+  margin-top: 5px;
+  padding: 1px 8px;
+  border-radius: 8px;
+  background: rgba(15, 22, 33, 0.84);
+}
+/* You, in the middle: a pointer turned the way you are going */
+#minimap-me {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 0;
+  height: 0;
+  margin: -9px 0 0 -6px;
+  border-left: 6px solid transparent;
+  border-right: 6px solid transparent;
+  border-bottom: 15px solid #ffd166;
+  filter: drop-shadow(0 0 2px rgba(0, 0, 0, 0.9));
+  transform-origin: 6px 9px;
+}
+#compass.map-on #minimap-zoom {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  position: absolute;
+  right: -6px;
+  bottom: -2px;
+  pointer-events: auto;
+}
+#minimap-zoom button {
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border-radius: 50%;
+  border: 1px solid rgba(255, 255, 255, 0.3);
+  background: rgba(15, 22, 33, 0.92);
+  color: #eaf2ff;
+  font: 700 14px/20px system-ui, sans-serif;
+  cursor: pointer;
+}
+#minimap-zoom button:hover:not(:disabled) {
+  background: rgba(60, 90, 130, 0.95);
+}
+#minimap-zoom button:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+/* H hides the rest of the screen, not the map */
+body.hud-hidden #compass.map-on {
+  opacity: 1;
+  transform: none;
+}
+/* The coordinates move down to sit under the map */
+body.minimap-on #geo {
+  top: 222px;
+}
+
 /* Short messages from the game (vehicle summoned, cannot summon here, ...) */
 #toast {
   position: fixed;

@@ -172,9 +172,11 @@
       </div>
     </div>
 
-    <!-- Top-right Compass (rose turns with the camera; the notch at the top is where you are looking) -->
+    <!-- Top-right Compass (rose turns with the camera; the notch at the top is where you are looking).
+         With M it holds the minimap: a round isometric view around you, up the way you face. -->
     <div id="compass" class="panel" title="Compass: N is the north of this world's map">
       <div id="compass-dial">
+        <div id="minimap" aria-hidden="true"><div id="minimap-me"></div></div>
         <div id="compass-rose">
           <span class="pt n">N</span>
           <span class="pt e">E</span>
@@ -183,6 +185,10 @@
           <div id="compass-needle"></div>
         </div>
         <div id="compass-notch"></div>
+        <div id="minimap-zoom">
+          <button type="button" id="minimap-in" title="Zoom the minimap in">+</button>
+          <button type="button" id="minimap-out" title="Zoom the minimap out">−</button>
+        </div>
       </div>
       <div id="compass-heading">N 000°</div>
     </div>
@@ -206,7 +212,7 @@
       <div><strong>Space</strong> Horse / Car Jump · Glider: Catch the Wind</div>
       <div><strong>C</strong> Change Explorer · <strong>X</strong> Sit / Stand</div>
       <div><strong>Isometric:</strong> <strong>T</strong> / Dbl-Click Move Pin · <strong>F</strong> Find Pin</div>
-      <div><strong>1 / 2 / 3</strong> Camera · <strong>V</strong> Shader · <strong>H</strong> Hide UI</div>
+      <div><strong>1 / 2 / 3</strong> Camera · <strong>V</strong> Shader · <strong>H</strong> Hide UI · <strong>M</strong> Minimap</div>
       <button type="button" class="help-open-btn" data-help-open title="All the controls, and what each part of the screen does">
         <strong>?</strong> Full help
       </button>

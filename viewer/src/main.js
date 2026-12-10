@@ -38,6 +38,7 @@ import {
   tileKey,
 } from './seamAtlas.js';
 import { readoutReliefFactor, reliefConstants } from './earthRelief.js';
+import { MINIMAP_WIDTHS_M, clampZoom, createMinimap, loadMinimapSettings, saveMinimapSettings, zoomButtons } from './minimap.js';
 
 // ---------- Renderer & Scene ----------
 const canvas = document.getElementById('scene');
@@ -783,6 +784,12 @@ window.addEventListener('keydown', (e) => {
   if (k === '3') setCameraMode('diorama');
   if (k === 'v') setStyleMode((state.styleMode + 1) % 3);
   if (k === 'h') document.body.classList.toggle('hud-hidden');
+  if (k === 'm' && !e.repeat) {
+    minimapSettings.on = !minimapSettings.on;
+    saveMinimapSettings(minimapSettings);
+    syncMinimapUi();
+    if (state.camMode === 'diorama') showToast(minimapSettings.on ? 'Minimap on: it shows outside the isometric view' : 'Minimap off');
+  }
   if (k === 'c') setCharacter(character.presetIndex + 1);
   if (k === 'e') toggleMount();
   if (k === 'x' && !e.repeat) toggleSit();
@@ -1803,11 +1810,18 @@ function teleportTo(landmarkKey) {
   }
 }
 
-function syncFogDensity() {
+function fogDensityFor(mode) {
   const span = world?.meta?.worldSpan || 2400;
   const spanFactor = Math.min(2400 / Math.max(span, 2400), 1.0);
   const baseFog = 0.00044 * (0.62 + 0.38 * spanFactor);
-  const fogVal = state.camMode === 'diorama' ? baseFog * 0.24 : baseFog;
+  return mode === 'diorama' ? baseFog * 0.24 : baseFog;
+}
+
+function syncFogDensity() {
+  setFogDensity(fogDensityFor(state.camMode));
+}
+
+function setFogDensity(fogVal) {
   if (terrainMat) terrainMat.uniforms.uFogDensity.value = fogVal;
   for (const m of farMats()) m.uniforms.uFogDensity.value = fogVal;
   if (waterMat) waterMat.uniforms.uFogDensity.value = fogVal;
@@ -1882,6 +1896,7 @@ function setCameraMode(mode) {
   rebuildDrillBoxOverlay();
   rebuildCloseupBox();
   updatePropsTransformAll();
+  syncMinimapUi();
 }
 
 function setStyleMode(styleIdx) {
@@ -2578,6 +2593,11 @@ function updateTelemetry() {
     const label = `${names[Math.round(heading / 45) % 8]} ${String(Math.round(heading) % 360).padStart(3, '0')}°`;
     if (elCompassHeading.textContent !== label) elCompassHeading.textContent = label;
   }
+  // The minimap's pointer: which way you are going, against the way the camera (map up) faces
+  if (minimapShowing() && elMinimapMe) {
+    const turn = THREE.MathUtils.radToDeg(player.yaw - camRig.yaw - Math.PI);
+    elMinimapMe.style.transform = `rotate(${(-turn).toFixed(1)}deg)`;
+  }
 
   // Tile-stream progress rides along on the subtitle line
   const stream = tileStream?.describe() || '';
@@ -2628,6 +2648,67 @@ function animate() {
 
   updateTelemetry();
   renderer.render(scene, camera);
+  if (world && minimapShowing()) drawMinimap();
+}
+
+// ---------- Minimap (minimap.js) ----------
+const minimapSettings = loadMinimapSettings();
+const elCompass = document.getElementById('compass');
+const elMinimapMe = document.getElementById('minimap-me');
+const elMinimapIn = document.getElementById('minimap-in');
+const elMinimapOut = document.getElementById('minimap-out');
+const minimap = createMinimap(renderer, document.getElementById('minimap'));
+
+/** Shown when it is on, except in the isometric view, which already is the map. */
+function minimapShowing() {
+  return minimapSettings.on && state.camMode !== 'diorama';
+}
+
+function syncMinimapUi() {
+  const showing = minimapShowing();
+  elCompass?.classList.toggle('map-on', showing);
+  document.body.classList.toggle('minimap-on', showing);
+  const can = zoomButtons(minimapSettings.zoom);
+  if (elMinimapIn) elMinimapIn.disabled = !can.zoomIn;
+  if (elMinimapOut) elMinimapOut.disabled = !can.zoomOut;
+}
+
+function zoomMinimap(step) {
+  minimapSettings.zoom = clampZoom(minimapSettings.zoom + step);
+  saveMinimapSettings(minimapSettings);
+  syncMinimapUi();
+}
+for (const [el, step] of [[elMinimapIn, -1], [elMinimapOut, 1]]) {
+  el?.addEventListener('click', () => {
+    zoomMinimap(step);
+    el.blur(); // so Space jumps rather than pressing the button again
+  });
+}
+syncMinimapUi();
+
+/** The map's look: the isometric view's, without the grass, the sky or the explorer (a pointer marks you). */
+function drawMinimap() {
+  minimap.render(
+    scene,
+    { target: player.pos, yaw: camRig.yaw, widthM: MINIMAP_WIDTHS_M[minimapSettings.zoom] },
+    (draw) => {
+      const grassWas = grassObj?.mesh.visible;
+      const explorerWas = explorer.visible;
+      const skyWas = skyDome.visible;
+      if (grassObj) grassObj.mesh.visible = false;
+      explorer.visible = false;
+      skyDome.visible = false;
+      setFogDensity(fogDensityFor('diorama'));
+      try {
+        draw();
+      } finally {
+        if (grassObj) grassObj.mesh.visible = grassWas;
+        explorer.visible = explorerWas;
+        skyDome.visible = skyWas;
+        syncFogDensity();
+      }
+    }
+  );
 }
 
 // ---------- Boot ----------

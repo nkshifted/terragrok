@@ -59,3 +59,8 @@ test('each section has rows of keys and what they do, and the subtitle names the
   }
   assert.match(helpContent(mode('earth'), 'explorer').subtitle, /Earth/);
 });
+
+test('the explorer help explains the minimap, and the landing help does not', () => {
+  assert.match(text(helpContent(mode('earth'), 'explorer')), /Minimap/);
+  assert.doesNotMatch(text(helpContent(mode('full'), 'landing')), /Minimap/);
+});
