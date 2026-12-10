@@ -18,7 +18,8 @@ Wrangler (the site deploy).
    - scope **Entire Account**: Account Settings Read, Workers R2 Storage Edit, Cloudflare Pages
      Edit, and the API Tokens permission (Edit);
    - scope **All Domains** (the zone doesn't exist yet, so not a specific domain): Zone Edit,
-     DNS Edit, Cache Rules Edit, Transform Rules Edit, SSL and Certificates Edit, Cache Purge.
+     DNS Edit, Cache Settings Edit (it covers Cache Rules), Transform Rules Edit, SSL and Certificates
+     Edit, and Cache with Purge.
 
    The dashboard may say Write where this list says Edit.
 
