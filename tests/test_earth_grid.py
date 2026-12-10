@@ -269,6 +269,29 @@ def test_flat_sea_takes_its_depth_from_the_coarse_soundings():
     assert np.array_equal(part[:, 15:-1], out[:, 35:-1])
 
 
+def test_flat_sea_shelves_from_the_land_only_not_from_the_real_sea_beside_it():
+    # Where a flat block meets sea with soundings there is no shore: no shallow line along it
+    from earth_bake import sea_level_water
+
+    src = np.full((60, 80), 40.0, dtype=np.float32)
+    src[:, 10:50] = 0.0  # the flat block
+    src[:, 50:] = -82.0  # real soundings
+    out = sea_level_water(src, np.full(src.shape, -82.0, dtype=np.float32))
+    assert float(out[30, 49]) == -82.0 and float(out[30, 48]) == -82.0
+    assert float(out[30, 10]) > -82.0, "but it still shelves up to the land"
+
+
+def test_flat_sea_over_a_deep_basin_is_as_deep_as_the_basin():
+    # The South Adriatic: a flat block beside soundings of 1200 m has no shallower floor of its own
+    from earth_bake import sea_level_water
+
+    src = np.full((60, 80), 40.0, dtype=np.float32)
+    src[:, 10:] = 0.0
+    out = sea_level_water(src, np.full(src.shape, -1200.0, dtype=np.float32))
+    assert float(out[30, 40]) == -1200.0
+    assert -1200.0 < float(out[30, 10]) < 0.0 and float(out[30, 10]) > float(out[30, 14]), "shelving from the shore"
+
+
 def test_a_sheet_that_wavers_by_a_few_centimetres_is_still_flat_sea():
     # Kane Basin: the sheet is 6.2 and 6.3 m in patches, not one value
     from earth_bake import sea_level_water
@@ -305,9 +328,9 @@ def test_flat_zero_water_the_coarse_source_calls_land_is_still_water():
     from earth_bake import FLAT_SEA_UNSOUNDED_M, sea_level_water
 
     src = np.full((60, 60), 200.0, dtype=np.float32)
-    src[25:35, :] = 0.0
+    src[15:45, :] = 0.0
     out = sea_level_water(src, np.full(src.shape, 40.0, dtype=np.float32))
-    assert float(out[25:35].max()) < 0.0 and float(out[30, 30]) == -FLAT_SEA_UNSOUNDED_M
+    assert float(out[15:45].max()) < 0.0 and float(out[30, 30]) == -FLAT_SEA_UNSOUNDED_M
 
 
 def test_a_dry_basin_keeps_its_true_height():

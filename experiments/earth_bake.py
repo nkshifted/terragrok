@@ -262,13 +262,14 @@ def land_tiles() -> np.ndarray:
 
 
 SEA_MIN_DEPTH = 0.2  # world metres
-SEA_WATER_SHELVE_M = 40.0  # depth given to flat water, per source pixel from the shore...
-SEA_WATER_MAX_M = 400.0  # ...up to this (so it never looks further than SOURCE_PAD_PX)...
-FLAT_SEA_UNSOUNDED_M = 20.0  # ...and no deeper than the coarse soundings, or this where they have none
-FLAT_SEA_RANGE_M = (-5.0, 10.0)  # a flat sheet at these heights is sea where the coarse source has sea
 COARSE_Z = 7  # the coarse source, 8x coarser than TERRARIUM_Z: its sea has soundings (Kane Basin is flat to z8)
-FLAT_SHEET_TOL_M = 0.25  # where the coarse sea is deep, neighbours this close are one sheet (Kane Basin's wavers 6.2-6.3 m);
-# elsewhere only equal ones are: low coast a few centimetres above the sea is land
+FLAT_SEA_RANGE_M = (-5.0, 10.0)  # a flat sheet at these heights is sea where the coarse source has sea
+FLAT_SEA_UNSOUNDED_M = 20.0  # flat sea's floor is the coarse soundings, but at least this deep
+SEA_SHELF_PX = 10  # it deepens from the shore to that floor over this many source pixels (< SOURCE_PAD_PX)...
+SEA_SHELVE_M = 40.0  # ...and by at least this much a pixel, or a softened coast creeps out over it
+# Where the coarse sea is deeper than FLAT_SEA_UNSOUNDED_M, neighbours this close are one sheet (Kane
+# Basin's wavers between 6.2 and 6.3 m); elsewhere only equal ones are: low coast is land
+FLAT_SHEET_TOL_M = 0.25
 
 
 def _same_as_neighbours(a: np.ndarray, tol: np.ndarray) -> np.ndarray:
@@ -284,13 +285,13 @@ def sea_level_water(mosaic: np.ndarray, coarse: np.ndarray) -> np.ndarray:
     Open sea has soundings, but fjords, estuaries, much coastal water and whole blocks of the
     source (Nova Scotia, the Gulf of St Lawrence, Kane Basin) are one flat value: 0 m, or a little
     above or below. They baked as bare ground, or as a trench of made-up depth beside the real
-    sea floor. `coarse` is the source at COARSE_Z on the same pixels, whose sea has soundings. A
-    pixel with at least six of its eight neighbours at its own value (within FLAT_SHEET_TOL_M where
-    the coarse sea is deeper than FLAT_SEA_UNSOUNDED_M) is
+    sea floor. `coarse` is the source at COARSE_Z on the same pixels, whose sea has soundings.
+
+    A pixel with at least six of its eight neighbours at its own value (see FLAT_SHEET_TOL_M) is
     water if that value is 0, or is in FLAT_SEA_RANGE_M where the coarse source has sea; so are the
-    pixels of that value touching it. The water shelves away from the land, no deeper than the coarse soundings (or
-    FLAT_SEA_UNSOUNDED_M where they have none). The rules look only a few pixels around, and the
-    coarse source is read by position, so tiles agree.
+    pixels of that value touching it. The water deepens from the land (not from sea with soundings
+    beside it) over SEA_SHELF_PX to the coarse soundings, at least FLAT_SEA_UNSOUNDED_M deep. The
+    rules look only a few pixels around, and the coarse source is read by position, so tiles agree.
     """
     lo, hi = FLAT_SEA_RANGE_M
     candidate = (mosaic == 0.0) | ((mosaic >= lo) & (mosaic <= hi) & (coarse < 0.0))
@@ -308,16 +309,15 @@ def sea_level_water(mosaic: np.ndarray, coarse: np.ndarray) -> np.ndarray:
         for dx in (-1, 0, 1):
             rim |= ps[1 + dy : 1 + dy + h, 1 + dx : 1 + dx + w] & (np.abs(p[1 + dy : 1 + dy + h, 1 + dx : 1 + dx + w] - mosaic) <= tol)
     water = candidate & (seed | rim)
-    reach = int(math.ceil(SEA_WATER_MAX_M / SEA_WATER_SHELVE_M))
-    # Distance to the nearest ground that is not this water, capped, by repeated erosion: the
-    # same answer whatever part of the world the mosaic happens to cover
+    # Distance to the nearest land, capped, by repeated erosion: the same answer whatever part of
+    # the world the mosaic happens to cover. Sea with soundings beside the water is not a shore.
     dist = np.zeros(mosaic.shape, dtype=np.float32)
-    inside = water.copy()
-    for _ in range(reach):
+    inside = water | (mosaic < 0.0)
+    for _ in range(SEA_SHELF_PX):
         dist += inside
         inside = binary_erosion(inside, border_value=1)
     floor = np.minimum(coarse, -FLAT_SEA_UNSOUNDED_M)
-    depth = np.maximum(-np.minimum(dist * SEA_WATER_SHELVE_M, SEA_WATER_MAX_M), floor)
+    depth = np.minimum(floor * (dist / SEA_SHELF_PX), np.maximum(-dist * SEA_SHELVE_M, floor))
     return np.where(water, depth, mosaic).astype(mosaic.dtype)
 
 
