@@ -32,12 +32,15 @@ Wrangler (the site deploy).
    ```
    It holds the setup token and the account id. It is git-ignored: the repository is public.
 4. **Run `mise install`** so tofu 1.13.9 is on PATH, then **`just infra-init` and
-   `just infra-apply`.**
+   `just infra-apply`.** The first apply is expected to stop at `cloudflare_r2_custom_domain.tiles`
+   ("zone … not found" or "zone id is not valid"): R2 attaches a domain only to an active zone.
+   Everything else is created.
 5. **At GoDaddy,** set moviesgonebad.com's nameservers to the output of
-   `just infra-output name_servers`.
+   `just infra-output name_servers`. It reads the saved state, so it works after the failed
+   apply; the zone's Overview page in the dashboard shows the same two names.
 6. **Wait for the zone to become active.** That takes from minutes to a few hours; the zone's
-   Overview page in the dashboard shows its status.
-7. **Run `just infra-apply` again** if anything was created before the zone was active.
+   Overview page shows its status, and its "Check nameservers now" button can speed it up.
+7. **Run `just infra-apply` again.** It creates the tile domain.
 8. **Run `just deploy-tiles`, then `just deploy-site`.**
 9. **Check the result.** Open `https://terragrok.moviesgonebad.com` in a private window. In
    DevTools, confirm the tiles load from `terragrok-tiles.moviesgonebad.com` and carry a
