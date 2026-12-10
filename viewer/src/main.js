@@ -177,6 +177,17 @@ const EXPLORER_HEIGHT = 3.3;
 const character = createCharacter({
   parent: explorer,
   height: EXPLORER_HEIGHT,
+  // Compile the new body's shaders (with this scene's lights) and upload its textures while
+  // the old body is still shown: done on first draw instead, it froze the view for seconds
+  prepare: async (root) => {
+    await renderer.compileAsync(root, camera, scene);
+    root.traverse((o) => {
+      if (!o.isMesh) return;
+      for (const m of [].concat(o.material)) {
+        for (const key of ['map', 'normalMap', 'roughnessMap', 'metalnessMap', 'aoMap']) if (m[key]) renderer.initTexture(m[key]);
+      }
+    });
+  },
   onReady: () => {
     const puppet = Boolean(CHARACTER_PRESETS[character.presetIndex]?.puppet);
     for (const part of explorer.children) {

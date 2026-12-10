@@ -188,24 +188,17 @@ async function loadBody(preset) {
   return root;
 }
 
-function disposeModel(root) {
-  root.traverse((o) => {
-    if (!o.isMesh) return;
-    o.geometry.dispose();
-    for (const m of [].concat(o.material)) {
-      for (const key of ['map', 'normalMap', 'roughnessMap', 'metalnessMap']) m[key]?.dispose();
-      m.dispose();
-    }
-  });
-}
 
 /**
  * @param {object} opts
  * @param {THREE.Object3D} opts.parent   group that is positioned and turned as the player
  * @param {number} opts.height           standing height in world units
  * @param {() => void} [opts.onReady]    called each time a preset has finished loading
+ * @param {(root: THREE.Object3D) => Promise<void>} [opts.prepare]  readies a built body for the
+ *   GPU (compiles its shaders, uploads its textures) before it is shown, so the switch to it
+ *   does not stall a frame
  */
-export function createCharacter({ parent, height, onReady }) {
+export function createCharacter({ parent, height, onReady, prepare }) {
   const holder = new THREE.Group();
   holder.scale.setScalar(height / MODEL_HEIGHT_M);
   parent.add(holder);
@@ -231,45 +224,59 @@ export function createCharacter({ parent, height, onReady }) {
     current = next;
   }
 
+  // Each preset is built once and kept: switching back to it costs no requests, no shader
+  // compiles and no texture uploads. index -> Promise<{ root, mixer, actions, legRest }>
+  const built = new Map();
+
+  function build(i) {
+    if (!built.has(i)) {
+      const job = (async () => {
+        const [clips, root] = await Promise.all([loadClips(), loadBody(CHARACTER_PRESETS[i])]);
+        const mixer = new THREE.AnimationMixer(root);
+        const actions = new Map();
+        for (const [name, clipName] of Object.entries(MOTIONS)) {
+          const clip = clips.get(clipName);
+          if (clip) actions.set(name, mixer.clipAction(clip));
+        }
+        const legRest = LEG_BONES.map((name) => root.getObjectByName(name)).filter(Boolean).map((bone) => ({ bone, rest: bone.quaternion.clone() }));
+        if (prepare) await prepare(root).catch((err) => console.warn('[character] prepare failed', err.message));
+        return { root, mixer, actions, legRest };
+      })();
+      built.set(i, job);
+      job.catch(() => built.delete(i)); // a failed load is tried again next time
+    }
+    return built.get(i);
+  }
+
+  function detach() {
+    if (!model) return;
+    mixer.stopAllAction();
+    holder.remove(model);
+    model.position.y = 0;
+    for (const { bone, rest } of legRest) bone.quaternion.copy(rest);
+    model = null;
+    mixer = null;
+    actions = new Map();
+    current = null;
+  }
+
+  /** The current body stays on screen until the next one is built and ready to draw. */
   async function setPreset(index) {
     const i = ((index % CHARACTER_PRESETS.length) + CHARACTER_PRESETS.length) % CHARACTER_PRESETS.length;
     if (i === presetIndex) return;
     presetIndex = i;
     const token = ++loadToken;
     if (CHARACTER_PRESETS[i].puppet) {
-      if (model) {
-        mixer.stopAllAction();
-        holder.remove(model);
-        disposeModel(model);
-      }
-      model = null;
-      mixer = null;
-      actions = new Map();
-      current = null;
+      detach();
       onReady?.();
       return;
     }
-    const [clips, root] = await Promise.all([loadClips(), loadBody(CHARACTER_PRESETS[i])]);
-    if (token !== loadToken) {
-      disposeModel(root);
-      return;
-    }
-    if (model) {
-      mixer.stopAllAction();
-      holder.remove(model);
-      disposeModel(model);
-    }
-    model = root;
+    const next = await build(i);
+    if (token !== loadToken) return; // another preset was picked meanwhile; this one stays built
+    detach();
+    ({ root: model, mixer, actions, legRest } = next);
     holder.add(model);
-    legRest = LEG_BONES.map((name) => model.getObjectByName(name)).filter(Boolean).map((bone) => ({ bone, rest: bone.quaternion.clone() }));
     sitBlend = 0;
-    mixer = new THREE.AnimationMixer(model);
-    actions = new Map();
-    for (const [name, clipName] of Object.entries(MOTIONS)) {
-      const clip = clips.get(clipName);
-      if (clip) actions.set(name, mixer.clipAction(clip));
-    }
-    current = null;
     play(motion, 0);
     onReady?.();
   }
