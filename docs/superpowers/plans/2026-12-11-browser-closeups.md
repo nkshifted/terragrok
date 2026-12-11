@@ -35,7 +35,7 @@
   - `climate_n = 512`; `min_lake_depth_m = 0.55`.
 - Local ids are `earth_closeup_local_<slug>`, where `slug` follows `earth_closeup.slug`: NFKD, ASCII, lower case, non-alphanumerics → `_`, trimmed, at most 40 characters.
 - Refused, each with a message saying why:
-  - pins whose close-up reaches within 1.4° of 180° longitude (the `earth_dateline` strip);
+  - until Task 11, pins whose close-up reaches within 1.4° of 180° longitude (the `earth_dateline` strip);
   - until Task 10, pins BedMachine covers.
 - R2 budget for the pieces: about 10 GB in all, and at most about 30 MB fetched for one close-up. Over that, the climate is reduced before upload.
 - Python stays the reference. `earth_closeup.py` and the server's `/api/earth/closeup` don't change. `closeups` and `full` modes keep using the server.
@@ -265,7 +265,7 @@
     - "a close-up shows between 8 and 400 km".
 
     It adds two refusals of its own:
-    - "close-ups near 180° longitude can't be made in the browser yet", for the dateline strip;
+    - "close-ups near 180° longitude can't be made in the browser yet", for the dateline strip (lifted in Task 11);
     - "close-ups this close to the edge of the map can't be made yet", when the padded window passes ±85.0511°.
   - `bakeCloseup(req: {name, lat, lon, km, redRock = 0}, deps: {getTile, getPiece /* the `get` passed to `loadPieces`; it also reads `index.json` */, onProgress(step: string, fraction: number), signal: AbortSignal}, opts = {tilePx: 2048}) -> Promise<{id, meta: object, files: Record<suffix, Uint8Array>}>`.
     - It follows `bake_closeup` line by line, and `meta` has the same keys and values.
@@ -383,7 +383,40 @@
 - [ ] **Step 4:** Add a Greenland ice edge to `compare_closeup_bakes`, run it, and add the row to `docs/closeup-comparison.md`.
 - [ ] **Step 5:** Commit. Re-cut the pieces with ice in `out/closeup_pieces/`.
 
-### Task 11: Upload, deploy, and check in both browsers
+### Task 11: Ground near 180°
+
+The AWS Terrain Tiles are misplaced in the 4 zoom-10 columns either side of 180° (terragrok-0cv). The Python bake takes land there from the Copernicus DEM GLO-30, and the sea floor from Terrarium zoom 6 (`earth_dateline`). The Copernicus bucket sends no `Access-Control-Allow-Origin` header (checked 2026-12-11), so a browser can't read it. Its tiles in the strip are therefore copied to R2 as pieces.
+
+**Files:**
+- Modify: `experiments/closeup_pieces.py`. Add `--dateline`, which writes `closeup_pieces/copernicus/<copernicus_name>.bin` for every 1°×1° Copernicus tile whose longitude span touches the strip plus the blend, and which exists (a 404 means open ocean: no file). The format is int16 metres with the tile's affine transform, deflated, documented in the docstring. The index gains `dateline: [<copernicus_name>, ...]`. The script prints the count and total size.
+- Create: `viewer/src/closeupBake/dateline.js`
+- Create: `viewer/tests/closeupDateline.test.mjs`
+- Modify: `viewer/src/closeupBake/elevation.js`. `readElevation` calls `blendDateline` when `touchesStrip`.
+- Modify: `viewer/src/closeupBake/bake.js` and `checkRequest`: drop the dateline refusal.
+- Modify: `experiments/closeup_fixtures.py`: add a `dateline` section.
+
+**Interfaces:**
+- Consumes: `getPiece` (Task 7), Terrarium `getTile` (Task 3).
+- Produces: ports of `earth_dateline` with the same constants (`STRIP_DEG = 4·360/1024`, `BLEND_DEG = 0.1`, `SEA_Z = 6`, `SEA_CEILING_M`, `LAND_MIN_M`, `TILE_SLACK_DEG`):
+  - `datelineWeight(lonDeg) -> Float32Array`;
+  - `touchesStrip(lonMin, lonMax) -> boolean`;
+  - `datelineElevation(lons, lats, realMPerPx, deps) -> Promise<Grid>`;
+  - `blendDateline(elev: Grid, lons, lats, realMPerPx, deps) -> Promise<Grid>`.
+
+  A Copernicus tile missing from the index is open ocean, exactly as a `.missing` marker is in Python.
+
+- [ ] **Step 1:** Fixture. Run `blend_dateline` on a 96² window straddling 180° at Taveuni (−16.85, 179.95, 45 km), using two synthetic Copernicus tiles and synthetic zoom-6 sea tiles, monkeypatched in.
+- [ ] **Step 2:** Failing tests:
+  - `datelineWeight` is exact at 0.0, `STRIP_DEG` and `STRIP_DEG + BLEND_DEG` from 180°;
+  - `touchesStrip(178, 179) === false`, and `touchesStrip(178.5, 179.5) === true`;
+  - `blendDateline` is within 0.05 m of the fixture;
+  - `checkRequest({name:'Taveuni', lat:-16.85, lon:179.95, km:45})` no longer throws.
+- [ ] **Step 3:** Run `node --test tests/closeupDateline.test.mjs`. Expected: FAIL.
+- [ ] **Step 4:** Implement `dateline.js`, the pieces option, and the bake changes. Run all the viewer tests. Expected: PASS.
+- [ ] **Step 5:** Cut the dateline pieces into `out/closeup_pieces/`. Add Taveuni to `compare_closeup_bakes`, run it, and add its row to `docs/closeup-comparison.md`.
+- [ ] **Step 6:** Commit.
+
+### Task 12: Upload, deploy, and check in both browsers
 
 **Files:**
 - Modify: `scripts/deploy_tiles.py`: an option `--closeup-pieces out/closeup_pieces`, which uploads under `closeup_pieces/` with the same content types and cache headers as the tiles (`application/octet-stream` for `.bin`, `application/json` for `index.json`).
