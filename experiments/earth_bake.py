@@ -32,7 +32,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import numpy as np
-from scipy.ndimage import binary_dilation, binary_erosion, gaussian_filter, map_coordinates, minimum_filter, uniform_filter, zoom
+from scipy.ndimage import binary_dilation, binary_erosion, distance_transform_edt, gaussian_filter, map_coordinates, minimum_filter, uniform_filter, zoom
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -73,7 +73,7 @@ MAX_SLOPE_DEG = 72.0
 MANIFEST_NAME = "earth_manifest.json"
 # Raised whenever a change here or in the steps a tile goes through alters what is baked. A tile
 # of an older version is baked again by the next run, so a planet is never left half and half.
-BAKE_VERSION = 13  # 11: flat sea from the coarse soundings, rivers stamped segment by segment; 12: those stamps rounded alike in every tile; 13: river slopes, climate and refinement alike in neighbouring tiles
+BAKE_VERSION = 14  # 11: flat sea from the coarse soundings, rivers stamped segment by segment; 12: those stamps rounded alike in every tile; 13: river slopes, climate and refinement alike in neighbouring tiles; 14: rivers and lakes cut before the desert dunes, which keep away from them
 SOURCE_PAD_PX = 12  # source pixels read beyond a tile's outermost sample, for the filters below
 # The source has small bad patches: holes a few pixels across and hundreds of metres deep.
 SOURCE_PIT_M = 150.0
@@ -163,8 +163,8 @@ def upgrade_action(bake: int | None, in_ice: bool, in_old: bool, may_exist: bool
         return "bake" if may_exist else "skip"  # open sea: never a tile, and no version makes it one
     if bake == BAKE_VERSION:
         return "skip"
-    if bake < 13:
-        return "skip"  # 11 to 13 changed every tile with a river or flat sea (13: every tile): `bake_all` bakes it in full
+    if bake < 14:
+        return "skip"  # 11 to 14 changed every tile with a river or flat sea (13: every tile; 14: every desert or snow tile with water): `bake_all` bakes it in full
     if (in_ice and bake < 9) or (in_old and bake < 7) or in_join:
         return "bake"  # 8 and 9 changed the ground BedMachine covers, 5 to 7 the basins and the join, 10 the join's ground
     return "skip" if bake < 4 else "mark"  # older than 4: `bake_all` bakes it in full
@@ -441,6 +441,20 @@ def read_climate(gi: int, gj: int, n: int = 512, margin: int = 16) -> dict[str, 
 INLAND_MASK = 32
 
 
+WATER_CALM_PX = (4.0, 16.0)  # the refinement is off this close to water, full this far away
+
+
+def near_water(wet: np.ndarray, lake: np.ndarray) -> np.ndarray:
+    """1 at and near a river or lake, fading to 0 over WATER_CALM_PX (pixels from the water).
+    Distances are measured on the padded tile, whose margin covers them, so neighbours agree."""
+    water = (wet > 0.05) | lake
+    if not water.any():
+        return np.zeros(wet.shape, dtype=np.float32)
+    d = distance_transform_edt(~water)
+    near, far = WATER_CALM_PX
+    return np.clip((far - d) / (far - near), 0.0, 1.0).astype(np.float32)
+
+
 def to_world_heights(
     elev_m: np.ndarray, dry: np.ndarray | None = None, extra_land: np.ndarray | None = None, relief: np.ndarray | None = None
 ) -> np.ndarray:
@@ -522,19 +536,12 @@ def bake_tile(gi: int, gj: int, n: int = TILE_PX, worlds_dir: Path = VIEWER_WORL
     clim = read_climate(gi, gj, 512, clim_margin)
     temp_c, precip_mm, t_season = (climate_on_tile(clim[k], n, margin, clim_margin) for k in ("temp", "precip", "season"))
 
-    # The refinement smooths ground colder than -2.5 C into snowfields, which suits invented
-    # terrain; real ice is already in the heights, and smoothing it flattens every high summit
-    elev = _apply_biome_surface_refinement(
-        elev,
-        np.maximum(temp_c, -2.5),
-        precip_mm,
-        world_span_m=WORLD_SPAN_M * pad_n / n,
-        seed=DETAIL_SEED,
-        origin_px=(float(gi * (n - 1) - margin), float(gj * (n - 1) - margin)),
-        min_weight=0.0,  # a pass any weight at all calls for, or two tiles disagree at their edge
-    )
     # Lakes and rivers are cut in on the padded ground, from data that is the same for every
-    # tile, so what is cut near an edge is the same in the tile beyond it
+    # tile, so what is cut near an edge is the same in the tile beyond it. They are cut in on the
+    # real ground, before the refinement below: its desert dunes rise and fall by up to 5 world
+    # metres (170 real), and a river's water follows the lowest ground along it, so a dune trough
+    # on a valley floor pulled whole rivers 100 m under the lakes they run into (the Colorado at
+    # Lake Havasu, 34.55N 114.37W)
     world_m_per_px = WORLD_SPAN_M / (n - 1)
     assert margin >= network_reach_px(world_m_per_px), "the margin must cover what a tile's rivers depend on"
     elev, lake_pad, level_pad = real_lakes(
@@ -543,6 +550,21 @@ def bake_tile(gi: int, gj: int, n: int = TILE_PX, worlds_dir: Path = VIEWER_WORL
     courses, rivers_data = network_rivers(elev, lake_pad, level_pad, gi, gj, n, margin, world_m_per_px)
     lake_block = binary_dilation(lake_pad, iterations=1) if lake_pad.any() else None
     elev, wet = carve_channels(elev, courses, world_m_per_px, blocked=lake_block)
+
+    # The refinement smooths ground colder than -2.5 C into snowfields, which suits invented
+    # terrain; real ice is already in the heights, and smoothing it flattens every high summit
+    refined = _apply_biome_surface_refinement(
+        elev,
+        np.maximum(temp_c, -2.5),
+        precip_mm,
+        world_span_m=WORLD_SPAN_M * pad_n / n,
+        seed=DETAIL_SEED,
+        origin_px=(float(gi * (n - 1) - margin), float(gj * (n - 1) - margin)),
+        min_weight=0.0,  # a pass any weight at all calls for, or two tiles disagree at their edge
+    )
+    # ...and leaves rivers, lakes and the ground beside them as they are: a floodplain or a
+    # shore has no dunes, and a trough beside the water would stand lower than the water
+    elev = elev + (refined - elev) * (1.0 - near_water(wet, lake_pad))
     crop = slice(margin, margin + n)
     lake_mask = np.ascontiguousarray(lake_pad[crop, crop])
     lake_level = np.ascontiguousarray(level_pad[crop, crop])
