@@ -1304,7 +1304,7 @@ function rebuildTileDecor(win) {
       return Array.isArray(r) ? pts : { ...r, points: pts };
     });
     if (rivers.length) {
-      d.river = buildRiverSystem(rivers, surface);
+      d.river = buildRiverSystem(rivers, surface, notSea);
       d.river.mesh.scale.y = state.vScale;
       scene.add(d.river.mesh);
     }
@@ -1640,7 +1640,7 @@ async function loadWorld(worldId) {
   // 3. Real 3D Flowing River Ribbons & Flat-Surfaced Alpine/Valley Lakes
   // Sample full-resolution heightfield (not a downsampled mesh) so ribbons hug 2K/4K riverbeds
   const sampleRenderedMeshHeight = (wx, wz) => sampleHeight(wx, wz) / Math.max(state.vScale, 1e-6);
-  riverObj = buildRiverSystem(splines, sampleRenderedMeshHeight);
+  riverObj = buildRiverSystem(splines, sampleRenderedMeshHeight, notSea);
   riverObj.mesh.scale.y = state.vScale;
   scene.add(riverObj.mesh);
 

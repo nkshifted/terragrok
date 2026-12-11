@@ -12,16 +12,21 @@ import * as THREE from 'three';
  *  - Centerline elevation receives a small capped clearance lift (<= +0.60 m) above the
  *    rendered mesh triangle so narrow streams never suffer terrain "dirt bridges".
  *  - Springs fade in gently at their source; coastal estuaries fade smoothly into sea level.
+ *  - Water is kept up at sea level only where the sea can be: `notSea(x, z)` marks dry land
+ *    below sea level (the Dead Sea's shore), where a river runs on down with its ground.
  *
  * Each river entry: { source: 'lake'|'spring', dest: 'sea'|'lake'|'confluence', points: [[x,z,y,w,slope], ...] }
  */
-export function buildRiverSystem(riversData, sampleMeshHeight = null) {
+export function buildRiverSystem(riversData, sampleMeshHeight = null, notSea = null) {
   const positions = [];
   const uvs = [];
   const slopes = [];
   const headFades = [];
   const indices = [];
   let vertOffset = 0;
+
+  // The lowest a river's water may be: just over the sea where the sea can be, else no limit
+  const seaFloor = (x, z) => (notSea?.(x, z) ? -Infinity : 0.04);
 
   function findBankHalfWidth(x, z, dirX, dirZ, maxHalfW, waterY) {
     if (!sampleMeshHeight || maxHalfW <= 2.4) return maxHalfW;
@@ -92,12 +97,13 @@ export function buildRiverSystem(riversData, sampleMeshHeight = null) {
       // Physically ground river water surface strictly to the rendered riverbed:
       //  - Floor: bedY + 0.12m (never buried by terrain mesh triangles!)
       //  - Ceiling: bedY + maxWaterDepth (0.28..0.72m — NEVER hovers 3-4ft in the air so you can NEVER walk under it!)
-      let y = Math.max(yRaw, 0.04);
+      const seaY = seaFloor(x, z);
+      let y = Math.max(yRaw, seaY);
       if (sampleMeshHeight) {
         const meshCenterY = sampleMeshHeight(x, z);
         const maxWaterDepth = 0.28 + Math.min(width * 0.014, 0.44);
-        const minY = Math.max(meshCenterY + 0.12, 0.04);
-        const maxY = Math.max(meshCenterY + maxWaterDepth, 0.04);
+        const minY = Math.max(meshCenterY + 0.12, seaY);
+        const maxY = Math.max(meshCenterY + maxWaterDepth, seaY);
         y = Math.max(minY, Math.min(y, maxY));
       }
       waterYs[i] = y;
@@ -115,7 +121,8 @@ export function buildRiverSystem(riversData, sampleMeshHeight = null) {
       if (sampleMeshHeight) {
         const bedY = sampleMeshHeight(x, z);
         const maxWaterDepth = 0.30 + Math.min(width * 0.015, 0.46);
-        y = Math.max(Math.max(bedY + 0.12, 0.04), Math.min(y, Math.max(bedY + maxWaterDepth, 0.04)));
+        const seaY = seaFloor(x, z);
+        y = Math.max(Math.max(bedY + 0.12, seaY), Math.min(y, Math.max(bedY + maxWaterDepth, seaY)));
       }
       waterYs[i] = y;
     }
