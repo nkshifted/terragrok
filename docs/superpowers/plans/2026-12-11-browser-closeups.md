@@ -105,7 +105,7 @@
 - Produces:
   - **The script.** `uv run --extra diffusion python experiments/closeup_pieces.py --out out/closeup_pieces [--tiles gi,gj ...]`. For each Earth tile with any land, lake or river, it writes:
     - `closeup_pieces/<tileId>.lakes.bin`, `.rivers.bin`, `.climate.bin`;
-    - `closeup_pieces/index.json`: `{version: 1, tiles: {<tileId>: ["lakes","rivers","climate"]}}`.
+    - `closeup_pieces/index.json`: `{version: 1, tiles: {<tileId>: {pieces: ["lakes","rivers","climate"], ice: boolean}}}`. `ice` is true where `earth_ice.ice_at` gives any cover over the tile. Task 7 refuses those tiles until Task 10 adds their pieces.
 
     It prints the total size and the largest piece.
   - **The formats** are the implementer's choice, documented in the script's docstring. Requirements:
@@ -267,7 +267,7 @@
     It adds two refusals of its own:
     - "close-ups near 180° longitude can't be made in the browser yet", for the dateline strip;
     - "close-ups this close to the edge of the map can't be made yet", when the padded window passes ±85.0511°.
-  - `bakeCloseup(req: {name, lat, lon, km, redRock = 0}, deps: {getTile, getPiece, onProgress(step: string, fraction: number), signal: AbortSignal}, opts = {tilePx: 2048}) -> Promise<{id, meta: object, files: Record<suffix, Uint8Array>}>`.
+  - `bakeCloseup(req: {name, lat, lon, km, redRock = 0}, deps: {getTile, getPiece /* the `get` passed to `loadPieces`; it also reads `index.json` */, onProgress(step: string, fraction: number), signal: AbortSignal}, opts = {tilePx: 2048}) -> Promise<{id, meta: object, files: Record<suffix, Uint8Array>}>`.
     - It follows `bake_closeup` line by line, and `meta` has the same keys and values.
     - `files` holds `json`, `height.u16z`, `masks.u8z`, `climate.u8z`, `rivers.json` and `lakes.json`.
     - The `id` is `earth_closeup_local_<slug>`.
