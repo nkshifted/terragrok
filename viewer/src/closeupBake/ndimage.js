@@ -1,0 +1,268 @@
+// Stand-ins for the scipy.ndimage functions the Earth close-up bake uses
+// (experiments/earth_closeup.py), matching scipy's semantics so the browser bake agrees with the
+// Python one. Fixtures from experiments/closeup_fixtures.py pin each function. No three.js or DOM
+// here: this runs under node for the tests.
+//
+// A Grid is {data, ny, nx}: row-major, data a Float32Array, Float64Array or Uint8Array.
+
+/** @typedef {{data: Float32Array | Float64Array | Uint8Array, ny: number, nx: number}} Grid */
+
+const clamp = (i, n) => (i < 0 ? 0 : i >= n ? n - 1 : i);
+
+/** Gaussian blur along one axis with edge pixels repeated (scipy mode='nearest'). Float64 in and out. */
+function blurAxis(src, ny, nx, kernel, radius, alongRows) {
+  const out = new Float64Array(src.length);
+  const n = alongRows ? nx : ny;
+  for (let y = 0; y < ny; y++) {
+    for (let x = 0; x < nx; x++) {
+      const p = alongRows ? x : y;
+      let s = 0;
+      for (let k = -radius; k <= radius; k++) {
+        const q = clamp(p + k, n);
+        s += kernel[k + radius] * (alongRows ? src[y * nx + q] : src[q * nx + x]);
+      }
+      out[y * nx + x] = s;
+    }
+  }
+  return out;
+}
+
+/**
+ * scipy.ndimage.gaussian_filter(g, sigma, mode) with its default truncate of 4.0.
+ * Only 'nearest' is implemented, the one the bake uses.
+ * @param {Grid} g
+ * @param {number} sigma
+ * @returns {Grid} Float32
+ */
+export function gaussianFilter(g, sigma, mode = 'nearest') {
+  if (mode !== 'nearest') throw new Error(`gaussianFilter: mode ${mode} not supported`);
+  const radius = Math.trunc(4 * sigma + 0.5);
+  const kernel = new Float64Array(2 * radius + 1);
+  let sum = 0;
+  for (let k = -radius; k <= radius; k++) sum += kernel[k + radius] = Math.exp((-0.5 * k * k) / (sigma * sigma));
+  for (let i = 0; i < kernel.length; i++) kernel[i] /= sum;
+  const { ny, nx } = g;
+  const tmp = blurAxis(g.data, ny, nx, kernel, radius, false);
+  const out = blurAxis(tmp, ny, nx, kernel, radius, true);
+  return { data: Float32Array.from(out), ny, nx };
+}
+
+/** Bilinear sample of g at (r, c), indices clamped to the grid (scipy mode='nearest'). */
+function sampleBilinear(g, r, c) {
+  const { data, ny, nx } = g;
+  r = r < 0 ? 0 : r > ny - 1 ? ny - 1 : r;
+  c = c < 0 ? 0 : c > nx - 1 ? nx - 1 : c;
+  const r0 = Math.floor(r), c0 = Math.floor(c);
+  const r1 = Math.min(r0 + 1, ny - 1), c1 = Math.min(c0 + 1, nx - 1);
+  const fr = r - r0, fc = c - c0;
+  const top = data[r0 * nx + c0] * (1 - fc) + data[r0 * nx + c1] * fc;
+  const bot = data[r1 * nx + c0] * (1 - fc) + data[r1 * nx + c1] * fc;
+  return top * (1 - fr) + bot * fr;
+}
+
+/**
+ * scipy.ndimage.map_coordinates(g, [rows, cols], order=1, mode='nearest'), the points laid out as
+ * an ny x nx grid (rows.length must equal ny * nx).
+ * @param {Grid} g
+ * @param {Float64Array} rows fractional row of each point, in g's pixel units
+ * @param {Float64Array} cols fractional column of each point
+ * @param {number} ny output rows
+ * @param {number} nx output columns
+ * @returns {Grid} Float32
+ */
+export function mapCoordinates1(g, rows, cols, ny, nx) {
+  if (rows.length !== ny * nx || cols.length !== ny * nx) throw new Error('mapCoordinates1: coordinates do not fill ny * nx');
+  const out = new Float32Array(ny * nx);
+  for (let i = 0; i < out.length; i++) out[i] = sampleBilinear(g, rows[i], cols[i]);
+  return { data: out, ny, nx };
+}
+
+/**
+ * scipy.ndimage.zoom(g, factor, order=1) with the default grid_mode=False: the output is
+ * round(n * factor) pixels per axis, and the first and last pixel of each axis land on the
+ * input's first and last pixel.
+ * @param {Grid} g
+ * @param {number} factor
+ * @returns {Grid} Float32
+ */
+export function zoom1(g, factor) {
+  const ny = Math.round(g.ny * factor), nx = Math.round(g.nx * factor);
+  const rows = new Float64Array(ny * nx), cols = new Float64Array(ny * nx);
+  const sr = ny > 1 ? (g.ny - 1) / (ny - 1) : 0;
+  const sc = nx > 1 ? (g.nx - 1) / (nx - 1) : 0;
+  for (let y = 0; y < ny; y++) {
+    for (let x = 0; x < nx; x++) {
+      rows[y * nx + x] = y * sr;
+      cols[y * nx + x] = x * sc;
+    }
+  }
+  return mapCoordinates1(g, rows, cols, ny, nx);
+}
+
+/**
+ * Felzenszwalb-Huttenlocher lower envelope of parabolas along one line.
+ * f: squared distances in; d: squared distances out; arg: the line position each output came from.
+ */
+function envelope1d(f, n, d, arg, v, z) {
+  let k = 0;
+  v[0] = 0;
+  z[0] = -Infinity;
+  z[1] = Infinity;
+  for (let q = 1; q < n; q++) {
+    let s;
+    for (;;) {
+      const p = v[k];
+      s = (f[q] + q * q - (f[p] + p * p)) / (2 * q - 2 * p);
+      if (s <= z[k] && k > 0) k--;
+      else break;
+    }
+    if (s <= z[k]) { v[k] = q; z[k] = -Infinity; z[k + 1] = Infinity; continue; }
+    k++;
+    v[k] = q;
+    z[k] = s;
+    z[k + 1] = Infinity;
+  }
+  k = 0;
+  for (let q = 0; q < n; q++) {
+    while (z[k + 1] < q) k++;
+    const p = v[k];
+    d[q] = (q - p) * (q - p) + f[p];
+    arg[q] = p;
+  }
+}
+
+/**
+ * scipy.ndimage.distance_transform_edt: for each nonzero pixel, the exact Euclidean distance to
+ * the nearest zero pixel (zero pixels get 0). With indices, also that zero pixel's row and column
+ * (when several are equally near, which one is returned may differ from scipy).
+ * @param {Grid} mask
+ * @param {{indices?: boolean}} [opts]
+ * @returns {{dist: Grid, nearestRow?: Int32Array, nearestCol?: Int32Array}}
+ */
+export function distanceTransformEdt(mask, { indices = false } = {}) {
+  const { ny, nx } = mask;
+  const big = 1e20;
+  const m = Math.max(ny, nx);
+  const f = new Float64Array(m), d = new Float64Array(m), arg = new Int32Array(m);
+  const v = new Int32Array(m), z = new Float64Array(m + 1);
+  const g = new Float64Array(ny * nx); // squared distance down each column
+  const srcRow = new Int32Array(ny * nx); // row of the zero pixel each column pass found
+  for (let x = 0; x < nx; x++) {
+    for (let y = 0; y < ny; y++) f[y] = mask.data[y * nx + x] ? big : 0;
+    envelope1d(f, ny, d, arg, v, z);
+    for (let y = 0; y < ny; y++) { g[y * nx + x] = d[y]; srcRow[y * nx + x] = arg[y]; }
+  }
+  const dist = new Float32Array(ny * nx);
+  const nearestRow = indices ? new Int32Array(ny * nx) : undefined;
+  const nearestCol = indices ? new Int32Array(ny * nx) : undefined;
+  for (let y = 0; y < ny; y++) {
+    for (let x = 0; x < nx; x++) f[x] = g[y * nx + x];
+    envelope1d(f, nx, d, arg, v, z);
+    for (let x = 0; x < nx; x++) {
+      const i = y * nx + x;
+      dist[i] = Math.sqrt(d[x]);
+      if (indices) {
+        nearestCol[i] = arg[x];
+        nearestRow[i] = srcRow[y * nx + arg[x]];
+      }
+    }
+  }
+  const out = { dist: { data: dist, ny, nx } };
+  if (indices) { out.nearestRow = nearestRow; out.nearestCol = nearestCol; }
+  return out;
+}
+
+/**
+ * scipy.ndimage.label with the default structure: 4-connected components of the nonzero pixels,
+ * numbered 1..count in raster order of their first pixel; background is 0.
+ * @param {Grid} mask
+ * @returns {{labels: Int32Array, count: number}}
+ */
+export function label(mask) {
+  const { data, ny, nx } = mask;
+  const labels = new Int32Array(ny * nx);
+  const stack = new Int32Array(ny * nx);
+  let count = 0;
+  for (let start = 0; start < labels.length; start++) {
+    if (!data[start] || labels[start]) continue;
+    count++;
+    labels[start] = count;
+    let top = 0;
+    stack[top++] = start;
+    while (top > 0) {
+      const i = stack[--top];
+      const y = (i / nx) | 0, x = i - y * nx;
+      if (y > 0 && data[i - nx] && !labels[i - nx]) { labels[i - nx] = count; stack[top++] = i - nx; }
+      if (y < ny - 1 && data[i + nx] && !labels[i + nx]) { labels[i + nx] = count; stack[top++] = i + nx; }
+      if (x > 0 && data[i - 1] && !labels[i - 1]) { labels[i - 1] = count; stack[top++] = i - 1; }
+      if (x < nx - 1 && data[i + 1] && !labels[i + 1]) { labels[i + 1] = count; stack[top++] = i + 1; }
+    }
+  }
+  return { labels, count };
+}
+
+/** Neighbour offsets of the structuring element: the full 3x3 square, or scipy's default cross. */
+function offsets(structure3x3) {
+  const o = [[0, 0], [-1, 0], [1, 0], [0, -1], [0, 1]];
+  if (structure3x3) o.push([-1, -1], [-1, 1], [1, -1], [1, 1]);
+  return o;
+}
+
+/** Dilation (any neighbour set) or erosion (all neighbours set), pixels beyond the edge counting as 0. */
+function morph(mask, structure3x3, erode) {
+  const { data, ny, nx } = mask;
+  const offs = offsets(structure3x3);
+  const out = new Uint8Array(ny * nx);
+  for (let y = 0; y < ny; y++) {
+    for (let x = 0; x < nx; x++) {
+      let any = false, all = true;
+      for (const [dy, dx] of offs) {
+        const yy = y + dy, xx = x + dx;
+        const on = yy >= 0 && yy < ny && xx >= 0 && xx < nx && data[yy * nx + xx] !== 0;
+        if (on) any = true; else all = false;
+      }
+      out[y * nx + x] = (erode ? all : any) ? 1 : 0;
+    }
+  }
+  return { data: out, ny, nx };
+}
+
+/**
+ * scipy.ndimage.binary_dilation. structure3x3 true is the full 3x3 square; false (or omitted) is
+ * scipy's default 4-connected cross.
+ * @param {Grid} mask
+ * @param {boolean} [structure3x3]
+ * @returns {Grid} Uint8
+ */
+export function binaryDilation(mask, structure3x3 = false) {
+  return morph(mask, structure3x3, false);
+}
+
+/**
+ * scipy.ndimage.binary_opening: erosion then dilation with the same structure, the edge counting
+ * as background.
+ * @param {Grid} mask
+ * @param {boolean} [structure3x3]
+ * @returns {Grid} Uint8
+ */
+export function binaryOpening(mask, structure3x3 = false) {
+  return morph(morph(mask, structure3x3, true), structure3x3, false);
+}
+
+/**
+ * scipy.ndimage.laplace(g, mode='reflect'): the sum of the second differences along both axes.
+ * @param {Grid} g
+ * @returns {Grid} Float32
+ */
+export function laplace(g) {
+  const { data, ny, nx } = g;
+  const out = new Float32Array(ny * nx);
+  for (let y = 0; y < ny; y++) {
+    for (let x = 0; x < nx; x++) {
+      const c = data[y * nx + x];
+      out[y * nx + x] = data[clamp(y - 1, ny) * nx + x] + data[clamp(y + 1, ny) * nx + x]
+        + data[y * nx + clamp(x - 1, nx)] + data[y * nx + clamp(x + 1, nx)] - 4 * c;
+    }
+  }
+  return { data: out, ny, nx };
+}
