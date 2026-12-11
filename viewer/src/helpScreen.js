@@ -207,6 +207,12 @@ const CREDITS = [
   },
 ];
 
+/** The credits' one line, always shown: names every source, so they stay prominent while the full
+ *  wording above is folded away (HydroSHEDS asks for its statement "in a reasonably prominent manner"). */
+const CREDITS_SUMMARY =
+  'Elevation: USGS, NOAA, Copernicus and national surveys (Terrain Tiles); rivers and lakes: HydroSHEDS © WWF; ' +
+  'climate: CHELSA; ice: BedMachine (NASA NSIDC). Open for the full credits.';
+
 const MODE_NAMES = {
   earth: 'the real Earth',
   closeups: 'the real Earth, and making close-ups of it',
@@ -216,7 +222,7 @@ const MODE_NAMES = {
 /**
  * What the help screen shows for `appMode` (from appMode.js) on `page`: 'explorer' or 'landing'.
  * @returns {{title: string, subtitle: string, sections: {title: string, rows: string[][]}[],
- *   credits: {what: string, text: string, url: string}[]}}
+ *   credits: {what: string, text: string, url: string}[], creditsSummary: string}}
  */
 export function helpContent(appMode, page) {
   const all = page === 'landing' ? LANDING_SECTIONS : EXPLORER_SECTIONS;
@@ -227,6 +233,7 @@ export function helpContent(appMode, page) {
       .filter((s) => !s.needs || appMode.has(s.needs))
       .map(({ title, rows }) => ({ title, rows: rows.filter((r) => !r[2] || appMode.has(r[2])).map((r) => r.slice(0, 2)) })),
     credits: CREDITS,
+    creditsSummary: CREDITS_SUMMARY,
   };
 }
 
@@ -267,8 +274,11 @@ function build(content) {
     sec.append(dl);
     grid.append(sec);
   }
-  const credits = el('section', 'help-credits');
-  credits.append(el('h3', null, 'Credits'));
+  // Folded by default: the summary line names every source; a click shows the full wording
+  const credits = el('details', 'help-credits');
+  const summary = el('summary');
+  summary.append(el('h3', null, 'Credits'), el('span', 'help-credits-line', content.creditsSummary));
+  credits.append(summary);
   for (const c of content.credits) {
     const p = el('p');
     const link = el('a', null, c.what);

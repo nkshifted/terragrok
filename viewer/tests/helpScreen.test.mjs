@@ -86,3 +86,8 @@ test('both pages credit every Earth data source in every mode, with a link to ea
     }
   }
 });
+
+test('the credits line, shown while the credits are folded, names every source', () => {
+  const { creditsSummary } = helpContent(mode('earth'), 'explorer');
+  for (const want of [/USGS/, /NOAA/, /Copernicus/, /HydroSHEDS © WWF/, /CHELSA/, /BedMachine/]) assert.match(creditsSummary, want);
+});
