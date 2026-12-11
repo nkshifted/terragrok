@@ -2667,10 +2667,13 @@ function minimapShowing() {
 
 function syncMinimapUi() {
   const showing = minimapShowing();
-  // The compass is the minimap's ring: it comes and goes with the map
-  if (elCompass) elCompass.hidden = !showing;
+  // The compass is the minimap's ring: it comes and goes with the map. The isometric view has no
+  // minimap (it is the map), so there the compass stands alone
+  const bareCompass = state.camMode === 'diorama';
+  if (elCompass) elCompass.hidden = !showing && !bareCompass;
   elCompass?.classList.toggle('map-on', showing);
   document.body.classList.toggle('minimap-on', showing);
+  document.body.classList.toggle('compass-on', bareCompass && !showing);
   const can = zoomButtons(minimapSettings.zoom);
   if (elMinimapIn) elMinimapIn.disabled = !can.zoomIn;
   if (elMinimapOut) elMinimapOut.disabled = !can.zoomOut;

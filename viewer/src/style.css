@@ -641,6 +641,10 @@ body.hud-hidden #compass.map-on {
 body.minimap-on #geo {
   top: 222px;
 }
+/* ...or under the compass alone, in the isometric view */
+body.compass-on #geo {
+  top: 152px;
+}
 
 /* Short messages from the game (vehicle summoned, cannot summon here, ...) */
 #toast {
