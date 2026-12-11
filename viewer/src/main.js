@@ -2467,7 +2467,8 @@ function updateRiding(dt, forwardInput, rightInput, sprint) {
   // arms paddle as fast as it moves
   const riderMotion = vehicles.riderMotion;
   const paddle = v.kind === 'canoe' ? Math.min(1, Math.abs(v.speed) / cfg.maxSpeed) : 0;
-  character.setMotion(riderMotion, riderMotion === 'swim' ? 0.02 + 1.2 * paddle : 1);
+  const lying = riderMotion === 'swim' || riderMotion === 'paddleLie';
+  character.setMotion(riderMotion, lying ? 0.02 + 1.2 * paddle : 1);
   character.update(dt);
   if (res.landed) leaveVehicle();
   else if (res.swamped) {

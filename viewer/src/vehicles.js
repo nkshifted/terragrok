@@ -171,7 +171,7 @@ function buildAirMattress() {
   return {
     group,
     seat: new THREE.Vector3(0, 0.55, 0.35),
-    rider: 'swim',
+    rider: 'paddleLie', // face down, paddling with the arms only
     animate(state, dt, t) {
       group.position.y += Math.sin(t * 1.7) * 0.05;
       group.rotation.z += Math.sin(t * 1.2) * 0.025;

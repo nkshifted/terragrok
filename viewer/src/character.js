@@ -58,7 +58,26 @@ const MOTIONS = {
   // front and the body lowered until the seat is on the ground (see update())
   sitGround: 'Sitting_Idle_Loop',
   drive: 'Driving_Loop',
+  // Lying on an air mattress: the swim stroke's arms, with the hips and legs lying still
+  paddleLie: 'Swim_Arms_Loop',
 };
+
+// What stays still in the arms-only stroke: everything from the lower back down
+const STILL_IN_ARMS_STROKE = /^(root|pelvis|spine_01|thigh_[lr]|calf_[lr]|foot_[lr]|ball_[lr]|ball_leaf_[lr])\./;
+
+/**
+ * A copy of `clip` named `name` whose lower body holds the clip's first pose for the whole
+ * loop: the arms and shoulders still stroke, the legs lie relaxed.
+ */
+export function armsOnlyClip(clip, name) {
+  const tracks = clip.tracks.map((t) => {
+    if (!STILL_IN_ARMS_STROKE.test(t.name)) return t;
+    const size = t.getValueSize();
+    const first = Array.from(t.values.slice(0, size));
+    return new t.constructor(t.name, [0, clip.duration], [...first, ...first]);
+  });
+  return new THREE.AnimationClip(name, clip.duration, tracks);
+}
 
 // How far above the thighs the seat of the trousers is, in model metres: the body is lowered
 // until the thighs are this high off the ground
@@ -80,6 +99,8 @@ function loadClips() {
         clip.tracks = clip.tracks.filter((t) => t.name.endsWith('.quaternion') || t.name === 'pelvis.position');
         byName.set(clip.name, clip);
       }
+      const swim = byName.get(MOTIONS.swim);
+      if (swim) byName.set(MOTIONS.paddleLie, armsOnlyClip(swim, MOTIONS.paddleLie));
       return byName;
     });
   }
