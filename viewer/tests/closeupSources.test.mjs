@@ -52,51 +52,34 @@ test('readClimate fills cells no piece covers from the nearest ones, and refuses
   assert.throws(() => readClimate(fx.u, fx.v, []), /no climate pieces/);
 });
 
-test('fillPolygon covers the pixels ImageDraw.polygon does', () => {
+test('fillPolygon covers exactly the pixels ImageDraw.polygon does, dense and half-pixel snapped ones included', () => {
+  assert.ok(fx.polygons.some(({ pts }) => pts.length / 2 >= 300), 'the fixture has dense polygons');
   for (const { pts, mask } of fx.polygons) {
     const xs = Float64Array.from({ length: pts.length / 2 }, (_, i) => pts[2 * i]);
     const ys = Float64Array.from({ length: pts.length / 2 }, (_, i) => pts[2 * i + 1]);
-    const got = new Uint8Array(64 * 64);
-    fillPolygon(xs, ys, 64, (y, x0, x1) => {
-      for (let x = Math.max(x0, 0); x <= Math.min(x1, 63); x++) got[y * 64 + x] = 1;
+    const got = new Uint8Array(96 * 96);
+    fillPolygon(xs, ys, 96, (y, x0, x1) => {
+      for (let x = Math.max(x0, 0); x <= Math.min(x1, 95); x++) got[y * 96 + x] = 1;
     });
     assert.deepEqual(Array.from(got), Array.from(mask));
   }
 });
 
-test('realLakes matches earth_closeup.real_lakes: masks within 0.5 %, levels and ground where they agree', () => {
+test('realLakes matches earth_closeup.real_lakes: masks, levels and ground exactly', () => {
   const before = Float32Array.from(elevIn.data);
   const out = realLakes(elevIn, fx.u, fx.v, fx.unitsPerM, sources.lakes);
   assert.deepEqual(Array.from(elevIn.data), Array.from(before), 'input left alone');
   assert.ok(out.elev.data instanceof Float32Array && out.mask.data instanceof Uint8Array && out.level.data instanceof Float32Array);
   assert.deepEqual([out.elev.ny, out.elev.nx, out.mask.ny, out.level.nx], [n, n, n, n]);
 
-  const wrong = new Uint8Array(n * n);
-  let lake = 0, differ = 0;
-  for (let i = 0; i < wrong.length; i++) {
+  let lake = 0;
+  for (let i = 0; i < out.mask.data.length; i++) {
     lake += fx.lakeMask[i];
-    if (out.mask.data[i] !== fx.lakeMask[i]) { wrong[i] = 1; differ++; }
-  }
-  assert.ok(lake > 1000, `only ${lake} lake pixels: the fixture should have lakes`);
-  assert.ok(differ <= 0.005 * n * n, `${differ} mask pixels differ`);
-
-  // Distances to the shore shift near a differing pixel: compare ground and level away from them
-  const near = (i) => {
-    const y = Math.floor(i / n), x = i % n;
-    for (let dy = -8; dy <= 8; dy++) for (let dx = -8; dx <= 8; dx++) {
-      const yy = y + dy, xx = x + dx;
-      if (yy >= 0 && yy < n && xx >= 0 && xx < n && wrong[yy * n + xx]) return true;
-    }
-    return false;
-  };
-  let compared = 0;
-  for (let i = 0; i < wrong.length; i++) {
-    if (near(i)) continue;
-    compared++;
+    assert.equal(out.mask.data[i], fx.lakeMask[i], `mask ${i}`);
     assert.equal(out.level.data[i], fx.lakeLevel[i], `level ${i}`);
     assert.ok(Math.abs(out.elev.data[i] - fx.lakeElev[i]) <= 1e-3, `elev ${i}: ${out.elev.data[i]} vs ${fx.lakeElev[i]}`);
   }
-  assert.ok(compared > n * n * 0.9);
+  assert.ok(lake > 1000, `only ${lake} lake pixels: the fixture should have lakes`);
   // Islands are not lake: the ring inside the first shore is land
   assert.equal(out.mask.data[45 * n + 40], 0);
   assert.equal(out.mask.data[45 * n + 25], 1);

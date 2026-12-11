@@ -217,7 +217,7 @@ def write_sources():
         return np.stack([cx + rx * r * np.cos(a), cy + ry * r * np.sin(a)], axis=1)
 
     # Lakes: a shore with an island in it, one across the east edge, and one far outside the window
-    rings = [blob(40, 45, 22, 15, 28, 0.15), blob(40, 45, 5, 5, 9, 0.2), blob(125, 100, 18, 14, 20, 0.2), blob(-300, -300, 4, 4, 6, 0.1)]
+    rings = [blob(40, 45, 22, 15, 160, 0.15), blob(40, 45, 5, 5, 9, 0.2), blob(125, 100, 18, 14, 90, 0.2), blob(-300, -300, 4, 4, 6, 0.1)]
     lake_of_ring = [0, 0, 1, 2]
     off, xy, bbox = _pack([lonlat(r) for r in rings])
     lakes = {
@@ -279,17 +279,26 @@ def write_sources():
     elev_out, mask, level = earth_closeup.real_lakes(elev_in, u, v, units_per_m)
     arriving = earth_closeup.entering_rivers(elev_in, u, v, real_m_per_unit)
 
-    # ImageDraw.polygon itself, on star-shaped polygons
+    # ImageDraw.polygon itself, on a 96 px canvas: stars, and dense noisy circles like real shores,
+    # one of them with its vertices snapped to half pixels
     polys, masks = [], []
-    for k in range(8):
-        a = np.linspace(0.0, 2 * np.pi, 5 + 2 * k, endpoint=False)
-        r = rng.uniform(5.0, 28.0, len(a))
-        pts = np.stack([32.0 + r * np.cos(a), 32.0 + r * np.sin(a)], axis=1)
-        pts = pts + rng.uniform(-0.6, 0.6, 2)
-        img = Image.new("L", (64, 64), 0)
+
+    def draw_poly(pts):
+        img = Image.new("L", (96, 96), 0)
         ImageDraw.Draw(img).polygon([(float(x), float(y)) for x, y in pts], fill=255)
         polys.append(pts)
         masks.append(np.asarray(img) > 0)
+
+    for k in range(8):
+        a = np.linspace(0.0, 2 * np.pi, 5 + 2 * k, endpoint=False)
+        r = rng.uniform(5.0, 40.0, len(a))
+        draw_poly(np.stack([48.0 + r * np.cos(a), 48.0 + r * np.sin(a)], axis=1) + rng.uniform(-0.6, 0.6, 2))
+    for k in range(6):
+        m = int(rng.integers(150, 600))
+        a = np.sort(rng.uniform(0.0, 2 * np.pi, m))
+        r = np.maximum(rng.uniform(15, 38) * (1 + 0.25 * np.sin(a * rng.integers(2, 7)) + 0.05 * rng.uniform(-1, 1, m)), 3.0)
+        pts = np.stack([48.0 + r * np.cos(a), 48.0 + r * np.sin(a)], axis=1)
+        draw_poly(np.round(pts * 2) / 2 if k % 2 else pts)
 
     write_json("sources", {
         "n": n, "unitsPerM": units_per_m, "realMPerUnit": real_m_per_unit,

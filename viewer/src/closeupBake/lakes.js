@@ -6,67 +6,94 @@ import { hits, mercToLonLat, shapeToPixels } from './geo.js';
 
 /** @typedef {import('./ndimage.js').Grid} Grid */
 
-// PIL's ImageDraw.polygon rounds half up at the left end of a span and half down at the right
-const roundUp = (f) => (f >= 0 ? Math.floor(f + 0.5) : -Math.floor(Math.abs(f) + 0.5));
-const roundDown = (f) => (f >= 0 ? Math.ceil(f - 0.5) : -Math.ceil(Math.abs(f) - 0.5));
+// Pillow's Draw.c macros: a span starts at the position rounded half up and ends at it rounded half down
+const roundUp = (f) => (f >= 0 ? Math.floor(Math.fround(f + 0.5)) : -Math.floor(Math.abs(f) + 0.5));
+const roundDown = (f) => (f >= 0 ? Math.ceil(Math.fround(f - 0.5)) : -Math.ceil(Math.abs(f) - 0.5));
 const f32 = Math.fround;
+const roundf = (x) => (x < 0 ? -Math.round(-x) : Math.round(x)); // C roundf: halves away from zero
 
 /**
- * Pixels PIL's ImageDraw.polygon(xy, fill) covers, as spans handed to `hline(y, x0, x1)` (both ends
- * included, not clipped). Follows Pillow's Draw.c: vertices truncated to integers, edges sorted
- * into scanlines, even-odd within a row, a vertex where an edge ends counted twice so a corner
- * still draws, horizontal edges drawn whole. Matches PIL pixel for pixel on simple polygons;
- * on polygons that cross themselves, or have several vertices on one row, a pixel in a few
- * hundred next to such a vertex can differ.
+ * Pixels PIL's ImageDraw.polygon(xy, fill) covers on an 'L' or 'F' image, as spans handed to
+ * `hline(y, x0, x1)` (both ends included, not clipped to the image; rows outside 0..size-1 are not
+ * visited except horizontal edges). A literal port of Pillow 13's Draw.c: ImagingDrawPolygon builds
+ * the edge list from vertices truncated to integers (merging consecutive horizontal edges that run
+ * the same way), and polygon_generic scans it row by row in float32 arithmetic, with its rules for
+ * vertices where edges end and for corners that do not touch.
  * @param {Float64Array} px x of each vertex
  * @param {Float64Array} py y of each vertex
- * @param {number} size rows of the image drawn on (rows outside 0..size-1 are skipped)
+ * @param {number} size rows of the image drawn on
  * @param {(y: number, x0: number, x1: number) => void} hline
  */
 export function fillPolygon(px, py, size, hline) {
-  const n = px.length;
+  const count = px.length;
+  if (count <= 0) return;
+  const xy = new Int32Array(count * 2);
+  for (let i = 0; i < count; i++) { xy[2 * i] = Math.trunc(px[i]); xy[2 * i + 1] = Math.trunc(py[i]); }
+
   const edges = [];
-  let yTop = Infinity, yBottom = -Infinity;
-  for (let i = 0; i < n; i++) {
-    const j = (i + 1) % n;
-    let [x0, y0, x1, y1] = [Math.trunc(px[i]), Math.trunc(py[i]), Math.trunc(px[j]), Math.trunc(py[j])];
-    if (y0 > y1) [x0, y0, x1, y1] = [x1, y1, x0, y0];
-    yTop = Math.min(yTop, y0);
-    yBottom = Math.max(yBottom, y1);
-    if (y0 === y1) hline(y0, Math.min(x0, x1), Math.max(x0, x1));
-    else edges.push({ x0, y0, y1, dx: f32((x1 - x0) / (y1 - y0)) });
+  const addEdge = (x0, y0, x1, y1) => {
+    edges.push({
+      xmin: Math.min(x0, x1), xmax: Math.max(x0, x1), ymin: Math.min(y0, y1), ymax: Math.max(y0, y1),
+      x0, y0, dx: y0 === y1 ? 0 : f32((x1 - x0) / (y1 - y0)),
+    });
+  };
+  let i = 0;
+  for (; i < count - 1; i++) {
+    const [x0, y0, x1, y1] = [xy[2 * i], xy[2 * i + 1], xy[2 * i + 2], xy[2 * i + 3]];
+    if (y0 === y1 && i !== 0 && y0 === xy[2 * i - 1]) { // a horizontal line right after another one
+      const last = edges[edges.length - 1];
+      if (x1 > x0 && x0 > xy[2 * i - 2]) { last.xmax = x1; continue; }
+      if (x1 < x0 && x0 < xy[2 * i - 2]) { last.xmin = x1; continue; }
+    }
+    addEdge(x0, y0, x1, y1);
   }
-  // Where two edges leave a vertex downwards, Pillow also draws the vertex's row from the vertex to one
-  // pixel short of the nearer edge's position on the next row, so a sharp tip does not lose its point
-  const tips = new Map();
+  if (xy[2 * i] !== xy[0] || xy[2 * i + 1] !== xy[1]) addEdge(xy[2 * i], xy[2 * i + 1], xy[0], xy[1]);
+
+  // polygon_generic
+  const table = [];
+  let yMin = size - 1, yMax = 0;
   for (const e of edges) {
-    const key = `${e.x0},${e.y0}`;
-    if (!tips.has(key)) tips.set(key, []);
-    tips.get(key).push(e);
+    if (yMin > e.ymin) yMin = e.ymin;
+    if (yMax < e.ymax) yMax = e.ymax;
+    if (e.ymin === e.ymax) hline(e.ymin, e.xmin, e.xmax);
+    else table.push(e);
   }
-  for (const pair of tips.values()) {
-    if (pair.length !== 2) continue;
-    const [e0, e1] = pair;
-    const [lo, hi] = [e0.x0 + e0.dx, e1.x0 + e1.dx].sort((p, q) => p - q);
-    if (lo > e0.x0) hline(e0.y0, e0.x0, roundDown(lo - 1));
-    else if (hi < e0.x0) hline(e0.y0, roundUp(hi + 1), e0.x0);
-  }
+  if (yMin < 0) yMin = 0;
+  if (yMax > size) yMax = size;
+
+  const at = (e, y) => f32((y - e.y0) * e.dx + e.x0); // one rounding: the compiled code fuses the multiply and add
   const xx = [];
-  for (let y = Math.max(yTop, 0); y <= Math.min(yBottom, size - 1); y++) {
+  for (let y = yMin; y <= yMax; y++) {
     xx.length = 0;
-    for (const e of edges) {
-      if (y < e.y0 || y > e.y1) continue;
-      xx.push(f32(f32((y - e.y0) * e.dx) + e.x0));
-      if (y === e.y1 && y < yBottom) xx.push(xx[xx.length - 1]);
+    for (let i2 = 0; i2 < table.length; i2++) {
+      const cur = table[i2];
+      if (y < cur.ymin || y > cur.ymax) continue;
+      xx.push(at(cur, y));
+      const last = xx.length - 1;
+      if (y === cur.ymax && y < yMax) {
+        xx.push(xx[last]); // needed to draw consistent polygons
+      } else if ((y === cur.ymin || y === cur.ymax) && cur.dx !== 0) {
+        // Connect discontiguous corners
+        for (let k = 0; k < i2; k++) {
+          const other = table[k];
+          if ((y !== other.ymin && y !== other.ymax) || other.dx === 0) continue;
+          if (roundf(xx[last]) !== roundf(at(other, y))) continue; // the two edges join to make a corner
+          const offset = y === cur.ymax ? -1 : 1; // the next row, or the previous on the last
+          const adjacent = at(cur, y + offset);
+          if (y + offset >= other.ymin && y + offset <= other.ymax) {
+            const adjacentOther = at(other, y + offset);
+            if (xx[last] > f32(adjacent + 1) && xx[last] > f32(adjacentOther + 1)) {
+              xx[last] = f32(roundf(Math.max(adjacent, adjacentOther)) + 1);
+            } else if (xx[last] < f32(adjacent - 1) && xx[last] < f32(adjacentOther - 1)) {
+              xx[last] = f32(roundf(Math.min(adjacent, adjacentOther)) - 1);
+            }
+            break;
+          }
+        }
+      }
     }
     xx.sort((a, b) => a - b);
-    let next = 0; // PIL does not draw a span that ends before the last one did
-    for (let i = 1; i < xx.length; i += 2) {
-      const end = roundDown(xx[i]);
-      if (end < next) continue;
-      hline(y, roundUp(xx[i - 1]), end);
-      next = end + 1;
-    }
+    for (let j = 1; j < xx.length; j += 2) hline(y, roundUp(xx[j - 1]), roundDown(xx[j]));
   }
 }
 

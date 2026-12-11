@@ -51,7 +51,7 @@ export function enteringRivers(elev, u, v, realMPerUnit, rivers) {
         break;
       }
       cur = rivers.indexOfReach(rivers.down[cur]);
-      if (cur < 0 || Math.max(...depths(px(cur))) < 0) break; // reached the sea (or beyond the loaded pieces), or clipped a corner and left again
+      if (cur < 0 || !depths(px(cur)).some((x) => x >= 0)) break; // reached the sea (or beyond the loaded pieces), or clipped a corner and left again
     }
   }
 
