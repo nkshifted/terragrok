@@ -918,6 +918,32 @@ body.hud-hidden #geo {
   color: #9fb2c8;
   font-style: italic;
 }
+/* Data sources, small, under the keys */
+.help-credits {
+  margin-top: 4px;
+  padding: 9px 12px;
+  border-radius: 9px;
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid rgba(255, 255, 255, 0.06);
+  font-size: 10.5px;
+  line-height: 1.45;
+  color: #8fa3ba;
+}
+.help-credits h3 {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: #7cc4ff;
+  margin-bottom: 4px;
+}
+.help-credits p + p {
+  margin-top: 4px;
+}
+.help-credits a {
+  color: #c9d6e6;
+  font-weight: 600;
+}
 .help-foot {
   margin-top: 10px;
   text-align: center;

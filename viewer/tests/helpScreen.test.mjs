@@ -64,3 +64,25 @@ test('the explorer help explains the minimap, and the landing help does not', ()
   assert.match(text(helpContent(mode('earth'), 'explorer')), /Minimap/);
   assert.doesNotMatch(text(helpContent(mode('full'), 'landing')), /Minimap/);
 });
+
+test('both pages credit every Earth data source in every mode, with a link to each', () => {
+  for (const m of ['earth', 'closeups', 'full']) {
+    for (const page of ['explorer', 'landing']) {
+      const { credits } = helpContent(mode(m), page);
+      const all = JSON.stringify(credits);
+      for (const want of [
+        /Terrain Tiles/, /U\.S\. Geological Survey/, /ETOPO1/, /Copernicus/, // elevation
+        /HydroSHEDS version 1 database which is © World Wildlife Fund, Inc\. \(2006-2022\)/, /Lehner/, /Messager/, // water
+        /CHELSA/, /Karger/, // climate
+        /BedMachine Greenland/, /BedMachine Antarctica/, /Morlighem/, // ice
+        /DLR e\.V\. 2010-2014/, /Airbus Defence and Space GmbH 2014-2018/, // Copernicus DEM near 180°
+      ]) {
+        assert.match(all, want, `${m}/${page}: missing ${want}`);
+      }
+      for (const c of credits) {
+        assert.ok(c.what && c.text, `${m}/${page}: a credit lacks a name or text`);
+        assert.match(c.url, /^https:\/\//);
+      }
+    }
+  }
+});

@@ -138,6 +138,75 @@ const LANDING_SECTIONS = [
   },
 ];
 
+/** Where Earth's ground, water, climate and ice come from, as each source asks to be credited
+ *  (wording checked 2026-12-11 against the pages linked). Shown on both pages in every mode. */
+const CREDITS = [
+  {
+    what: 'Elevation',
+    text:
+      'Terrain Tiles on AWS Open Data (Mapzen / Tilezen). United States 3DEP (formerly NED) and global GMTED2010 and SRTM ' +
+      'terrain data courtesy of the U.S. Geological Survey. Global ETOPO1 terrain data U.S. National Oceanic and ' +
+      'Atmospheric Administration. ArcticDEM terrain data DEM(s) were created from DigitalGlobe, Inc., imagery and funded ' +
+      'under National Science Foundation awards 1043681, 1559691, and 1542736. Australia terrain data © Commonwealth of ' +
+      'Australia (Geoscience Australia) 2017. Austria terrain data © offene Daten Österreichs – Digitales Geländemodell ' +
+      '(DGM) Österreich. Canada terrain data contains information licensed under the Open Government Licence – Canada. ' +
+      'Europe terrain data produced using Copernicus data and information funded by the European Union - EU-DEM layers. ' +
+      'Mexico terrain data source: INEGI, Continental relief, 2016. New Zealand terrain data Copyright 2011 Crown ' +
+      'copyright (c) Land Information New Zealand and the New Zealand Government (All rights reserved). Norway terrain ' +
+      'data © Kartverket. United Kingdom terrain data © Environment Agency copyright and/or database right 2015. All ' +
+      'rights reserved.',
+    url: 'https://github.com/tilezen/joerd/blob/master/docs/attribution.md',
+  },
+  {
+    what: 'Elevation near 180°',
+    text:
+      'Copernicus DEM: © DLR e.V. 2010-2014 and © Airbus Defence and Space GmbH 2014-2018 provided under COPERNICUS ' +
+      'by the European Union and ESA; all rights reserved.',
+    url: 'https://registry.opendata.aws/copernicus-dem/',
+  },
+  {
+    what: 'Rivers',
+    text:
+      'This product TerraGrok incorporates data from the HydroSHEDS version 1 database which is © World Wildlife Fund, ' +
+      'Inc. (2006-2022) and has been used herein under license. WWF has not evaluated the data as altered and ' +
+      'incorporated within TerraGrok, and therefore gives no warranty regarding its accuracy, completeness, currency or ' +
+      'suitability for any particular purpose. Portions of the HydroSHEDS v1 database incorporate data which are the ' +
+      'intellectual property rights of © USGS (2006-2008), NASA (2000-2005), ESRI (1992-1998), CIAT (2004-2006), ' +
+      'UNEP-WCMC (1993), WWF (2004), Commonwealth of Australia (2007), and Her Royal Majesty and the British Crown and ' +
+      'are used under license. HydroRIVERS: Lehner, B., Grill, G. (2013), Hydrological Processes 27(15): 2171–2186. ' +
+      'HydroSHEDS: Lehner, B., Verdin, K., Jarvis, A. (2008), Eos 89(10): 93-94.',
+    url: 'https://www.hydrosheds.org',
+  },
+  {
+    what: 'Lakes',
+    text:
+      'HydroLAKES (CC BY 4.0): Messager, M.L., Lehner, B., Grill, G., Nedeva, I., Schmitt, O. (2016), Nature ' +
+      'Communications 7: 13603.',
+    url: 'https://www.hydrosheds.org/products/hydrolakes',
+  },
+  {
+    what: 'Climate',
+    text:
+      'CHELSA V2.1 climatologies 1981-2010 (CC0): Karger, D.N. et al. (2017), Climatologies at high resolution for ' +
+      "the earth's land surface areas, Scientific Data 4: 170122; data: Karger, D.N. et al. (2021), EnviDat, " +
+      'doi:10.16904/envidat.228.',
+    url: 'https://chelsa-climate.org',
+  },
+  {
+    what: 'Ice sheets',
+    text:
+      'Morlighem, M. et al. (2026), IceBridge BedMachine Greenland, Version 7, NASA NSIDC DAAC, ' +
+      'doi:10.5067/7U2049INNRMP. Morlighem, M. (2026), MEaSUREs BedMachine Antarctica, Version 4, NASA NSIDC DAAC, ' +
+      'doi:10.5067/POJQI54A45HX; Morlighem, M. et al. (2020), Nature Geoscience 13.',
+    url: 'https://nsidc.org/data/idbmg4/versions/7',
+  },
+  {
+    what: 'Explorers and rides',
+    text: 'Models by Quaternius and Kenney (CC0). Drawn with three.js.',
+    url: 'https://quaternius.com',
+  },
+];
+
 const MODE_NAMES = {
   earth: 'the real Earth',
   closeups: 'the real Earth, and making close-ups of it',
@@ -146,7 +215,8 @@ const MODE_NAMES = {
 
 /**
  * What the help screen shows for `appMode` (from appMode.js) on `page`: 'explorer' or 'landing'.
- * @returns {{title: string, subtitle: string, sections: {title: string, rows: string[][]}[]}}
+ * @returns {{title: string, subtitle: string, sections: {title: string, rows: string[][]}[],
+ *   credits: {what: string, text: string, url: string}[]}}
  */
 export function helpContent(appMode, page) {
   const all = page === 'landing' ? LANDING_SECTIONS : EXPLORER_SECTIONS;
@@ -156,6 +226,7 @@ export function helpContent(appMode, page) {
     sections: all
       .filter((s) => !s.needs || appMode.has(s.needs))
       .map(({ title, rows }) => ({ title, rows: rows.filter((r) => !r[2] || appMode.has(r[2])).map((r) => r.slice(0, 2)) })),
+    credits: CREDITS,
   };
 }
 
@@ -196,7 +267,18 @@ function build(content) {
     sec.append(dl);
     grid.append(sec);
   }
-  card.append(head, grid, el('p', 'help-foot', 'Press ? or Esc to close'));
+  const credits = el('section', 'help-credits');
+  credits.append(el('h3', null, 'Credits'));
+  for (const c of content.credits) {
+    const p = el('p');
+    const link = el('a', null, c.what);
+    link.href = c.url;
+    link.target = '_blank';
+    link.rel = 'noopener';
+    p.append(link, ` · ${c.text}`);
+    credits.append(p);
+  }
+  card.append(head, grid, credits, el('p', 'help-foot', 'Press ? or Esc to close'));
   root.append(card);
   return { root, close };
 }
