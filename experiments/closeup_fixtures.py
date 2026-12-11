@@ -74,6 +74,10 @@ def write_ndimage():
         "mask": enc(mask.astype(np.uint8)),
         "gaussian1": enc(ndimage.gaussian_filter(field, 1.0, mode="nearest")),
         "gaussian35": enc(ndimage.gaussian_filter(field, 3.5, mode="nearest")),
+        # scipy's default mode, which the bake's gaussian_filter calls use; sigma 12 reflects past the far edge
+        "gaussian1Reflect": enc(ndimage.gaussian_filter(field, 1.0)),
+        "gaussian35Reflect": enc(ndimage.gaussian_filter(field, 3.5)),
+        "gaussian12Reflect": enc(ndimage.gaussian_filter(field, 12.0)),
         "mapRows": enc(rows),
         "mapCols": enc(cols),
         "mapped": enc(sampled),

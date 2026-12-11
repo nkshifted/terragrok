@@ -9,8 +9,15 @@
 
 const clamp = (i, n) => (i < 0 ? 0 : i >= n ? n - 1 : i);
 
-/** Gaussian blur along one axis with edge pixels repeated (scipy mode='nearest'). Float64 in and out. */
-function blurAxis(src, ny, nx, kernel, radius, alongRows) {
+/** scipy mode='reflect' (half-sample symmetric: d c b a | a b c d | d c b a), however far out i is. */
+function reflect(i, n) {
+  const period = 2 * n;
+  const m = ((i % period) + period) % period;
+  return m < n ? m : period - m - 1;
+}
+
+/** Gaussian blur along one axis with the edge handled as `index` says. Float64 in and out. */
+function blurAxis(src, ny, nx, kernel, radius, alongRows, index) {
   const out = new Float64Array(src.length);
   const n = alongRows ? nx : ny;
   for (let y = 0; y < ny; y++) {
@@ -18,7 +25,7 @@ function blurAxis(src, ny, nx, kernel, radius, alongRows) {
       const p = alongRows ? x : y;
       let s = 0;
       for (let k = -radius; k <= radius; k++) {
-        const q = clamp(p + k, n);
+        const q = index(p + k, n);
         s += kernel[k + radius] * (alongRows ? src[y * nx + q] : src[q * nx + x]);
       }
       out[y * nx + x] = s;
@@ -29,21 +36,23 @@ function blurAxis(src, ny, nx, kernel, radius, alongRows) {
 
 /**
  * scipy.ndimage.gaussian_filter(g, sigma, mode) with its default truncate of 4.0.
- * Only 'nearest' is implemented, the one the bake uses.
+ * 'reflect' (scipy's default, which the bake's calls get) and 'nearest' are implemented.
  * @param {Grid} g
  * @param {number} sigma
+ * @param {'reflect' | 'nearest'} [mode]
  * @returns {Grid} Float32
  */
-export function gaussianFilter(g, sigma, mode = 'nearest') {
-  if (mode !== 'nearest') throw new Error(`gaussianFilter: mode ${mode} not supported`);
+export function gaussianFilter(g, sigma, mode = 'reflect') {
+  if (mode !== 'nearest' && mode !== 'reflect') throw new Error(`gaussianFilter: mode ${mode} not supported`);
+  const index = mode === 'nearest' ? clamp : reflect;
   const radius = Math.trunc(4 * sigma + 0.5);
   const kernel = new Float64Array(2 * radius + 1);
   let sum = 0;
   for (let k = -radius; k <= radius; k++) sum += kernel[k + radius] = Math.exp((-0.5 * k * k) / (sigma * sigma));
   for (let i = 0; i < kernel.length; i++) kernel[i] /= sum;
   const { ny, nx } = g;
-  const tmp = blurAxis(g.data, ny, nx, kernel, radius, false);
-  const out = blurAxis(tmp, ny, nx, kernel, radius, true);
+  const tmp = blurAxis(g.data, ny, nx, kernel, radius, false, index);
+  const out = blurAxis(tmp, ny, nx, kernel, radius, true, index);
   return { data: Float32Array.from(out), ny, nx };
 }
 

@@ -19,9 +19,18 @@ const maxAbsDiff = (a, b) => {
   return m;
 };
 
+test('gaussianFilter defaults to scipy\'s default mode, reflect', () => {
+  for (const sigma of [1.0, 3.5]) {
+    const g = gaussianFilter(field, sigma);
+    assert.ok(maxAbsDiff(g.data, fx[sigma === 1.0 ? 'gaussian1Reflect' : 'gaussian35Reflect']) <= 1e-4, `sigma ${sigma}`);
+  }
+  const wide = gaussianFilter(field, 12, 'reflect'); // sigma wider than the grid: reflects more than once
+  assert.ok(maxAbsDiff(wide.data, fx.gaussian12Reflect) <= 1e-4, 'sigma 12');
+});
+
 test('gaussianFilter matches scipy (nearest, truncate 4)', () => {
   for (const [sigma, want] of [[1.0, fx.gaussian1], [3.5, fx.gaussian35]]) {
-    const g = gaussianFilter(field, sigma);
+    const g = gaussianFilter(field, sigma, 'nearest');
     assert.ok(g.data instanceof Float32Array);
     assert.deepEqual([g.ny, g.nx], [NY, NX]);
     assert.ok(maxAbsDiff(g.data, want) <= 1e-4, `sigma ${sigma}`);

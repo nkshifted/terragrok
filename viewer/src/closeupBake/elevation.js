@@ -36,20 +36,25 @@ export function decodeTerrarium(rgba) {
  * @returns {Promise<Float32Array>} 256 x 256 metres
  */
 export async function fetchTerrariumTile(z, x, y) {
+  const backoffMs = [250, 1000];
+  let failure;
   for (let attempt = 0; attempt < 3; attempt++) {
+    if (attempt > 0) await new Promise((resolve) => setTimeout(resolve, backoffMs[attempt - 1]));
+    let bitmap;
     try {
       const res = await fetch(TERRARIUM_URL(z, x, y));
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const bitmap = await createImageBitmap(await res.blob(), { colorSpaceConversion: 'none', premultiplyAlpha: 'none' });
+      bitmap = await createImageBitmap(await res.blob(), { colorSpaceConversion: 'none', premultiplyAlpha: 'none' });
       const ctx = new OffscreenCanvas(TILE, TILE).getContext('2d', { willReadFrequently: true });
       ctx.drawImage(bitmap, 0, 0);
-      bitmap.close();
       return decodeTerrarium(ctx.getImageData(0, 0, TILE, TILE).data);
-    } catch {
-      // try again
+    } catch (err) {
+      failure = err;
+    } finally {
+      bitmap?.close();
     }
   }
-  throw new Error(`elevation tile ${z}/${x}/${y} could not be fetched`);
+  throw new Error(`elevation tile ${z}/${x}/${y} could not be fetched`, { cause: failure });
 }
 
 /** Tiles of one zoom in raster order, glued into one grid. getTile gets x wrapped into the world. */
@@ -221,7 +226,8 @@ export async function readElevation(u, v, realMPerPx, getTile) {
   const coarse = await coarseOnMosaic(tx0, ty0, [mosaic.ny, mosaic.nx], z, getTile);
   mosaic = seaLevelWater(mosaic, coarse); // flat sea in the source
   const step = sx[1] - sx[0];
-  if (step > 1.0) mosaic = gaussianFilter(mosaic, 0.42 * step);
+  // Python calls gaussian_filter without a mode: scipy's default, 'reflect'
+  if (step > 1.0) mosaic = gaussianFilter(mosaic, 0.42 * step, 'reflect');
   const ny = v.length, nx = u.length;
   const rows = new Float64Array(ny * nx), cols = new Float64Array(ny * nx);
   for (let i = 0; i < ny; i++) {
