@@ -330,7 +330,7 @@ const MODELS = {
     { label: 'Speedboat', url: '/vehicles/watercraft/boat-speed-e.glb', fit: { length: 7.4 }, yaw: Math.PI, y: -0.42, seat: [0, 0.72, 1.2] },
     // The helm is inside the cabin, so the sailor is not drawn
     { label: 'Sailboat', url: '/vehicles/watercraft/boat-sail-a.glb', fit: { length: 9.6 }, yaw: Math.PI, y: -0.5, seat: [0, 0.75, 2.6], hideRider: true },
-    { label: 'Fan boat', url: '/vehicles/watercraft/boat-fan.glb', fit: { length: 7.4 }, yaw: Math.PI, y: 0.9, seat: [0, 0.9, -0.6] },
+    { label: 'Fan boat', url: '/vehicles/watercraft/boat-fan.glb', fit: { length: 7.4 }, yaw: Math.PI, y: 0.9, seat: [0, 0.9, -0.6], fan: 'fan' },
     { label: 'Sloop', url: '/vehicles/watercraft/boat-sail-b.glb', fit: { length: 10.4 }, yaw: Math.PI, y: -0.5, seat: [0, 0.75, 2.6], hideRider: true },
     // The two ships keep the kit's scale beside the boats: far bigger than anything else here
     { label: 'Tall ship', url: '/vehicles/watercraft/ship-large.glb', fit: { length: 33.9 }, yaw: Math.PI, y: -1.2, seat: [0, 5.0, 8.0], hideRider: true, view: 62 },
@@ -354,6 +354,10 @@ const MODELS = {
   ],
   horse: [{ url: '/vehicles/horse/horse.glb', fit: { height: 4.5 }, yaw: Math.PI, y: 0, seat: [0, 2.05, -0.55], clips: { idle: 'Idle', walk: 'Walk', gallop: 'Gallop', jump: 'Gallop_Jump', jumpStand: 'Jump_toIdle' }, saddleBone: 'Torso', jumpSpan: { jump: [0.33, 1.15], jumpStand: [0.3, 1.2] } }],
 };
+// A fan's full spin (radians a second) and the share of top speed it is reached at
+const FAN_TOP_RATE = 24;
+const FAN_FULL_AT = 0.4;
+const FAN_MAX_STEP = 0.6;
 const skinIndex = {};
 const skinOf = (kind) => MODELS[kind]?.[(skinIndex[kind] || 0) % MODELS[kind].length];
 const loader = new GLTFLoader();
@@ -401,6 +405,20 @@ function fitModel(model, kind, spec, gltf) {
     model.animate = (state, dt) => {
       // The model is turned half a circle, so rolling forward is +X here
       for (const w of wheels) w.rotation.x += (state.speed / w.userData.radius) * dt;
+    };
+  } else if (spec.fan) {
+    // The fan at the back turns with the boat's speed, up to a whirr that still reads as turning
+    const fan = root.getObjectByName(spec.fan);
+    const top = VEHICLES[kind].maxSpeed;
+    let rate = 0;
+    model.animate = (state, dt, t) => {
+      standInAnimate?.(state, dt, t); // the boat still bobs and lifts its bow
+      if (!fan) return;
+      const want = FAN_TOP_RATE * Math.min(1, Math.abs(state.speed) / (top * FAN_FULL_AT));
+      rate += (want - rate) * Math.min(1, dt * 2.5); // spins up and winds down, not at once
+      // At most 0.6 radians a frame: a four-blade fan looks the same every quarter
+      // turn, so a bigger step on a slow frame would seem to spin it backwards
+      fan.rotation.z += Math.min(rate * dt, FAN_MAX_STEP);
     };
   } else if (spec.clips) {
     const mixer = new THREE.AnimationMixer(root);
