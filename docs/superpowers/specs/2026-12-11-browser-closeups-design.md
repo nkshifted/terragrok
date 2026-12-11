@@ -160,8 +160,11 @@ a clear message. A close-up is saved only once it is complete, so a half-written
 *(My call.)*
 
 **Near 180°:** the Python bake swaps in the Copernicus DEM within 1.4° of 180° longitude
-(`earth_dateline`). In the first version, the browser bake refuses close-ups that touch that strip
-and says why. Supporting them later means checking that the Copernicus bucket allows browser reads.
+(`earth_dateline`), because Terrain Tiles are misplaced there. The Copernicus bucket doesn't let
+browsers read it (no `Access-Control-Allow-Origin` header, checked 2026-12-11), so the pieces script
+copies the Copernicus tiles in that strip that hold land to R2, and the browser bake ports
+`blend_dateline`. Until that task lands, close-ups touching the strip are refused, with a message
+saying why. *(The owner's decision, 2026-12-11.)*
 
 ### 3. Storage and the viewer
 
