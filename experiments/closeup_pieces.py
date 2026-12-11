@@ -14,8 +14,9 @@ written), and one index.json:
     {"version": 1, "tiles": {<tileId>: {"pieces": ["lakes", "rivers", "climate"], "ice": bool}}}
 
 `pieces` lists the files that exist. `ice` is true where BedMachine gives any cover over the tile:
-those tiles need ice pieces, which a later task adds. With --tiles, only those tiles are (re)written
-and merged into an existing index.json.
+those tiles need ice pieces, which a later task adds. It is sampled on a 64 x 64 grid per tile
+(samples 4-8 km apart), so a patch of ice smaller than that, lying between samples, can be
+missed. With --tiles, only those tiles are (re)written and merged into an existing index.json.
 
 Piece formats (all little-endian; every array starts on a multiple of its element size):
 
@@ -226,7 +227,10 @@ def cut_pieces(
     reach_tiles = items_by_tile(rivers["bbox"])
     tiles = sorted({tuple(t) for t in land_tiles} | set(ring_tiles) | set(reach_tiles))
     if only is not None:
-        tiles = [t for t in tiles if t in {tuple(o) for o in only}]
+        wanted = {tuple(o) for o in only}
+        for t in sorted(wanted - set(tiles)):
+            print(f"warning: tile {t[0]},{t[1]} has no land, lake or river: nothing written", file=sys.stderr)
+        tiles = [t for t in tiles if t in wanted]
     index: dict[str, dict] = {}
     sizes: dict[str, int] = {}
     for n, (gi, gj) in enumerate(tiles):

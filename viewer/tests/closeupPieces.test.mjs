@@ -8,6 +8,8 @@ import { loadPieces, piecesFor } from '../src/closeupBake/pieces.js';
 const DIR = new URL('./fixtures/closeup/pieces/', import.meta.url);
 const A = 'earth_x40_y30';
 const B = 'earth_x41_y30';
+const both = { climate: [A, B], hydro: [A, B] };
+const onlyA = { climate: [A], hydro: [A] };
 const get = async (path) => {
   try {
     const b = readFileSync(new URL(path, DIR));
@@ -18,7 +20,7 @@ const get = async (path) => {
 };
 
 test('lakes across a tile edge come once, with the island after its shore', async () => {
-  const { lakes } = await loadPieces([A, B], get);
+  const { lakes } = await loadPieces(both, get);
   assert.deepEqual([...lakes.ringId], [0, 1, 2, 3]);
   assert.deepEqual([...lakes.lakeId], [0, 1, 2]);
   assert.deepEqual([...lakes.ringLake], [0, 1, 1, 2]);
@@ -39,17 +41,17 @@ test('lakes across a tile edge come once, with the island after its shore', asyn
 });
 
 test('one tile alone holds only what touches it; the order of tiles does not matter', async () => {
-  const a = (await loadPieces([A], get)).lakes;
+  const a = (await loadPieces(onlyA, get)).lakes;
   assert.deepEqual([...a.ringId], [0, 1, 2]);
-  const ab = await loadPieces([A, B], get);
-  const ba = await loadPieces([B, A], get);
+  const ab = await loadPieces(both, get);
+  const ba = await loadPieces({ climate: [B, A], hydro: [B, A] }, get);
   assert.deepEqual([...ab.lakes.ringId], [...ba.lakes.ringId]);
   assert.deepEqual([...ab.lakes.xy], [...ba.lakes.xy]);
   assert.deepEqual([...ab.rivers.down], [...ba.rivers.down]);
 });
 
 test('down resolves across tiles through indexOfReach', async () => {
-  const { rivers } = await loadPieces([A, B], get);
+  const { rivers } = await loadPieces(both, get);
   assert.deepEqual([...rivers.reachId].slice(0, 3), [0, 1, 2]);
   for (const [id, want] of [[0, 1], [1, 2]]) {
     const k = rivers.indexOfReach(id);
@@ -62,11 +64,11 @@ test('down resolves across tiles through indexOfReach', async () => {
   assert.equal(rivers.q[rivers.indexOfReach(1)], 4);
   assert.equal(rivers.off[rivers.indexOfReach(1) + 1] - rivers.off[rivers.indexOfReach(1)], 2);
   // Only tile A loaded: reach 1's `down` (2) names a reach that is not here
-  return loadPieces([A], get).then(({ rivers: r }) => assert.equal(r.indexOfReach(r.down[r.indexOfReach(1)]), -1));
+  return loadPieces(onlyA, get).then(({ rivers: r }) => assert.equal(r.indexOfReach(r.down[r.indexOfReach(1)]), -1));
 });
 
 test('climate: one grid per tile, scaled to degrees C and mm', async () => {
-  const { climate } = await loadPieces([A, B], get);
+  const { climate } = await loadPieces(both, get);
   assert.equal(climate.length, 2);
   const c = climate[0];
   assert.ok(c.temp instanceof Float32Array && c.precip instanceof Float32Array && c.season instanceof Float32Array);
@@ -83,23 +85,42 @@ test('climate: one grid per tile, scaled to degrees C and mm', async () => {
 });
 
 test('a missing piece (null) is skipped', async () => {
-  const s = await loadPieces(['earth_x00_y00'], get);
+  const s = await loadPieces({ climate: ['earth_x00_y00'], hydro: ['earth_x00_y00'] }, get);
   assert.equal(s.lakes.ringId.length, 0);
   assert.equal(s.rivers.reachId.length, 0);
   assert.equal(s.climate.length, 0);
   assert.equal(s.rivers.indexOfReach(0), -1);
 });
 
-test('piecesFor: the pin tile and its 8 neighbours for a 45 km close-up', () => {
-  // Matterhorn is in tile x41 y28
+const grid = (xs, ys) => new Set(xs.flatMap((x) => ys.map((y) => `earth_x${x}_y${y}`)));
+
+test('piecesFor: a 45 km close-up reads climate from its tile and hydro from the tile and 8 neighbours', () => {
+  // Matterhorn is in tile x41 y28, well inside it
   const got = piecesFor(45.98, 7.66, 45);
-  assert.deepEqual(new Set(got), new Set([40, 41, 42].flatMap((x) => [27, 28, 29].map((y) => `earth_x${x}_y${y}`))));
-  assert.equal(got.length, 9);
+  assert.deepEqual(new Set(got.climate), grid([41], [28]));
+  assert.deepEqual(new Set(got.hydro), grid([40, 41, 42], [27, 28, 29]));
+});
+
+test('piecesFor: climate takes a neighbour only when the window or its 0.1 degree margin reaches it', () => {
+  // The x41/x42 edge is at 9 degrees east (x42 starts at 9.0): 8.9 is inside the margin of a tiny window
+  assert.deepEqual(new Set(piecesFor(45.98, 8.95, 4).climate), grid([41, 42], [28]));
+  assert.deepEqual(new Set(piecesFor(45.98, 8.5, 4).climate), grid([41], [28]));
 });
 
 test('piecesFor: a 400 km close-up reaches further, wraps at 180 degrees, and clamps at the poles', () => {
-  assert.ok(piecesFor(0, 0, 400).length > 9);
+  const big = piecesFor(0, 0, 400);
+  assert.ok(big.climate.length > 1 && big.hydro.length > big.climate.length);
   const wrap = piecesFor(10, 179.9, 45);
-  assert.ok(wrap.includes('earth_x79_y37') && wrap.includes('earth_x00_y37') && wrap.includes('earth_x78_y36'), wrap.join());
-  for (const id of piecesFor(85, 10, 400)) assert.ok(!/_y-/.test(id));
+  assert.ok(wrap.climate.includes('earth_x79_y37') && wrap.climate.includes('earth_x00_y37'), wrap.climate.join());
+  assert.ok(wrap.hydro.includes('earth_x78_y36'));
+  for (const id of piecesFor(85, 10, 400).hydro) assert.ok(!/_y-/.test(id));
+});
+
+test('a truncated or empty piece is a clear error', async () => {
+  for (const kind of ['lakes', 'rivers', 'climate']) {
+    for (const len of [0, 4]) {
+      const bad = (path) => (path.endsWith(`${kind}.bin`) ? new ArrayBuffer(len) : null);
+      await assert.rejects(loadPieces({ climate: [A], hydro: [A] }, bad), /truncated/);
+    }
+  }
 });

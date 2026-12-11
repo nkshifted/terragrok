@@ -16,8 +16,15 @@ const BAND_KEYS = ['temp', 'precip', 'season']; // bio1, bio12, bio4
 
 const tileId = (gi, gj) => `earth_x${String(((gi % GRID) + GRID) % GRID).padStart(2, '0')}_y${String(gj).padStart(2, '0')}`;
 
-/** The Earth tile ids a close-up at (lat, lon) of `km` across needs: the tiles its padded window
- * touches, plus a ring of neighbours around those (rivers arrive from outside the window). */
+const CLIMATE_MARGIN_DEG = 0.1; // earth_closeup.read_climate reads its window plus this much
+
+/**
+ * The Earth tile ids a close-up at (lat, lon) of `km` across needs, as {climate, hydro}:
+ * - climate: the tiles the padded window touches, plus read_climate's 0.1 degree margin;
+ * - hydro (lakes and rivers): those tiles and a ring of neighbours around them, because rivers
+ *   arrive from outside the window.
+ * Climate is most of the bytes, which is why it does not get the ring.
+ */
 export function piecesFor(lat, lon, km) {
   const clamped = Math.max(-MAX_LAT_DEG, Math.min(MAX_LAT_DEG, lat));
   const cu = (((lon + 180) / 360) % 1 + 1) % 1;
@@ -25,13 +32,22 @@ export function piecesFor(lat, lon, km) {
   // Mercator stretches the ground by 1 / cos(latitude); `km` is real ground
   const half = ((0.5 * km * 1000) / (EARTH_CIRCUMFERENCE_M * Math.cos((clamped * Math.PI) / 180)))
     * ((TILE_PX - 1 + 2 * MARGIN_PX) / (TILE_PX - 1));
-  const iLo = Math.floor((cu - half) * GRID) - 1;
-  const iHi = Math.floor((cu + half) * GRID) + 1;
-  const jLo = Math.max(0, Math.floor((cv - half) * GRID) - 1);
-  const jHi = Math.min(GRID - 1, Math.floor((cv + half) * GRID) + 1);
-  const ids = [];
-  for (let gj = jLo; gj <= jHi; gj++) for (let gi = iLo; gi <= iHi; gi++) ids.push(tileId(gi, gj));
-  return [...new Set(ids)]; // the map wraps at 180 degrees, so a wide window can meet itself
+  // 0.1 degree in u, and in v at the window's poleward edge, where a degree of latitude is longest
+  const edgeLat = Math.min(MAX_LAT_DEG - 1e-6, Math.abs(clamped) + (half * 360) / 2);
+  const du = CLIMATE_MARGIN_DEG / 360;
+  const dv = CLIMATE_MARGIN_DEG / (360 * Math.cos((edgeLat * Math.PI) / 180));
+  const iLo = Math.floor((cu - half - du) * GRID);
+  const iHi = Math.floor((cu + half + du) * GRID);
+  const jLo = Math.max(0, Math.floor((cv - half - dv) * GRID));
+  const jHi = Math.min(GRID - 1, Math.floor((cv + half + dv) * GRID));
+  const ids = (i0, i1, j0, j1) => {
+    const out = new Set();
+    for (let gj = Math.max(0, j0); gj <= Math.min(GRID - 1, j1); gj++) {
+      for (let gi = i0; gi <= i1; gi++) out.add(tileId(gi, gj)); // the map wraps at 180 degrees
+    }
+    return [...out];
+  };
+  return { climate: ids(iLo, iHi, jLo, jHi), hydro: ids(iLo - 1, iHi + 1, jLo - 1, jHi + 1) };
 }
 
 function typed(Type, buf, pos, n) {
@@ -40,6 +56,7 @@ function typed(Type, buf, pos, n) {
 }
 
 function parseLakes(buf) {
+  if (buf.byteLength < 16) throw new Error('closeup piece is truncated');
   const h = new Uint32Array(buf, 0, 4);
   if (h[0] !== LAKES_MAGIC) throw new Error('not a lakes piece');
   const [nRings, nLakes, nPts] = [h[1], h[2], h[3]];
@@ -57,6 +74,7 @@ function parseLakes(buf) {
 }
 
 function parseRivers(buf) {
+  if (buf.byteLength < 12) throw new Error('closeup piece is truncated');
   const h = new Uint32Array(buf, 0, 3);
   if (h[0] !== RIVERS_MAGIC) throw new Error('not a rivers piece');
   const [n, nPts] = [h[1], h[2]];
@@ -72,6 +90,7 @@ function parseRivers(buf) {
 }
 
 function parseClimate(buf) {
+  if (buf.byteLength < 8 + 56 * BAND_KEYS.length) throw new Error('closeup piece is truncated');
   const head = new Uint32Array(buf, 0, 2);
   if (head[0] !== CLIMATE_MAGIC || head[1] !== BAND_KEYS.length) throw new Error('not a climate piece');
   const dv = new DataView(buf);
@@ -88,7 +107,8 @@ function parseClimate(buf) {
     const offset = dv.getFloat64(r + 48, true);
     let raw;
     [raw, pos] = typed(Int16Array, buf, pos, band.w * band.h);
-    band.values = Float32Array.from(raw, (v) => v * scale + offset);
+    band.values = new Float32Array(raw.length);
+    for (let i = 0; i < raw.length; i++) band.values[i] = raw[i] * scale + offset;
     bands.push(band);
   }
   const [first] = bands;
@@ -154,22 +174,24 @@ function mergeRivers(pieces) {
 }
 
 /**
- * Fetches and merges the pieces of the given Earth tiles. `get(path)` resolves a path under the
- * closeup_pieces folder (like `earth_x41_y30.lakes.bin`) to an ArrayBuffer, or null when there is
- * no such piece. Lakes, rivers and reaches that straddle tiles appear once.
+ * Fetches and merges the pieces of the tiles piecesFor names: `{climate, hydro}` tile ids.
+ * `get(path)` resolves a path under the closeup_pieces folder (like `earth_x41_y30.lakes.bin`) to
+ * an ArrayBuffer, or null when there is no such piece. Lakes, rivers and reaches that straddle
+ * tiles appear once.
  */
-export async function loadPieces(tileIds, get) {
-  const fetched = await Promise.all(tileIds.map(async (id) => {
-    const [lakes, rivers, climate] = await Promise.all(['lakes', 'rivers', 'climate'].map((kind) => get(`${id}.${kind}.bin`)));
-    return {
-      lakes: lakes && parseLakes(lakes),
-      rivers: rivers && parseRivers(rivers),
-      climate: climate && parseClimate(climate),
-    };
+export async function loadPieces({ climate: climateTiles, hydro: hydroTiles }, get) {
+  const fetchKind = (tiles, kind, parse) => Promise.all(tiles.map(async (id) => {
+    const buf = await get(`${id}.${kind}.bin`);
+    return buf ? parse(buf) : null;
   }));
+  const [lakes, rivers, climate] = await Promise.all([
+    fetchKind(hydroTiles, 'lakes', parseLakes),
+    fetchKind(hydroTiles, 'rivers', parseRivers),
+    fetchKind(climateTiles, 'climate', parseClimate),
+  ]);
   return {
-    lakes: mergeLakes(fetched.map((f) => f.lakes).filter(Boolean)),
-    rivers: mergeRivers(fetched.map((f) => f.rivers).filter(Boolean)),
-    climate: fetched.map((f) => f.climate).filter(Boolean),
+    lakes: mergeLakes(lakes.filter(Boolean)),
+    rivers: mergeRivers(rivers.filter(Boolean)),
+    climate: climate.filter(Boolean),
   };
 }
