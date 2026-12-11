@@ -81,22 +81,31 @@ export function mapCoordinates1(g, rows, cols, ny, nx) {
  * scipy.ndimage.zoom(g, factor, order=1) with the default grid_mode=False: the output is
  * round(n * factor) pixels per axis, and the first and last pixel of each axis land on the
  * input's first and last pixel.
+ *
+ * mode 'constant' is scipy's default and what the bake's callers get: a coordinate past the last
+ * sample reads as 0. Because the coordinates are computed in doubles exactly as scipy does, the
+ * last row or column sometimes lands a hair past n-1 and comes out 0 (scipy's quirk, kept so the
+ * port matches). mode 'nearest' clamps instead and has no such quirk.
  * @param {Grid} g
  * @param {number} factor
+ * @param {'constant' | 'nearest'} [mode]
  * @returns {Grid} Float32
  */
-export function zoom1(g, factor) {
+export function zoom1(g, factor, mode = 'constant') {
+  if (mode !== 'constant' && mode !== 'nearest') throw new Error(`zoom1: mode ${mode} not supported`);
   const ny = Math.round(g.ny * factor), nx = Math.round(g.nx * factor);
-  const rows = new Float64Array(ny * nx), cols = new Float64Array(ny * nx);
   const sr = ny > 1 ? (g.ny - 1) / (ny - 1) : 0;
   const sc = nx > 1 ? (g.nx - 1) / (nx - 1) : 0;
+  const out = new Float32Array(ny * nx);
   for (let y = 0; y < ny; y++) {
+    const r = y * sr;
     for (let x = 0; x < nx; x++) {
-      rows[y * nx + x] = y * sr;
-      cols[y * nx + x] = x * sc;
+      const c = x * sc;
+      const outside = r < 0 || r > g.ny - 1 || c < 0 || c > g.nx - 1;
+      out[y * nx + x] = mode === 'constant' && outside ? 0 : sampleBilinear(g, r, c);
     }
   }
-  return mapCoordinates1(g, rows, cols, ny, nx);
+  return { data: out, ny, nx };
 }
 
 /**
@@ -228,7 +237,8 @@ function morph(mask, structure3x3, erode) {
 }
 
 /**
- * scipy.ndimage.binary_dilation. structure3x3 true is the full 3x3 square; false (or omitted) is
+ * scipy.ndimage.binary_dilation. Callers should pass structure3x3 explicitly: the default (false)
+ * is only scipy's default cross, and the bake's calls name their structure. structure3x3 true is the full 3x3 square; false (or omitted) is
  * scipy's default 4-connected cross.
  * @param {Grid} mask
  * @param {boolean} [structure3x3]
@@ -239,7 +249,8 @@ export function binaryDilation(mask, structure3x3 = false) {
 }
 
 /**
- * scipy.ndimage.binary_opening: erosion then dilation with the same structure, the edge counting
+ * scipy.ndimage.binary_opening. Callers should pass structure3x3 explicitly (see binaryDilation).
+ * Erosion then dilation with the same structure, the edge counting
  * as background.
  * @param {Grid} mask
  * @param {boolean} [structure3x3]

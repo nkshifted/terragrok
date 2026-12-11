@@ -34,9 +34,25 @@ test('mapCoordinates1 matches scipy (order 1, nearest), points inside and outsid
   assert.ok(maxAbsDiff(g.data, fx.mapped) <= 1e-4);
 });
 
-test('zoom1 matches scipy output size and sampling', () => {
+test('zoom1 matches scipy output size and sampling (nearest)', () => {
   for (const [factor, want] of [[0.5, fx.zoomHalf], [2.3, fx.zoom23]]) {
-    const g = zoom1(field, factor);
+    const g = zoom1(field, factor, 'nearest');
+    assert.deepEqual([g.ny, g.nx], want.shape, `size at ${factor}`);
+    assert.ok(maxAbsDiff(g.data, want) <= 1e-4, `factor ${factor}`);
+  }
+});
+
+test('zoom1 defaults to scipy constant mode, including the zeroed last row', () => {
+  const half = zoom1(field, 0.5);
+  assert.deepEqual([half.ny, half.nx], fx.zoomHalfDefault.shape);
+  assert.ok(maxAbsDiff(half.data, fx.zoomHalfDefault) <= 1e-4);
+  assert.ok(half.data.subarray(23 * half.nx).every((v) => v === 0), 'last row is zero, as scipy');
+  const cases = [
+    [fx.zoomBig, 32 / 68, fx.zoomBigDown],
+    [fx.zoomSmall, 68 / 32, fx.zoomSmallUp],
+  ];
+  for (const [src, factor, want] of cases) {
+    const g = zoom1({ data: src, ny: src.shape[0], nx: src.shape[1] }, factor);
     assert.deepEqual([g.ny, g.nx], want.shape, `size at ${factor}`);
     assert.ok(maxAbsDiff(g.data, want) <= 1e-4, `factor ${factor}`);
   }
@@ -45,17 +61,25 @@ test('zoom1 matches scipy output size and sampling', () => {
 test('distanceTransformEdt matches scipy distances and unique nearest indices', () => {
   const { dist, nearestRow, nearestCol } = distanceTransformEdt(mask, { indices: true });
   assert.ok(maxAbsDiff(dist.data, fx.edt) <= 1e-4);
-  // Where several background pixels tie, either index is right: check the distance they give
-  let checked = 0;
+  // A nearest background pixel is unique when no other is as close: there the index must equal scipy's
+  const zeros = [];
+  for (let i = 0; i < NY * NX; i++) if (!fx.mask[i]) zeros.push([Math.floor(i / NX), i % NX]);
+  let unique = 0;
   for (let i = 0; i < NY * NX; i++) {
     if (!fx.mask[i]) continue;
     const r = Math.floor(i / NX), c = i % NX;
+    const d2 = fx.edt[i] * fx.edt[i];
+    // The fixture distance is float32: count ties within its rounding
+    const near = zeros.filter(([zr, zc]) => Math.abs((zr - r) ** 2 + (zc - c) ** 2 - d2) < 1e-3).length;
     assert.ok(Math.abs(Math.hypot(r - nearestRow[i], c - nearestCol[i]) - fx.edt[i]) <= 1e-4, `index ${i}`);
     assert.equal(fx.mask[nearestRow[i] * NX + nearestCol[i]], 0, 'nearest is background');
-    // scipy's index is unique when no other background pixel is as close: compare then
-    if (nearestRow[i] === fx.edtRow[i] && nearestCol[i] === fx.edtCol[i]) checked++;
+    if (near === 1) {
+      unique++;
+      assert.equal(nearestRow[i], fx.edtRow[i], `row at ${i}`);
+      assert.equal(nearestCol[i], fx.edtCol[i], `col at ${i}`);
+    }
   }
-  assert.ok(checked > 0.8 * fx.mask.reduce((s, v) => s + v, 0), 'most indices equal scipy');
+  assert.ok(unique > 100, 'enough unique pixels to be a real check');
   assert.equal(distanceTransformEdt(mask, {}).nearestRow, undefined);
 });
 

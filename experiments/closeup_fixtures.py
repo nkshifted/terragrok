@@ -61,6 +61,10 @@ def write_ndimage():
     cols = rng.uniform(-3, nx + 2, 200)
     sampled = ndimage.map_coordinates(field, [rows, cols], order=1, mode="nearest")
 
+    # The bake's real zoom ratios (1024/n down, n/1024 up) at half scale, in scipy's default mode
+    big = rng.random((68, 68)).astype(np.float32)
+    small = rng.random((32, 32)).astype(np.float32)
+
     dist, idx = ndimage.distance_transform_edt(mask, return_indices=True)
     lab, count = ndimage.label(mask)
     full = np.ones((3, 3), bool)
@@ -78,6 +82,11 @@ def write_ndimage():
         # artifact, not behaviour the port copies; everywhere else the two modes agree.
         "zoomHalf": enc(ndimage.zoom(field, 0.5, order=1, mode="nearest")),
         "zoom23": enc(ndimage.zoom(field, 2.3, order=1, mode="nearest")),
+        "zoomHalfDefault": enc(ndimage.zoom(field, 0.5, order=1)),
+        "zoomBig": enc(big),
+        "zoomBigDown": enc(ndimage.zoom(big, 32 / 68, order=1)),
+        "zoomSmall": enc(small),
+        "zoomSmallUp": enc(ndimage.zoom(small, 68 / 32, order=1)),
         "edt": enc(dist.astype(np.float32)),
         "edtRow": enc(idx[0].astype(np.int32)),
         "edtCol": enc(idx[1].astype(np.int32)),
