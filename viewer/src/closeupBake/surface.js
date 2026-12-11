@@ -190,7 +190,7 @@ function pairwiseSum32(a, start, n) {
   return f(pairwiseSum32(a, start, n2) + pairwiseSum32(a, start + n2, n - n2));
 }
 
-/** np.mean of a 1-D float32 array: the first element plus the pairwise sum of the rest, in float32, divided by the count. */
+/** np.mean of a 1-D float32 array: the pairwise sum of all of it in float32, divided by the count (checked against numpy at lengths 5 to 5000). */
 export function meanFloat32(a) {
   const n = a.length;
   return f(pairwiseSum32(a, 0, n) / n);
