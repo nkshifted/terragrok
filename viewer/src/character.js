@@ -65,16 +65,19 @@ const MOTIONS = {
 // What stays still in the arms-only stroke: everything from the lower back down
 const STILL_IN_ARMS_STROKE = /^(root|pelvis|spine_01|thigh_[lr]|calf_[lr]|foot_[lr]|ball_[lr]|ball_leaf_[lr])\./;
 
+// The moment in the swim stroke when the legs are together (the feet 0.14 m apart; at its
+// start, mid-kick, they are 0.77 apart)
+const SWIM_LEGS_TOGETHER_AT = 0.367;
+
 /**
- * A copy of `clip` named `name` whose lower body holds the clip's first pose for the whole
+ * A copy of `clip` named `name` whose lower body holds its pose at time `holdAt` for the whole
  * loop: the arms and shoulders still stroke, the legs lie relaxed.
  */
-export function armsOnlyClip(clip, name) {
+export function armsOnlyClip(clip, name, holdAt = 0) {
   const tracks = clip.tracks.map((t) => {
     if (!STILL_IN_ARMS_STROKE.test(t.name)) return t;
-    const size = t.getValueSize();
-    const first = Array.from(t.values.slice(0, size));
-    return new t.constructor(t.name, [0, clip.duration], [...first, ...first]);
+    const held = Array.from(t.createInterpolant().evaluate(holdAt));
+    return new t.constructor(t.name, [0, clip.duration], [...held, ...held]);
   });
   return new THREE.AnimationClip(name, clip.duration, tracks);
 }
@@ -100,7 +103,7 @@ function loadClips() {
         byName.set(clip.name, clip);
       }
       const swim = byName.get(MOTIONS.swim);
-      if (swim) byName.set(MOTIONS.paddleLie, armsOnlyClip(swim, MOTIONS.paddleLie));
+      if (swim) byName.set(MOTIONS.paddleLie, armsOnlyClip(swim, MOTIONS.paddleLie, SWIM_LEGS_TOGETHER_AT));
       return byName;
     });
   }

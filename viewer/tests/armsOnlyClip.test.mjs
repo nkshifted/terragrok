@@ -19,3 +19,12 @@ test('the arms-only stroke keeps the arms moving and the hips and legs still', (
   assert.equal(track('upperarm_r.quaternion'), swim.tracks[2]); // untouched
   assert.equal(swim.tracks[0].values.length, 12); // the swim clip itself is not changed
 });
+
+test('the still legs can be held at a chosen moment of the stroke', () => {
+  const clip = armsOnlyClip(swim, 'Swim_Arms_Loop', 1);
+  const track = (n) => clip.tracks.find((t) => t.name === n);
+  const q = Array.from(track('thigh_l.quaternion').values.slice(0, 4));
+  assert.ok(Math.abs(q[0] - 0.5) < 1e-6 && Math.abs(q[3] - 0.87) < 1e-6, `thigh held at t=1, got ${q}`);
+  const pelvis = Array.from(track('pelvis.position').values);
+  [0, 1.2, 0, 0, 1.2, 0].forEach((v, i) => assert.ok(Math.abs(pelvis[i] - v) < 1e-6, `pelvis held at t=1, got ${pelvis}`));
+});
