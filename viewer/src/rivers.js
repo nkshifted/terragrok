@@ -8,7 +8,8 @@ import * as THREE from 'three';
  *  - Every cross-section is strictly HORIZONTALLY LEVEL (water never tilts or climbs hillsides!)
  *  - Left and right half-widths are independently bank-confined against the actual rendered
  *    terrain mesh so rivers hug steep canyon bluffs on one side while widening across flat
- *    valley floodplains on the other.
+ *    valley floodplains on the other. They also stop where the ground drops away below the
+ *    water, so a river along a ridge or a lake's rim never hangs out over the drop.
  *  - Centerline elevation receives a small capped clearance lift (<= +0.60 m) above the
  *    rendered mesh triangle so narrow streams never suffer terrain "dirt bridges".
  *  - Springs fade in gently at their source; coastal estuaries fade smoothly into sea level.
@@ -17,6 +18,9 @@ import * as THREE from 'three';
  *
  * Each river entry: { source: 'lake'|'spring', dest: 'sea'|'lake'|'confluence', points: [[x,z,y,w,slope], ...] }
  */
+// How far below the water a ribbon's outer edge may tuck down to meet the ground
+const EDGE_TUCK = 0.65;
+
 export function buildRiverSystem(riversData, sampleMeshHeight = null, notSea = null) {
   const positions = [];
   const uvs = [];
@@ -44,6 +48,9 @@ export function buildRiverSystem(riversData, sampleMeshHeight = null, notSea = n
       if (h > waterY + 0.35) {
         return Math.min(maxHalfW, openDist + 1.3);
       }
+      // ...and where the ground falls away further below the water than its edge can tuck
+      // down: level water carried on out over the drop would hang in the air
+      if (h < waterY - EDGE_TUCK) return openDist;
       openDist = d;
     }
     return maxHalfW;
@@ -166,7 +173,7 @@ export function buildRiverSystem(riversData, sampleMeshHeight = null, notSea = n
           if (sampleMeshHeight) {
             const edgeGroundY = sampleMeshHeight(vx, vz);
             if (edgeGroundY < vy) {
-              vy = Math.max(edgeGroundY - 0.06, y - 0.65);
+              vy = Math.max(edgeGroundY - 0.06, y - EDGE_TUCK);
             }
           }
         }
