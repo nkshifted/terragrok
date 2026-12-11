@@ -1,0 +1,214 @@
+import json
+import struct
+import sys
+from pathlib import Path
+
+import numpy as np
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "experiments"))
+
+import closeup_pieces as cp  # noqa: E402
+from earth_grid import tile_id  # noqa: E402
+
+FIXTURE_DIR = Path(__file__).resolve().parent.parent / "viewer" / "tests" / "fixtures" / "closeup" / "pieces"
+A, B = (40, 30), (41, 30)  # two adjacent tiles, sharing the meridian at 4.5 degrees east
+WEST, SOUTH, EAST, NORTH = cp.tile_lonlat_bounds(*A)[0], cp.tile_lonlat_bounds(*A)[1], cp.tile_lonlat_bounds(*B)[2], cp.tile_lonlat_bounds(*A)[3]
+EDGE = cp.tile_lonlat_bounds(*B)[0]
+MID_LAT = 0.5 * (SOUTH + NORTH)
+
+
+def _ring(cx, cy, r):
+    t = np.linspace(0, 2 * np.pi, 9)[:-1]
+    pts = np.stack([cx + r * np.cos(t), cy + r * np.sin(t)], axis=1)
+    return np.vstack([pts, pts[:1]]).astype(np.float32)
+
+
+def _pack(shapes):
+    off = np.concatenate([[0], np.cumsum([len(s) for s in shapes])]).astype(np.int64)
+    xy = np.vstack(shapes).astype(np.float32)
+    bbox = np.array([[s[:, 0].min(), s[:, 1].min(), s[:, 0].max(), s[:, 1].max()] for s in shapes], np.float32)
+    return off, xy, bbox
+
+
+def synthetic_lakes():
+    # lake 0 in A only; lake 1 straddles the edge, with an island that does too (rings 1, 2); lake 2 in B only
+    rings = [
+        _ring(EDGE - 2.0, MID_LAT, 0.3),
+        _ring(EDGE, MID_LAT + 0.5, 0.8),
+        _ring(EDGE - 0.05, MID_LAT + 0.5, 0.1),
+        _ring(EDGE + 2.0, MID_LAT - 0.5, 0.3),
+    ]
+    off, xy, bbox = _pack(rings)
+    return {
+        "off": off, "xy": xy, "bbox": bbox,
+        "ring_lake": np.array([0, 1, 1, 2], np.int32),
+        "elev": np.array([100.0, 250.5, 90.0], np.float32),
+        "depth": np.array([3.0, 12.25, 1.0], np.float32),
+    }
+
+
+def synthetic_rivers():
+    # reach 0 (A) -> reach 1 (crosses the edge) -> reach 2 (B) -> sea; reach 3 is a far-away stream
+    lat = MID_LAT - 1.0
+    shapes = [
+        np.array([[EDGE - 3.0, lat], [EDGE - 1.5, lat]], np.float32),
+        np.array([[EDGE - 1.5, lat], [EDGE + 1.0, lat - 0.2]], np.float32),
+        np.array([[EDGE + 1.0, lat - 0.2], [EDGE + 3.0, lat - 0.4]], np.float32),
+        np.array([[EDGE + 50.0, 0.0], [EDGE + 50.5, 0.1]], np.float32),
+    ]
+    off, xy, bbox = _pack(shapes)
+    return {
+        "off": off, "xy": xy, "bbox": bbox,
+        "q": np.array([1.5, 4.0, 9.0, 0.5], np.float32),
+        "down": np.array([1, 2, -1, -1], np.int64),
+    }
+
+
+RASTER = {}  # name -> (raw uint16, west, north, d, scale, offset)
+
+
+def synthetic_climate():
+    d = 0.05
+    west, north = WEST - 1.0, NORTH + 1.0
+    w, h = int((EAST - WEST + 2.0) / d), int((NORTH - SOUTH + 2.0) / d)
+    rr, cc = np.mgrid[0:h, 0:w]
+    RASTER["bio1"] = ((2830 + cc * 3 + rr) % 65536).astype(np.uint16), west, north, d, 0.1, -273.15
+    RASTER["bio12"] = ((cc * 40 + rr * 7) % 65536).astype(np.uint16), west, north, d, 0.1, 0.0
+    RASTER["bio4"] = ((60000 + cc + rr * 2) % 65536).astype(np.uint16), west, north, d, 0.1, 0.0  # past int16's top
+
+
+def read_band(name, w, s, e, n):
+    raw, west, north, d, scale, offset = RASTER[name]
+    c0, c1 = max(0, int(np.floor((w - west) / d))), min(raw.shape[1], int(np.ceil((e - west) / d)))
+    r0, r1 = max(0, int(np.floor((north - n) / d))), min(raw.shape[0], int(np.ceil((north - s) / d)))
+    return raw[r0:r1, c0:c1], west + c0 * d, north - r0 * d, d, d, scale, offset
+
+
+# ---- A reader for the formats in closeup_pieces' docstring
+
+def _arr(buf, pos, dtype, n):
+    a = np.frombuffer(buf, dtype=dtype, count=n, offset=pos)
+    return a, pos + a.nbytes
+
+
+def read_lakes(buf):
+    magic, n_rings, n_lakes, n_pts = struct.unpack_from("<4I", buf, 0)
+    assert magic == cp.LAKES_MAGIC
+    pos = 16
+    ring_id, pos = _arr(buf, pos, "<i4", n_rings)
+    ring_lake, pos = _arr(buf, pos, "<i4", n_rings)
+    off, pos = _arr(buf, pos, "<i4", n_rings + 1)
+    bbox, pos = _arr(buf, pos, "<f4", n_rings * 4)
+    xy, pos = _arr(buf, pos, "<f4", n_pts * 2)
+    lake_id, pos = _arr(buf, pos, "<i4", n_lakes)
+    elev, pos = _arr(buf, pos, "<f4", n_lakes)
+    depth, pos = _arr(buf, pos, "<f4", n_lakes)
+    assert pos == len(buf)
+    return dict(ring_id=ring_id, ring_lake=ring_lake, off=off, bbox=bbox.reshape(-1, 4), xy=xy.reshape(-1, 2),
+                lake_id=lake_id, elev=elev, depth=depth)
+
+
+def read_rivers(buf):
+    magic, n, n_pts = struct.unpack_from("<3I", buf, 0)
+    assert magic == cp.RIVERS_MAGIC
+    pos = 12
+    reach_id, pos = _arr(buf, pos, "<i4", n)
+    down, pos = _arr(buf, pos, "<i4", n)
+    off, pos = _arr(buf, pos, "<i4", n + 1)
+    bbox, pos = _arr(buf, pos, "<f4", n * 4)
+    q, pos = _arr(buf, pos, "<f4", n)
+    xy, pos = _arr(buf, pos, "<f4", n_pts * 2)
+    assert pos == len(buf)
+    return dict(reach_id=reach_id, down=down, off=off, bbox=bbox.reshape(-1, 4), q=q, xy=xy.reshape(-1, 2))
+
+
+def read_climate(buf):
+    magic, bands = struct.unpack_from("<2I", buf, 0)
+    assert magic == cp.CLIMATE_MAGIC and bands == 3
+    recs = [struct.unpack_from("<4d2I2d", buf, 8 + 56 * i) for i in range(bands)]
+    pos, out = 8 + 56 * bands, []
+    for west, north, d_lon, d_lat, w, h, scale, offset in recs:
+        raw, pos = _arr(buf, pos, "<i2", w * h)
+        out.append(dict(west=west, north=north, d_lon=d_lon, d_lat=d_lat, w=w, h=h,
+                        value=raw.reshape(h, w).astype(np.float64) * scale + offset, scale=scale))
+    assert pos == len(buf)
+    return out
+
+
+def cut(tmp_path, only=None):
+    synthetic_climate()
+    return cp.cut_pieces(tmp_path, synthetic_lakes(), synthetic_rivers(), read_band, [A], lambda gi, gj: gi == B[0], only)
+
+
+def test_lake_across_the_edge_is_in_both_tiles_with_global_ids(tmp_path):
+    cut(tmp_path)
+    a = read_lakes((tmp_path / f"{tile_id(*A)}.lakes.bin").read_bytes())
+    b = read_lakes((tmp_path / f"{tile_id(*B)}.lakes.bin").read_bytes())
+    assert a["ring_id"].tolist() == [0, 1, 2]
+    assert b["ring_id"].tolist() == [1, 2, 3]
+    assert a["lake_id"].tolist() == [0, 1] and b["lake_id"].tolist() == [1, 2]
+    # the island follows its shore, in both pieces; the lake's numbers travel with it
+    assert a["ring_lake"].tolist() == [0, 1, 1] and b["ring_lake"].tolist() == [0, 0, 1]
+    assert a["elev"][1] == b["elev"][0] == np.float32(250.5)
+    assert a["depth"][1] == b["depth"][0] == np.float32(12.25)
+    src = synthetic_lakes()
+    for piece, rings in ((a, [0, 1, 2]), (b, [1, 2, 3])):
+        for local, r in enumerate(rings):
+            got = piece["xy"][piece["off"][local] : piece["off"][local + 1]]
+            assert np.array_equal(got, src["xy"][src["off"][r] : src["off"][r + 1]])
+            assert np.array_equal(piece["bbox"][local], src["bbox"][r])
+
+
+def test_rivers_keep_global_ids_and_down(tmp_path):
+    cut(tmp_path)
+    a = read_rivers((tmp_path / f"{tile_id(*A)}.rivers.bin").read_bytes())
+    b = read_rivers((tmp_path / f"{tile_id(*B)}.rivers.bin").read_bytes())
+    assert a["reach_id"].tolist() == [0, 1] and b["reach_id"].tolist() == [1, 2]
+    # reach 1 flows into 2 (only in B), as A's piece says; B's last reach reaches the sea
+    assert a["down"].tolist() == [1, 2] and b["down"].tolist() == [2, -1]
+    assert a["q"].tolist() == [1.5, 4.0] and b["q"].tolist() == [4.0, 9.0]
+    assert np.array_equal(a["xy"][a["off"][1] : a["off"][2]], b["xy"][b["off"][0] : b["off"][1]])
+
+
+def test_climate_round_trips_within_one_step(tmp_path):
+    cut(tmp_path)
+    for tile in (A, B):
+        bands = read_climate((tmp_path / f"{tile_id(*tile)}.climate.bin").read_bytes())
+        west, south, east, north = cp.tile_lonlat_bounds(*tile)
+        for band, name in zip(bands, ("bio1", "bio12", "bio4")):
+            raw, rwest, rnorth, d, scale, offset = RASTER[name]
+            # covers the tile plus 0.1 degrees, at the raster's own resolution
+            tol = 1e-9
+            assert band["west"] <= west - 0.1 + tol and band["west"] + band["w"] * band["d_lon"] >= east + 0.1 - tol
+            assert band["north"] >= north + 0.1 - tol and band["north"] - band["h"] * band["d_lat"] <= south - 0.1 + tol
+            assert band["d_lon"] == d and band["d_lat"] == d
+            c0, r0 = round((band["west"] - rwest) / d), round((rnorth - band["north"]) / d)
+            want = raw[r0 : r0 + band["h"], c0 : c0 + band["w"]].astype(np.float64) * scale + offset
+            assert np.abs(band["value"] - want).max() <= scale  # one int16 step; here it is exact
+
+
+def test_index_lists_pieces_and_ice(tmp_path):
+    index = cut(tmp_path)
+    assert index[tile_id(*A)] == {"pieces": ["lakes", "rivers", "climate"], "ice": False}
+    assert index[tile_id(*B)]["ice"] is True
+    assert json.loads((tmp_path / "index.json").read_text()) == {"version": 1, "tiles": index}
+    # the far-away stream's tile has a river piece and, with no climate raster there, nothing else
+    far = [t for t in index if t not in (tile_id(*A), tile_id(*B))]
+    assert len(far) == 2 and all(index[t]["pieces"] == ["rivers"] for t in far)  # it straddles the equator
+
+
+def test_only_rewrites_the_named_tiles_and_merges_the_index(tmp_path):
+    cut(tmp_path)
+    (tmp_path / f"{tile_id(*A)}.lakes.bin").unlink()
+    cut(tmp_path, only=[B])
+    assert not (tmp_path / f"{tile_id(*A)}.lakes.bin").exists()
+    assert tile_id(*A) in json.loads((tmp_path / "index.json").read_text())["tiles"]
+
+
+def test_writes_the_fixture_for_the_js_reader():
+    """viewer/tests/closeupPieces.test.mjs reads these."""
+    if FIXTURE_DIR.exists():
+        for p in FIXTURE_DIR.iterdir():
+            p.unlink()
+    index = cut(FIXTURE_DIR)
+    assert set(index) >= {tile_id(*A), tile_id(*B)}

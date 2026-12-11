@@ -1,0 +1,105 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { test } from 'node:test';
+
+import { loadPieces, piecesFor } from '../src/closeupBake/pieces.js';
+
+// Written by tests/test_closeup_pieces.py: two adjacent tiles, a lake (with an island) and a river across their edge
+const DIR = new URL('./fixtures/closeup/pieces/', import.meta.url);
+const A = 'earth_x40_y30';
+const B = 'earth_x41_y30';
+const get = async (path) => {
+  try {
+    const b = readFileSync(new URL(path, DIR));
+    return b.buffer.slice(b.byteOffset, b.byteOffset + b.length);
+  } catch {
+    return null;
+  }
+};
+
+test('lakes across a tile edge come once, with the island after its shore', async () => {
+  const { lakes } = await loadPieces([A, B], get);
+  assert.deepEqual([...lakes.ringId], [0, 1, 2, 3]);
+  assert.deepEqual([...lakes.lakeId], [0, 1, 2]);
+  assert.deepEqual([...lakes.ringLake], [0, 1, 1, 2]);
+  assert.ok(lakes.ringLake[1] === lakes.ringLake[2] && lakes.ringLake[2] !== lakes.ringLake[3]);
+  assert.deepEqual([...lakes.lakeElev], [100, 250.5, 90]);
+  assert.deepEqual([...lakes.lakeDepth], [3, 12.25, 1]);
+  assert.ok(lakes.xy instanceof Float64Array && lakes.bbox instanceof Float64Array);
+  assert.equal(lakes.off.length, 5);
+  assert.equal(lakes.off[4] * 2, lakes.xy.length);
+  assert.equal(lakes.bbox.length, 16);
+  // Each ring's points lie inside its bbox
+  for (let r = 0; r < 4; r++) {
+    for (let p = lakes.off[r]; p < lakes.off[r + 1]; p++) {
+      assert.ok(lakes.xy[2 * p] >= lakes.bbox[4 * r] - 1e-6 && lakes.xy[2 * p] <= lakes.bbox[4 * r + 2] + 1e-6);
+      assert.ok(lakes.xy[2 * p + 1] >= lakes.bbox[4 * r + 1] - 1e-6 && lakes.xy[2 * p + 1] <= lakes.bbox[4 * r + 3] + 1e-6);
+    }
+  }
+});
+
+test('one tile alone holds only what touches it; the order of tiles does not matter', async () => {
+  const a = (await loadPieces([A], get)).lakes;
+  assert.deepEqual([...a.ringId], [0, 1, 2]);
+  const ab = await loadPieces([A, B], get);
+  const ba = await loadPieces([B, A], get);
+  assert.deepEqual([...ab.lakes.ringId], [...ba.lakes.ringId]);
+  assert.deepEqual([...ab.lakes.xy], [...ba.lakes.xy]);
+  assert.deepEqual([...ab.rivers.down], [...ba.rivers.down]);
+});
+
+test('down resolves across tiles through indexOfReach', async () => {
+  const { rivers } = await loadPieces([A, B], get);
+  assert.deepEqual([...rivers.reachId].slice(0, 3), [0, 1, 2]);
+  for (const [id, want] of [[0, 1], [1, 2]]) {
+    const k = rivers.indexOfReach(id);
+    assert.equal(rivers.reachId[k], id);
+    assert.equal(rivers.indexOfReach(rivers.down[k]), rivers.indexOfReach(want));
+    assert.ok(rivers.indexOfReach(rivers.down[k]) >= 0);
+  }
+  assert.equal(rivers.down[rivers.indexOfReach(2)], -1); // the sea
+  assert.equal(rivers.indexOfReach(12345), -1);
+  assert.equal(rivers.q[rivers.indexOfReach(1)], 4);
+  assert.equal(rivers.off[rivers.indexOfReach(1) + 1] - rivers.off[rivers.indexOfReach(1)], 2);
+  // Only tile A loaded: reach 1's `down` (2) names a reach that is not here
+  return loadPieces([A], get).then(({ rivers: r }) => assert.equal(r.indexOfReach(r.down[r.indexOfReach(1)]), -1));
+});
+
+test('climate: one grid per tile, scaled to degrees C and mm', async () => {
+  const { climate } = await loadPieces([A, B], get);
+  assert.equal(climate.length, 2);
+  const c = climate[0];
+  assert.ok(c.temp instanceof Float32Array && c.precip instanceof Float32Array && c.season instanceof Float32Array);
+  assert.equal(c.temp.length, c.w * c.h);
+  assert.ok(Math.abs(c.dLon - 0.05) < 1e-12 && Math.abs(c.dLat - 0.05) < 1e-12);
+  // The synthetic rasters (tests/test_closeup_pieces.py): bio1 raw = 2830 + 3 col + row, bio12 raw = 40 col + 7 row,
+  // bio4 raw = 60000 + col + 2 row, all x0.1 (bio1 less 273.15): a step east or south is a fixed change
+  assert.ok(Math.abs(c.temp[1] - c.temp[0] - 0.3) < 1e-4);
+  assert.ok(Math.abs(c.temp[c.w] - c.temp[0] - 0.1) < 1e-4);
+  assert.ok(Math.abs(c.precip[1] - c.precip[0] - 4.0) < 1e-3);
+  assert.ok(Math.abs(c.season[c.w] - c.season[0] - 0.2) < 1e-3);
+  // bio4 starts past int16's top (raw 60000+): stored shifted, read back whole
+  assert.ok(c.season[0] > 6000 && c.season[0] < 6600);
+});
+
+test('a missing piece (null) is skipped', async () => {
+  const s = await loadPieces(['earth_x00_y00'], get);
+  assert.equal(s.lakes.ringId.length, 0);
+  assert.equal(s.rivers.reachId.length, 0);
+  assert.equal(s.climate.length, 0);
+  assert.equal(s.rivers.indexOfReach(0), -1);
+});
+
+test('piecesFor: the pin tile and its 8 neighbours for a 45 km close-up', () => {
+  // Matterhorn is in tile x41 y28
+  const got = piecesFor(45.98, 7.66, 45);
+  assert.deepEqual(new Set(got), new Set([40, 41, 42].flatMap((x) => [27, 28, 29].map((y) => `earth_x${x}_y${y}`))));
+  assert.equal(got.length, 9);
+});
+
+test('piecesFor: a 400 km close-up reaches further, wraps at 180 degrees, and clamps at the poles', () => {
+  assert.ok(piecesFor(0, 0, 400).length > 9);
+  const wrap = piecesFor(10, 179.9, 45);
+  assert.ok(wrap.includes('earth_x79_y37') && wrap.includes('earth_x00_y37') && wrap.includes('earth_x78_y36'), wrap.join());
+  for (const id of piecesFor(85, 10, 400)) assert.ok(!/_y-/.test(id));
+});
