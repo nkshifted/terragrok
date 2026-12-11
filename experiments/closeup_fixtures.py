@@ -100,6 +100,76 @@ def write_ndimage():
     })
 
 
+@section
+def write_elevation():
+    """earth_closeup.read_elevation and the earth_bake helpers under it, on synthetic tiles.
+
+    The world is one smooth function of Mercator position: hills, a flat 0 m sea (coarse sea 60 m
+    deep), a flat 5 m plateau that is sea where the coarse source says so, a sea of -20 m with
+    soundings, and a flat 3 m plateau that stays land. Tiles at any zoom sample it, so the z9 and
+    COARSE_Z tiles agree. Tiles are kept as int16 eighths of a metre to keep the fixture small."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import earth_bake
+    import earth_closeup
+    from earth_grid import EARTH_CIRCUMFERENCE_M, lonlat_to_merc, merc_to_lonlat
+
+    world9 = 256.0 * 2**9
+    u0, v0 = lonlat_to_merc(-100.0, 45.0)
+    tx_base, ty_base = int(u0 * 2**9), int(v0 * 2**9)
+    # Window starts 40 px into the middle tile column/row, so its 3x3 mosaic is exactly 9 tiles
+    ox, oy = (tx_base + 1) * 256.0 + 40.0, (ty_base + 1) * 256.0 + 40.0
+
+    def disc(px, py, cx, cy, r):
+        return (px - ox - cx) ** 2 + (py - oy - cy) ** 2 <= r * r
+
+    def world(z, x, y, coarse):
+        n = 256 * 2**z
+        px = (x * 256 + np.arange(256) + 0.5) / n * world9
+        py = (y * 256 + np.arange(256) + 0.5) / n * world9
+        px, py = np.meshgrid(px, py)
+        h = 150.0 + 60.0 * np.sin(px / 61.0) + 50.0 * np.cos(py / 47.0) + 40.0 * np.sin((px + py) / 29.0)
+        h = np.maximum(h, 40.0)
+        h = np.where(disc(px, py, 30, 30, 45), -60.0 if coarse else 0.0, h)
+        h = np.where(disc(px, py, 110, 40, 30), -30.0 if coarse else 5.0, h)
+        sea = -20.0 + 3.0 * np.sin(px / 9.0) * np.cos(py / 7.0)
+        h = np.where(disc(px, py, 70, 110, 35), sea, h)
+        h = np.where(disc(px, py, 130, 120, 25), 3.0, h)
+        return np.round(h * 8.0) / 8.0
+
+    served = {}
+
+    def serve(z, x, y):
+        key = f"{z}/{x}/{y}"
+        if key not in served:
+            served[key] = world(z, x, y, z < 9).astype(np.float32)
+        return served[key]
+
+    step = 1.5
+    u = (ox + 0.5 + np.arange(96) * step) / world9
+    v = (oy + 0.5 + np.arange(96) * step) / world9
+    lat = merc_to_lonlat(0.5, float(v[48]))[1]
+    real_m = EARTH_CIRCUMFERENCE_M * np.cos(np.radians(lat)) / (256.0 * 2**8.5)
+
+    earth_closeup._source_tile = lambda z, x, y: serve(z, x, y)
+    earth_bake._terrarium_tile = lambda x, y, z=earth_bake.TERRARIUM_Z: serve(z, x % 2**z, y)
+    elev = earth_closeup.read_elevation(u, v, real_m)
+
+    # The pieces, on the same 3x3 mosaic
+    mosaic = np.vstack([np.hstack([serve(9, tx_base + c, ty_base + r) for c in range(3)]) for r in range(3)])
+    coarse = earth_bake.coarse_on_mosaic(tx_base, ty_base, mosaic.shape, 9)
+    water = earth_bake.sea_level_water(mosaic, coarse)
+    crop = (slice(270, 450), slice(270, 450))
+
+    write_json("elevation", {
+        "u": enc(u), "v": enc(v), "realMPerPx": float(real_m), "step": step,
+        "tx0": tx_base, "ty0": ty_base,
+        "tiles": {k: enc(np.round(t * 8.0).astype(np.int16)) for k, t in served.items()},
+        "elevation": enc(elev),
+        "mosaicCrop": enc(mosaic[crop]), "coarseCrop": enc(coarse[crop]), "waterCrop": enc(water[crop]),
+        "cropStart": 270, "cropSize": 180,
+    })
+
+
 def main(argv):
     names = argv or list(SECTIONS)
     for name in names:
