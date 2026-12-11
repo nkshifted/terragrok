@@ -40,9 +40,10 @@ function blurAxis(src, ny, nx, kernel, radius, alongRows, index) {
  * @param {Grid} g
  * @param {number} sigma
  * @param {'reflect' | 'nearest'} [mode]
- * @returns {Grid} Float32
+ * @param {Float32ArrayConstructor | Float64ArrayConstructor} [Out] the result's type: scipy keeps the input's dtype, so a caller working on float64 passes Float64Array
+ * @returns {Grid} Float32 (or Out)
  */
-export function gaussianFilter(g, sigma, mode = 'reflect') {
+export function gaussianFilter(g, sigma, mode = 'reflect', Out = Float32Array) {
   if (mode !== 'nearest' && mode !== 'reflect') throw new Error(`gaussianFilter: mode ${mode} not supported`);
   const index = mode === 'nearest' ? clamp : reflect;
   const radius = Math.trunc(4 * sigma + 0.5);
@@ -53,7 +54,7 @@ export function gaussianFilter(g, sigma, mode = 'reflect') {
   const { ny, nx } = g;
   const tmp = blurAxis(g.data, ny, nx, kernel, radius, false, index);
   const out = blurAxis(tmp, ny, nx, kernel, radius, true, index);
-  return { data: Float32Array.from(out), ny, nx };
+  return { data: Out.from(out), ny, nx };
 }
 
 /** Bilinear sample of g at (r, c), indices clamped to the grid (scipy mode='nearest'). */
@@ -190,13 +191,17 @@ export function distanceTransformEdt(mask, { indices = false } = {}) {
   return out;
 }
 
+const DIAGONALS = [[-1, -1], [-1, 1], [1, -1], [1, 1]];
+
 /**
- * scipy.ndimage.label with the default structure: 4-connected components of the nonzero pixels,
- * numbered 1..count in raster order of their first pixel; background is 0.
+ * scipy.ndimage.label: connected components of the nonzero pixels, numbered 1..count in raster
+ * order of their first pixel; background is 0. Connectivity is scipy's default cross (4-connected),
+ * or with structure3x3 the full 3x3 square (8-connected, `structure=np.ones((3, 3))`).
  * @param {Grid} mask
+ * @param {boolean} [structure3x3]
  * @returns {{labels: Int32Array, count: number}}
  */
-export function label(mask) {
+export function label(mask, structure3x3 = false) {
   const { data, ny, nx } = mask;
   const labels = new Int32Array(ny * nx);
   const stack = new Int32Array(ny * nx);
@@ -214,6 +219,14 @@ export function label(mask) {
       if (y < ny - 1 && data[i + nx] && !labels[i + nx]) { labels[i + nx] = count; stack[top++] = i + nx; }
       if (x > 0 && data[i - 1] && !labels[i - 1]) { labels[i - 1] = count; stack[top++] = i - 1; }
       if (x < nx - 1 && data[i + 1] && !labels[i + 1]) { labels[i + 1] = count; stack[top++] = i + 1; }
+      if (structure3x3) {
+        for (const [dy, dx] of DIAGONALS) {
+          const yy = y + dy, xx = x + dx;
+          if (yy < 0 || yy >= ny || xx < 0 || xx >= nx) continue;
+          const j = yy * nx + xx;
+          if (data[j] && !labels[j]) { labels[j] = count; stack[top++] = j; }
+        }
+      }
     }
   }
   return { labels, count };
@@ -259,24 +272,29 @@ export function binaryDilation(mask, structure3x3 = false) {
 
 /**
  * scipy.ndimage.binary_opening. Callers should pass structure3x3 explicitly (see binaryDilation).
- * Erosion then dilation with the same structure, the edge counting
- * as background.
+ * `iterations` erosions and then `iterations` dilations with the same structure (not that many
+ * openings), the edge counting as background.
  * @param {Grid} mask
  * @param {boolean} [structure3x3]
+ * @param {number} [iterations]
  * @returns {Grid} Uint8
  */
-export function binaryOpening(mask, structure3x3 = false) {
-  return morph(morph(mask, structure3x3, true), structure3x3, false);
+export function binaryOpening(mask, structure3x3 = false, iterations = 1) {
+  let g = mask;
+  for (let i = 0; i < iterations; i++) g = morph(g, structure3x3, true);
+  for (let i = 0; i < iterations; i++) g = morph(g, structure3x3, false);
+  return g;
 }
 
 /**
  * scipy.ndimage.laplace(g, mode='reflect'): the sum of the second differences along both axes.
  * @param {Grid} g
- * @returns {Grid} Float32
+ * @param {Float32ArrayConstructor | Float64ArrayConstructor} [Out] the result's type (scipy keeps the input's dtype)
+ * @returns {Grid} Float32 (or Out)
  */
-export function laplace(g) {
+export function laplace(g, Out = Float32Array) {
   const { data, ny, nx } = g;
-  const out = new Float32Array(ny * nx);
+  const out = new Out(ny * nx);
   for (let y = 0; y < ny; y++) {
     for (let x = 0; x < nx; x++) {
       const c = data[y * nx + x];
