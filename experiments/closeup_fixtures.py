@@ -285,7 +285,7 @@ def write_sources():
     polys, masks = [], []
 
     def draw_poly(pts):
-        img = Image.new("L", (80, 80), 0)
+        img = Image.new("L", (96, 96), 0)
         ImageDraw.Draw(img).polygon([(float(x), float(y)) for x, y in pts], fill=255)
         polys.append(pts)
         masks.append(np.asarray(img) > 0)
@@ -496,6 +496,11 @@ def write_surface():
         "heights": enc(relief), "packs": packs,
         "planes": enc(planes), "planesRaw": enc(np.frombuffer(gzip.decompress(tile_pack.pack_planes(planes)), np.uint8)),
     }
+
+    # np.mean of float32 arrays (pairwise float32 sums), at lengths either side of the 8 and 128 blocks
+    wide = (rng.random(5000) * 10.0 ** rng.integers(-2, 5, 5000)).astype(np.float32)
+    lens = [5, 9, 100, 129, 300, 5000]
+    out["mean32"] = {"values": enc(wide), "lengths": lens, "means": [float(np.mean(wide[:k])) for k in lens]}
 
     # landmarks
     lm = []

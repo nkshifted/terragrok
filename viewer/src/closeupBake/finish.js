@@ -91,7 +91,7 @@ export function curvatureAo(elev) {
  * @returns {Uint8Array} n * n * 4, channels interleaved
  */
 export function packClimate(temp, precip, season, n, ice = null, cover = null) {
-  const fit = (g) => (g.ny === n ? g.data : zoom1(g, n / g.ny).data);
+  const fit = (g) => (g.ny === n ? Float32Array.from(g.data) : zoom1({ ...g, data: Float32Array.from(g.data) }, n / g.ny).data); // float32 like numpy's asarray(dtype=float32)
   const finite = (g) => ({ ...g, data: Float32Array.from(g.data, (v) => (v !== v ? 0 : v)) }); // nan_to_num
   const u8 = (g, lo, hi) => {
     const a = fit(g), out = new Uint8Array(a.length);

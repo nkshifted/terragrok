@@ -6,7 +6,7 @@ import {
   curvatureAo, dryLandlockedBasins, findLandmarks, packClimate, packHeights, packPlanes,
 } from '../src/closeupBake/finish.js';
 import { zoom1 } from '../src/closeupBake/ndimage.js';
-import { biomeHydrologyProfile, biomeSurfaceRefinement, relaxAngleOfRepose } from '../src/closeupBake/surface.js';
+import { biomeHydrologyProfile, meanFloat32, biomeSurfaceRefinement, relaxAngleOfRepose } from '../src/closeupBake/surface.js';
 import { decodeHeights, decodePlanes, gunzip } from '../src/tilePack.js';
 import { loadFixture } from './closeupFixtures.mjs';
 
@@ -23,7 +23,6 @@ const maxAbsDiff = (a, b) => {
   return m;
 };
 const same = (a, b) => assert.deepEqual(Array.from(a.data ?? a), Array.from(b.data ?? b));
-const round2 = (o) => JSON.parse(JSON.stringify(o, (k, v) => (typeof v === 'number' ? Math.round(v * 100) / 100 : v)));
 
 test('constants.js is what closeup_fixtures.py wrote to constants.json', () => {
   for (const [k, v] of Object.entries(consts)) assert.deepEqual(C[k], v, k);
@@ -110,10 +109,13 @@ test('packClimate matches chart.pack_climate exactly, zoomed or not, with ice or
   same(packClimate(crop(t), crop(p), crop(s), 64, crop(ice), crop(cover)), c.same);
 });
 
-test('findLandmarks matches find_landmarks to two decimals', () => {
+test('findLandmarks matches find_landmarks at its own four decimals', () => {
   for (const c of fx.landmarks) {
     const got = findLandmarks(grid(c.elev), grid(c.rivers), grid(c.lakeMask), c.lakes, c.riverData, c.worldSpanM);
-    assert.deepEqual(round2(got), round2(c.marks));
+    assert.deepEqual(Object.keys(got), Object.keys(c.marks));
+    for (const k of Object.keys(c.marks)) {
+      for (let j = 0; j < 2; j++) assert.ok(Math.abs(got[k][j] - c.marks[k][j]) < 1e-9, `${k}[${j}]: ${got[k][j]} vs ${c.marks[k][j]}`);
+    }
   }
 });
 
@@ -133,4 +135,17 @@ test('packPlanes is byte-for-byte what tile_pack.pack_planes wrote, and decodePl
   const raw = await gunzip(await packPlanes(a, 64, 4));
   same(raw, fx.packing.planesRaw);
   same(decodePlanes(raw, 64, 4), a);
+});
+
+test('meanFloat32 is np.mean of a float32 array (pairwise float32 sums), not a double sum', () => {
+  const m = fx.mean32;
+  let differs = 0;
+  m.lengths.forEach((k, i) => {
+    const part = m.values.subarray(0, k);
+    assert.equal(meanFloat32(part), m.means[i], `length ${k}`);
+    let naive = 0;
+    for (const v of part) naive += v;
+    if (Math.fround(naive / k) !== m.means[i]) differs++;
+  });
+  assert.ok(differs > 0, 'the fixture tells the two sums apart');
 });

@@ -170,6 +170,32 @@ export function biomeSurfaceRefinement(elev, tempC, precipMm, worldSpanM, seed, 
   return { data: Float32Array.from(out), ny, nx };
 }
 
+/** numpy's pairwise_sum for float32: 8 running sums in blocks up to 128, halving above that. */
+function pairwiseSum32(a, start, n) {
+  if (n < 8) {
+    let res = 0;
+    for (let i = 0; i < n; i++) res = f(res + a[start + i]);
+    return res;
+  }
+  if (n <= 128) {
+    const r = Array.from({ length: 8 }, (_, j) => a[start + j]);
+    let i = 8;
+    for (; i < n - (n % 8); i += 8) for (let j = 0; j < 8; j++) r[j] = f(r[j] + a[start + i + j]);
+    let res = f(f(f(r[0] + r[1]) + f(r[2] + r[3])) + f(f(r[4] + r[5]) + f(r[6] + r[7])));
+    for (; i < n; i++) res = f(res + a[start + i]);
+    return res;
+  }
+  let n2 = Math.floor(n / 2);
+  n2 -= n2 % 8;
+  return f(pairwiseSum32(a, start, n2) + pairwiseSum32(a, start + n2, n - n2));
+}
+
+/** np.mean of a 1-D float32 array: the first element plus the pairwise sum of the rest, in float32, divided by the count. */
+export function meanFloat32(a) {
+  const n = a.length;
+  return f(pairwiseSum32(a, 0, n) / n);
+}
+
 /**
  * Biome, liquid runoff and the lake and river budgets, from temperature (deg C) and precipitation
  * (mm/yr). Same keys as the Python dict; the two rasters are Grids (Float32).
@@ -187,17 +213,17 @@ export function biomeHydrologyProfile(elev, tempC, precipMm, resScale) {
   const useAll = landCount === 0;
 
   const runoff = new Float32Array(count), moist = new Float32Array(count);
-  let sumT = 0, sumP = 0, sumR = 0, n = 0;
+  const sel = [];
   for (let i = 0; i < count; i++) {
     const freeze = clip(f(f(t[i] + 3) / f(5.5)), 0, 1);
     const evapFloor = f(180 + clip(f(f(t[i] - 10) * 8), 0, 130));
     const aridity = clip(f(f(p[i] - evapFloor) / 560), 0, f(1.65));
     runoff[i] = f(freeze * aridity);
-    moist[i] = f(clip(f(f(p[i] - 140) / 920), 0.02, 0.96) * clip(f(f(t[i] + f(3.5)) / 7), 0, 1));
-    if (useAll || e[i] > 0.5) { sumT += t[i]; sumP += p[i]; sumR += runoff[i]; n++; }
+    moist[i] = f(clip(f(f(p[i] - 140) / 920), f(0.02), f(0.96)) * clip(f(f(t[i] + f(3.5)) / 7), 0, 1));
+    if (useAll || e[i] > 0.5) sel.push(i);
   }
-  // np.mean of a float32 array is a float32
-  const meanT = f(sumT / n), meanP = f(sumP / n), wetness = f(sumR / n);
+  const meanOf = (a) => meanFloat32(Float32Array.from(sel, (i) => a[i]));
+  const meanT = meanOf(t), meanP = meanOf(p), wetness = meanOf(runoff);
 
   let biome, maxLakes, maxRivers, minLakeRunoff;
   if (meanT < -3.5) {
