@@ -21,7 +21,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 import numpy as np
-from scipy.ndimage import binary_dilation, distance_transform_edt, gaussian_filter1d, label, maximum_filter1d, zoom
+from scipy.ndimage import binary_dilation, binary_opening, distance_transform_edt, gaussian_filter1d, label, maximum_filter1d, zoom
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -359,6 +359,18 @@ def _hits(bbox: np.ndarray, bounds: tuple[float, float, float, float]) -> np.nda
     return np.nonzero(rows & cols)[0]
 
 
+def drop_thin_lake_parts(mask: np.ndarray) -> np.ndarray:
+    """`mask` without its parts under 3 pixels wide (about 600 m on Earth's tiles).
+
+    The explorer draws lake water on a grid half the tile's size, so a strip that thin is not
+    drawn as water. Kept as lake, it was neither water nor river: HydroLAKES outlines Lake Havasu
+    up the Colorado as a ragged strip a pixel wide, the river was not cut there, and the shore
+    raised beside the strip stood as land down the middle of the river (34.55N 114.37W).
+    Dropped, the river's own course runs through it and is cut like the rest of the river.
+    Each pixel depends on its 5x5 neighbourhood alone, so tiles agree where they overlap."""
+    return binary_opening(mask, structure=np.ones((3, 3), dtype=bool)) & mask
+
+
 def real_lakes(
     elev: np.ndarray,
     gi: int,
@@ -422,6 +434,7 @@ def real_lakes(
     lake_mask = np.asarray(mask_img) > 0
     if ice is not None:
         lake_mask &= ~(np.nan_to_num(ice, nan=0.0) >= LAKE_MAX_ICE)  # per pixel, so tiles agree
+    lake_mask = drop_thin_lake_parts(lake_mask)
     lake_level = np.asarray(level_img, dtype=np.float32).copy()
     if lake_mask.any():
         inward = distance_transform_edt(lake_mask)
