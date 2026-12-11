@@ -174,6 +174,134 @@ def write_elevation():
     })
 
 
+@section
+def write_sources():
+    """earth_closeup.read_climate, real_lakes and entering_rivers on a synthetic 128 x 128 window.
+
+    The window is 20 km across at 46N, 8E. Its sources are cut into pieces with closeup_pieces'
+    own writers and the Python functions read the very same data: lakes and rivers through
+    monkeypatched load_lakes / load_rivers, climate from a real GeoTIFF per band in a temporary
+    CHELSA cache, so only the resampling is under test. The pieces are stored as bytes."""
+    import tempfile
+
+    import rasterio
+    from PIL import Image, ImageDraw
+    from rasterio.transform import from_origin
+
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import closeup_pieces as cp
+    import earth_closeup
+    from earth_grid import EARTH_CIRCUMFERENCE_M, WORLD_SPAN_M, lonlat_to_merc
+    from earth_hydro import _pack
+
+    n = 128
+    km = 20.0
+    lat0, lon0 = 46.0, 8.0
+    uc, vc = lonlat_to_merc(lon0, lat0)
+    du = km * 1000.0 / (EARTH_CIRCUMFERENCE_M * np.cos(np.radians(lat0))) / (n - 1)
+    u = uc + (np.arange(n) - (n - 1) / 2) * du
+    v = vc + (np.arange(n) - (n - 1) / 2) * du
+    real_m_per_unit = km * 1000.0 / WORLD_SPAN_M
+    units_per_m = 1.0 / real_m_per_unit
+    rng = np.random.default_rng(11)
+
+    def lonlat(xy):
+        """window pixels (x, y) -> (lon, lat)"""
+        xy = np.asarray(xy, np.float64)
+        mu, mv = u[0] + xy[:, 0] * du, v[0] + xy[:, 1] * du
+        return np.stack([mu * 360.0 - 180.0, np.degrees(np.arctan(np.sinh(np.pi * (1.0 - 2.0 * mv))))], axis=1)
+
+    def blob(cx, cy, rx, ry, k, wobble):
+        a = np.linspace(0.0, 2 * np.pi, k, endpoint=False)
+        r = 1.0 + wobble * rng.uniform(-1, 1, k)
+        return np.stack([cx + rx * r * np.cos(a), cy + ry * r * np.sin(a)], axis=1)
+
+    # Lakes: a shore with an island in it, one across the east edge, and one far outside the window
+    rings = [blob(40, 45, 22, 15, 28, 0.15), blob(40, 45, 5, 5, 9, 0.2), blob(125, 100, 18, 14, 20, 0.2), blob(-300, -300, 4, 4, 6, 0.1)]
+    lake_of_ring = [0, 0, 1, 2]
+    off, xy, bbox = _pack([lonlat(r) for r in rings])
+    lakes = {
+        "off": off, "xy": xy, "bbox": bbox, "ring_lake": np.array(lake_of_ring, np.int32),
+        "elev": np.array([600.0, 700.0, 100.0], np.float32), "depth": np.array([40.0, 300.0, 5.0], np.float32),
+    }
+    # Rivers: R0 -> R1 arrive from the west across two reaches; R2 starts inside; R3 is under 8 m3/s;
+    # R4 arrives from the north but ends before it is 48 px in and flows to the sea
+    reaches = [
+        [(-20, 60), (30, 64)], [(30, 64), (55, 66), (80, 68), (110, 70)], [(50, 10), (62, 60), (60, 120)],
+        [(-30, 100), (40, 100)], [(60, -30), (64, 30)],
+    ]
+    roff, rxy, rbbox = _pack([lonlat(r) for r in reaches])
+    rivers = {
+        "off": roff, "xy": rxy, "bbox": rbbox, "q": np.array([20.0, 25.0, 30.0, 4.0, 50.0], np.float32),
+        "down": np.array([1, -1, -1, -1, -1], np.int64),
+    }
+
+    # Climate: three integer rasters of 0.02 degree cells around the window, each cut into two pieces
+    d = 0.02
+    west, north, w, h = 7.5, 46.5, 50, 50
+    rr, cc = np.mgrid[0:h, 0:w]
+    smooth = np.sin(cc / 7.0) * np.cos(rr / 5.0)
+    raster = {
+        "bio1": ((2830 + 80 * smooth + rng.integers(0, 12, (h, w))).astype(np.uint16), 0.1, -273.15),
+        "bio12": ((9000 + 3000 * smooth + rng.integers(0, 300, (h, w))).astype(np.uint16), 0.1, 0.0),
+        "bio4": ((50000 + 4000 * smooth + rng.integers(0, 500, (h, w))).astype(np.uint16), 0.01, 0.0),  # past int16's top
+    }
+
+    def read_band(name, w_, s_, e_, n_):
+        raw = raster[name][0]
+        c0, c1 = max(0, int(np.floor((w_ - west) / d))), min(w, int(np.ceil((e_ - west) / d)))
+        r0, r1 = max(0, int(np.floor((north - n_) / d))), min(h, int(np.ceil((north - s_) / d)))
+        return raw[r0:r1, c0:c1], west + c0 * d, north - r0 * d, d, d, raster[name][1], raster[name][2]
+
+    pieces = {
+        "lakes": cp.pack_lakes(lakes, np.arange(len(rings))),
+        "rivers": cp.pack_rivers(rivers, np.arange(len(reaches))),
+        "climate0": cp.pack_climate(read_band, (7.5, 45.5, 8.0, 46.5)),
+        "climate1": cp.pack_climate(read_band, (8.0, 45.5, 8.5, 46.5)),
+    }
+
+    with tempfile.TemporaryDirectory() as tmp:
+        (Path(tmp) / "chelsa").mkdir()
+        for name, (raw, scale, offset) in raster.items():
+            with rasterio.open(Path(tmp) / "chelsa" / f"{name}.tif", "w", driver="GTiff", height=h, width=w, count=1,
+                               dtype="uint16", crs="EPSG:4326", transform=from_origin(west, north, d, d)) as dst:
+                dst.write(raw, 1)
+                dst.scales, dst.offsets = (scale,), (offset,)
+        earth_closeup.CACHE_DIR = Path(tmp)
+        earth_closeup.CHELSA_URL = "https://example.invalid/{name}.tif"
+        climate = earth_closeup.read_climate(u, v)
+    earth_closeup.load_lakes = lambda: lakes
+    earth_closeup.load_rivers = lambda: rivers
+
+    # Ground in world units: rolling, higher to the east, with a valley where R1 comes in
+    yy, xx = np.mgrid[0:n, 0:n].astype(np.float64)
+    elev_in = (150.0 + 0.15 * xx + 25.0 * np.sin(xx / 9.0) * np.cos(yy / 11.0) - 30.0 * np.exp(-((xx - 62) ** 2 + (yy - 80) ** 2) / 200.0)).astype(np.float32)
+    elev_out, mask, level = earth_closeup.real_lakes(elev_in, u, v, units_per_m)
+    arriving = earth_closeup.entering_rivers(elev_in, u, v, real_m_per_unit)
+
+    # ImageDraw.polygon itself, on star-shaped polygons
+    polys, masks = [], []
+    for k in range(8):
+        a = np.linspace(0.0, 2 * np.pi, 5 + 2 * k, endpoint=False)
+        r = rng.uniform(5.0, 28.0, len(a))
+        pts = np.stack([32.0 + r * np.cos(a), 32.0 + r * np.sin(a)], axis=1)
+        pts = pts + rng.uniform(-0.6, 0.6, 2)
+        img = Image.new("L", (64, 64), 0)
+        ImageDraw.Draw(img).polygon([(float(x), float(y)) for x, y in pts], fill=255)
+        polys.append(pts)
+        masks.append(np.asarray(img) > 0)
+
+    write_json("sources", {
+        "n": n, "unitsPerM": units_per_m, "realMPerUnit": real_m_per_unit,
+        "u": enc(u), "v": enc(v), "elevIn": enc(elev_in),
+        "pieces": {k: enc(np.frombuffer(b, np.uint8)) for k, b in pieces.items()},
+        "climate": {k: enc(a) for k, a in climate.items()},
+        "lakeElev": enc(elev_out), "lakeMask": enc(mask.astype(np.uint8)), "lakeLevel": enc(level),
+        "arriving": arriving,
+        "polygons": [{"pts": enc(p), "mask": enc(m.astype(np.uint8))} for p, m in zip(polys, masks)],
+    })
+
+
 def main(argv):
     names = argv or list(SECTIONS)
     for name in names:
