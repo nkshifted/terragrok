@@ -542,6 +542,155 @@ def write_surface():
     write_json("surface", out)
 
 
+def _multires_at(hydro_n):
+    """stage2_server.solve_hydrology_multires with its 1024 px solve size replaced by `hydro_n`, so a
+    small fixture exercises the down-solve-and-delta path. The source is read from the file, not
+    imported: importing stage2_server loads torch and Terrain Diffusion."""
+    import ast
+
+    import export_viewer_worlds as ev
+    from scipy.ndimage import zoom
+
+    path = Path(__file__).resolve().parent / "stage2_server.py"
+    text = path.read_text()
+    node = next(n for n in ast.parse(text).body if isinstance(n, ast.FunctionDef) and n.name == "solve_hydrology_multires")
+    src = ast.get_source_segment(text, node)
+    body_1024 = src.count("1024")
+    src = src.replace("min(out_n, 1024)", f"min(out_n, {hydro_n})").replace("out_n <= 1024", f"out_n <= {hydro_n}")
+    src = src.replace("hydro_n = 1024", f"hydro_n = {hydro_n}")
+    assert src.count("1024") == body_1024 - 3, "solve_hydrology_multires changed: update the patch"
+    ns = {"np": np, "zoom": zoom, "solve_physical_hydrology": ev.solve_physical_hydrology}
+    exec(compile("from __future__ import annotations\n" + src, str(path), "exec"), ns)
+    return ns["solve_hydrology_multires"]
+
+
+@section
+def write_hydrology():
+    """export_viewer_worlds.solve_physical_hydrology and stage2_server.solve_hydrology_multires on two
+    seeded 128 px landscapes, 600 world units across (the 4.7 m cells of the bake's 1024 px solve):
+
+    - valley: ground falling to the south edge, a closed bowl in the valley floor (a lake), rivers
+      arriving from the north, and a flat terrace at exactly one height (ties in the flood's queue);
+    - coast: a slope down to a flat sea in the west, a landlocked hollow below sea level, a plateau
+      at exactly one height and an inland bowl.
+
+    The router's own fields (filled surface, receivers, discharge) are recorded from the run through
+    a PriorityFloodFlowRouter subclass. Multires runs on the landscapes grown to 256 px (zoom x2,
+    order 1, mode 'nearest'; JS grows them the same way) with a 128 px internal solve.
+    Writes hydrology.json (the 128 px runs) and hydrology_multires.json."""
+    import contextlib
+    import io
+
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import export_viewer_worlds as ev
+
+    floods = []
+
+    class Recording(ev.PriorityFloodFlowRouter):
+        def run_one_step(self):
+            super().run_one_step()
+            g = self.grid
+            floods.append({
+                "dep_free": np.array(g.at_node["depression_free_elevation"], dtype=np.float64),
+                "rec": np.array(g.at_node["flow__receiver_node"], dtype=np.int32),
+                "q": np.array(g.at_node["surface_water__discharge"], dtype=np.float64),
+            })
+
+    ev.PriorityFloodFlowRouter = Recording
+    n, span = 128, 600.0
+    rng = np.random.default_rng(31)
+    yy, xx = np.mgrid[0:n, 0:n].astype(np.float64)
+
+    def bumps(scale, sigma):
+        return ndimage.gaussian_filter(rng.standard_normal((n, n)), sigma) * scale
+
+    # valley
+    valley = 40.0 + 0.30 * (n - 1 - yy) + 30.0 * ((xx - 64.0) / 64.0) ** 2 + bumps(14.0, 3.0) + 0.6 * np.sin(xx / 3.0)
+    bowl = (yy - 70.0) ** 2 + (xx - 62.0) ** 2
+    valley -= np.where(bowl < 13.0**2, 9.0 * (1.0 - bowl / 13.0**2), 0.0)
+    valley[30:44, 96:112] = 62.0  # a terrace
+    valley = valley.astype(np.float32)
+    # coast
+    coast = 0.9 * (xx - 34.0) + 5.0 * np.sin(yy / 9.0) * np.cos(xx / 13.0) + bumps(10.0, 2.5)
+    coast = np.where(xx < 22, -4.0, coast)  # flat sea floor
+    coast[60:70, 50:58] = -1.5  # landlocked, below sea level
+    coast[20:36, 90:110] = 55.0  # a plateau
+    cb = (yy - 95.0) ** 2 + (xx - 92.0) ** 2
+    coast -= np.where(cb < 11.0**2, 12.0 * (1.0 - cb / 11.0**2), 0.0)
+    coast = coast.astype(np.float32)
+    runoff = (0.55 + 0.35 * np.sin(xx / 17.0) * np.cos(yy / 23.0) + 0.1 * rng.random((n, n))).astype(np.float32)
+
+    # Known lakes for the seeded runs: the valley's bowl and a pond on the slope, as a label map and levels
+    seed_lbl = np.zeros((n, n), np.uint8)
+    seed_lbl[bowl < 10.0**2] = 1
+    seed_lbl[(yy - 100.0) ** 2 + (xx - 30.0) ** 2 < 4.0**2] = 2
+    seed_levels = np.array([0.0, float(np.percentile(valley[seed_lbl == 1], 70)), float(valley[100, 30]) + 0.8], np.float32)
+
+    def seed_of(lbl):
+        return lbl > 0, seed_levels[lbl].astype(np.float32)
+
+    prof = {"min_lake_cells": 20, "max_spring_rivers": 6, "max_lakes": 4, "min_lake_runoff": 0.3}
+    cases = [
+        ("valley", valley, dict(inflows=[(3, 50, 6.0), (2, 70, None)])),
+        ("valley", valley, dict(inflows=[(3, 50, 6.0)], lake_seed=seed_of(seed_lbl))),
+        ("coast", coast, dict()),
+        ("coast", coast, dict(max_lakes=1, max_spring_rivers=3)),
+    ]
+    out_cases = []
+    for land, elev, extra in cases:
+        kw = dict(min_lake_cells=prof["min_lake_cells"], min_lake_depth_m=0.55, max_spring_rivers=prof["max_spring_rivers"],
+                  runoff_map=runoff, max_lakes=prof["max_lakes"], min_lake_runoff=prof["min_lake_runoff"])
+        kw.update(extra)
+        with contextlib.redirect_stdout(io.StringIO()):
+            carved, riv, lak, lakes, rivers = ev.solve_physical_hydrology(elev, span, **kw)
+        fl = floods[-1]
+        print(f"  {land}: {len(lakes)} lakes, {len(rivers)} rivers ({[r['source'] + '>' + r['dest'] for r in rivers]})")
+        case = {
+            "land": land,
+            "opts": {
+                "minLakeCells": kw["min_lake_cells"], "minLakeDepthM": kw["min_lake_depth_m"],
+                "maxSpringRivers": kw["max_spring_rivers"], "maxLakes": kw["max_lakes"], "minLakeRunoff": kw["min_lake_runoff"],
+                "inflows": [list(f) for f in kw.get("inflows") or []],
+                "lakeSeed": "lake_seed" in kw,
+            },
+            "carved": enc(carved), "riverU8": enc(riv), "lakeU8": enc(lak), "lakes": lakes, "rivers": rivers,
+        }
+        if not any(c["land"] == land and "flood" in c for c in out_cases):
+            case["flood"] = {"filled": enc(fl["dep_free"].reshape(n, n)), "receiver": enc(fl["rec"].reshape(n, n)),
+                             "discharge": enc(fl["q"].reshape(n, n))}
+        out_cases.append(case)
+
+    write_json("hydrology", {
+        "n": n, "worldSpanM": span, "valley": enc(valley), "coast": enc(coast), "runoff": enc(runoff),
+        "seedLabels": enc(seed_lbl), "seedLevels": enc(seed_levels), "cases": out_cases,
+    })
+
+    # multires: 256 px in, 128 px solve
+    multires = _multires_at(128)
+    grow = lambda a: ndimage.zoom(a, 2.0, order=1, mode="nearest").astype(np.float32)
+    big_lbl = np.repeat(np.repeat(seed_lbl, 2, axis=0), 2, axis=1)
+    mcases = []
+    for land, elev, seeded, points in [
+        ("valley", valley, True, [{"r": 0.03, "c": 0.4, "q": 5.0}, {"r": 0.02, "c": 0.55, "q": None}]),
+        ("coast", coast, False, []),
+    ]:
+        e2, r2 = grow(elev), grow(runoff)
+        hp = dict(prof, runoff_map=r2)
+        with contextlib.redirect_stdout(io.StringIO()):
+            carved, riv, lak, lakes, rivers, grid_n = multires(
+                elev=e2, world_span_m=span, hydro_prof=hp, min_lake_depth_m=0.55,
+                lake_seed=seed_of(big_lbl) if seeded else None, inflow_points=points,
+            )
+        print(f"  multires {land}: {len(lakes)} lakes, {len(rivers)} rivers, solved at {grid_n}")
+        mcases.append({
+            "land": land, "seeded": seeded, "inflowPoints": points, "elevSum": float(e2.astype(np.float64).sum()),
+            "carved": enc(carved), "riverU8": enc(riv), "lakeU8": enc(lak), "lakes": lakes, "rivers": rivers,
+            "lakeGridSize": grid_n,
+            "seedZoomed": enc(ndimage.zoom(big_lbl, 0.5, order=0)),
+        })
+    write_json("hydrology_multires", {"profile": prof, "cases": mcases})
+
+
 def main(argv):
     names = argv or list(SECTIONS)
     for name in names:
