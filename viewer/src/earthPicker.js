@@ -233,7 +233,7 @@ function createGlobe(canvas, imageUrl, { tileState, onHover, onPick }) {
  * `onBack` (mode full only) is called after "Back to my planet" or Escape has hidden the view;
  * without it there is nothing to go back to, and Escape does nothing.
  */
-export function setupEarthView({ onBack = null, developerHints = true } = {}) {
+export function setupEarthView({ onBack = null, developerHints = true, serverCloseups = false } = {}) {
   const button = document.getElementById('btn-earth');
   const map = document.getElementById('earth-map');
   const flat = document.getElementById('earth-flat');
@@ -424,8 +424,33 @@ export function setupEarthView({ onBack = null, developerHints = true } = {}) {
         a.textContent = c.name;
         a.title = `${c.name}: ${Math.round(c.km)} km across, in far more detail than the map's tiles`;
         a.href = `/index.html?world=${encodeURIComponent(c.id)}`;
-        if (!c.local) {
+        if (!c.local && !(serverCloseups && !c.kept)) {
           closeupRow.appendChild(a);
+          continue;
+        }
+        if (!c.local) {
+          // Made from the explorer by the local terrain server: it deletes the files
+          const tag = document.createElement('span');
+          tag.className = 'local-tag';
+          tag.textContent = 'made here';
+          const del = document.createElement('button');
+          del.className = 'local-delete';
+          del.textContent = 'Delete';
+          del.addEventListener('click', async () => {
+            if (!confirm(`Delete the close-up “${c.name}”? Its files are deleted from viewer/public/worlds.`)) return;
+            const resp = await fetch(`/api/earth/closeup/${encodeURIComponent(c.id)}`, { method: 'DELETE' }).catch(() => null);
+            const body = await resp?.json().catch(() => null);
+            if (!resp?.ok || !body?.ok) {
+              alert(`Could not delete “${c.name}”: ${body?.error ?? 'the terrain server did not answer'}`);
+              return;
+            }
+            entry.remove();
+            if (!closeupRow.querySelector('.earth-place')) closeupRow.replaceChildren();
+          });
+          const entry = document.createElement('span');
+          entry.className = 'closeup-entry';
+          entry.append(a, tag, del);
+          closeupRow.append(entry);
           continue;
         }
         // Made in this browser: tagged, and the reader can delete it
@@ -438,12 +463,14 @@ export function setupEarthView({ onBack = null, developerHints = true } = {}) {
         del.addEventListener('click', async () => {
           if (!confirm(`Delete the close-up “${c.name}” from this computer?`)) return;
           await deleteLocal(c.id);
-          a.remove();
-          tag.remove();
-          del.remove();
+          entry.remove();
           if (!closeupRow.querySelector('.earth-place')) closeupRow.replaceChildren();
         });
-        closeupRow.append(a, tag, del);
+        // The name, its tag and its Delete wrap as one
+        const entry = document.createElement('span');
+        entry.className = 'closeup-entry';
+        entry.append(a, tag, del);
+        closeupRow.append(entry);
       }
     }
   }

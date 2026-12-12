@@ -2261,7 +2261,9 @@ async function boot() {
   revealAllowed(document, appMode);
   installHelpScreen(appMode, 'landing');
   // Set up and shown first, so Earth's manifest and globe don't wait for planet generation
-  const earthView = setupEarthView({ onBack: planets ? startAnimating : null, developerHints: planets });
+  const earthView = setupEarthView({
+    onBack: planets ? startAnimating : null, developerHints: planets, serverCloseups: appMode.has('closeups'),
+  });
   if (view === 'earth') earthView.show();
   if (planets) {
     buildExplorerAndBeacon();

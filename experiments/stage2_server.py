@@ -1679,6 +1679,23 @@ def make_handler(engine: WarmStage2Engine):
         def do_DELETE(self):
             parsed = urlparse(self.path)
             path = parsed.path
+            m = re.fullmatch(r"/api/earth/closeup/([^/]+)", path)
+            if m:
+                # Delete a close-up made from the explorer (earth_closeup.delete_closeup)
+                try:
+                    from earth_closeup import delete_closeup
+
+                    with EARTH_CLOSEUP_LOCK:
+                        result = delete_closeup(unquote(m.group(1)))
+                    print(f"[Stage2] Deleted close-up {result['id']}", flush=True)
+                    self._send_json(200, result)
+                except FileNotFoundError as exc:
+                    self._send_json(404, {"ok": False, "error": str(exc)})
+                except ValueError as exc:
+                    self._send_json(400, {"ok": False, "error": str(exc)})
+                except Exception as exc:
+                    self._send_json(500, {"ok": False, "error": f"{type(exc).__name__}: {exc}"})
+                return
             m = re.fullmatch(r"/api/worlds/([^/]+)", path)
             if not m:
                 self._send_json(404, {"error": f"Unknown endpoint {path}"})

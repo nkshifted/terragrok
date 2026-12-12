@@ -74,6 +74,7 @@ CLOSEUPS: dict[str, dict] = {
     "baikal_olkhon": {"title": "Lake Baikal · Olkhon", "lat": 53.15, "lon": 107.40, "km": 140.0},
     "geirangerfjord": {"title": "Geirangerfjord", "lat": 62.10, "lon": 7.00, "km": 45.0},
     "naeroyfjord": {"title": "Sognefjord · Nærøyfjord", "lat": 60.93, "lon": 6.95, "km": 45.0},
+    "lake_como": {"title": "Lake Como", "lat": 45.99, "lon": 9.26, "km": 45.0},  # first made from the explorer
 }
 
 
@@ -438,17 +439,47 @@ def create_closeup(title: str, lat: float, lon: float, km: float, red_rock: floa
     return meta
 
 
+# A close-up's files: earth_closeup_<name> plus each of these (the last three from older, unpacked bakes)
+CLOSEUP_SUFFIXES = (".json", ".height.u16z", ".masks.u8z", ".climate.u8z", ".rivers.json", ".lakes.json", ".height.f32", ".masks.u8", ".climate.u8")
+
+
 def write_manifest(worlds_dir: Path = VIEWER_WORLDS_DIR) -> list[dict]:
-    """List the close-ups that are baked, for the Earth map."""
+    """List the close-ups that are baked, for the Earth map. `kept` marks the ones in CLOSEUPS,
+    which ship with the project; the others were made from the explorer and may be deleted."""
     out = []
     for p in sorted(worlds_dir.glob("earth_closeup_*.json")):
         if p.name.endswith((".rivers.json", ".lakes.json")):
             continue
         c = json.loads(p.read_text()).get("closeup")
         if c:
-            out.append({"id": p.stem, "name": c.get("name", p.stem), "lat": c["latDeg"], "lon": c["lonDeg"], "km": c["km"]})
+            entry = {"id": p.stem, "name": c.get("name", p.stem), "lat": c["latDeg"], "lon": c["lonDeg"], "km": c["km"]}
+            if p.stem[len("earth_closeup_") :] in CLOSEUPS:
+                entry["kept"] = True
+            out.append(entry)
     (worlds_dir / MANIFEST_NAME).write_text(json.dumps(out, indent=1))
     return out
+
+
+def delete_closeup(world_id: str, worlds_dir: Path = VIEWER_WORLDS_DIR) -> dict:
+    """Delete a close-up made from the explorer: its files, and its line in the list. The ones in
+    CLOSEUPS ship with the project and are refused."""
+    import re
+
+    m = re.fullmatch(r"earth_closeup_([a-z0-9_]{1,40})", world_id)
+    if not m:
+        raise ValueError(f"{world_id!r} is not a close-up")
+    if m.group(1) in CLOSEUPS:
+        raise ValueError(f"{CLOSEUPS[m.group(1)]['title']} ships with the project and is not deleted from here")
+    if not (worlds_dir / f"{world_id}.json").exists():
+        raise FileNotFoundError(f"there is no close-up {world_id}")
+    deleted = []
+    for suffix in CLOSEUP_SUFFIXES:
+        f = worlds_dir / f"{world_id}{suffix}"
+        if f.exists():
+            f.unlink()
+            deleted.append(f.name)
+    write_manifest(worlds_dir)
+    return {"ok": True, "id": world_id, "deleted": deleted}
 
 
 def main() -> None:

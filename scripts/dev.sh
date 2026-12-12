@@ -64,7 +64,7 @@ if lsof -tiTCP:"$VIEWER_PORT" -sTCP:LISTEN >/dev/null 2>&1; then
   echo "[dev] Port $VIEWER_PORT already in use — reusing existing Vite viewer."
 else
   echo "[dev] Starting Vite viewer on :${VIEWER_PORT}..."
-  (cd viewer && npm run dev -- --host 127.0.0.1 --port "$VIEWER_PORT") &
+  (cd viewer && STAGE2_PORT="$STAGE2_PORT" npm run dev -- --host 127.0.0.1 --port "$VIEWER_PORT") &
   VIEWER_PID=$!
 fi
 

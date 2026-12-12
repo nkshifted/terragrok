@@ -6,7 +6,8 @@ export default defineConfig({
   server: {
     proxy: {
       '/api': {
-        target: 'http://127.0.0.1:8765',
+        // The terrain server: STAGE2_PORT as scripts/dev.sh sets it
+        target: `http://127.0.0.1:${process.env.STAGE2_PORT || 8765}`,
         changeOrigin: true,
       },
     },
