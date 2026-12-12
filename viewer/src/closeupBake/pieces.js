@@ -1,7 +1,9 @@
 // Reads the data pieces experiments/closeup_pieces.py cuts per Earth tile (lakes, rivers, CHELSA
 // climate) and merges them into the same arrays the Python bake gets from earth_hydro and
-// earth_closeup.read_climate. The byte layouts are documented in that script's docstring. No
-// three.js or DOM here: this runs under node for the tests.
+// earth_closeup.read_climate. The byte layouts are documented in that script's docstring; each
+// piece is stored gzipped as <tileId>.<kind>.binz. No three.js or DOM here: this runs under node for
+// the tests.
+import { gunzip } from '../tilePack.js';
 
 const GRID = 80;
 const TILE_PX = 2048;
@@ -20,10 +22,11 @@ const CLIMATE_MARGIN_DEG = 0.1; // earth_closeup.read_climate reads its window p
 
 /**
  * The Earth tile ids a close-up at (lat, lon) of `km` across needs, as {climate, hydro}:
- * - climate: the tiles the padded window touches, plus read_climate's 0.1 degree margin;
- * - hydro (lakes and rivers): those tiles and a ring of neighbours around them, because rivers
- *   arrive from outside the window.
- * Climate is most of the bytes, which is why it does not get the ring.
+ * - climate: the tiles the padded window touches, plus read_climate's 0.1 degree margin. The
+ *   climate and the lakes are read from these: real_lakes draws only the rings whose bbox meets
+ *   the window, and a ring is in every tile its bbox touches;
+ * - hydro (rivers): those tiles and a ring of neighbours around them, because rivers arrive from
+ *   outside the window.
  */
 export function piecesFor(lat, lon, km) {
   const clamped = Math.max(-MAX_LAT_DEG, Math.min(MAX_LAT_DEG, lat));
@@ -177,19 +180,57 @@ function mergeRivers(pieces) {
   };
 }
 
+export const PIECE_EXT = 'binz';
+export const MAX_IN_FLIGHT = 16;
+
 /**
- * Fetches and merges the pieces of the tiles piecesFor names: `{climate, hydro}` tile ids.
- * `get(path)` resolves a path under the closeup_pieces folder (like `earth_x41_y30.lakes.bin`) to
- * an ArrayBuffer, or null when there is no such piece. Lakes, rivers and reaches that straddle
- * tiles appear once.
+ * `fn` (an async function) with at most `n` calls in flight; the rest wait their turn, in order.
+ * @template {(...args: any[]) => Promise<any>} F
+ * @param {F} fn
+ * @param {number} [n]
+ * @returns {F}
  */
-export async function loadPieces({ climate: climateTiles, hydro: hydroTiles }, get) {
+export function limitConcurrency(fn, n = MAX_IN_FLIGHT) {
+  let active = 0;
+  const queue = [];
+  const next = () => {
+    if (active >= n || !queue.length) return;
+    active++;
+    const { args, resolve, reject } = queue.shift();
+    Promise.resolve().then(() => fn(...args)).then(resolve, reject).finally(() => {
+      active--;
+      next();
+    });
+  };
+  return (...args) => new Promise((resolve, reject) => {
+    queue.push({ args, resolve, reject });
+    next();
+  });
+}
+
+/**
+ * Fetches and merges the pieces of the tiles piecesFor names: `{climate, hydro}` tile ids. Climate
+ * and lakes come from the climate tiles, rivers from the hydro tiles. `get(path)` resolves a path
+ * under the closeup_pieces folder (like `earth_x41_y30.lakes.binz`) to an ArrayBuffer of the gzipped
+ * piece, or null when there is no such piece. With `listed` (index.json's `tiles`), only the pieces
+ * it lists are asked for. Lakes, rivers and reaches that straddle tiles appear once.
+ */
+export async function loadPieces({ climate: climateTiles, hydro: hydroTiles }, get, listed = null) {
   const fetchKind = (tiles, kind, parse) => Promise.all(tiles.map(async (id) => {
-    const buf = await get(`${id}.${kind}.bin`);
-    return buf ? parse(buf) : null;
+    if (listed && !listed[id]?.pieces?.includes(kind)) return null;
+    const path = `${id}.${kind}.${PIECE_EXT}`;
+    const buf = await get(path);
+    if (!buf) return null;
+    let raw;
+    try {
+      raw = await gunzip(buf);
+    } catch (err) {
+      throw new Error(`closeup piece ${path} is not gzip`, { cause: err });
+    }
+    return parse(raw.buffer.slice(raw.byteOffset, raw.byteOffset + raw.byteLength));
   }));
   const [lakes, rivers, climate] = await Promise.all([
-    fetchKind(hydroTiles, 'lakes', parseLakes),
+    fetchKind(climateTiles, 'lakes', parseLakes),
     fetchKind(hydroTiles, 'rivers', parseRivers),
     fetchKind(climateTiles, 'climate', parseClimate),
   ]);

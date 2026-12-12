@@ -4,5 +4,6 @@
   {"name": "grand_canyon", "lat": 36.10, "lon": -112.10, "km": 45.0, "redRock": 0.9},
   {"name": "baikal_olkhon", "lat": 53.15, "lon": 107.40, "km": 140.0, "redRock": 0.0},
   {"name": "greenland_ice_edge", "lat": 67.0, "lon": -50.0, "km": 45.0, "redRock": 0.0},
-  {"name": "antarctic_peninsula", "lat": -64.8, "lon": -63.5, "km": 45.0, "redRock": 0.0}
+  {"name": "antarctic_peninsula", "lat": -64.8, "lon": -63.5, "km": 45.0, "redRock": 0.0},
+  {"name": "canadian_shield", "lat": 52.0, "lon": -70.0, "km": 400.0, "redRock": 0.0}
 ]

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { gzipSync } from 'node:zlib';
 
 import { bakeCloseup, checkRequest } from '../src/closeupBake/bake.js';
 import { piecesFor } from '../src/closeupBake/pieces.js';
@@ -15,19 +16,21 @@ const fx = loadFixture('sources');
 const [LAT, LON, KM] = [46.0, 8.0, 20];
 const OPTS = { tilePx: 128 };
 const bytes = (a) => a.buffer.slice(a.byteOffset, a.byteOffset + a.byteLength);
+const gz = (a) => bytes(gzipSync(a));
 
-function piecesServer({ ice = false, hydro = true } = {}) {
-  const ids = piecesFor(LAT, LON, KM);
+function piecesServer({ ice = false, hydro = true, km = KM } = {}) {
+  const ids = piecesFor(LAT, LON, km);
   const served = new Map();
-  ids.climate.forEach((id, i) => served.set(`${id}.climate.bin`, bytes(i % 2 ? fx.pieces.climate1 : fx.pieces.climate0)));
+  ids.climate.forEach((id, i) => served.set(`${id}.climate.binz`, gz(i % 2 ? fx.pieces.climate1 : fx.pieces.climate0)));
+  const tiles = Object.fromEntries(ids.climate.map((id) => [id, { pieces: ['climate'], ice }]));
   if (hydro) {
     for (const id of ids.hydro) {
-      served.set(`${id}.lakes.bin`, bytes(fx.pieces.lakes));
-      served.set(`${id}.rivers.bin`, bytes(fx.pieces.rivers));
+      served.set(`${id}.lakes.binz`, gz(fx.pieces.lakes));
+      served.set(`${id}.rivers.binz`, gz(fx.pieces.rivers));
+      tiles[id] = { pieces: [...(tiles[id]?.pieces ?? []), 'lakes', 'rivers'], ice: tiles[id]?.ice ?? false };
     }
   }
-  const tiles = Object.fromEntries(ids.climate.map((id) => [id, { pieces: ['climate'], ice }]));
-  served.set('index.json', new TextEncoder().encode(JSON.stringify({ version: 1, tiles })).buffer);
+  served.set('index.json', new TextEncoder().encode(JSON.stringify({ version: 3, tiles })).buffer);
   return async (path) => served.get(path) ?? null;
 }
 
@@ -143,7 +146,7 @@ test('a window on the ice reads its chunks: the ground is the ice surface, and t
   const getPiece = async (path) => {
     if (path === 'index.json') {
       const index = JSON.parse(new TextDecoder().decode(await plain(path)));
-      return new TextEncoder().encode(JSON.stringify({ ...index, version: 2, ice: { test: region } })).buffer;
+      return new TextEncoder().encode(JSON.stringify({ ...index, ice: { test: region } })).buffer;
     }
     if (path.startsWith('ice/')) fetched.push(path);
     return path === 'ice/test/0_0.icez' ? gz : plain(path);
@@ -176,11 +179,40 @@ test('tiles marked for ice that no grid reaches bake as without ice, fetching no
   for (const k of Object.keys(without.files)) assert.deepEqual(withIce.files[k], without.files[k], k);
 });
 
-test('an index that marks ice but holds no ice data (version 1) is refused', async () => {
+test('an index of another version (uncompressed .bin pieces) is refused', async () => {
+  const v3 = piecesServer();
+  const v2 = async (path) => {
+    if (path !== 'index.json') return v3(path);
+    const index = JSON.parse(new TextDecoder().decode(await v3(path)));
+    return new TextEncoder().encode(JSON.stringify({ ...index, version: 2 })).buffer;
+  };
+  await assert.rejects(
+    bakeCloseup({ name: 'Old', lat: LAT, lon: LON, km: KM }, { getTile: terrain(), getPiece: v2 }, OPTS),
+    { message: 'the close-up data index is out of date' },
+  );
+});
+
+test('an index that marks ice but holds no ice data is refused', async () => {
   await assert.rejects(
     bakeCloseup({ name: 'Ice', lat: LAT, lon: LON, km: KM }, { getTile: terrain(), getPiece: piecesServer({ ice: true }) }, OPTS),
     { message: 'the close-up data index has no ice sheet data' },
   );
+});
+
+test('the bake keeps at most 16 piece fetches in flight', async () => {
+  const plain = piecesServer({ km: 300 });
+  let inFlight = 0, most = 0, calls = 0;
+  const getPiece = async (path) => {
+    calls++;
+    inFlight++;
+    most = Math.max(most, inFlight);
+    await new Promise((r) => setTimeout(r, 2));
+    inFlight--;
+    return plain(path);
+  };
+  await bakeCloseup({ name: 'Busy', lat: LAT, lon: LON, km: 300 }, { getTile: terrain(), getPiece }, OPTS);
+  assert.ok(calls > 16, `${calls} fetches: too few to test the cap`);
+  assert.equal(most, 16);
 });
 
 test('cancelling mid-bake rejects with an AbortError and goes quiet', async () => {

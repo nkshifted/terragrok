@@ -5,6 +5,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+from gzip import decompress as gunzip
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "experiments"))
 
@@ -143,8 +144,8 @@ def cut(tmp_path, only=None):
 
 def test_lake_across_the_edge_is_in_both_tiles_with_global_ids(tmp_path):
     cut(tmp_path)
-    a = read_lakes((tmp_path / f"{tile_id(*A)}.lakes.bin").read_bytes())
-    b = read_lakes((tmp_path / f"{tile_id(*B)}.lakes.bin").read_bytes())
+    a = read_lakes(gunzip((tmp_path / f"{tile_id(*A)}.lakes.binz").read_bytes()))
+    b = read_lakes(gunzip((tmp_path / f"{tile_id(*B)}.lakes.binz").read_bytes()))
     assert a["ring_id"].tolist() == [0, 1, 2]
     assert b["ring_id"].tolist() == [1, 2, 3]
     assert a["lake_id"].tolist() == [0, 1] and b["lake_id"].tolist() == [1, 2]
@@ -162,8 +163,8 @@ def test_lake_across_the_edge_is_in_both_tiles_with_global_ids(tmp_path):
 
 def test_rivers_keep_global_ids_and_down(tmp_path):
     cut(tmp_path)
-    a = read_rivers((tmp_path / f"{tile_id(*A)}.rivers.bin").read_bytes())
-    b = read_rivers((tmp_path / f"{tile_id(*B)}.rivers.bin").read_bytes())
+    a = read_rivers(gunzip((tmp_path / f"{tile_id(*A)}.rivers.binz").read_bytes()))
+    b = read_rivers(gunzip((tmp_path / f"{tile_id(*B)}.rivers.binz").read_bytes()))
     assert a["reach_id"].tolist() == [0, 1] and b["reach_id"].tolist() == [1, 2]
     # reach 1 flows into 2 (only in B), as A's piece says; B's last reach reaches the sea
     assert a["down"].tolist() == [1, 2] and b["down"].tolist() == [2, -1]
@@ -174,7 +175,7 @@ def test_rivers_keep_global_ids_and_down(tmp_path):
 def test_climate_round_trips_within_one_step(tmp_path):
     cut(tmp_path)
     for tile in (A, B):
-        bands = read_climate((tmp_path / f"{tile_id(*tile)}.climate.bin").read_bytes())
+        bands = read_climate(gunzip((tmp_path / f"{tile_id(*tile)}.climate.binz").read_bytes()))
         west, south, east, north = cp.tile_lonlat_bounds(*tile)
         for band, name in zip(bands, ("bio1", "bio12", "bio4")):
             raw, rwest, rnorth, d, scale, offset = RASTER[name]
@@ -192,7 +193,7 @@ def test_index_lists_pieces_and_ice(tmp_path):
     index = cut(tmp_path)
     assert index[tile_id(*A)] == {"pieces": ["lakes", "rivers", "climate"], "ice": False}
     assert index[tile_id(*B)]["ice"] is True
-    assert json.loads((tmp_path / "index.json").read_text()) == {"version": 2, "tiles": index}
+    assert json.loads((tmp_path / "index.json").read_text()) == {"version": 3, "tiles": index}
     # the far-away stream's tile has a river piece and, with no climate raster there, nothing else
     far = [t for t in index if t not in (tile_id(*A), tile_id(*B))]
     assert len(far) == 2 and all(index[t]["pieces"] == ["rivers"] for t in far)  # it straddles the equator
@@ -200,9 +201,9 @@ def test_index_lists_pieces_and_ice(tmp_path):
 
 def test_only_rewrites_the_named_tiles_and_merges_the_index(tmp_path):
     cut(tmp_path)
-    (tmp_path / f"{tile_id(*A)}.lakes.bin").unlink()
+    (tmp_path / f"{tile_id(*A)}.lakes.binz").unlink()
     cut(tmp_path, only=[B])
-    assert not (tmp_path / f"{tile_id(*A)}.lakes.bin").exists()
+    assert not (tmp_path / f"{tile_id(*A)}.lakes.binz").exists()
     assert tile_id(*A) in json.loads((tmp_path / "index.json").read_text())["tiles"]
 
 
@@ -312,7 +313,7 @@ def test_pack_ice_chunk_keeps_a_chunk_with_a_bed_and_no_surface():
 def test_add_ice_flags_tiles_and_lists_ice_only_ones(tmp_path):
     cut(tmp_path)
     index = cp.add_ice(tmp_path, {"greenland": {"chunk": 256}}, {A, (5, 5)})
-    assert index["version"] == 2 and index["ice"] == {"greenland": {"chunk": 256}}
+    assert index["version"] == 3 and index["ice"] == {"greenland": {"chunk": 256}}
     assert index["tiles"][tile_id(*A)]["ice"] is True
     assert index["tiles"][tile_id(*B)]["ice"] is False  # flags come from add_ice alone now
     assert index["tiles"][tile_id(5, 5)] == {"pieces": [], "ice": True}

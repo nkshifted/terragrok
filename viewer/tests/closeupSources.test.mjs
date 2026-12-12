@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { gzipSync } from 'node:zlib';
 
 import { enteringRivers, RIVER_MIN_CMS } from '../src/closeupBake/arriving.js';
 import { readClimate } from '../src/closeupBake/climate.js';
@@ -14,13 +15,16 @@ const fx = loadFixture('sources');
 const n = fx.n;
 const elevIn = { data: fx.elevIn, ny: n, nx: n };
 
+// Served gzipped, as closeup_pieces.py stores them; lakes with the climate (the window's tiles), rivers on the ring
 const served = {
-  'h.lakes.bin': fx.pieces.lakes, 'h.rivers.bin': fx.pieces.rivers,
-  'c0.climate.bin': fx.pieces.climate0, 'c1.climate.bin': fx.pieces.climate1,
+  'c0.lakes.binz': fx.pieces.lakes, 'h.rivers.binz': fx.pieces.rivers,
+  'c0.climate.binz': fx.pieces.climate0, 'c1.climate.binz': fx.pieces.climate1,
 };
 const get = async (path) => {
   const a = served[path];
-  return a ? a.buffer.slice(a.byteOffset, a.byteOffset + a.byteLength) : null;
+  if (!a) return null;
+  const z = gzipSync(a);
+  return z.buffer.slice(z.byteOffset, z.byteOffset + z.length);
 };
 const sources = await loadPieces({ climate: ['c0', 'c1'], hydro: ['h'] }, get);
 

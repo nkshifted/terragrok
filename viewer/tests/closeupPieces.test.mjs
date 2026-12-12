@@ -2,7 +2,9 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 
-import { loadPieces, piecesFor } from '../src/closeupBake/pieces.js';
+import { gzipSync } from 'node:zlib';
+
+import { limitConcurrency, loadPieces, piecesFor } from '../src/closeupBake/pieces.js';
 
 // Written by tests/test_closeup_pieces.py: two adjacent tiles, a lake (with an island) and a river across their edge
 const DIR = new URL('./fixtures/closeup/pieces/', import.meta.url);
@@ -119,8 +121,46 @@ test('piecesFor: a 400 km close-up reaches further, wraps at 180 degrees, and cl
 test('a truncated or empty piece is a clear error', async () => {
   for (const kind of ['lakes', 'rivers', 'climate']) {
     for (const len of [0, 4]) {
-      const bad = (path) => (path.endsWith(`${kind}.bin`) ? new ArrayBuffer(len) : null);
+      const z = gzipSync(new Uint8Array(len));
+      const bad = async (path) => (path.endsWith(`${kind}.binz`) ? z.buffer.slice(z.byteOffset, z.byteOffset + z.length) : null);
       await assert.rejects(loadPieces({ climate: [A], hydro: [A] }, bad), /truncated/);
     }
   }
+});
+
+test('a piece that is not gzip is a clear error', async () => {
+  const raw = async (path) => (path.endsWith('lakes.binz') ? new Uint8Array([1, 2, 3, 4]).buffer : null);
+  await assert.rejects(loadPieces(onlyA, raw), /earth_x40_y30\.lakes\.binz is not gzip/);
+});
+
+test('lakes and climate come from the window\'s tiles, rivers from the ring too', async () => {
+  const asked = [];
+  const spy = async (path) => { asked.push(path); return get(path); };
+  const { lakes, rivers } = await loadPieces({ climate: [A], hydro: [A, B] }, spy);
+  assert.deepEqual(asked.filter((p) => p.includes('lakes')), [`${A}.lakes.binz`]);
+  assert.deepEqual(asked.filter((p) => p.includes('rivers')).sort(), [`${A}.rivers.binz`, `${B}.rivers.binz`]);
+  assert.ok(lakes.ringId.length > 0 && rivers.reachId.length > 0);
+});
+
+test('with the index, only the pieces it lists are asked for', async () => {
+  const asked = [];
+  const spy = async (path) => { asked.push(path); return get(path); };
+  await loadPieces(both, spy, { [A]: { pieces: ['climate'] }, [B]: { pieces: ['lakes', 'rivers'] } });
+  assert.deepEqual(asked.sort(), [`${A}.climate.binz`, `${B}.lakes.binz`, `${B}.rivers.binz`]);
+});
+
+test('limitConcurrency keeps at most n calls in flight and returns every result', async () => {
+  let inFlight = 0, most = 0;
+  const slow = async (i) => {
+    inFlight++;
+    most = Math.max(most, inFlight);
+    await new Promise((r) => setTimeout(r, 1 + (i % 3)));
+    inFlight--;
+    if (i === 7) throw new Error('seven');
+    return i * 2;
+  };
+  const limited = limitConcurrency(slow, 16);
+  const got = await Promise.allSettled(Array.from({ length: 100 }, (_, i) => limited(i)));
+  assert.equal(most, 16);
+  assert.deepEqual(got.map((g) => (g.status === 'fulfilled' ? g.value : g.reason.message)), Array.from({ length: 100 }, (_, i) => (i === 7 ? 'seven' : i * 2)));
 });

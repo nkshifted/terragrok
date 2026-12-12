@@ -3,7 +3,7 @@
 // worker (worker.js) in the browser. The 180 degree dateline (Task 11) is refused until it is
 // ported.
 import { readElevation, fetchTerrariumTile } from './elevation.js';
-import { piecesFor, loadPieces } from './pieces.js';
+import { limitConcurrency, loadPieces, piecesFor } from './pieces.js';
 import { applyIce, iceAt, iceChunksFor, loadIceChunks } from './ice.js';
 import { readClimate } from './climate.js';
 import { realLakes } from './lakes.js';
@@ -31,6 +31,7 @@ const MAX_LAT_DEG = 85.0511287798066;
 const DATELINE_EDGE_DEG = 180.0 - 4 * 360 / 1024 - 0.1; // earth_dateline: 180 - STRIP_DEG - BLEND_DEG
 const CLIMATE_N = 512;
 const HYDRO_N = 1024;
+const INDEX_VERSION = 3; // closeup_pieces.INDEX_VERSION: gzipped .binz pieces and ice chunks
 
 const abortError = () => new DOMException('The close-up bake was cancelled', 'AbortError');
 
@@ -98,14 +99,15 @@ const json = (value, indent) => new TextEncoder().encode(JSON.stringify(value, n
  * @param {{name: string, lat: number, lon: number, km: number, redRock?: number}} req
  * @param {object} deps
  * @param {(z: number, x: number, y: number) => Promise<Float32Array>} [deps.getTile] 256 x 256 metres, x wrapped
- * @param {(path: string) => Promise<ArrayBuffer | null>} deps.getPiece path under closeup_pieces/ (`index.json`, `<tile>.lakes.bin`, ...)
+ * @param {(path: string) => Promise<ArrayBuffer | null>} deps.getPiece path under closeup_pieces/ (`index.json`, `<tile>.lakes.binz`, ...); at most 16 calls are in flight
  * @param {(step: string, fraction: number) => void} [deps.onProgress]
  * @param {AbortSignal} [deps.signal]
  * @param {{tilePx?: number}} [opts] tilePx under 2048 is for tests
  * @returns {Promise<{id: string, meta: object, files: Record<string, Uint8Array>}>}
  */
 export async function bakeCloseup(req, deps, opts = {}) {
-  const { getPiece, onProgress, signal } = deps;
+  const { onProgress, signal } = deps;
+  const getPiece = limitConcurrency(deps.getPiece);
   const n = opts.tilePx ?? TILE_PX;
   const margin = MARGIN_PX;
   const { id, title } = checkRequest(req, n);
@@ -134,7 +136,8 @@ export async function bakeCloseup(req, deps, opts = {}) {
   const indexBuf = await getPiece('index.json');
   if (!indexBuf) throw new Error('the close-up data index could not be fetched');
   const index = JSON.parse(new TextDecoder().decode(indexBuf));
-  const sources = await loadPieces(tiles, getPiece);
+  if (index.version !== INDEX_VERSION) throw new Error('the close-up data index is out of date');
+  const sources = await loadPieces(tiles, getPiece, index.tiles);
 
   const realMPerPx = (km * 1000.0) / (n - 1);
   const realMPerUnit = (km * 1000.0) / WORLD_SPAN_M;
@@ -152,7 +155,7 @@ export async function bakeCloseup(req, deps, opts = {}) {
   // of the equator (the index marks the tiles that may read one)
   const icePieces = [];
   if (tiles.climate.some((t) => index.tiles?.[t]?.ice)) {
-    if (!index.ice) throw new Error('the close-up data index has no ice sheet data'); // a version 1 index
+    if (!index.ice) throw new Error('the close-up data index has no ice sheet data');
     for (const region of Object.values(index.ice)) {
       if ((region.proj.lat0 > 0) !== (lat > 0)) continue;
       const keys = iceChunksFor(u, v, region);

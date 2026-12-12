@@ -13,7 +13,7 @@ JavaScript, and writes `out/compare_closeups/metrics.json`. The places are in
 
 ## Results
 
-All six places come out the same: the decoded height, mask and climate planes are equal byte for
+All seven places come out the same: the decoded height, mask and climate planes are equal byte for
 byte, and `rivers.json` and `lakes.json` are equal (as parsed JSON; the files differ only in
 whitespace). The `.json` meta differs only where it should (the `local_` id and the title, which the
 comparison takes from the place's key).
@@ -26,8 +26,12 @@ comparison takes from the place's key).
 | Lake Baikal · Olkhon, 140 km | 0 | 0 / 0 | 0 / 0 | 0 | equal / equal | 5, 8 | 6.5 s | 4.8 s |
 | Greenland ice edge (67.0N 50.0W), 45 km | 0 | 0 / 0 | 0 / 0 | 0 | equal / equal | 15, 21 | 11.0 s | 7.8 s |
 | Antarctic Peninsula (64.8S 63.5W), 45 km | 0 | 0 / 0 | 0 / 0 | 0 | equal / equal | 0, 0 | 12.5 s | 7.2 s |
+| Canadian Shield (52.0N 70.0W), 400 km | 0 | 0 / 0 | 0 / 0 | 0 | equal / equal | 1063, 2131 | 36.7 s | 5.4 s |
 
-The last two read BedMachine (Task 10): the JavaScript reads the ice chunks in `closeup_pieces/ice/`,
+The Canadian Shield place is the one that fetches most (lakes everywhere): since Task 10b the pieces
+are gzipped and the lakes come from the window's tiles only, not the ring of neighbours the rivers need
+(`real_lakes` draws only the rings whose bbox meets the window, and a ring is in every tile its bbox
+touches); it still agrees to the bit. The Greenland and Antarctic places read BedMachine (Task 10): the JavaScript reads the ice chunks in `closeup_pieces/ice/`,
 projects each point with its own port of PROJ's polar stereographic (`ice.js`), and weights the cells as
 scipy's order-3 `map_coordinates` without prefilter does. Both places agree to the bit, ice and sea
 included (the climate's ice channel is in the climate comparison). The projection itself is not always

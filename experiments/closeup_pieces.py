@@ -8,10 +8,10 @@ viewer/src/closeupBake/pieces.js.
     uv run --extra diffusion python experiments/closeup_pieces.py --out out/closeup_pieces [--tiles gi,gj ...]
 
 For every Earth tile with land (the baked tiles of earth_manifest.json) or a lake or river reach,
-this writes <tileId>.lakes.bin, .rivers.bin and .climate.bin (a piece with nothing in it is not
+this writes <tileId>.lakes.binz, .rivers.binz and .climate.binz (a piece with nothing in it is not
 written), the BedMachine ice grids as chunks (below), and one index.json:
 
-    {"version": 2,
+    {"version": 3,
      "tiles": {<tileId>: {"pieces": ["lakes", "rivers", "climate"], "ice": bool}},
      "ice": {<region>: {...the chunk grid, below...}}}
 
@@ -41,7 +41,10 @@ holding the cells its window's points weight. index.json "ice" holds per region:
                  elsewhere it is NaN. A chunk with no surface and no kept bed is not written; reading
                  it as all NaN gives the same answers (every read is weighted by a finite surface or bed).
 
-Piece formats (all little-endian; every array starts on a multiple of its element size):
+Piece formats. Each .binz file is the gzip (level 9, no timestamp) of the bytes below; the extension
+is not .gz, which a server may send with Content-Encoding: gzip, so the browser would unzip it before
+pieces.js does. Version 2 indexes named the same bytes uncompressed as .bin. All little-endian; every
+array starts on a multiple of its element size:
 
   lakes.bin    u32 magic 'TGLK', u32 nRings, u32 nLakes, u32 nPoints, then
                  i32 ringId[nRings]      global ring index (ascending: a lake's islands follow its shore)
@@ -96,7 +99,8 @@ ICE_REGIONS = (  # (name, index into earth_ice.load_grids(), the projection's st
     ("greenland", 0, {"lat0": 90, "latTs": 70, "lon0": -45}),
     ("antarctica", 1, {"lat0": -90, "latTs": -71, "lon0": 0}),
 )
-INDEX_VERSION = 2
+PIECE_EXT = "binz"  # a piece's bytes, gzipped (not .gz: a server may send those with Content-Encoding)
+INDEX_VERSION = 3  # 3: tile pieces gzipped as .binz
 REPO = Path(__file__).resolve().parent.parent
 
 # read_band(name, west, south, east, north) -> (raw integer array, west, north, dLon, dLat, scale, offset) or None
@@ -154,6 +158,13 @@ def _gather(off: np.ndarray, xy: np.ndarray, sel: np.ndarray) -> tuple[np.ndarra
     np.cumsum(counts, out=new_off[1:])
     pos = np.repeat(lo - new_off[:-1], counts) + np.arange(new_off[-1])
     return new_off.astype("<i4"), np.ascontiguousarray(xy[pos], dtype="<f4")
+
+
+def gzip_piece(blob: bytes) -> bytes:
+    """A piece as stored: gzip, level 9, no timestamp (the same bytes on every cut)."""
+    import gzip
+
+    return gzip.compress(blob, compresslevel=9, mtime=0)
 
 
 def pack_lakes(lakes: dict[str, np.ndarray], rings: np.ndarray) -> bytes:
@@ -388,7 +399,8 @@ def add_ice(out_dir: Path, regions: dict[str, dict], flags: set[tuple[int, int]]
         entry["ice"] = False
     for gi, gj in flags:
         tiles.setdefault(tile_id(gi, gj), {"pieces": []})["ice"] = True
-    index = {"version": INDEX_VERSION, "tiles": dict(sorted(tiles.items())), "ice": regions}
+    version = json.loads(index_path.read_text())["version"] if index_path.exists() else INDEX_VERSION  # --ice-only keeps the tile pieces' version
+    index = {"version": version, "tiles": dict(sorted(tiles.items())), "ice": regions}
     index_path.write_text(json.dumps(index, separators=(",", ":")))
     return index
 
@@ -425,8 +437,9 @@ def cut_pieces(
         if climate is not None:
             blobs["climate"] = climate
         for kind, blob in blobs.items():
-            (out_dir / f"{tid}.{kind}.bin").write_bytes(blob)
-            sizes[f"{tid}.{kind}.bin"] = len(blob)
+            packed = gzip_piece(blob)
+            (out_dir / f"{tid}.{kind}.{PIECE_EXT}").write_bytes(packed)
+            sizes[f"{tid}.{kind}.{PIECE_EXT}"] = len(packed)
         index[tid] = {"pieces": list(blobs), "ice": bool(has_ice(gi, gj))}
         if (n + 1) % 100 == 0:
             print(f"  {n + 1}/{len(tiles)} tiles", flush=True)
