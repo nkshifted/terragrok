@@ -4,6 +4,7 @@ import { test } from 'node:test';
 import { enteringRivers, RIVER_MIN_CMS } from '../src/closeupBake/arriving.js';
 import { readClimate } from '../src/closeupBake/climate.js';
 import { fillPolygon, realLakes } from '../src/closeupBake/lakes.js';
+import { mercToLonLat, pyMod1 } from '../src/closeupBake/geo.js';
 import { loadPieces } from '../src/closeupBake/pieces.js';
 import { loadFixture } from './closeupFixtures.mjs';
 
@@ -23,16 +24,18 @@ const get = async (path) => {
 };
 const sources = await loadPieces({ climate: ['c0', 'c1'], hydro: ['h'] }, get);
 
-test('readClimate matches earth_closeup.read_climate within 1e-3, across two pieces', () => {
+// To the bit: read_climate scales CHELSA in float32 (numpy 2 takes the Python floats as float32);
+// scaling in doubles left most values an ulp off and moved a real close-up's runoff
+test('readClimate matches earth_closeup.read_climate to the bit, across two pieces', () => {
   assert.equal(sources.climate.length, 2);
   const out = readClimate(fx.u, fx.v, sources.climate);
   for (const key of ['temp', 'precip', 'season']) {
     const g = out[key];
     assert.ok(g.data instanceof Float32Array);
     assert.deepEqual([g.ny, g.nx], [n, n]);
-    let worst = 0;
-    for (let i = 0; i < g.data.length; i++) worst = Math.max(worst, Math.abs(g.data[i] - fx.climate[key][i]));
-    assert.ok(worst <= 1e-3, `${key} differs by ${worst}`);
+    let differ = 0;
+    for (let i = 0; i < g.data.length; i++) if (g.data[i] !== fx.climate[key][i]) differ++;
+    assert.equal(differ, 0, `${key}: ${differ} values differ`);
     const lo = Math.min(...fx.climate[key]), hi = Math.max(...fx.climate[key]);
     assert.ok(hi - lo > 1, `${key} should vary across the window`);
   }
@@ -109,4 +112,17 @@ test('enteringRivers finds the one river that arrives, as earth_closeup.entering
 test('enteringRivers stops at a reach that is not loaded', () => {
   const lonely = { ...sources.rivers, indexOfReach: (id) => (id === 0 ? 0 : -1) };
   assert.deepEqual(enteringRivers(elevIn, fx.u, fx.v, fx.realMPerUnit, lonely), []);
+});
+
+test('geo: the window\'s Mercator and degree arithmetic is Python\'s, operation for operation', () => {
+  // earth_grid.lonlat_to_merc's ((lon + 180) / 360) % 1.0, from Python: ((x % 1) + 1) % 1 rounds
+  // Grand Canyon's u an ulp off, and Baikal's the other way
+  assert.equal(pyMod1((-112.10 + 180) / 360), 0.18861111111111112);
+  assert.equal(pyMod1((107.40 + 180) / 360), 0.7983333333333332);
+  assert.equal(pyMod1(-0.25), 0.75);
+  // earth_grid.merc_to_lonlat's math.degrees multiplies by 180 / pi; (x * 180) / pi differs here.
+  // (Values from Python. V8's Math.atan / Math.sinh are not the C library's, so not every v agrees.)
+  for (const [v, lat] of [[0.3004, 58.1503756695596], [0.3008, 58.074306918179936], [0.3013, 57.978992529106904]]) {
+    assert.equal(mercToLonLat(0.5, v)[1], lat, `v ${v}`);
+  }
 });

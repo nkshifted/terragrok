@@ -4,6 +4,7 @@ import sys
 from pathlib import Path
 
 import numpy as np
+import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "experiments"))
 
@@ -212,3 +213,12 @@ def test_writes_the_fixture_for_the_js_reader():
             p.unlink()
     index = cut(FIXTURE_DIR)
     assert set(index) >= {tile_id(*A), tile_id(*B)}
+
+
+def test_climate_refuses_a_raster_the_reader_would_scale_wrongly():
+    # pieces.js undoes the uint16 shift to scale in float32 as read_climate does: anything else is refused
+    def int16_band(name, w, s, e, n):
+        return np.zeros((4, 4), np.int16), 7.5, 46.5, 0.05, 0.05, 0.1, 0.0
+
+    with pytest.raises(ValueError, match="uint16"):
+        cp.pack_climate(int16_band, (7.5, 45.5, 8.0, 46.5))

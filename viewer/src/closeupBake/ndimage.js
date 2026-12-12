@@ -7,6 +7,8 @@
 
 /** @typedef {{data: Float32Array | Float64Array | Uint8Array, ny: number, nx: number}} Grid */
 
+import { pairwiseSum64 } from './riverTrace.js';
+
 const clamp = (i, n) => (i < 0 ? 0 : i >= n ? n - 1 : i);
 
 /** scipy mode='reflect' (half-sample symmetric: d c b a | a b c d | d c b a), however far out i is. */
@@ -16,26 +18,56 @@ function reflect(i, n) {
   return m < n ? m : period - m - 1;
 }
 
-/** Gaussian blur along one axis with the edge handled as `index` says. Float64 in and out. */
-function blurAxis(src, ny, nx, kernel, radius, alongRows, index) {
-  const out = new Float64Array(src.length);
-  const n = alongRows ? nx : ny;
-  for (let y = 0; y < ny; y++) {
-    for (let x = 0; x < nx; x++) {
-      const p = alongRows ? x : y;
-      let s = 0;
-      for (let k = -radius; k <= radius; k++) {
-        const q = index(p + k, n);
-        s += kernel[k + radius] * (alongRows ? src[y * nx + q] : src[q * nx + x]);
+/**
+ * scipy's correlate1d with a symmetric kernel along one axis, as its C loop does it: the centre
+ * tap first, then each pair of taps from the outermost in, (before + after) * weight, in doubles.
+ * Each result is rounded into `out` (the output array's type, as scipy writes it).
+ */
+function blurAxis(src, out, ny, nx, kernel, radius, alongRows, index) {
+  const centre = kernel[radius];
+  if (alongRows) {
+    // Each row padded at both ends as the edge mode says, then filtered along it
+    const line = new Float64Array(nx + 2 * radius);
+    for (let y = 0; y < ny; y++) {
+      const row = y * nx;
+      for (let j = -radius; j < nx + radius; j++) line[j + radius] = src[row + index(j, nx)];
+      for (let x = 0; x < nx; x++) {
+        const p = x + radius;
+        let s = line[p] * centre;
+        for (let k = radius; k > 0; k--) s += (line[p - k] + line[p + k]) * kernel[radius - k];
+        out[row + x] = s;
       }
-      out[y * nx + x] = s;
     }
+    return out;
+  }
+  // Down the columns: a whole row of sums at once, each pixel's taps in the same order as above
+  const acc = new Float64Array(nx);
+  for (let y = 0; y < ny; y++) {
+    const at = y * nx;
+    for (let x = 0; x < nx; x++) acc[x] = src[at + x] * centre;
+    for (let k = radius; k > 0; k--) {
+      const w = kernel[radius - k], above = index(y - k, ny) * nx, below = index(y + k, ny) * nx;
+      for (let x = 0; x < nx; x++) acc[x] += (src[above + x] + src[below + x]) * w;
+    }
+    out.set(acc, at);
   }
   return out;
 }
 
+/** scipy's _gaussian_kernel1d(sigma, 0, radius): exp(-0.5 / sigma^2 * x^2), over numpy's pairwise sum. */
+function gaussianKernel(sigma, radius) {
+  const kernel = new Float64Array(2 * radius + 1);
+  const c = -0.5 / (sigma * sigma);
+  for (let k = -radius; k <= radius; k++) kernel[k + radius] = Math.exp(c * (k * k));
+  const sum = pairwiseSum64(kernel);
+  for (let i = 0; i < kernel.length; i++) kernel[i] /= sum;
+  return kernel;
+}
+
 /**
- * scipy.ndimage.gaussian_filter(g, sigma, mode) with its default truncate of 4.0.
+ * scipy.ndimage.gaussian_filter(g, sigma, mode) with its default truncate of 4.0, to the bit:
+ * axis 0 first (down the columns), then axis 1 (along the rows), the first pass stored in the
+ * output's type before the second (scipy filters into its output array, then filters that).
  * 'reflect' (scipy's default, which the bake's calls get) and 'nearest' are implemented.
  * @param {Grid} g
  * @param {number} sigma
@@ -47,17 +79,18 @@ export function gaussianFilter(g, sigma, mode = 'reflect', Out = Float32Array) {
   if (mode !== 'nearest' && mode !== 'reflect') throw new Error(`gaussianFilter: mode ${mode} not supported`);
   const index = mode === 'nearest' ? clamp : reflect;
   const radius = Math.trunc(4 * sigma + 0.5);
-  const kernel = new Float64Array(2 * radius + 1);
-  let sum = 0;
-  for (let k = -radius; k <= radius; k++) sum += kernel[k + radius] = Math.exp((-0.5 * k * k) / (sigma * sigma));
-  for (let i = 0; i < kernel.length; i++) kernel[i] /= sum;
+  const kernel = gaussianKernel(sigma, radius);
   const { ny, nx } = g;
-  const tmp = blurAxis(g.data, ny, nx, kernel, radius, false, index);
-  const out = blurAxis(tmp, ny, nx, kernel, radius, true, index);
-  return { data: Out.from(out), ny, nx };
+  const tmp = blurAxis(g.data, new Out(ny * nx), ny, nx, kernel, radius, false, index);
+  const out = blurAxis(tmp, new Out(ny * nx), ny, nx, kernel, radius, true, index);
+  return { data: out, ny, nx };
 }
 
-/** Bilinear sample of g at (r, c), indices clamped to the grid (scipy mode='nearest'). */
+/**
+ * Bilinear sample of g at (r, c), indices clamped to the grid (scipy mode='nearest'). Summed as
+ * scipy's order-1 spline loop does, corner by corner in raster order, each value times its row
+ * weight then its column weight: the same doubles, so the same float32 when rounded.
+ */
 function sampleBilinear(g, r, c) {
   const { data, ny, nx } = g;
   r = r < 0 ? 0 : r > ny - 1 ? ny - 1 : r;
@@ -65,9 +98,8 @@ function sampleBilinear(g, r, c) {
   const r0 = Math.floor(r), c0 = Math.floor(c);
   const r1 = Math.min(r0 + 1, ny - 1), c1 = Math.min(c0 + 1, nx - 1);
   const fr = r - r0, fc = c - c0;
-  const top = data[r0 * nx + c0] * (1 - fc) + data[r0 * nx + c1] * fc;
-  const bot = data[r1 * nx + c0] * (1 - fc) + data[r1 * nx + c1] * fc;
-  return top * (1 - fr) + bot * fr;
+  const wr0 = 1 - fr, wc0 = 1 - fc;
+  return data[r0 * nx + c0] * wr0 * wc0 + data[r0 * nx + c1] * wr0 * fc + data[r1 * nx + c0] * fr * wc0 + data[r1 * nx + c1] * fr * fc;
 }
 
 /**
@@ -156,7 +188,7 @@ function envelope1d(f, n, d, arg, v, z) {
  * (when several are equally near, which one is returned may differ from scipy).
  * @param {Grid} mask
  * @param {{indices?: boolean}} [opts]
- * @returns {{dist: Grid, nearestRow?: Int32Array, nearestCol?: Int32Array}}
+ * @returns {{dist: Grid, nearestRow?: Int32Array, nearestCol?: Int32Array}} dist Float64
  */
 export function distanceTransformEdt(mask, { indices = false } = {}) {
   const { ny, nx } = mask;
@@ -171,7 +203,7 @@ export function distanceTransformEdt(mask, { indices = false } = {}) {
     envelope1d(f, ny, d, arg, v, z);
     for (let y = 0; y < ny; y++) { g[y * nx + x] = d[y]; srcRow[y * nx + x] = arg[y]; }
   }
-  const dist = new Float32Array(ny * nx);
+  const dist = new Float64Array(ny * nx); // scipy returns float64: a float32 distance rounds what is built on it
   const nearestRow = indices ? new Int32Array(ny * nx) : undefined;
   const nearestCol = indices ? new Int32Array(ny * nx) : undefined;
   for (let y = 0; y < ny; y++) {

@@ -19,13 +19,16 @@ const maxAbsDiff = (a, b) => {
   return m;
 };
 
-test('gaussianFilter defaults to scipy\'s default mode, reflect', () => {
+// To the bit, not within a tolerance: an ulp here moved the Terrarium mosaic's blur, and with it
+// every height and river of a real close-up (Task 8's comparison). scipy stores the first pass in
+// float32 and sums each pair of taps, (before + after) * weight, outermost first.
+test('gaussianFilter defaults to scipy\'s default mode, reflect, and agrees to the bit', () => {
   for (const sigma of [1.0, 3.5]) {
     const g = gaussianFilter(field, sigma);
-    assert.ok(maxAbsDiff(g.data, fx[sigma === 1.0 ? 'gaussian1Reflect' : 'gaussian35Reflect']) <= 1e-4, `sigma ${sigma}`);
+    assert.equal(maxAbsDiff(g.data, fx[sigma === 1.0 ? 'gaussian1Reflect' : 'gaussian35Reflect']), 0, `sigma ${sigma}`);
   }
   const wide = gaussianFilter(field, 12, 'reflect'); // sigma wider than the grid: reflects more than once
-  assert.ok(maxAbsDiff(wide.data, fx.gaussian12Reflect) <= 1e-4, 'sigma 12');
+  assert.equal(maxAbsDiff(wide.data, fx.gaussian12Reflect), 0, 'sigma 12');
 });
 
 test('gaussianFilter matches scipy (nearest, truncate 4)', () => {
@@ -33,7 +36,7 @@ test('gaussianFilter matches scipy (nearest, truncate 4)', () => {
     const g = gaussianFilter(field, sigma, 'nearest');
     assert.ok(g.data instanceof Float32Array);
     assert.deepEqual([g.ny, g.nx], [NY, NX]);
-    assert.ok(maxAbsDiff(g.data, want) <= 1e-4, `sigma ${sigma}`);
+    assert.equal(maxAbsDiff(g.data, want), 0, `sigma ${sigma}`);
   }
 });
 
@@ -69,7 +72,10 @@ test('zoom1 defaults to scipy constant mode, including the zeroed last row', () 
 
 test('distanceTransformEdt matches scipy distances and unique nearest indices', () => {
   const { dist, nearestRow, nearestCol } = distanceTransformEdt(mask, { indices: true });
-  assert.ok(maxAbsDiff(dist.data, fx.edt) <= 1e-4);
+  // float64 as scipy's: real_lakes subtracts 0.35 x this from a lake's level, and a float32
+  // distance moved the rounding of 296 lake-bed pixels at Crater Lake
+  assert.ok(dist.data instanceof Float64Array);
+  assert.equal(maxAbsDiff(dist.data, fx.edt64), 0);
   // A nearest background pixel is unique when no other is as close: there the index must equal scipy's
   const zeros = [];
   for (let i = 0; i < NY * NX; i++) if (!fx.mask[i]) zeros.push([Math.floor(i / NX), i % NX]);

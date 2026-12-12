@@ -107,8 +107,12 @@ function parseClimate(buf) {
     const offset = dv.getFloat64(r + 48, true);
     let raw;
     [raw, pos] = typed(Int16Array, buf, pos, band.w * band.h);
+    // earth_closeup.read_climate scales CHELSA's uint16 in float32: raw.astype(float32) * scale +
+    // offset, the two Python floats taken as float32 (numpy 2). Undo closeup_pieces' shift into
+    // int16 and do the same, so the values agree to the bit (in doubles they are an ulp off).
+    const scale32 = Math.fround(scale), offset32 = Math.fround(offset - 32768 * scale);
     band.values = new Float32Array(raw.length);
-    for (let i = 0; i < raw.length; i++) band.values[i] = raw[i] * scale + offset;
+    for (let i = 0; i < raw.length; i++) band.values[i] = Math.fround(Math.fround((raw[i] + 32768) * scale32) + offset32);
     bands.push(band);
   }
   const [first] = bands;

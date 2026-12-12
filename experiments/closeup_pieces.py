@@ -43,6 +43,9 @@ Piece formats (all little-endian; every array starts on a multiple of its elemen
                then each band's i16 raw[h * w], row-major. value = raw * scale + offset.
                The CHELSA window is the tile plus 0.1 degrees, at native resolution. CHELSA stores
                uint16; it is shifted by 32768 into int16 and the offset adjusted, so nothing is lost.
+               The reader undoes the shift to scale as earth_closeup.read_climate does, in float32:
+               float32(raw + 32768) * float32(scale) + float32(offset - 32768 * scale), the last
+               equal to float32 of CHELSA's own offset (checked when cutting).
 """
 from __future__ import annotations
 
@@ -161,10 +164,12 @@ def pack_climate(read_band: BandReader, bounds: tuple[float, float, float, float
         if got is None or got[0].size == 0:
             return None
         raw, w0, n0, d_lon, d_lat, scale, offset = got
-        if raw.dtype == np.uint16:  # lossless: shift into int16
-            raw, offset = (raw.astype(np.int32) - 32768).astype("<i2"), offset + 32768.0 * scale
-        elif raw.dtype != np.int16:
-            raise ValueError(f"climate band {name} is {raw.dtype}; expected an integer raster")
+        if raw.dtype != np.uint16:  # the reader assumes the shift below
+            raise ValueError(f"climate band {name} is {raw.dtype}; expected CHELSA's uint16")
+        shifted = offset + 32768.0 * scale  # lossless: shift into int16
+        if np.float32(shifted - 32768.0 * scale) != np.float32(offset):
+            raise ValueError(f"climate band {name}: offset {offset} does not survive the shift in float32")
+        raw, offset = (raw.astype(np.int32) - 32768).astype("<i2"), shifted
         h, w = raw.shape
         records.append(struct.pack("<4d2I2d", w0, n0, d_lon, d_lat, w, h, scale, offset))
         data.append(np.ascontiguousarray(raw, dtype="<i2").tobytes())

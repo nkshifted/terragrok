@@ -13,6 +13,7 @@ import { dryLandlockedBasins, curvatureAo, packClimate, findLandmarks, packHeigh
 import { gaussianFilter, zoom1 } from './ndimage.js';
 import { pyRound } from './riverTrace.js';
 import { slug } from './slug.js';
+import { RADIANS_PER_DEGREE, pyMod1 } from './geo.js';
 import {
   CLIMATE_PRECIP_RANGE, CLIMATE_TEMP_RANGE, CLIMATE_VERSION, DETAIL_SEED, HEIGHT_STEP, MAX_SLOPE_DEG, SEA_MIN_DEPTH,
 } from './constants.js';
@@ -46,10 +47,11 @@ function pyFixed(x, d) {
 /** The Mercator half-width of the padded window, and its centre. */
 function windowOf(lat, lon, km, tilePx) {
   const clamped = Math.max(-MAX_LAT_DEG, Math.min(MAX_LAT_DEG, lat));
-  const cu = (((lon + 180) / 360) % 1 + 1) % 1;
-  const cv = 0.5 - Math.log(Math.tan(Math.PI / 4 + (clamped * Math.PI) / 360)) / (2 * Math.PI);
+  // earth_grid.lonlat_to_merc, operation for operation
+  const cu = pyMod1((lon + 180) / 360);
+  const cv = 0.5 - Math.log(Math.tan(Math.PI / 4 + (clamped * RADIANS_PER_DEGREE) / 2)) / (2 * Math.PI);
   // Mercator stretches the ground by 1 / cos(latitude): `km` is real ground
-  const half = (0.5 * km * 1000.0) / (EARTH_CIRCUMFERENCE_M * Math.cos((lat * Math.PI) / 180));
+  const half = (0.5 * km * 1000.0) / (EARTH_CIRCUMFERENCE_M * Math.cos(lat * RADIANS_PER_DEGREE));
   return { cu, cv, half, padded: (half * (tilePx - 1 + 2 * MARGIN_PX)) / (tilePx - 1) };
 }
 

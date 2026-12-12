@@ -1,7 +1,7 @@
 // Elevation for the browser's close-up bake: earth_closeup.read_elevation (without the 180
 // degree dateline blend) and the earth_bake helpers under it, ported in the same order of
 // operations and with float32 where the Python is float32.
-import { mercToLonLat } from '../earthGrid.js';
+import { RADIANS_PER_DEGREE, mercToLonLat } from './geo.js';
 import { gaussianFilter, mapCoordinates1 } from './ndimage.js';
 
 /** @typedef {import('./ndimage.js').Grid} Grid */
@@ -215,8 +215,8 @@ export function seaLevelWater(mosaic, coarse) {
  * @returns {Promise<Grid>} Float32, v.length rows by u.length columns
  */
 export async function readElevation(u, v, realMPerPx, getTile) {
-  const lat = mercToLonLat(0.5, v[Math.floor(v.length / 2)]).lat;
-  let z = Math.ceil(Math.log2((EARTH_CIRCUMFERENCE_M * Math.cos((lat * Math.PI) / 180)) / (TILE * realMPerPx)));
+  const lat = mercToLonLat(0.5, v[Math.floor(v.length / 2)])[1];
+  let z = Math.ceil(Math.log2((EARTH_CIRCUMFERENCE_M * Math.cos(lat * RADIANS_PER_DEGREE)) / (TILE * realMPerPx)));
   z = Math.min(Math.max(z, 0), 15);
   const worldPx = TILE * 2 ** z;
   const sx = u.map((a) => a * worldPx - 0.5), sy = v.map((a) => a * worldPx - 0.5);

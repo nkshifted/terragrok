@@ -93,6 +93,7 @@ def write_ndimage():
         "zoomSmall": enc(small),
         "zoomSmallUp": enc(ndimage.zoom(small, 68 / 32, order=1)),
         "edt": enc(dist.astype(np.float32)),
+        "edt64": enc(dist),  # scipy's own float64, which real_lakes computes with
         "edtRow": enc(idx[0].astype(np.int32)),
         "edtCol": enc(idx[1].astype(np.int32)),
         "label": enc(lab.astype(np.int32)),
