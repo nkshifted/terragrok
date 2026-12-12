@@ -4,6 +4,7 @@
 import * as THREE from 'three';
 import { EARTH_GRID, EARTH_PLACES, earthTileAt, formatLatLon, lonLatToMerc, mercToLonLat } from './earthGrid.js';
 import { worldsUrl } from './worldsUrl.js';
+import { deleteLocal, listLocal, mergeCloseupLists } from './localCloseups.js';
 
 const VIEW_KEY = 'terragrok.earthView';
 const DEG = Math.PI / 180;
@@ -406,9 +407,11 @@ export function setupEarthView({ onBack = null, developerHints = true } = {}) {
     }
 
     // Close-ups: single places baked far finer than the planet's tiles (earth_closeup.py)
-    const closeups = await fetch(worldsUrl('earth_closeups.json'), { cache: 'no-store' })
+    const remote = await fetch(worldsUrl('earth_closeups.json'), { cache: 'no-store' })
       .then((r) => (r.ok ? r.json() : []))
       .catch(() => []);
+    const local = await listLocal().catch(() => []);
+    const closeups = mergeCloseupLists(remote, local);
     const closeupRow = document.getElementById('earth-closeups');
     if (closeupRow && closeups.length) {
       const label = document.createElement('span');
@@ -421,7 +424,26 @@ export function setupEarthView({ onBack = null, developerHints = true } = {}) {
         a.textContent = c.name;
         a.title = `${c.name}: ${Math.round(c.km)} km across, in far more detail than the map's tiles`;
         a.href = `/index.html?world=${encodeURIComponent(c.id)}`;
-        closeupRow.appendChild(a);
+        if (!c.local) {
+          closeupRow.appendChild(a);
+          continue;
+        }
+        // Made in this browser: tagged, and the reader can delete it
+        const tag = document.createElement('span');
+        tag.className = 'local-tag';
+        tag.textContent = 'on this computer';
+        const del = document.createElement('button');
+        del.className = 'local-delete';
+        del.textContent = 'Delete';
+        del.addEventListener('click', async () => {
+          if (!confirm(`Delete the close-up “${c.name}” from this computer?`)) return;
+          await deleteLocal(c.id);
+          a.remove();
+          tag.remove();
+          del.remove();
+          if (!closeupRow.querySelector('.earth-place')) closeupRow.replaceChildren();
+        });
+        closeupRow.append(a, tag, del);
       }
     }
   }

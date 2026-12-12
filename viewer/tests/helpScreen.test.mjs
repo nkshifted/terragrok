@@ -17,16 +17,18 @@ test('the explorer help covers moving, views, explorers, rides, Earth and the sc
   }
 });
 
-test('earth mode shows how to visit close-ups, but not how to make them, nor generated planets', () => {
+test('earth mode shows how to visit and make close-ups (in the browser), but not generated planets', () => {
   const c = helpContent(mode('earth'), 'explorer');
   assert.ok(titles(c).includes('Close-ups'));
   assert.ok(!titles(c).includes('Generated worlds'));
-  assert.doesNotMatch(text(c), /Create Close-up|terrain server|planet generator|synthesi/i);
+  assert.match(text(c), /Create Close-up/);
+  assert.doesNotMatch(text(c), /terrain server|planet generator|synthesi/i);
 });
 
 test('closeups mode adds making close-ups but not generated planets', () => {
   const c = helpContent(mode('closeups'), 'explorer');
   assert.match(text(c), /Create Close-up/);
+  assert.match(text(c), /terrain server/);
   assert.ok(!titles(c).includes('Generated worlds'));
 });
 

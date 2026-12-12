@@ -2,6 +2,12 @@
 // the app mode (appMode.js) and the page: the explorer (index.html) or the landing page
 // (planet.html). The small panel at the bottom right of the explorer stays as a reminder.
 
+// Making a close-up: in earth mode the browser does it; the other modes ask the terrain server
+const CREATE_CLOSEUP_HELP = {
+  earth: 'Name it, pick a size, Show box, then Create: your browser makes it in about a minute and keeps it on this computer',
+  server: 'Name it, pick a size, Show box, then Create (needs the terrain server: just dev)',
+};
+
 /** One section: rows of [keys, what they do, need?]; keys '' for a line of text alone. A section
  *  or a row with a need (appMode.js) shows only in the modes that have it. */
 const EXPLORER_SECTIONS = [
@@ -74,7 +80,7 @@ const EXPLORER_SECTIONS = [
       ['', 'Some places are baked again at far finer detail.'],
       ['Enter close-up', 'Shown at the bottom while you stand in one'],
       ['← Back to the planet', 'Leaves a close-up at the same spot'],
-      ['Create Close-up', 'Name it, pick a size, Show box, then Create (needs the terrain server: just dev)', 'closeups'],
+      ['Create Close-up', CREATE_CLOSEUP_HELP.earth],
     ],
   },
   {
@@ -231,7 +237,12 @@ export function helpContent(appMode, page) {
     subtitle: `This copy of TerraGrok shows ${MODE_NAMES[appMode.mode] ?? MODE_NAMES.earth}.`,
     sections: all
       .filter((s) => !s.needs || appMode.has(s.needs))
-      .map(({ title, rows }) => ({ title, rows: rows.filter((r) => !r[2] || appMode.has(r[2])).map((r) => r.slice(0, 2)) })),
+      .map(({ title, rows }) => ({
+        title,
+        rows: rows
+          .filter((r) => !r[2] || appMode.has(r[2]))
+          .map((r) => (r[1] === CREATE_CLOSEUP_HELP.earth && appMode.mode !== 'earth' ? [r[0], CREATE_CLOSEUP_HELP.server] : r.slice(0, 2))),
+      })),
     credits: CREDITS,
     creditsSummary: CREDITS_SUMMARY,
   };

@@ -9,6 +9,7 @@ import { buildTerrainClipmapGeometry } from './clipmap.js';
 import { createTileStreamController } from './tileStream.js';
 import { loadTileRasters } from './tilePack.js';
 import { worldsUrl } from './worldsUrl.js';
+import { deleteLocal, getLocalFile, hasLocal, isLocalId, listLocal, mergeCloseupLists, saveLocal } from './localCloseups.js';
 import { loadAppMode, parseAppMode, revealAllowed } from './appMode.js';
 import { installHelpScreen } from './helpScreen.js';
 import { EARTH_WORLD_ID, startWorld, worldsForMode } from './explorerMode.js';
@@ -100,7 +101,9 @@ let catalog = [];
 // The app's mode (app-config.json). Until it has loaded, the mode with the least server, so
 // nothing server-bound can start early.
 let appMode = parseAppMode('');
-let earthCloseups = []; // earth_closeups.json: single places baked far finer than the planet's tiles
+let earthCloseups = []; // the close-ups below, merged: single places baked far finer than the planet's tiles
+let remoteCloseups = []; // earth_closeups.json
+let localCloseups = []; // made in this browser (localCloseups.js)
 let world = null; // { meta, heights: Float32Array, masks: Uint8Array, splines }
 let terrainMesh = null;
 let terrainMat = null;
@@ -483,8 +486,10 @@ function getClampedDrillCenterUV() {
   };
 }
 
-// ---- Create close-up (Earth): the square around the pin, baked by the server as a world of
-// its own (experiments/earth_closeup.py) and listed with the other close-ups from then on.
+// ---- Create close-up (Earth): the square around the pin, baked as a world of its own and listed
+// with the other close-ups from then on. In earth mode the bake runs in this browser (a Web
+// Worker, closeupBake/) and the result is kept in IndexedDB (localCloseups.js); closeups and full
+// mode ask the server (experiments/earth_closeup.py).
 const closeupUi = { aiming: false, km: 45, busy: false };
 let closeupBoxGroup = null;
 
@@ -507,26 +512,169 @@ function rebuildCloseupBox() {
 function syncCloseupSection() {
   const section = document.getElementById('section-closeup');
   if (!section) return;
-  section.hidden = !(appMode.has('closeups') && world?.meta?.earth);
+  section.hidden = !world?.meta?.earth;
   if (section.hidden) closeupUi.aiming = false;
   document.getElementById('btn-closeup-aim')?.classList.toggle('active', closeupUi.aiming);
   rebuildCloseupBox();
 }
 
+const closeupHref = (id, at) => `/index.html?world=${encodeURIComponent(id)}&at=${at.lat.toFixed(5)},${at.lon.toFixed(5)}`;
+
+/** Re-reads both lists and redraws what shows them. */
+async function refreshCloseups() {
+  remoteCloseups = await fetch(worldsUrl('earth_closeups.json'), { cache: 'no-store' })
+    .then((r) => (r.ok ? r.json() : remoteCloseups))
+    .catch(() => remoteCloseups);
+  localCloseups = await listLocal().catch(() => []);
+  earthCloseups = mergeCloseupLists(remoteCloseups, localCloseups);
+  renderLocalCloseupList();
+}
+
+/** The close-ups made here, with a Delete each (the section under Create). */
+function renderLocalCloseupList() {
+  const box = document.getElementById('closeup-local-list');
+  if (!box) return;
+  box.replaceChildren(
+    ...localCloseups.map((c) => {
+      const row = document.createElement('div');
+      row.className = 'closeup-local-row';
+      const a = document.createElement('a');
+      a.href = closeupHref(c.id, c);
+      a.textContent = c.name;
+      a.addEventListener('click', (e) => {
+        e.preventDefault();
+        openLocalCloseup(c.id, c);
+      });
+      const tag = document.createElement('span');
+      tag.className = 'local-tag';
+      tag.textContent = 'on this computer';
+      const del = document.createElement('button');
+      del.className = 'mini local-delete';
+      del.textContent = 'Delete';
+      del.addEventListener('click', async () => {
+        if (!confirm(`Delete the close-up “${c.name}” from this computer?`)) return;
+        await deleteLocal(c.id);
+        document.querySelector(`#world-select option[value="${c.id}"]`)?.remove();
+        await refreshCloseups();
+      });
+      row.append(a, tag, del);
+      return row;
+    })
+  );
+}
+
+/** Opens a close-up made here without leaving the page: one the browser would not keep lives only in this page. */
+async function openLocalCloseup(id, at) {
+  const select = document.getElementById('world-select');
+  if (select && ![...select.options].some((o) => o.value === id)) {
+    const c = localCloseups.find((l) => l.id === id);
+    select.append(new Option(`Close-up · ${c?.name ?? id}`, id));
+  }
+  await loadWorld(id);
+  const c = world?.meta?.closeup;
+  if (c) {
+    const p = closeupXZ({ lat: c.latDeg, lon: c.lonDeg, km: c.km }, at.lat, at.lon);
+    if (p.inside) relocateExplorerTo(p.x, p.z);
+  }
+  history.replaceState(null, '', `/index.html?world=${encodeURIComponent(id)}`);
+}
+
+let closeupWorker = null; // made when Create is first pressed; dropped after a Cancel
+
+/**
+ * Runs a bake in the worker. `cancel()` settles at once; the worker itself is told to stop, then
+ * terminated after a short grace, and the next bake gets a fresh one.
+ */
+function bakeInWorker(req, onProgress) {
+  closeupWorker ??= new Worker(new URL('./closeupBake/worker.js', import.meta.url), { type: 'module' });
+  const w = closeupWorker;
+  let settle;
+  const result = new Promise((resolve) => {
+    settle = resolve;
+  });
+  w.onmessage = (e) => {
+    const m = e.data;
+    if (m.type === 'progress') onProgress(m.step);
+    else if (m.type === 'done') settle({ ok: true, id: m.id, meta: m.meta, files: m.files });
+    else if (m.type === 'error') settle({ ok: false, cancelled: Boolean(m.cancelled), message: m.message });
+  };
+  w.onerror = (e) => {
+    if (closeupWorker === w) closeupWorker = null;
+    w.terminate();
+    settle({ ok: false, message: e.message || 'the bake stopped unexpectedly' });
+  };
+  w.postMessage({ type: 'bake', req });
+  const cancel = () => {
+    w.onmessage = null;
+    w.onerror = null;
+    if (closeupWorker === w) closeupWorker = null;
+    w.postMessage({ type: 'cancel' });
+    setTimeout(() => w.terminate(), 300);
+    settle({ ok: false, cancelled: true });
+  };
+  return { result, cancel };
+}
+
 async function createCloseupAtPin() {
   const status = document.getElementById('closeup-status');
   const button = document.getElementById('btn-closeup-create');
+  const cancelButton = document.getElementById('btn-closeup-cancel');
   const name = document.getElementById('closeup-name').value.trim();
   const at = explorerLatLon();
-  if (!appMode.has('closeups') || !at || !world?.meta?.earth || closeupUi.busy) return;
+  if (!at || !world?.meta?.earth || closeupUi.busy) return;
   if (!name) {
     status.textContent = 'Give it a name first.';
     return;
   }
+  const inBrowser = appMode.mode === 'earth';
+  let id = null;
+  if (inBrowser) {
+    try {
+      const { checkRequest } = await import('./closeupBake/bake.js');
+      id = checkRequest({ name, lat: at.lat, lon: at.lon, km: closeupUi.km }).id;
+    } catch (err) {
+      status.textContent = `Could not make it: ${err.message}`;
+      return;
+    }
+    if (await hasLocal(id) && !confirm(`You already have a close-up called “${name}”. Replace it?`)) return;
+  }
   closeupUi.busy = true;
   button.disabled = true;
-  status.textContent = `Baking ${closeupUi.km} km around the pin… about 20 seconds.`;
   try {
+    if (inBrowser) {
+      const started = performance.now();
+      const baking = `Baking ${closeupUi.km} km around the pin…`;
+      status.textContent = baking;
+      const { result, cancel } = bakeInWorker({ name, lat: at.lat, lon: at.lon, km: closeupUi.km }, (step) => {
+        status.textContent = `${baking} ${step}`;
+      });
+      cancelButton.hidden = false;
+      cancelButton.onclick = cancel;
+      const out = await result;
+      if (!out.ok) {
+        status.textContent = out.cancelled ? 'Cancelled.' : `Could not make it: ${out.message}`;
+        return;
+      }
+      const kept = await saveLocal(out.id, {
+        name: out.meta.closeup.name,
+        lat: at.lat,
+        lon: at.lon,
+        km: closeupUi.km,
+        files: out.files,
+      });
+      await refreshCloseups();
+      status.textContent = '';
+      const link = document.createElement('a');
+      link.href = closeupHref(out.id, at);
+      link.textContent = `Open “${out.meta.closeup.name}” →`;
+      link.addEventListener('click', (e) => {
+        e.preventDefault();
+        openLocalCloseup(out.id, at);
+      });
+      status.append(`Done in ${Math.round((performance.now() - started) / 1000)} s. `, link);
+      if (kept === 'not-kept') status.append(' This browser won’t keep it, so it’s gone when you leave.');
+      return;
+    }
     const resp = await fetch('/api/earth/closeup', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -538,19 +686,19 @@ async function createCloseupAtPin() {
       status.textContent = out?.error ? `Could not make it: ${out.error}` : 'This needs the terrain server: start it with "just dev".';
       return;
     }
-    earthCloseups = await fetch(worldsUrl('earth_closeups.json'), { cache: 'no-store' })
-      .then((r) => (r.ok ? r.json() : earthCloseups))
-      .catch(() => earthCloseups);
+    await refreshCloseups();
     status.textContent = '';
     const link = document.createElement('a');
-    link.href = `/index.html?world=${encodeURIComponent(out.id)}&at=${at.lat.toFixed(5)},${at.lon.toFixed(5)}`;
+    link.href = closeupHref(out.id, at);
     link.textContent = `Open “${name}” →`;
     status.append('Done. ', link, ' It is on the Earth map’s Close-ups list too.');
   } catch {
-    status.textContent = 'This needs the terrain server: start it with "just dev".';
+    status.textContent = inBrowser ? 'Something went wrong making it.' : 'This needs the terrain server: start it with "just dev".';
   } finally {
     closeupUi.busy = false;
     button.disabled = false;
+    cancelButton.hidden = true;
+    cancelButton.onclick = null;
   }
 }
 
@@ -1540,16 +1688,29 @@ async function loadWorld(worldId) {
   const loader = document.getElementById('loading');
   loader.classList.remove('hidden');
 
-  const meta = await fetch(worldsUrl(`${worldId}.json`)).then((r) => r.json());
+  // A close-up made in this browser is read from IndexedDB (or this page's memory), the rest from /worlds
+  const local = isLocalId(worldId);
+  const getLocal = async (suffix) => {
+    const buf = await getLocalFile(worldId, suffix);
+    if (!buf) throw new Error(`${worldId}.${suffix}: not on this computer`);
+    return buf;
+  };
+  const readJson = (suffix) =>
+    local
+      ? getLocal(suffix).then((b) => JSON.parse(new TextDecoder().decode(b)))
+      : fetch(worldsUrl(`${worldId}.${suffix}`)).then((r) => r.json());
+  const meta = await readJson('json');
   const getBuffer = (url) =>
-    fetch(url).then((r) => {
-      if (!r.ok) throw new Error(`${url}: HTTP ${r.status}`);
-      return r.arrayBuffer();
-    });
+    local
+      ? getLocal(url.slice(worldId.length + 1))
+      : fetch(url).then((r) => {
+          if (!r.ok) throw new Error(`${url}: HTTP ${r.status}`);
+          return r.arrayBuffer();
+        });
   const fetches = [
-    loadTileRasters(worldsUrl(worldId), meta, getBuffer),
-    fetch(worldsUrl(`${worldId}.rivers.json`)).then((r) => r.json()),
-    fetch(worldsUrl(`${worldId}.lakes.json`)).then((r) => r.json()),
+    loadTileRasters(local ? worldId : worldsUrl(worldId), meta, getBuffer),
+    readJson('rivers.json'),
+    readJson('lakes.json'),
   ];
   if (meta.hasRock) {
     fetches.push(fetch(worldsUrl(`${worldId}.rock.u8`)).then((r) => (r.ok ? r.arrayBuffer() : null)));
@@ -2745,12 +2906,10 @@ async function init() {
     catalog = worldsForMode([], [], appMode);
   }
 
-  earthCloseups = await fetch(worldsUrl('earth_closeups.json'), { cache: 'no-store' })
-    .then((r) => (r.ok ? r.json() : []))
-    .catch(() => []);
+  await refreshCloseups();
   // Without the demo worlds, the list offers Earth's close-ups (plus the tile opened, below)
   if (!appMode.has('planets')) {
-    for (const c of earthCloseups) catalog.push({ id: c.id, title: `Close-up · ${c.name}` });
+    for (const c of earthCloseups) catalog.push({ id: c.id, title: `Close-up · ${c.name}${c.local ? ' (on this computer)' : ''}` });
   }
 
   const reqWorld = new URLSearchParams(window.location.search).get('world');
@@ -2758,9 +2917,13 @@ async function init() {
   // listed: the one asked for is added when it is opened
   // (A close-up of a place on Earth, from earth_closeup.py, is opened the same way.)
   if (reqWorld && EARTH_WORLD_ID.test(reqWorld) && !catalog.some((w) => w.id === reqWorld)) {
-    const earthMeta = await fetch(worldsUrl(`${reqWorld}.json`), { cache: 'no-store' })
-      .then((r) => (r.ok ? r.json() : null))
-      .catch(() => null);
+    const earthMeta = isLocalId(reqWorld)
+      ? await getLocalFile(reqWorld, 'json')
+          .then((b) => (b ? JSON.parse(new TextDecoder().decode(b)) : null))
+          .catch(() => null)
+      : await fetch(worldsUrl(`${reqWorld}.json`), { cache: 'no-store' })
+          .then((r) => (r.ok ? r.json() : null))
+          .catch(() => null);
     if (earthMeta?.earth || earthMeta?.closeup) catalog.push(earthMeta);
   }
 

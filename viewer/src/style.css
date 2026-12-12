@@ -729,6 +729,36 @@ body.compass-on #geo {
 .closeup-status a {
   color: #ffd58a;
 }
+.closeup-create[hidden] {
+  display: none;
+}
+.closeup-local-list:empty {
+  display: none;
+}
+.closeup-local-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 6px;
+  font-size: 11px;
+}
+.closeup-local-row a {
+  color: #ffd58a;
+}
+/* "on this computer": a close-up made in this browser */
+.local-tag {
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 10px;
+  color: #cdd9ea;
+  border: 1px solid rgba(205, 217, 234, 0.4);
+}
+.local-delete {
+  margin-left: auto;
+  color: #ffb4a8;
+  border-color: rgba(255, 140, 120, 0.5);
+}
 
 /* Where you are on Earth, and "go to" by latitude and longitude: top right, under the minimap when it is on */
 #geo {

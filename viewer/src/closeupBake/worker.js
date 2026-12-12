@@ -1,6 +1,7 @@
 // The close-up bake in a Web Worker: {type:'bake', req} in; {type:'progress', step, fraction}, then
 // {type:'done', id, meta, files} (buffers transferred) or {type:'error', message} out;
-// {type:'cancel'} stops the bake in hand.
+// {type:'cancel'} stops the bake in hand. An error message's `cancelled` field is true when the bake
+// stopped because it was cancelled (an AbortError), false when it failed.
 import { worldsUrl } from '../worldsUrl.js';
 import { bakeCloseup } from './bake.js';
 import { fetchTerrariumTile } from './elevation.js';
