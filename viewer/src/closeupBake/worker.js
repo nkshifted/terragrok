@@ -6,12 +6,33 @@ import { worldsUrl } from '../worldsUrl.js';
 import { bakeCloseup } from './bake.js';
 import { fetchTerrariumTile } from './elevation.js';
 
-/** A piece under closeup_pieces/, or null when there is none (a 404, or a dev server's html fallback). */
+const PIECE_BACKOFF_MS = [250, 1000];
+
+/**
+ * A piece under closeup_pieces/ (index.json, a tile's lakes, an ice or Copernicus chunk). Three
+ * attempts in all, as with Terrarium tiles; a 404, an html page (a dev server's fallback or a CDN
+ * error page) or any other bad response counts as a failed attempt. After the last one it throws:
+ * a caller asks only for what index.json lists, so a piece that cannot be had is an error, never
+ * a gap. The retry holds the caller's slot in limitConcurrency, so the 16 in flight stay 16.
+ * @returns {Promise<ArrayBuffer>}
+ */
 export async function fetchPiece(path) {
-  const res = await fetch(worldsUrl(`closeup_pieces/${path}`));
-  if (res.status === 404 || (res.headers.get('content-type') ?? '').includes('text/html')) return null;
-  if (!res.ok) throw new Error(`close-up data ${path} could not be fetched (HTTP ${res.status})`);
-  return res.arrayBuffer();
+  let failure;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    if (attempt > 0) await new Promise((resolve) => setTimeout(resolve, PIECE_BACKOFF_MS[attempt - 1]));
+    try {
+      const res = await fetch(worldsUrl(`closeup_pieces/${path}`));
+      if (!res.ok) throw new Error(res.status === 404 ? 'not found (HTTP 404)' : `HTTP ${res.status}`);
+      if ((res.headers.get('content-type') ?? '').includes('text/html')) throw new Error('got a web page instead of data');
+      return await res.arrayBuffer();
+    } catch (err) {
+      failure = err;
+    }
+  }
+  throw new Error(
+    `The close-up data (${path}) could not be loaded: ${failure?.message ?? failure}. Check your connection and try again.`,
+    { cause: failure },
+  );
 }
 
 /** The message handler, with its way of posting and its data sources open to replacement (tests). */

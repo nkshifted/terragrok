@@ -1,12 +1,17 @@
 // Close-ups made in this browser (the JS bake in closeupBake/), kept in IndexedDB so they outlive
-// the page. Database `terragrok`, store `closeups`: key = id, value = {id, name, lat, lon, km,
-// savedAt, files}, where files maps a suffix ('json', 'height.u16z', ...) to bytes. When the
-// browser won't keep them (no IndexedDB, quota), the files stay in memory for the page's life.
+// the page. Database `terragrok` (version 2), two stores written and deleted in one transaction:
+// `closeups` holds each close-up's summary, key = id, value = {id, name, lat, lon, km, savedAt,
+// suffixes}; `files` holds the bytes, key = [id, suffix], value = {id, suffix, bytes}, suffix being
+// 'json', 'height.u16z', ... So listing reads only the small summaries and opening reads only the
+// file asked for. When the browser won't keep them (no IndexedDB, quota), the entry (with its
+// files) stays in memory for the page's life.
 // No three.js here: the tests run under node with an IndexedDB stand-in.
 
 export const LOCAL_PREFIX = 'earth_closeup_local_';
 const DB_NAME = 'terragrok';
-const STORE = 'closeups';
+const DB_VERSION = 2; // 1 held whole entries in `closeups`; nothing of that shape is ever read
+const SUMMARIES = 'closeups';
+const FILES = 'files';
 
 export const isLocalId = (id) => typeof id === 'string' && id.startsWith(LOCAL_PREFIX);
 
@@ -42,9 +47,12 @@ export function openStore(factory) {
     dbPromise ??= new Promise((resolve, reject) => {
       try {
         if (!factory) throw new Error('no IndexedDB here');
-        const req = factory.open(DB_NAME, 1);
+        const req = factory.open(DB_NAME, DB_VERSION);
         req.onupgradeneeded = () => {
-          if (!req.result.objectStoreNames.contains(STORE)) req.result.createObjectStore(STORE, { keyPath: 'id' });
+          const db = req.result;
+          for (const name of [SUMMARIES, FILES]) if (db.objectStoreNames.contains(name)) db.deleteObjectStore(name);
+          db.createObjectStore(SUMMARIES, { keyPath: 'id' });
+          db.createObjectStore(FILES, { keyPath: ['id', 'suffix'] });
         };
         req.onsuccess = () => resolve(req.result);
         req.onerror = () => reject(req.error ?? new Error('IndexedDB would not open'));
@@ -56,12 +64,13 @@ export function openStore(factory) {
     return dbPromise;
   };
 
-  const persisted = async (mode, run) => {
+  /** Runs `run(stores)` in one transaction over `names`; `stores` maps each name to its object store. */
+  const persisted = async (mode, names, run) => {
     const db = await database();
-    const tx = db.transaction(STORE, mode);
+    const tx = db.transaction(names, mode);
     const done = finished(tx);
     done.catch(() => {}); // a failed request aborts the transaction too: the request's error is the one thrown
-    const result = await run(tx.objectStore(STORE));
+    const result = await run(Object.fromEntries(names.map((n) => [n, tx.objectStore(n)])));
     await done;
     return result;
   };
@@ -70,8 +79,14 @@ export function openStore(factory) {
     /** 'saved', or 'not-kept' (the entry then lives in memory until the page closes). */
     async saveLocal(id, entry) {
       const value = { ...entry, id, savedAt: entry.savedAt ?? Date.now() };
+      const { files, ...rest } = value;
+      const record = { ...rest, suffixes: Object.keys(files ?? {}) };
       try {
-        await persisted('readwrite', (s) => wait(s.put(value)));
+        await persisted('readwrite', [SUMMARIES, FILES], async (s) => {
+          const writes = Object.entries(files ?? {}).map(([suffix, bytes]) => wait(s[FILES].put({ id, suffix, bytes })));
+          writes.push(wait(s[SUMMARIES].put(record)));
+          await Promise.all(writes);
+        });
         memory.delete(id);
         return 'saved';
       } catch {
@@ -82,7 +97,7 @@ export function openStore(factory) {
     async listLocal() {
       let stored = [];
       try {
-        stored = await persisted('readonly', (s) => wait(s.getAll()));
+        stored = await persisted('readonly', [SUMMARIES], (s) => wait(s[SUMMARIES].getAll()));
       } catch {
         // unavailable: only what is in memory
       }
@@ -91,22 +106,21 @@ export function openStore(factory) {
       return [...byId.values()].sort((a, b) => (a.savedAt ?? 0) - (b.savedAt ?? 0)).map(summary);
     },
     async getLocalFile(id, suffix) {
-      let entry = memory.get(id);
-      if (!entry) {
+      let bytes = memory.get(id)?.files?.[suffix];
+      if (!bytes && !memory.has(id)) {
         try {
-          entry = await persisted('readonly', (s) => wait(s.get(id)));
+          bytes = (await persisted('readonly', [FILES], (s) => wait(s[FILES].get([id, suffix]))))?.bytes;
         } catch {
-          entry = null;
+          bytes = null;
         }
       }
-      const bytes = entry?.files?.[suffix];
       if (!bytes) return null;
       return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
     },
     async hasLocal(id) {
       if (memory.has(id)) return true;
       try {
-        return Boolean(await persisted('readonly', (s) => wait(s.getKey(id))));
+        return Boolean(await persisted('readonly', [SUMMARIES], (s) => wait(s[SUMMARIES].getKey(id))));
       } catch {
         return false;
       }
@@ -114,7 +128,13 @@ export function openStore(factory) {
     async deleteLocal(id) {
       memory.delete(id);
       try {
-        await persisted('readwrite', (s) => wait(s.delete(id)));
+        await persisted('readwrite', [SUMMARIES, FILES], async (s) => {
+          const record = await wait(s[SUMMARIES].get(id));
+          await Promise.all([
+            ...(record?.suffixes ?? []).map((suffix) => wait(s[FILES].delete([id, suffix]))),
+            wait(s[SUMMARIES].delete(id)),
+          ]);
+        });
       } catch {
         // nothing kept there
       }

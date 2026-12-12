@@ -164,3 +164,19 @@ test('limitConcurrency keeps at most n calls in flight and returns every result'
   assert.equal(most, 16);
   assert.deepEqual(got.map((g) => (g.status === 'fulfilled' ? g.value : g.reason.message)), Array.from({ length: 100 }, (_, i) => (i === 7 ? 'seven' : i * 2)));
 });
+
+test('with the index, a listed piece that is missing is an error, not a gap', async () => {
+  const missing = async (path) => (path === `${A}.lakes.binz` ? null : get(path));
+  await assert.rejects(
+    loadPieces({ climate: [A], hydro: [A] }, missing, { [A]: { pieces: ['lakes', 'rivers', 'climate'] } }),
+    /earth_x40_y30\.lakes\.binz is listed in the index but could not be fetched/,
+  );
+  // not listed: absent is fine
+  const { lakes } = await loadPieces({ climate: [A], hydro: [A] }, missing, { [A]: { pieces: ['rivers', 'climate'] } });
+  assert.equal(lakes.ringId.length, 0);
+});
+
+test('the not-gzip message names a server-added Content-Encoding', async () => {
+  const raw = async (path) => (path.endsWith('lakes.binz') ? new Uint8Array([1, 2, 3, 4]).buffer : null);
+  await assert.rejects(loadPieces(onlyA, raw), /Content-Encoding/);
+});

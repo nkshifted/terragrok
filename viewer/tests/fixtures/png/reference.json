@@ -1,0 +1,14 @@
+{
+ "terrarium_7_39_8": {
+  "width": 256,
+  "height": 256,
+  "channels": 3,
+  "rgbSha256": "fc98c8dc40bbfb5cdd266d3a178081e1be2c2400b3e5ac5b53a322a249d6177d"
+ },
+ "terrarium_9_161_174": {
+  "width": 256,
+  "height": 256,
+  "channels": 3,
+  "rgbSha256": "a2e38489fd12ac93204a48a2f3b250904b4d48cd71423621f71effe0120a86e5"
+ }
+}

@@ -2,6 +2,7 @@
 // dateline blend of dateline.js) and the earth_bake helpers under it, ported in the same order of
 // operations and with float32 where the Python is float32.
 import { RADIANS_PER_DEGREE, mercToLonLat } from './geo.js';
+import { decodeTerrariumPng } from './png.js';
 import { gaussianFilter, mapCoordinates1 } from './ndimage.js';
 import { blendDateline, touchesStrip, windowLonLat } from './dateline.js';
 
@@ -32,8 +33,9 @@ export function decodeTerrarium(rgba) {
 }
 
 /**
- * One Terrarium tile from the public bucket (browsers only: it needs createImageBitmap and
- * OffscreenCanvas). Three attempts in all. `x` must already be wrapped into 0..2^z-1.
+ * One Terrarium tile from the public bucket. Three attempts in all. The PNG is decoded here
+ * (png.js), not through a canvas, whose pixels Firefox may randomize. `x` must already be wrapped
+ * into 0..2^z-1.
  * @returns {Promise<Float32Array>} 256 x 256 metres
  */
 export async function fetchTerrariumTile(z, x, y) {
@@ -41,18 +43,12 @@ export async function fetchTerrariumTile(z, x, y) {
   let failure;
   for (let attempt = 0; attempt < 3; attempt++) {
     if (attempt > 0) await new Promise((resolve) => setTimeout(resolve, backoffMs[attempt - 1]));
-    let bitmap;
     try {
       const res = await fetch(TERRARIUM_URL(z, x, y));
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      bitmap = await createImageBitmap(await res.blob(), { colorSpaceConversion: 'none', premultiplyAlpha: 'none' });
-      const ctx = new OffscreenCanvas(TILE, TILE).getContext('2d', { willReadFrequently: true });
-      ctx.drawImage(bitmap, 0, 0);
-      return decodeTerrarium(ctx.getImageData(0, 0, TILE, TILE).data);
+      return await decodeTerrariumPng(new Uint8Array(await res.arrayBuffer()), TILE);
     } catch (err) {
       failure = err;
-    } finally {
-      bitmap?.close();
     }
   }
   throw new Error(`elevation tile ${z}/${x}/${y} could not be fetched`, { cause: failure });

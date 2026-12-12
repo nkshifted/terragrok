@@ -213,19 +213,26 @@ export function limitConcurrency(fn, n = MAX_IN_FLIGHT) {
  * and lakes come from the climate tiles, rivers from the hydro tiles. `get(path)` resolves a path
  * under the closeup_pieces folder (like `earth_x41_y30.lakes.binz`) to an ArrayBuffer of the gzipped
  * piece, or null when there is no such piece. With `listed` (index.json's `tiles`), only the pieces
- * it lists are asked for. Lakes, rivers and reaches that straddle tiles appear once.
+ * it lists are asked for, and a listed piece that comes back null is an error. Lakes, rivers and
+ * reaches that straddle tiles appear once.
  */
 export async function loadPieces({ climate: climateTiles, hydro: hydroTiles }, get, listed = null) {
   const fetchKind = (tiles, kind, parse) => Promise.all(tiles.map(async (id) => {
     if (listed && !listed[id]?.pieces?.includes(kind)) return null;
     const path = `${id}.${kind}.${PIECE_EXT}`;
     const buf = await get(path);
-    if (!buf) return null;
+    if (!buf) {
+      if (listed) throw new Error(`the close-up data ${path} is listed in the index but could not be fetched`);
+      return null;
+    }
     let raw;
     try {
       raw = await gunzip(buf);
     } catch (err) {
-      throw new Error(`closeup piece ${path} is not gzip`, { cause: err });
+      throw new Error(
+        `closeup piece ${path} is not gzip (a server that adds its own Content-Encoding to the file is the likely cause)`,
+        { cause: err },
+      );
     }
     return parse(raw.buffer.slice(raw.byteOffset, raw.byteOffset + raw.byteLength));
   }));
