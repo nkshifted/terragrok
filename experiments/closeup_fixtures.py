@@ -694,6 +694,90 @@ def write_hydrology():
     write_json("hydrology_multires", {"profile": prof, "cases": mcases})
 
 
+ICE_PLACES = (  # (name, lat, lon, km): the Greenland ice edge, the Antarctic Peninsula, Nares Strait (cover < 1)
+    ("greenland", 67.0, -50.0, 45.0),
+    ("antarctica", -64.8, -63.5, 45.0),
+    ("nares", 79.6, -71.0, 45.0),
+)
+
+
+@section
+def write_ice():
+    """earth_ice.ice_at and apply_ice on 64 x 64 windows of real BedMachine, with the chunks
+    (closeup_pieces.pack_ice_chunk, as gzip bytes) the window reads, so ice.js reads the same cells.
+    The chunks keep the bed near the sea only, as the real ones do; ice_at here reads the whole bed,
+    so `bed` agrees where the sea is (ocean >= 0.5), the only place apply_ice reads it.
+
+    The heights apply_ice corrects are synthetic: hills and sea from -300 to 900 m."""
+    import math
+
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import closeup_pieces as cp
+    import earth_ice
+    from earth_grid import EARTH_CIRCUMFERENCE_M, lonlat_to_merc
+    from rasterio.warp import transform
+
+    grids = earth_ice.load_grids()
+    n = 64
+    out = {}
+    for name, lat, lon, km in ICE_PLACES:
+        cu, cv = lonlat_to_merc(lon, lat)
+        half = 0.5 * km * 1000.0 / (EARTH_CIRCUMFERENCE_M * math.cos(math.radians(lat)))
+        k = (np.arange(n, dtype=np.float64) / (n - 1) - 0.5) * 2.0 * half
+        u, v = cu + k, cv + k
+        s = earth_ice.ice_at(u, v, grids)
+        rng = np.random.default_rng(11)
+        yy, xx = np.mgrid[0:n, 0:n] / (n - 1)
+        elev = (300.0 + 600.0 * np.sin(5.0 * xx) * np.cos(4.0 * yy) - 400.0 * yy + rng.normal(0, 20, (n, n))).astype(np.float32)
+        elev_out, ice_land = earth_ice.apply_ice(elev, s)
+        # The chunks the points weight: sample_grid's rows and columns, each read's 4 x 4 cells
+        region, gi, proj = next((r, i, p) for r, i, p in cp.ICE_REGIONS if (lat > 0) == (p["lat0"] > 0))
+        g = grids[gi]
+        lon2 = np.broadcast_to(u[None, :] * 360.0 - 180.0, (n, n))
+        lat2 = np.degrees(np.arctan(np.sinh(np.pi * (1.0 - 2.0 * v))))[:, None] * np.ones((1, n))
+        xs, ys = transform("EPSG:4326", g.crs, lon2.ravel().tolist(), lat2.ravel().tolist())
+        r = np.floor((np.asarray(ys) - g.y0) / g.dy).astype(int)
+        c = np.floor((np.asarray(xs) - g.x0) / g.dx).astype(int)
+        rows, cols = g.mask.shape
+        chunk = cp.ICE_CHUNK
+        chunk_cols = -(-cols // chunk)
+        keys = set()
+        for dr in (-2, -1, 0, 1, 2, 3):  # a cell wider than the 4 x 4 read on each side
+            for dc in (-2, -1, 0, 1, 2, 3):
+                rr, cc = np.clip(r + dr, 0, rows - 1), np.clip(c + dc, 0, cols - 1)
+                keys |= set((rr // chunk * chunk_cols + cc // chunk).tolist())
+        chunks, written = {}, []
+        for key in sorted(keys):
+            a, b = key // chunk_cols * chunk, key % chunk_cols * chunk
+            blob = cp.pack_ice_chunk(g.mask[a : a + chunk, b : b + chunk], g.surface[a : a + chunk, b : b + chunk], cp.bed_near_sea(g, a, a + chunk, b, b + chunk))
+            if blob is not None:
+                chunks[f"{key // chunk_cols}_{key % chunk_cols}"] = enc(np.frombuffer(blob, dtype=np.uint8))
+                written.append(key)
+        meta = {
+            "path": f"ice/{region}", "crs": g.crs, "proj": proj, "x0": g.x0, "y0": g.y0, "dx": g.dx, "dy": g.dy,
+            "rows": rows, "cols": cols, "chunk": chunk, "chunks": written,
+        }
+        free = s.cover - s.ice - s.ocean
+        print(f"  {name}: {len(written)} chunks; cover<1 {(s.cover < 1).mean():.2f}, ice>.5 {(s.ice > 0.5).mean():.2f}, ocean>.5 {(s.ocean > 0.5).mean():.2f}, free>.5 {(free > 0.5).mean():.2f}")
+        out[name] = {
+            "lat": lat, "lon": lon, "km": km, "region": region, "meta": meta, "chunks": chunks,
+            "u": enc(u), "v": enc(v),
+            "cover": enc(s.cover), "ice": enc(s.ice), "ocean": enc(s.ocean), "surface": enc(s.surface_m), "bed": enc(s.bed_m),
+            "elevIn": enc(elev), "elevOut": enc(elev_out), "iceLand": enc(ice_land.astype(np.uint8)),
+        }
+    # rasterio's projection at scattered points of each grid's hemisphere, for ice.js's port of PROJ
+    rng = np.random.default_rng(12)
+    proj_check = {}
+    for region, gi, _proj in cp.ICE_REGIONS:
+        sign = 1.0 if _proj["lat0"] > 0 else -1.0
+        lon = rng.uniform(-180.0, 180.0, 200)
+        lat = sign * rng.uniform(55.0, 89.9, 200)
+        xs, ys = transform("EPSG:4326", grids[gi].crs, lon.tolist(), lat.tolist())
+        proj_check[region] = {"lon": enc(lon), "lat": enc(lat), "x": enc(np.asarray(xs)), "y": enc(np.asarray(ys))}
+    out["proj"] = proj_check
+    write_json("ice", out)
+
+
 def main(argv):
     names = argv or list(SECTIONS)
     for name in names:

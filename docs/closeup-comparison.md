@@ -13,7 +13,7 @@ JavaScript, and writes `out/compare_closeups/metrics.json`. The places are in
 
 ## Results
 
-All four places come out the same: the decoded height, mask and climate planes are equal byte for
+All six places come out the same: the decoded height, mask and climate planes are equal byte for
 byte, and `rivers.json` and `lakes.json` are equal (as parsed JSON; the files differ only in
 whitespace). The `.json` meta differs only where it should (the `local_` id and the title, which the
 comparison takes from the place's key).
@@ -24,6 +24,16 @@ comparison takes from the place's key).
 | Crater Lake, 45 km | 0 | 0 / 0 | 0 / 0 | 0 | equal / equal | 28, 3 | 8.6 s | 6.4 s |
 | Grand Canyon, 45 km, red rock 0.9 | 0 | 0 / 0 | 0 / 0 | 0 | equal / equal | 11, 0 | 8.1 s | 6.3 s |
 | Lake Baikal · Olkhon, 140 km | 0 | 0 / 0 | 0 / 0 | 0 | equal / equal | 5, 8 | 6.5 s | 4.8 s |
+| Greenland ice edge (67.0N 50.0W), 45 km | 0 | 0 / 0 | 0 / 0 | 0 | equal / equal | 15, 21 | 11.0 s | 7.8 s |
+| Antarctic Peninsula (64.8S 63.5W), 45 km | 0 | 0 / 0 | 0 / 0 | 0 | equal / equal | 0, 0 | 12.5 s | 7.2 s |
+
+The last two read BedMachine (Task 10): the JavaScript reads the ice chunks in `closeup_pieces/ice/`,
+projects each point with its own port of PROJ's polar stereographic (`ice.js`), and weights the cells as
+scipy's order-3 `map_coordinates` without prefilter does. Both places agree to the bit, ice and sea
+included (the climate's ice channel is in the climate comparison). The projection itself is not always
+PROJ's to the last bit: V8's `Math.sin`, `Math.exp` and `Math.atanh` are not the C library's, and on
+20,000 random points 91% of x and y were the same double as rasterio's and the rest within 2 nm (a
+10^-11 cell); none of it reached a float32 read here.
 
 ### What made them differ before
 

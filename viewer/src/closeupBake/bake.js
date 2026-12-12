@@ -1,9 +1,10 @@
 // The whole close-up bake, in the order of earth_closeup.bake_closeup, from a request to the
 // files the viewer loads. No three.js or DOM here: this runs under node for the tests, and in the
-// worker (worker.js) in the browser. The ice sheets (Task 10) and the 180 degree dateline
-// (Task 11) are refused until they are ported.
+// worker (worker.js) in the browser. The 180 degree dateline (Task 11) is refused until it is
+// ported.
 import { readElevation, fetchTerrariumTile } from './elevation.js';
 import { piecesFor, loadPieces } from './pieces.js';
+import { applyIce, iceAt, iceChunksFor, loadIceChunks } from './ice.js';
 import { readClimate } from './climate.js';
 import { realLakes } from './lakes.js';
 import { enteringRivers } from './arriving.js';
@@ -133,7 +134,6 @@ export async function bakeCloseup(req, deps, opts = {}) {
   const indexBuf = await getPiece('index.json');
   if (!indexBuf) throw new Error('the close-up data index could not be fetched');
   const index = JSON.parse(new TextDecoder().decode(indexBuf));
-  if (tiles.climate.some((t) => index.tiles?.[t]?.ice)) throw new Error("close-ups on the ice sheets can't be made in the browser yet");
   const sources = await loadPieces(tiles, getPiece);
 
   const realMPerPx = (km * 1000.0) / (n - 1);
@@ -148,9 +148,21 @@ export async function bakeCloseup(req, deps, opts = {}) {
     v[i] = cv + k;
   }
 
+  // The ice sheets: the BedMachine chunks the window's points read, from the grid on the pin's side
+  // of the equator (the index marks the tiles that may read one)
+  const icePieces = [];
+  if (tiles.climate.some((t) => index.tiles?.[t]?.ice)) {
+    if (!index.ice) throw new Error('the close-up data index has no ice sheet data'); // a version 1 index
+    for (const region of Object.values(index.ice)) {
+      if ((region.proj.lat0 > 0) !== (lat > 0)) continue;
+      const keys = iceChunksFor(u, v, region);
+      if (keys.length) icePieces.push(await loadIceChunks(region, keys, getPiece));
+    }
+  }
+
   await tick('elevation', 0.05);
-  const elevM = await readElevation(u, v, realMPerPx, getTile);
-  // (the ice sheets would correct elevM here: Task 10)
+  const ice = icePieces.length ? iceAt(u, v, icePieces) : null;
+  const elevM = applyIce(await readElevation(u, v, realMPerPx, getTile), ice).elev;
   const upm32 = f(unitsPerM);
   const lo = f(-120.0), hi = f(-SEA_MIN_DEPTH);
   const scaled = new Float32Array(pad * pad);
@@ -222,7 +234,7 @@ export async function bakeCloseup(req, deps, opts = {}) {
   if (!(maxH - heightOffset < 65535 * HEIGHT_STEP)) throw new Error('relief too great for the packed heights');
 
   await tick('packing', 0.9);
-  const climRgba = packClimate(temp, precip, season, CLIMATE_N);
+  const climRgba = ice ? packClimate(temp, precip, season, CLIMATE_N, cut(ice.ice), cut(ice.cover)) : packClimate(temp, precip, season, CLIMATE_N);
   const files = {
     'height.u16z': await packHeights(carved, heightOffset, HEIGHT_STEP),
     'masks.u8z': await packPlanes(masks, n, 4),

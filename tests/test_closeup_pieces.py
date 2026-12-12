@@ -192,7 +192,7 @@ def test_index_lists_pieces_and_ice(tmp_path):
     index = cut(tmp_path)
     assert index[tile_id(*A)] == {"pieces": ["lakes", "rivers", "climate"], "ice": False}
     assert index[tile_id(*B)]["ice"] is True
-    assert json.loads((tmp_path / "index.json").read_text()) == {"version": 1, "tiles": index}
+    assert json.loads((tmp_path / "index.json").read_text()) == {"version": 2, "tiles": index}
     # the far-away stream's tile has a river piece and, with no climate raster there, nothing else
     far = [t for t in index if t not in (tile_id(*A), tile_id(*B))]
     assert len(far) == 2 and all(index[t]["pieces"] == ["rivers"] for t in far)  # it straddles the equator
@@ -222,3 +222,119 @@ def test_climate_refuses_a_raster_the_reader_would_scale_wrongly():
 
     with pytest.raises(ValueError, match="uint16"):
         cp.pack_climate(int16_band, (7.5, 45.5, 8.0, 46.5))
+
+
+def _ice_grid():
+    """A small BedMachine-like grid: sea, ice, bare rock and a hole with no data."""
+    import earth_ice
+
+    rows, cols = 300, 520
+    mask = np.zeros((rows, cols), np.uint8)
+    mask[:, 200:] = earth_ice.MASK_GROUNDED
+    mask[100:120, 300:340] = earth_ice.MASK_FREE_LAND
+    surface = np.where(mask == 0, 0.0, 1000.0 + np.arange(cols)[None, :] * 0.37).astype(np.float16)
+    bed = (-300.0 + np.arange(rows)[:, None] * 0.11 + np.zeros((1, cols))).astype(np.float16)
+    surface[:, 480:] = np.nan  # past the data
+    bed[:, 480:] = np.nan
+    return earth_ice.IceGrid("EPSG:3413", -2e5, -2e6, 150.0, -150.0, mask, surface, bed)
+
+
+def _no_south():
+    """An Antarctic grid of one cell with no data."""
+    import earth_ice
+
+    nan = np.full((1, 1), np.nan, np.float16)
+    return earth_ice.IceGrid("EPSG:3031", 0.0, 0.0, 500.0, -500.0, np.zeros((1, 1), np.uint8), nan, nan)
+
+
+def read_ice_chunk(path, h, w):
+    import gzip
+
+    raw = np.frombuffer(gzip.decompress(path.read_bytes()), np.uint8)
+    assert len(raw) == 5 * h * w
+    n = h * w
+
+    def f16(a):
+        return (raw[a : a + n].astype(np.uint16) | (raw[a + n : a + 2 * n].astype(np.uint16) << 8)).view(np.float16).reshape(h, w)
+
+    return raw[:n].reshape(h, w), f16(n), f16(3 * n)
+
+
+def test_ice_chunks_round_trip_and_skip_empty_ones(tmp_path):
+    g = _ice_grid()
+    regions = cp.cut_ice(tmp_path, [g, _no_south()], chunk=128)
+    assert regions["antarctica"]["chunks"] == []
+    reg = regions["greenland"]
+    assert reg["proj"] == {"lat0": 90, "latTs": 70, "lon0": -45}
+    assert (reg["rows"], reg["cols"], reg["chunk"]) == (300, 520, 128)
+    assert (reg["x0"], reg["y0"], reg["dx"], reg["dy"]) == (-2e5, -2e6, 150.0, -150.0)
+    chunk_cols = 5  # 520 / 128, rounded up
+    # the last column of chunks (cells 512..519) is all no data: not written
+    assert reg["chunks"] == [r * chunk_cols + c for r in range(3) for c in range(4)]
+    for key in reg["chunks"]:
+        r, c = divmod(key, chunk_cols)
+        h, w = min(128, 300 - r * 128), min(128, 520 - c * 128)
+        mask, surface, bed = read_ice_chunk(tmp_path / "ice" / "greenland" / f"{r}_{c}.icez", h, w)
+        sl = np.s_[r * 128 : r * 128 + h, c * 128 : c * 128 + w]
+        assert np.array_equal(mask, g.mask[sl])
+        assert np.array_equal(surface, g.surface[sl], equal_nan=True)
+        assert np.array_equal(bed, cp.bed_near_sea(g, r * 128, r * 128 + h, c * 128, c * 128 + w), equal_nan=True)
+
+
+def test_bed_is_kept_near_the_sea_and_apply_ice_cannot_tell():
+    import earth_ice
+
+    g = _ice_grid()
+    bed = cp.bed_near_sea(g, 0, 300, 0, 520)
+    near = np.isfinite(bed)
+    assert near[:, :200 + cp.BED_REACH].all() and not near[:, 200 + cp.BED_REACH:].any()
+    # a read anywhere over the grid: apply_ice gives the same heights with the whole bed or the kept bed
+    cut = earth_ice.IceGrid(g.crs, g.x0, g.y0, g.dx, g.dy, g.mask, g.surface, bed)
+    from rasterio.warp import transform
+
+    lon, lat = transform(g.crs, "EPSG:4326", [g.x0 + 60 * g.dx, g.x0 + 500 * g.dx], [g.y0 + 290 * g.dy, g.y0 + 10 * g.dy])
+    from earth_grid import lonlat_to_merc
+
+    (ua, va), (ub, vb) = lonlat_to_merc(lon[0], lat[0]), lonlat_to_merc(lon[1], lat[1])
+    u, v = np.linspace(min(ua, ub), max(ua, ub), 300), np.linspace(min(va, vb), max(va, vb), 200)
+    elev = np.random.default_rng(3).uniform(-500, 1500, (200, 300)).astype(np.float32)
+    whole, kept = earth_ice.ice_at(u, v, [g]), earth_ice.ice_at(u, v, [cut])
+    assert (whole.ocean >= 0.5).any() and (whole.ice >= 0.5).any()
+    assert np.array_equal(earth_ice.apply_ice(elev, whole)[0], earth_ice.apply_ice(elev, kept)[0])
+
+
+def test_pack_ice_chunk_keeps_a_chunk_with_a_bed_and_no_surface():
+    nan = np.full((4, 4), np.nan, np.float16)
+    assert cp.pack_ice_chunk(np.zeros((4, 4), np.uint8), nan, nan) is None
+    assert cp.pack_ice_chunk(np.zeros((4, 4), np.uint8), nan, np.zeros((4, 4), np.float16)) is not None
+
+
+def test_add_ice_flags_tiles_and_lists_ice_only_ones(tmp_path):
+    cut(tmp_path)
+    index = cp.add_ice(tmp_path, {"greenland": {"chunk": 256}}, {A, (5, 5)})
+    assert index["version"] == 2 and index["ice"] == {"greenland": {"chunk": 256}}
+    assert index["tiles"][tile_id(*A)]["ice"] is True
+    assert index["tiles"][tile_id(*B)]["ice"] is False  # flags come from add_ice alone now
+    assert index["tiles"][tile_id(5, 5)] == {"pieces": [], "ice": True}
+    cut(tmp_path, only=[B])  # recutting tiles keeps the ice regions
+    assert json.loads((tmp_path / "index.json").read_text())["ice"] == {"greenland": {"chunk": 256}}
+
+
+def test_ice_flags_mark_every_tile_a_read_can_reach():
+    """Dense flags: every tile with a point whose read has cover > 0 is marked."""
+    import earth_ice
+    from earth_grid import GRID
+
+    g = _ice_grid()
+    flags = cp.ice_tile_flags([g, _no_south()])
+    assert flags
+    # sample every tile near the grid densely and compare
+    for gj in range(GRID):
+        for gi in range(GRID):
+            u = (gi + (np.arange(24) + 0.5) / 24) / GRID
+            v = (gj + (np.arange(24) + 0.5) / 24) / GRID
+            lat = np.degrees(np.arctan(np.sinh(np.pi * (1 - 2 * v))))
+            if lat.min() < 50:
+                continue
+            if earth_ice.ice_at(u, v, [g]) is not None:
+                assert (gi, gj) in flags, (gi, gj)

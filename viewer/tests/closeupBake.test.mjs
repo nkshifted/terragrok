@@ -3,6 +3,7 @@ import { test } from 'node:test';
 
 import { bakeCloseup, checkRequest } from '../src/closeupBake/bake.js';
 import { piecesFor } from '../src/closeupBake/pieces.js';
+import { polarStereographic } from '../src/closeupBake/ice.js';
 import { slug } from '../src/closeupBake/slug.js';
 import { createHandler } from '../src/closeupBake/worker.js';
 import { decodeHeights, decodePlanes, gunzip } from '../src/tilePack.js';
@@ -117,10 +118,68 @@ test('open sea: no rivers, no lakes, a flat sea', async () => {
   assert.ok(Math.max(...heights) < 0);
 });
 
-test('a window with ice in its tiles is refused', async () => {
+/** A synthetic BedMachine region over the test window: north polar stereographic, 2 km cells, one
+ * chunk, grounded ice with a 3000 m surface everywhere. */
+async function iceRegion() {
+  const proj = { lat0: 90, latTs: 70, lon0: -45 };
+  const p = polarStereographic(proj);
+  const xy = [[LON - 1, LAT - 1], [LON + 1, LAT - 1], [LON - 1, LAT + 1], [LON + 1, LAT + 1]].map(([lo, la]) => p.forward(lo, la));
+  const dx = 2000, x0 = Math.min(...xy.map(([x]) => x)) - 10 * dx, y0 = Math.max(...xy.map(([, y]) => y)) + 10 * dx;
+  const cols = Math.ceil((Math.max(...xy.map(([x]) => x)) + 10 * dx - x0) / dx), rows = Math.ceil((y0 - Math.min(...xy.map(([, y]) => y)) + 10 * dx) / dx);
+  const n = rows * cols, raw = new Uint8Array(5 * n);
+  raw.fill(2, 0, n); // grounded ice
+  const half = 0x69dc; // 3000 as an IEEE half
+  raw.fill(half & 0xff, n, 2 * n); raw.fill(half >> 8, 2 * n, 3 * n);
+  raw.fill(half & 0xff, 3 * n, 4 * n); raw.fill(half >> 8, 4 * n, 5 * n);
+  const gz = await new Response(new Blob([raw]).stream().pipeThrough(new CompressionStream('gzip'))).arrayBuffer();
+  const region = { path: 'ice/test', proj, x0, y0, dx, dy: -dx, rows, cols, chunk: Math.max(rows, cols), chunks: [0] };
+  return { region, gz };
+}
+
+test('a window on the ice reads its chunks: the ground is the ice surface, and the climate says ice', async () => {
+  const { region, gz } = await iceRegion();
+  const plain = piecesServer({ ice: true });
+  const fetched = [];
+  const getPiece = async (path) => {
+    if (path === 'index.json') {
+      const index = JSON.parse(new TextDecoder().decode(await plain(path)));
+      return new TextEncoder().encode(JSON.stringify({ ...index, version: 2, ice: { test: region } })).buffer;
+    }
+    if (path.startsWith('ice/')) fetched.push(path);
+    return path === 'ice/test/0_0.icez' ? gz : plain(path);
+  };
+  const out = await bakeCloseup({ name: 'Ice', lat: LAT, lon: LON, km: KM }, { getTile: terrain(), getPiece }, OPTS);
+  assert.deepEqual(fetched, ['ice/test/0_0.icez']);
+  const { heightOffset, heightStep } = out.meta.packed;
+  const heights = decodeHeights(await gunzip(out.files['height.u16z']), 128, heightOffset, heightStep);
+  const want = 3000 * 1.5 / ((KM * 1000) / 4800); // the ice surface in world units
+  const onIce = heights.filter((h) => Math.abs(h - want) < 1).length / heights.length;
+  assert.ok(onIce > 0.75 && Math.max(...heights) < want + 1, `${onIce} of the ground at the ice surface ${want}`); // the rest carved by rivers
+  const clim = decodePlanes(await gunzip(out.files['climate.u8z']), 512, 4);
+  for (let i = 3; i < clim.length; i += 4) assert.equal(clim[i], 0, 'alpha 0: all ice'); // 254 - 254 * 1
+});
+
+test('tiles marked for ice that no grid reaches bake as without ice, fetching no chunk', async () => {
+  const { region } = await iceRegion();
+  const far = { ...region, x0: region.x0 + 5e6 };
+  const plain = piecesServer({ ice: true });
+  const asked = [];
+  const getPiece = async (path) => {
+    asked.push(path);
+    if (path !== 'index.json') return plain(path);
+    const index = JSON.parse(new TextDecoder().decode(await plain(path)));
+    return new TextEncoder().encode(JSON.stringify({ ...index, ice: { test: far } })).buffer;
+  };
+  const withIce = await bakeCloseup({ name: 'Ice', lat: LAT, lon: LON, km: KM }, { getTile: terrain(), getPiece }, OPTS);
+  const without = await bakeCloseup({ name: 'Ice', lat: LAT, lon: LON, km: KM }, { getTile: terrain(), getPiece: piecesServer() }, OPTS);
+  assert.ok(!asked.some((p) => p.startsWith('ice/')));
+  for (const k of Object.keys(without.files)) assert.deepEqual(withIce.files[k], without.files[k], k);
+});
+
+test('an index that marks ice but holds no ice data (version 1) is refused', async () => {
   await assert.rejects(
     bakeCloseup({ name: 'Ice', lat: LAT, lon: LON, km: KM }, { getTile: terrain(), getPiece: piecesServer({ ice: true }) }, OPTS),
-    { message: "close-ups on the ice sheets can't be made in the browser yet" },
+    { message: 'the close-up data index has no ice sheet data' },
   );
 });
 

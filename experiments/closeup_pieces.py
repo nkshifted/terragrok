@@ -9,14 +9,37 @@ viewer/src/closeupBake/pieces.js.
 
 For every Earth tile with land (the baked tiles of earth_manifest.json) or a lake or river reach,
 this writes <tileId>.lakes.bin, .rivers.bin and .climate.bin (a piece with nothing in it is not
-written), and one index.json:
+written), the BedMachine ice grids as chunks (below), and one index.json:
 
-    {"version": 1, "tiles": {<tileId>: {"pieces": ["lakes", "rivers", "climate"], "ice": bool}}}
+    {"version": 2,
+     "tiles": {<tileId>: {"pieces": ["lakes", "rivers", "climate"], "ice": bool}},
+     "ice": {<region>: {...the chunk grid, below...}}}
 
-`pieces` lists the files that exist. `ice` is true where BedMachine gives any cover over the tile:
-those tiles need ice pieces, which a later task adds. It is sampled on a 64 x 64 grid per tile
-(samples 4-8 km apart), so a patch of ice smaller than that, lying between samples, can be
-missed. With --tiles, only those tiles are (re)written and merged into an existing index.json.
+`pieces` lists the files that exist. `ice` is true where the tile's ground may read BedMachine
+(earth_ice.ice_at cover > 0 is possible there): the bounding rectangle, in the grid's projection, of
+the cells a read inside the tile can weight holds a cell with a surface (checked on 16 x 16 cell
+blocks, so it errs only towards marking). A tile with ice and nothing else is listed with no pieces.
+With --tiles, only those tiles are (re)written and merged into an existing index.json; --ice-only
+recuts the ice chunks and flags into an existing index and leaves the tile pieces alone.
+
+Ice chunks. earth_ice reads BedMachine by position (a cubic B-spline over the 4 x 4 cells around a
+point, no prefilter), not by tile, so each grid (Greenland EPSG:3413, Antarctica EPSG:3031) is cut in
+its own projection into square chunks of `chunk` x `chunk` cells, and a bake fetches only the chunks
+holding the cells its window's points weight. index.json "ice" holds per region:
+
+    {"path": "ice/greenland", "crs": "EPSG:3413", "proj": {"lat0": 90, "latTs": 70, "lon0": -45},
+     "x0", "y0", "dx", "dy": cell (r, c) sits at (x0 + c*dx, y0 + r*dy) metres (as earth_ice.IceGrid),
+     "rows", "cols", "chunk", "chunks": [k, ...] (k = chunkRow * chunkCols + chunkCol, the chunks written),
+     "fields": [{"name": "mask", "dtype": "u8"}, {"name": "surface", "dtype": "f16"}, {"name": "bed", "dtype": "f16"}]}
+
+  ice/<region>/<chunkRow>_<chunkCol>.icez   gzip of, for the h x w cells of the chunk (h, w are
+                 `chunk` but smaller in the last row and column of chunks), row-major:
+                 u8 mask[h*w], then surface as f16 split into byte planes (the low bytes of all cells,
+                 then the high bytes), then bed the same way. These are earth_ice's cached arrays as
+                 they are (mask classes, float16 metres, NaN for no data): nothing is rounded. Bed
+                 is kept only within 3 cells of the sea, the only bed the bake reads (bed_near_sea);
+                 elsewhere it is NaN. A chunk with no surface and no kept bed is not written; reading
+                 it as all NaN gives the same answers (every read is weighted by a finite surface or bed).
 
 Piece formats (all little-endian; every array starts on a multiple of its element size):
 
@@ -67,7 +90,13 @@ RIVERS_MAGIC = 0x56524754  # 'TGRV'
 CLIMATE_MAGIC = 0x4C434754  # 'TGCL'
 CLIMATE_BANDS = (("temp", "bio1"), ("precip", "bio12"), ("season", "bio4"))
 CLIMATE_PAD_DEG = 0.1
-ICE_SAMPLES = 64
+ICE_CHUNK = 256  # cells: see the task 10 report for the size against request count trade-off
+ICE_FLAG_BLOCK = 16  # cells: the ice flags test blocks of this size for a surface
+ICE_REGIONS = (  # (name, index into earth_ice.load_grids(), the projection's stere parameters)
+    ("greenland", 0, {"lat0": 90, "latTs": 70, "lon0": -45}),
+    ("antarctica", 1, {"lat0": -90, "latTs": -71, "lon0": 0}),
+)
+INDEX_VERSION = 2
 REPO = Path(__file__).resolve().parent.parent
 
 # read_band(name, west, south, east, north) -> (raw integer array, west, north, dLon, dLat, scale, offset) or None
@@ -203,18 +232,165 @@ def chelsa_band_reader(cache_dir: Path) -> BandReader:
     return read_band
 
 
-def ice_flag_reader() -> Callable[[int, int], bool]:
-    """True where BedMachine has any cover on a coarse grid of the tile."""
+def _tile_cell_rect(grid, gi: int, gj: int, edge_points: int = 65) -> tuple[int, int, int, int] | None:
+    """(r0, r1, c0, c1), end exclusive and clipped to the grid: the bounding rectangle of the cells a
+    read at a point of tile (gi, gj) can weight. The tile's edge is projected at `edge_points` points a
+    side (a parallel is an arc in polar stereographic; between samples it bows by far less than a
+    cell), and grown by the READ_REACH cells a read reaches plus one for safety. None when it misses."""
+    from rasterio.warp import transform
+
     import earth_ice
 
-    grids = earth_ice.load_grids()
+    t = np.linspace(0.0, 1.0, edge_points)
+    du = np.concatenate([t, np.ones_like(t), t[::-1], np.zeros_like(t)])
+    dv = np.concatenate([np.zeros_like(t), t, np.ones_like(t), t[::-1]])
+    lon = (gi + du) / GRID * 360.0 - 180.0
+    lat = np.degrees(np.arctan(np.sinh(np.pi * (1.0 - 2.0 * (gj + dv) / GRID))))
+    lat_lo, lat_hi = earth_ice._lat_range(grid)
+    if lat.max() < lat_lo or lat.min() > lat_hi:
+        return None
+    xs, ys = transform("EPSG:4326", grid.crs, lon.tolist(), lat.tolist())
+    r = (np.asarray(ys) - grid.y0) / grid.dy
+    c = (np.asarray(xs) - grid.x0) / grid.dx
+    rows, cols = grid.mask.shape
+    grow = earth_ice.READ_REACH + 1
+    r0, r1 = max(int(np.floor(r.min())) - grow, 0), min(int(np.floor(r.max())) + grow + 1, rows)
+    c0, c1 = max(int(np.floor(c.min())) - grow, 0), min(int(np.floor(c.max())) + grow + 1, cols)
+    return (r0, r1, c0, c1) if r0 < r1 and c0 < c1 else None
 
-    def has_ice(gi: int, gj: int) -> bool:
-        u = (gi + (np.arange(ICE_SAMPLES) + 0.5) / ICE_SAMPLES) / GRID
-        v = (gj + (np.arange(ICE_SAMPLES) + 0.5) / ICE_SAMPLES) / GRID
-        return earth_ice.ice_at(u, v, grids) is not None
 
-    return has_ice
+def _surface_blocks(grid, block: int) -> np.ndarray:
+    """Per `block` x `block` cell square of the grid: does it hold a cell with a surface?"""
+    rows, cols = grid.mask.shape
+    br, bc = -(-rows // block), -(-cols // block)
+    out = np.zeros((br, bc), dtype=bool)
+    step = block * 64
+    for a in range(0, rows, step):
+        ok = np.isfinite(np.asarray(grid.surface[a : a + step], dtype=np.float32))
+        h, w = ok.shape
+        ok = np.pad(ok, ((0, -h % block), (0, -w % block)))
+        out[a // block : a // block + ok.shape[0] // block] = ok.reshape(ok.shape[0] // block, block, bc, block).any(axis=(1, 3))
+    return out
+
+
+def ice_tile_flags(grids=None, block: int = ICE_FLAG_BLOCK) -> set[tuple[int, int]]:
+    """Every tile (gi, gj) whose ground may read BedMachine: its cell rectangle (_tile_cell_rect) meets
+    a block holding a cell with a surface. Each tile is tested whole (not sampled), so a patch of
+    ice of any size is found."""
+    import earth_ice
+
+    grids = earth_ice.load_grids() if grids is None else grids
+    flags: set[tuple[int, int]] = set()
+    for _name, k, _proj in ICE_REGIONS:
+        g = grids[k]
+        blocks = _surface_blocks(g, block)
+        for gj in range(GRID):
+            for gi in range(GRID):
+                rect = _tile_cell_rect(g, gi, gj)
+                if rect is None:
+                    continue
+                r0, r1, c0, c1 = rect
+                if blocks[r0 // block : (r1 - 1) // block + 1, c0 // block : (c1 - 1) // block + 1].any():
+                    flags.add((gi, gj))
+    return flags
+
+
+def pack_ice_chunk(mask: np.ndarray, surface: np.ndarray, bed: np.ndarray) -> bytes | None:
+    """One chunk's file (see the docstring), or None when it has no surface and no bed."""
+    import gzip
+
+    surface = np.ascontiguousarray(surface, dtype="<f2")
+    bed = np.ascontiguousarray(bed, dtype="<f2")
+    if not (np.isfinite(surface).any() or np.isfinite(bed).any()):
+        return None
+
+    def planes(a: np.ndarray) -> bytes:
+        b = a.reshape(-1).view(np.uint8).reshape(-1, 2)
+        return b[:, 0].tobytes() + b[:, 1].tobytes()
+
+    raw = np.ascontiguousarray(mask, dtype=np.uint8).tobytes() + planes(surface) + planes(bed)
+    return gzip.compress(raw, compresslevel=9, mtime=0)
+
+
+BED_REACH = 3  # cells: two cells of one 4 x 4 read are at most this far apart, along a row or a column
+
+
+def bed_near_sea(grid, r0: int, r1: int, c0: int, c1: int) -> np.ndarray:
+    """The grid's bed over rows r0:r1, columns c0:c1, kept only within BED_REACH cells (rows and
+    columns both) of a sea cell with a surface, and NaN (no data) elsewhere.
+
+    Lossless for the bake: earth_ice.apply_ice reads bed_m only where ocean >= 0.5. A point's ocean
+    is the spline weight of the sea cells (with a surface) among the 4 x 4 cells it reads, so
+    ocean > 0 needs one of them to be such a sea cell, and every cell that point reads, the bed
+    cells of its bed_m included, lies within BED_REACH of it. No other code reads bed_m."""
+    from scipy.ndimage import maximum_filter
+
+    import earth_ice
+
+    rows, cols = grid.mask.shape
+    h = BED_REACH
+    a, b, e, f = max(r0 - h, 0), min(r1 + h, rows), max(c0 - h, 0), min(c1 + h, cols)
+    sea = (grid.mask[a:b, e:f] == earth_ice.MASK_OCEAN) & np.isfinite(np.asarray(grid.surface[a:b, e:f], dtype=np.float32))
+    near = maximum_filter(sea.astype(np.uint8), size=2 * h + 1, mode="constant", cval=0)
+    near = near[r0 - a : r0 - a + min(r1, rows) - r0, c0 - e : c0 - e + min(c1, cols) - c0].astype(bool)
+    bed = np.asarray(grid.bed[r0:r1, c0:c1], dtype=np.float16)
+    return np.where(near, bed, np.float16(np.nan)).astype(np.float16)
+
+
+def cut_ice(out_dir: Path, grids=None, chunk: int = ICE_CHUNK) -> dict[str, dict]:
+    """Writes every region's chunks under out_dir/ice/<region>/ and returns index.json's "ice"."""
+    from rasterio.crs import CRS
+
+    import earth_ice
+
+    grids = earth_ice.load_grids() if grids is None else grids
+    regions: dict[str, dict] = {}
+    for name, k, proj in ICE_REGIONS:
+        g = grids[k]
+        want = f"+proj=stere +lat_0={proj['lat0']} +lat_ts={proj['latTs']} +lon_0={proj['lon0']} +x_0=0 +y_0=0 +datum=WGS84"
+        if not CRS.from_string(g.crs).to_proj4().startswith(want):
+            raise ValueError(f"{g.crs} is not {want}: ice.js projects with these parameters")
+        rows, cols = g.mask.shape
+        folder = out_dir / "ice" / name
+        folder.mkdir(parents=True, exist_ok=True)
+        for old in folder.glob("*.icez"):
+            old.unlink()
+        n_cols = -(-cols // chunk)
+        written, size = [], 0
+        for a in range(0, rows, chunk):
+            for b in range(0, cols, chunk):
+                bed = bed_near_sea(g, a, a + chunk, b, b + chunk)
+                blob = pack_ice_chunk(g.mask[a : a + chunk, b : b + chunk], g.surface[a : a + chunk, b : b + chunk], bed)
+                if blob is None:
+                    continue
+                (folder / f"{a // chunk}_{b // chunk}.icez").write_bytes(blob)
+                written.append((a // chunk) * n_cols + b // chunk)
+                size += len(blob)
+        regions[name] = {
+            "path": f"ice/{name}",
+            "crs": g.crs,
+            "proj": proj,
+            "x0": g.x0, "y0": g.y0, "dx": g.dx, "dy": g.dy,
+            "rows": rows, "cols": cols, "chunk": chunk,
+            "fields": [{"name": "mask", "dtype": "u8"}, {"name": "surface", "dtype": "f16"}, {"name": "bed", "dtype": "f16"}],
+            "chunks": written,
+        }
+        print(f"ice {name}: {len(written)} chunks of {chunk} cells, {size / 1e6:.1f} MB", flush=True)
+    return regions
+
+
+def add_ice(out_dir: Path, regions: dict[str, dict], flags: set[tuple[int, int]]) -> dict:
+    """Puts the ice regions and flags into out_dir/index.json: every tile's `ice` from `flags`, and a
+    tile flagged with no pieces of its own listed with none. Returns the whole index."""
+    index_path = out_dir / "index.json"
+    tiles = json.loads(index_path.read_text())["tiles"] if index_path.exists() else {}
+    for entry in tiles.values():
+        entry["ice"] = False
+    for gi, gj in flags:
+        tiles.setdefault(tile_id(gi, gj), {"pieces": []})["ice"] = True
+    index = {"version": INDEX_VERSION, "tiles": dict(sorted(tiles.items())), "ice": regions}
+    index_path.write_text(json.dumps(index, separators=(",", ":")))
+    return index
 
 
 def cut_pieces(
@@ -255,9 +431,14 @@ def cut_pieces(
         if (n + 1) % 100 == 0:
             print(f"  {n + 1}/{len(tiles)} tiles", flush=True)
     index_path = out_dir / "index.json"
-    if only is not None and index_path.exists():
-        index = {**json.loads(index_path.read_text())["tiles"], **index}
-    index_path.write_text(json.dumps({"version": 1, "tiles": dict(sorted(index.items()))}, separators=(",", ":")))
+    extra = {}
+    if index_path.exists():
+        old = json.loads(index_path.read_text())
+        if "ice" in old:
+            extra["ice"] = old["ice"]  # the ice chunks are not recut here (add_ice)
+        if only is not None:
+            index = {**old["tiles"], **index}
+    index_path.write_text(json.dumps({"version": INDEX_VERSION, "tiles": dict(sorted(index.items())), **extra}, separators=(",", ":")))
     if sizes:
         big = max(sizes, key=sizes.get)
         print(f"{len(tiles)} tiles, {sum(sizes.values()) / 1e6:.1f} MB in {len(sizes)} pieces; largest {big} {sizes[big] / 1e6:.2f} MB")
@@ -269,14 +450,23 @@ def main() -> None:
     ap.add_argument("--out", type=Path, default=REPO / "out" / "closeup_pieces")
     ap.add_argument("--tiles", nargs="*", help="only these tiles, each as gi,gj")
     ap.add_argument("--manifest", type=Path, default=REPO / "viewer" / "public" / "worlds" / "earth_manifest.json")
+    ap.add_argument("--ice-only", action="store_true", help="recut only the ice chunks and flags into an existing index")
+    ap.add_argument("--ice-chunk", type=int, default=ICE_CHUNK, help="ice chunk side in cells")
     args = ap.parse_args()
 
-    from earth_closeup import CACHE_DIR
-    from earth_hydro import load_lakes, load_rivers
+    import earth_ice
 
-    land = [tuple(t) for t in json.loads(args.manifest.read_text())["tiles"]]
-    only = [tuple(int(x) for x in s.split(",")) for s in args.tiles] if args.tiles else None
-    cut_pieces(args.out, load_lakes(), load_rivers(), chelsa_band_reader(CACHE_DIR), land, ice_flag_reader(), only)
+    grids = earth_ice.load_grids()
+    flags = ice_tile_flags(grids)
+    print(f"{len(flags)} tiles may read BedMachine", flush=True)
+    if not args.ice_only:
+        from earth_closeup import CACHE_DIR
+        from earth_hydro import load_lakes, load_rivers
+
+        land = [tuple(t) for t in json.loads(args.manifest.read_text())["tiles"]]
+        only = [tuple(int(x) for x in s.split(",")) for s in args.tiles] if args.tiles else None
+        cut_pieces(args.out, load_lakes(), load_rivers(), chelsa_band_reader(CACHE_DIR), land, lambda gi, gj: (gi, gj) in flags, only)
+    add_ice(args.out, cut_ice(args.out, grids, args.ice_chunk), flags)
 
 
 if __name__ == "__main__":
