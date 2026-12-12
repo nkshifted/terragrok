@@ -1,8 +1,8 @@
 // The whole close-up bake, in the order of earth_closeup.bake_closeup, from a request to the
 // files the viewer loads. No three.js or DOM here: this runs under node for the tests, and in the
-// worker (worker.js) in the browser. The 180 degree dateline (Task 11) is refused until it is
-// ported.
+// worker (worker.js) in the browser.
 import { readElevation, fetchTerrariumTile } from './elevation.js';
+import { MAX_COPERNICUS_BYTES, copernicusBytes, copernicusSource, touchesStrip, windowLonLat } from './dateline.js';
 import { limitConcurrency, loadPieces, piecesFor } from './pieces.js';
 import { applyIce, iceAt, iceChunksFor, loadIceChunks } from './ice.js';
 import { readClimate } from './climate.js';
@@ -28,10 +28,9 @@ const VERTICAL_EXAGGERATION = 1.5;
 const LAPSE_C_PER_M = -0.0065;
 const MIN_KM = 8.0, MAX_KM = 400.0;
 const MAX_LAT_DEG = 85.0511287798066;
-const DATELINE_EDGE_DEG = 180.0 - 4 * 360 / 1024 - 0.1; // earth_dateline: 180 - STRIP_DEG - BLEND_DEG
 const CLIMATE_N = 512;
 const HYDRO_N = 1024;
-const INDEX_VERSION = 3; // closeup_pieces.INDEX_VERSION: gzipped .binz pieces and ice chunks
+const INDEX_VERSION = 4; // closeup_pieces.INDEX_VERSION: gzipped .binz pieces, ice chunks and the dateline's Copernicus chunks
 
 const abortError = () => new DOMException('The close-up bake was cancelled', 'AbortError');
 
@@ -57,23 +56,60 @@ function windowOf(lat, lon, km, tilePx) {
   return { cu, cv, half, padded: (half * (tilePx - 1 + 2 * MARGIN_PX)) / (tilePx - 1) };
 }
 
+/** The padded window's Mercator columns u and rows v, as bake_closeup lays them out. */
+function windowAxes(lat, lon, km, n) {
+  const { cu, cv, half } = windowOf(lat, lon, km, n);
+  const pad = n + 2 * MARGIN_PX;
+  const u = new Float64Array(pad), v = new Float64Array(pad);
+  for (let i = 0; i < pad; i++) {
+    const k = (((i - MARGIN_PX) / (n - 1)) - 0.5) * 2.0 * half;
+    u[i] = cu + k;
+    v[i] = cv + k;
+  }
+  return { u, v };
+}
+
 /**
- * earth_closeup.create_closeup's checks, plus the two the browser bake adds.
+ * The bytes of Copernicus chunks a close-up near 180 degrees fetches (0 away from it), from
+ * copernicus/index.json alone.
+ * @param {{lat: number, lon: number, km: number}} req
+ * @param {number} tilePx
+ * @param {object} sub copernicus/index.json
+ */
+export function datelineFetchBytes({ lat, lon, km }, tilePx, sub) {
+  const { u, v } = windowAxes(lat, lon, km, tilePx);
+  const { lonCols, latRows } = windowLonLat(u, v);
+  return copernicusBytes(lonCols, latRows, (km * 1000.0) / (tilePx - 1), sub);
+}
+
+/** Whether a close-up's padded window reaches the 180 degree strip (or its blend). */
+function nearDateline(lat, lon, km, tilePx) {
+  const { u } = windowAxes(lat, lon, km, tilePx);
+  return touchesStrip(u[0] * 360.0 - 180.0, u[u.length - 1] * 360.0 - 180.0);
+}
+
+/**
+ * earth_closeup.create_closeup's checks, plus the ones the browser bake adds: the edge of the map,
+ * and, given copernicus/index.json, a close-up near 180 degrees whose Copernicus chunks come to
+ * more than MAX_COPERNICUS_BYTES.
  * @param {{name: string, lat: number, lon: number, km: number}} req
  * @param {number} [tilePx]
+ * @param {object | null} [dateline] copernicus/index.json
  * @returns {{id: string, title: string}}
  */
-export function checkRequest({ name, lat, lon, km }, tilePx = TILE_PX) {
+export function checkRequest({ name, lat, lon, km }, tilePx = TILE_PX, dateline = null) {
   const tail = slug(name);
   if (!tail) throw new Error('the close-up needs a name with letters or digits in it');
   if (!(lat >= -85.0 && lat <= 85.0 && lon >= -180.0 && lon <= 180.0)) throw new Error('that is not a place on the map');
   if (!(km >= MIN_KM && km <= MAX_KM)) throw new Error(`a close-up shows between ${MIN_KM.toFixed(0)} and ${MAX_KM.toFixed(0)} km`);
   const { cv, padded } = windowOf(lat, lon, km, tilePx);
-  const halfDeg = padded * 360;
-  if (lon + halfDeg > DATELINE_EDGE_DEG || lon - halfDeg < -DATELINE_EDGE_DEG) {
-    throw new Error("close-ups near 180° longitude can't be made in the browser yet");
-  }
   if (cv - padded < 0 || cv + padded > 1) throw new Error("close-ups this close to the edge of the map can't be made yet");
+  if (dateline) {
+    const size = datelineFetchBytes({ lat, lon, km }, tilePx, dateline);
+    if (size > MAX_COPERNICUS_BYTES) {
+      throw new Error(`there is too much ground data near 180° to fetch for a close-up this big (${(size / 1e6).toFixed(0)} MB): try a smaller one`);
+    }
+  }
   return { id: `earth_closeup_local_${tail}`, title: String(name).trim().slice(0, 60) };
 }
 
@@ -137,19 +173,23 @@ export async function bakeCloseup(req, deps, opts = {}) {
   if (!indexBuf) throw new Error('the close-up data index could not be fetched');
   const index = JSON.parse(new TextDecoder().decode(indexBuf));
   if (index.version !== INDEX_VERSION) throw new Error('the close-up data index is out of date');
+  // Near 180 degrees, the Copernicus ground: refused before any of it is fetched if it is too much
+  let copernicus = null;
+  if (nearDateline(lat, lon, km, n)) {
+    if (!index.dateline) throw new Error('the close-up data index has no ground data near 180°');
+    const subBuf = await getPiece(index.dateline.index);
+    if (!subBuf) throw new Error('the close-up data index has no ground data near 180°');
+    const sub = JSON.parse(new TextDecoder().decode(subBuf));
+    checkRequest(req, n, sub);
+    copernicus = copernicusSource(sub, (path) => getPiece(`copernicus/${path}`));
+  }
   const sources = await loadPieces(tiles, getPiece, index.tiles);
 
   const realMPerPx = (km * 1000.0) / (n - 1);
   const realMPerUnit = (km * 1000.0) / WORLD_SPAN_M;
   const unitsPerM = VERTICAL_EXAGGERATION / realMPerUnit;
-  const { cu, cv, half } = windowOf(lat, lon, km, n);
   const pad = n + 2 * margin;
-  const u = new Float64Array(pad), v = new Float64Array(pad);
-  for (let i = 0; i < pad; i++) {
-    const k = (((i - margin) / (n - 1)) - 0.5) * 2.0 * half;
-    u[i] = cu + k;
-    v[i] = cv + k;
-  }
+  const { u, v } = windowAxes(lat, lon, km, n);
 
   // The ice sheets: the BedMachine chunks the window's points read, from the grid on the pin's side
   // of the equator (the index marks the tiles that may read one)
@@ -165,7 +205,7 @@ export async function bakeCloseup(req, deps, opts = {}) {
 
   await tick('elevation', 0.05);
   const ice = icePieces.length ? iceAt(u, v, icePieces) : null;
-  const elevM = applyIce(await readElevation(u, v, realMPerPx, getTile), ice).elev;
+  const elevM = applyIce(await readElevation(u, v, realMPerPx, getTile, copernicus), ice).elev;
   const upm32 = f(unitsPerM);
   const lo = f(-120.0), hi = f(-SEA_MIN_DEPTH);
   const scaled = new Float32Array(pad * pad);

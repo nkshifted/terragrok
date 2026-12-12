@@ -1,8 +1,9 @@
-// Elevation for the browser's close-up bake: earth_closeup.read_elevation (without the 180
-// degree dateline blend) and the earth_bake helpers under it, ported in the same order of
+// Elevation for the browser's close-up bake: earth_closeup.read_elevation (with the 180 degree
+// dateline blend of dateline.js) and the earth_bake helpers under it, ported in the same order of
 // operations and with float32 where the Python is float32.
 import { RADIANS_PER_DEGREE, mercToLonLat } from './geo.js';
 import { gaussianFilter, mapCoordinates1 } from './ndimage.js';
+import { blendDateline, touchesStrip, windowLonLat } from './dateline.js';
 
 /** @typedef {import('./ndimage.js').Grid} Grid */
 
@@ -58,7 +59,7 @@ export async function fetchTerrariumTile(z, x, y) {
 }
 
 /** Tiles of one zoom in raster order, glued into one grid. getTile gets x wrapped into the world. */
-async function mosaicOfTiles(z, tx0, tx1, ty0, ty1, clampY, getTile) {
+export async function mosaicOfTiles(z, tx0, tx1, ty0, ty1, clampY, getTile) {
   const n = 2 ** z;
   const jobs = [];
   for (let ty = ty0; ty <= ty1; ty++) {
@@ -205,16 +206,17 @@ export function seaLevelWater(mosaic, coarse) {
 }
 
 /**
- * earth_closeup.read_elevation without its dateline blend: real elevation (m) at Mercator
- * positions u (columns) x v (rows), from the coarsest Terrarium zoom whose pixels are no bigger
- * than the close-up's.
+ * earth_closeup.read_elevation: real elevation (m) at Mercator positions u (columns) x v (rows),
+ * from the coarsest Terrarium zoom whose pixels are no bigger than the close-up's, with the ground
+ * near 180 degrees blended in from `copernicus` (dateline.js copernicusSource).
  * @param {Float64Array} u
  * @param {Float64Array} v
  * @param {number} realMPerPx
  * @param {(z: number, x: number, y: number) => Promise<Float32Array>} getTile 256 x 256 metres; x already wrapped
+ * @param {ReturnType<import('./dateline.js').copernicusSource> | null} [copernicus] needed only near 180 degrees
  * @returns {Promise<Grid>} Float32, v.length rows by u.length columns
  */
-export async function readElevation(u, v, realMPerPx, getTile) {
+export async function readElevation(u, v, realMPerPx, getTile, copernicus = null) {
   const lat = mercToLonLat(0.5, v[Math.floor(v.length / 2)])[1];
   let z = Math.ceil(Math.log2((EARTH_CIRCUMFERENCE_M * Math.cos(lat * RADIANS_PER_DEGREE)) / (TILE * realMPerPx)));
   z = Math.min(Math.max(z, 0), 15);
@@ -237,7 +239,10 @@ export async function readElevation(u, v, realMPerPx, getTile) {
     }
   }
   const elev = mapCoordinates1(mosaic, rows, cols, ny, nx);
-  // SEAM (Task 11): near 180 degrees Terrarium is misplaced; earth_closeup blends the ground
-  // from the dateline source in here, on `elev`, before returning. Not ported yet.
-  return elev;
+  // Near 180 degrees Terrarium is misplaced: the ground there comes from dateline.js
+  const { lonCols, latRows } = windowLonLat(u, v);
+  if (!copernicus && touchesStrip(Math.min(...lonCols), Math.max(...lonCols))) {
+    throw new Error('the close-up data index has no ground data near 180°');
+  }
+  return blendDateline(elev, lonCols, latRows, realMPerPx, { copernicus, getTile });
 }

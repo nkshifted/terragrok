@@ -30,7 +30,7 @@ function piecesServer({ ice = false, hydro = true, km = KM } = {}) {
       tiles[id] = { pieces: [...(tiles[id]?.pieces ?? []), 'lakes', 'rivers'], ice: tiles[id]?.ice ?? false };
     }
   }
-  served.set('index.json', new TextEncoder().encode(JSON.stringify({ version: 3, tiles })).buffer);
+  served.set('index.json', new TextEncoder().encode(JSON.stringify({ version: 4, tiles })).buffer);
   return async (path) => served.get(path) ?? null;
 }
 
@@ -65,12 +65,10 @@ test('checkRequest gives the id and title, and refuses with Python\'s messages',
   assert.throws(() => checkRequest({ name: 'x', lat: 0, lon: 0, km: 401 }), /between 8 and 400 km/);
 });
 
-test('checkRequest refuses the dateline strip and the edge of the map', () => {
+test('checkRequest refuses the edge of the map, and takes the dateline strip (its size is checked against the index)', () => {
   assert.throws(() => checkRequest({ name: 'x', lat: 84.9, lon: 0, km: 45 }), /this close to the edge of the map can't be made yet/);
   assert.throws(() => checkRequest({ name: 'x', lat: -84.9, lon: 0, km: 45 }), /edge of the map/);
-  assert.throws(() => checkRequest({ name: 'x', lat: 0, lon: 179.5, km: 45 }), /near 180° longitude can't be made in the browser yet/);
-  assert.throws(() => checkRequest({ name: 'x', lat: 0, lon: -180, km: 45 }), /near 180° longitude/);
-  assert.throws(() => checkRequest({ name: 'x', lat: 0, lon: 178.3, km: 45 }), /near 180° longitude/, 'the padded window reaches the strip');
+  for (const lon of [179.5, -180, 178.3]) assert.doesNotThrow(() => checkRequest({ name: 'x', lat: 0, lon, km: 45 }));
   assert.doesNotThrow(() => checkRequest({ name: 'x', lat: 0, lon: 170, km: 45 }));
 });
 
@@ -179,15 +177,15 @@ test('tiles marked for ice that no grid reaches bake as without ice, fetching no
   for (const k of Object.keys(without.files)) assert.deepEqual(withIce.files[k], without.files[k], k);
 });
 
-test('an index of another version (uncompressed .bin pieces) is refused', async () => {
-  const v3 = piecesServer();
-  const v2 = async (path) => {
-    if (path !== 'index.json') return v3(path);
-    const index = JSON.parse(new TextDecoder().decode(await v3(path)));
-    return new TextEncoder().encode(JSON.stringify({ ...index, version: 2 })).buffer;
+test('an index of another version (no dateline chunks) is refused', async () => {
+  const v4 = piecesServer();
+  const v3 = async (path) => {
+    if (path !== 'index.json') return v4(path);
+    const index = JSON.parse(new TextDecoder().decode(await v4(path)));
+    return new TextEncoder().encode(JSON.stringify({ ...index, version: 3 })).buffer;
   };
   await assert.rejects(
-    bakeCloseup({ name: 'Old', lat: LAT, lon: LON, km: KM }, { getTile: terrain(), getPiece: v2 }, OPTS),
+    bakeCloseup({ name: 'Old', lat: LAT, lon: LON, km: KM }, { getTile: terrain(), getPiece: v3 }, OPTS),
     { message: 'the close-up data index is out of date' },
   );
 });

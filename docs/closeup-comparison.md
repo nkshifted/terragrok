@@ -2,7 +2,7 @@
 
 The browser close-up bake (`viewer/src/closeupBake/`) is a port of the Python bake
 (`experiments/earth_closeup.py`, `bake_closeup`). Every step is pinned to small Python fixtures; this
-page records what happens when both whole bakes run on four real places. Both read the same Terrarium
+page records what happens when both whole bakes run on real places. Both read the same Terrarium
 tiles; the Python reads its other sources whole, the JavaScript from the `closeup_pieces` files. Both
 outputs are decoded with the same unpacking and compared pixel by pixel (2048 x 2048 = 4,194,304 pixels).
 
@@ -13,7 +13,7 @@ JavaScript, and writes `out/compare_closeups/metrics.json`. The places are in
 
 ## Results
 
-All seven places come out the same: the decoded height, mask and climate planes are equal byte for
+All nine places come out the same: the decoded height, mask and climate planes are equal byte for
 byte, and `rivers.json` and `lakes.json` are equal (as parsed JSON; the files differ only in
 whitespace). The `.json` meta differs only where it should (the `local_` id and the title, which the
 comparison takes from the place's key).
@@ -27,6 +27,8 @@ comparison takes from the place's key).
 | Greenland ice edge (67.0N 50.0W), 45 km | 0 | 0 / 0 | 0 / 0 | 0 | equal / equal | 15, 21 | 11.0 s | 7.8 s |
 | Antarctic Peninsula (64.8S 63.5W), 45 km | 0 | 0 / 0 | 0 / 0 | 0 | equal / equal | 0, 0 | 12.5 s | 7.2 s |
 | Canadian Shield (52.0N 70.0W), 400 km | 0 | 0 / 0 | 0 / 0 | 0 | equal / equal | 1063, 2131 | 36.7 s | 5.4 s |
+| Taveuni (16.85S 179.95E), 45 km, across +180 | 0 | 0 / 0 | 0 / 0 | 0 | equal / equal | 29, 0 | 13.9 s | 7.9 s |
+| Wrangel Island west (71.2N 179.8W), 45 km, across -180 | 0 | 0 / 0 | 0 / 0 | 0 | equal / equal | 8, 9 | 17.9 s | 8.5 s |
 
 The Canadian Shield place is the one that fetches most (lakes everywhere): since Task 10b the pieces
 are gzipped and the lakes come from the window's tiles only, not the ring of neighbours the rivers need
@@ -38,6 +40,18 @@ included (the climate's ice channel is in the climate comparison). The projectio
 PROJ's to the last bit: V8's `Math.sin`, `Math.exp` and `Math.atanh` are not the C library's, and on
 20,000 random points 91% of x and y were the same double as rasterio's and the rest within 2 nm (a
 10^-11 cell); none of it reached a float32 read here.
+
+The last two (Task 11) straddle 180 degrees. There the ground comes from `earth_dateline`: land from
+Copernicus GLO-30, which the JavaScript reads from the float32 chunks in `closeup_pieces/copernicus/`
+(dateline.js, the same summed-area tables and float64 arithmetic), and sea from Terrarium zoom 6. The
+climate, lakes and rivers are read across the line too. Taveuni's window runs past +180: rasterio clips
+the CHELSA window to the raster and the last column is held. Wrangel's runs past -180, where Python's
+read is shifted: `ds.read` returns only the columns inside the raster, starting at -180, while
+`window_transform` keeps the window's own corner (about 0.28 degrees further west), so the climate there
+is read about 33 cells west of where it belongs. climate.js reproduces that, since Python is the
+reference (a follow-up could fix it in both). Both places agree to the bit in every plane. They
+also exercise V8's `Math.cos`, `Math.tan` and `Math.log` in the dateline code (footprints and the
+zoom-6 sea positions); none of their last-bit differences reached a float32 value here.
 
 ### What made them differ before
 
@@ -88,7 +102,7 @@ than Node (a worker, and downloading and decoding several hundred 256 px PNG til
 
 ## Proposed pass thresholds
 
-The bakes now agree exactly at all four places, so the thresholds can be tight. They leave a little room
+The bakes now agree exactly at all nine places, so the thresholds can be tight. They leave a little room
 for the last-bit differences above (JavaScript's `Math` functions) landing on a tie somewhere else.
 
 | Metric | Threshold | Why |

@@ -193,7 +193,7 @@ def test_index_lists_pieces_and_ice(tmp_path):
     index = cut(tmp_path)
     assert index[tile_id(*A)] == {"pieces": ["lakes", "rivers", "climate"], "ice": False}
     assert index[tile_id(*B)]["ice"] is True
-    assert json.loads((tmp_path / "index.json").read_text()) == {"version": 3, "tiles": index}
+    assert json.loads((tmp_path / "index.json").read_text()) == {"version": cp.INDEX_VERSION, "tiles": index}
     # the far-away stream's tile has a river piece and, with no climate raster there, nothing else
     far = [t for t in index if t not in (tile_id(*A), tile_id(*B))]
     assert len(far) == 2 and all(index[t]["pieces"] == ["rivers"] for t in far)  # it straddles the equator
@@ -313,7 +313,7 @@ def test_pack_ice_chunk_keeps_a_chunk_with_a_bed_and_no_surface():
 def test_add_ice_flags_tiles_and_lists_ice_only_ones(tmp_path):
     cut(tmp_path)
     index = cp.add_ice(tmp_path, {"greenland": {"chunk": 256}}, {A, (5, 5)})
-    assert index["version"] == 3 and index["ice"] == {"greenland": {"chunk": 256}}
+    assert index["version"] == cp.INDEX_VERSION and index["ice"] == {"greenland": {"chunk": 256}}
     assert index["tiles"][tile_id(*A)]["ice"] is True
     assert index["tiles"][tile_id(*B)]["ice"] is False  # flags come from add_ice alone now
     assert index["tiles"][tile_id(5, 5)] == {"pieces": [], "ice": True}
@@ -339,3 +339,75 @@ def test_ice_flags_mark_every_tile_a_read_can_reach():
                 continue
             if earth_ice.ice_at(u, v, [g]) is not None:
                 assert (gi, gj) in flags, (gi, gj)
+
+
+# The dateline's Copernicus tiles: float32 chunks, byte planes, gzip; absent tile = open ocean
+
+
+def _cop_tile(la, lo, h=300, w=520):
+    """A synthetic GLO-30 tile: land in one corner, the rest +0.0 (and one -0.0 pixel)."""
+    from rasterio.transform import Affine
+
+    heights = np.zeros((h, w), np.float32)
+    heights[:40, :70] = np.linspace(0.25, 900.75, 40 * 70, dtype=np.float32).reshape(40, 70)
+    heights[290, 300] = -0.0
+    return heights, Affine(1.0 / w, 0.0, lo - 0.5 / w, 0.0, -1.0 / h, la + 1 + 0.5 / h)
+
+
+def _unchunk(raw: bytes, h: int, w: int) -> np.ndarray:
+    planes = np.frombuffer(raw, np.uint8).reshape(4, h * w)
+    return np.ascontiguousarray(planes.T).view("<f4").reshape(h, w)
+
+
+def test_copernicus_chunk_is_byte_planes_and_bitwise_zero_is_omitted():
+    a = np.array([[1.5, -2.25], [0.0, 3.0e5]], np.float32)
+    raw = gunzip(cp.pack_copernicus_chunk(a))
+    assert np.array_equal(_unchunk(raw, 2, 2), a)
+    assert raw[:4] == bytes([a.view(np.uint8).reshape(-1, 4)[i, 0] for i in range(4)])  # the low bytes first
+    assert cp.pack_copernicus_chunk(np.zeros((3, 3), np.float32)) is None
+    assert cp.pack_copernicus_chunk(np.full((3, 3), -0.0, np.float32)) is not None  # -0.0 is not +0.0's bits
+
+
+def test_cut_dateline_writes_present_tiles_only_and_indexes_them(tmp_path):
+    cut(tmp_path)
+    present = {(-17, 179), (-17, -180)}
+    asked = []
+
+    def reader(la, lo):
+        asked.append((la, lo))
+        return _cop_tile(la, lo) if (la, lo) in present else None
+
+    sub = cp.cut_dateline(tmp_path, reader, chunk=256)
+    assert sorted(asked) == sorted((la, lo) for la in range(-86, 86) for lo in cp.DATELINE_LON_FLOORS)
+    from earth_dateline import copernicus_name
+
+    name = copernicus_name(-17, 179)
+    assert set(sub["tiles"]) == {copernicus_name(*t) for t in present}
+    assert sub["chunk"] == 256 and sub["lonFloors"] == [178, 179, -180, -179] and sub["latFloors"] == [-86, 85]
+    entry = sub["tiles"][name]
+    heights, tr = _cop_tile(-17, 179)
+    assert entry["shape"] == [300, 520] and entry["transform"] == list(tr)[:6]
+    # 2 x 3 chunks; land only in chunk 0, the -0.0 pixel in chunk (1, 1); the rest are +0.0 and omitted
+    assert entry["chunks"] == [0, 4]
+    files = sorted(p.name for p in (tmp_path / "copernicus" / name).iterdir())
+    assert files == ["0_0.binz", "1_1.binz"]
+    assert entry["bytes"] == [(tmp_path / "copernicus" / name / f).stat().st_size for f in files]
+    got = _unchunk(gunzip((tmp_path / "copernicus" / name / "1_1.binz").read_bytes()), 300 - 256, 256)
+    assert np.array_equal(got.view(np.uint32), heights[256:, 256:512].view(np.uint32))
+    assert json.loads((tmp_path / "copernicus" / "index.json").read_text()) == sub
+    index = json.loads((tmp_path / "index.json").read_text())
+    assert index["version"] == cp.INDEX_VERSION == 4
+    assert index["dateline"] == {"index": "copernicus/index.json", "tiles": 2}
+    # recutting tiles or ice keeps the dateline
+    cut(tmp_path, only=[B])
+    assert json.loads((tmp_path / "index.json").read_text())["dateline"]["tiles"] == 2
+    cp.add_ice(tmp_path, {}, set())
+    assert json.loads((tmp_path / "index.json").read_text())["dateline"]["tiles"] == 2
+
+
+def test_dateline_columns_cover_every_tile_the_blend_can_read():
+    import earth_dateline as ed
+
+    edge = 180.0 - ed.STRIP_DEG - ed.BLEND_DEG
+    reach = 400_000.0 / 2047 / 2 / ed.M_PER_DEG / np.cos(np.radians(85.06)) + ed.TILE_SLACK_DEG  # widest half box
+    assert np.floor(edge - reach) == 178 and np.floor(-edge + reach) == -179

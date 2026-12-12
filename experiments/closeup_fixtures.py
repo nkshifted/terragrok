@@ -778,6 +778,141 @@ def write_ice():
     write_json("ice", out)
 
 
+DATELINE_WINDOWS = (("east", -16.85, 179.95, 45.0), ("west", -16.85, -179.95, 45.0))  # Taveuni, and its mirror
+
+
+@section
+def write_dateline():
+    """earth_dateline.blend_dateline, and earth_closeup.read_climate, on 96 x 96 windows straddling
+    180 degrees at Taveuni: one centred east of the line (its window runs past +180) and its mirror
+    west of it (past -180). Each spans a 45 km close-up's padded window, subsampled.
+
+    The ground: two synthetic Copernicus tiles (S17 E179 and S17 W180, 300 x 300 pixels, GLO-30's
+    half-pixel offset), with islands, one across the 180 degree edge, a pixel below LAND_MIN_M, and
+    every other tile missing (open ocean); synthetic Terrarium zoom-6 sea tiles (eighths of a metre,
+    with a bank above sea level). Both monkeypatched into earth_dateline. The tiles are cut by
+    closeup_pieces.cut_dateline into 128 px chunks, and the fixture holds its files, so the JS
+    reads them as a bake does. The footprint is 1500 m (several tile pixels).
+
+    The climate: a synthetic CHELSA raster from -180 to 180 degrees (0.1 degree cells) in a temporary
+    cache, read by read_climate, and cut into pieces by closeup_pieces' own reader."""
+    import math
+    import tempfile
+
+    import rasterio
+    from rasterio.transform import Affine, from_origin
+
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import closeup_pieces as cp
+    import earth_closeup
+    import earth_dateline as ed
+    from earth_grid import EARTH_CIRCUMFERENCE_M, GRID, lonlat_to_merc, merc_to_lonlat, tile_id
+
+    n, side = 96, 300
+    footprint = 1500.0
+
+    def cop_tile(la, lo):
+        if (la, lo) not in ((-17, 179), (-17, -180)):
+            return None
+        tr = Affine(1.0 / side, 0.0, lo - 0.5 / side, 0.0, -1.0 / side, la + 1 + 0.5 / side)
+        cols, rows = np.meshgrid(np.arange(side) + 0.5, np.arange(side) + 0.5)
+        lon = tr.c + cols * tr.a
+        lon = np.where(lon > 0, lon - 360.0, lon)  # continuous across 180: degrees west of it are near -180
+        lat = tr.f + rows * tr.e
+        h = np.zeros((side, side), np.float64)
+        for clon, clat, r, top in ((-180.1, -16.80, 0.06, 820.0), (-179.97, -16.90, 0.05, 430.0), (-180.25, -16.95, 0.03, 120.0), (-179.80, -16.75, 0.04, 260.0)):
+            d2 = ((lon - clon) * math.cos(math.radians(clat))) ** 2 + (lat - clat) ** 2
+            h += top * np.exp(-d2 / (r * r)) * (d2 < (2.2 * r) ** 2)
+        h = h + 0.37 * np.sin(cols * 1.7) * (h > 0)  # not whole metres
+        out = h.astype(np.float32)
+        out[out < 0.5] = 0.0
+        if lo == 179:
+            out[250, 260:262] = 3.0  # a two-pixel islet
+            out[270, 280] = 0.004  # under LAND_MIN_M once averaged
+        return out, tr
+
+    sea_tiles = {}
+
+    def sea_tile(z, x, y):
+        key = f"{z}/{x % 2**z}/{y}"
+        if key not in sea_tiles:
+            px, py = np.meshgrid((x % 2**z) * 256 + np.arange(256) + 0.5, y * 256 + np.arange(256) + 0.5)
+            depth = -1500.0 - 700.0 * np.sin(px / 3.0) * np.cos(py / 2.3)
+            depth = np.where((px % 40) < 6, 4.0, depth)  # a bank above sea level: the ceiling holds it under
+            sea_tiles[key] = (np.round(depth * 8.0) / 8.0).astype(np.float32)
+        return sea_tiles[key]
+
+    ed.copernicus_tile = cop_tile
+    ed._terrarium_tile = sea_tile
+
+    with tempfile.TemporaryDirectory() as tmp:
+        cp.cut_dateline(Path(tmp), cop_tile, chunk=128)
+        files = {str(f.relative_to(Path(tmp) / "copernicus")): enc(np.frombuffer(f.read_bytes(), np.uint8))
+                 for f in sorted((Path(tmp) / "copernicus").rglob("*")) if f.is_file()}
+
+    # Climate: integer rasters of 0.1 degree cells over the whole width of the map, -10 to -25 degrees
+    d, west, north, h, w = 0.1, -180.0, -10.0, 150, 3600
+    rng = np.random.default_rng(21)
+    rr, cc = np.mgrid[0:h, 0:w]
+    smooth = np.sin(cc / 3.0) * np.cos(rr / 2.0)
+    raster = {
+        "bio1": ((2950 + 60 * smooth + rng.integers(0, 12, (h, w))).astype(np.uint16), 0.1, -273.15),
+        "bio12": ((20000 + 3000 * smooth + rng.integers(0, 300, (h, w))).astype(np.uint16), 0.1, 0.0),
+        "bio4": ((50000 + 4000 * smooth + rng.integers(0, 500, (h, w))).astype(np.uint16), 0.01, 0.0),
+    }
+
+    out = {"footprint": footprint, "files": files}
+    windows = {}
+    with tempfile.TemporaryDirectory() as tmp:
+        (Path(tmp) / "chelsa").mkdir()
+        for name, (raw, scale, offset) in raster.items():
+            with rasterio.open(Path(tmp) / "chelsa" / f"{name}.tif", "w", driver="GTiff", height=h, width=w, count=1,
+                               dtype="uint16", crs="EPSG:4326", transform=from_origin(west, north, d, d)) as dst:
+                dst.write(raw, 1)
+                dst.scales, dst.offsets = (scale,), (offset,)
+        earth_closeup.CACHE_DIR = Path(tmp)
+        earth_closeup.CHELSA_URL = "https://example.invalid/{name}.tif"
+        read_band = cp.chelsa_band_reader(Path(tmp))
+        for key, lat, lon, km in DATELINE_WINDOWS:
+            cu, cv = lonlat_to_merc(lon, lat)
+            half = 0.5 * km * 1000.0 / (EARTH_CIRCUMFERENCE_M * math.cos(math.radians(lat)))
+            pad = half * (2047 + 2 * 64) / 2047  # the bake's padded window
+            k = (np.arange(n, dtype=np.float64) / (n - 1) - 0.5) * 2.0 * pad
+            u, v = cu + k, cv + k
+            lons = u * 360.0 - 180.0
+            lats = np.array([merc_to_lonlat(0.5, float(b))[1] for b in v])
+            rng2 = np.random.default_rng(5)
+            terrarium = (40.0 * np.sin(np.arange(n)[None, :] / 7.0) + 30.0 * np.cos(np.arange(n)[:, None] / 5.0)
+                         + rng2.normal(0, 3, (n, n)) - 20.0).astype(np.float32)
+            blended = ed.blend_dateline(terrarium, lons, lats, footprint)
+            climate = earth_closeup.read_climate(u, v)
+            # The climate pieces of every tile the window (and read_climate's 0.1 degrees) can touch
+            tiles = set()
+            for la in (lats[0] + 0.2, lats[-1] - 0.2):
+                for lo_ in (lons[0] - 0.2, lons[-1] + 0.2):
+                    gu, gv = lonlat_to_merc(lo_, la)
+                    tiles.add((int(gu * GRID) % GRID, int(gv * GRID)))
+            pieces = {}
+            for gi, gj in sorted(tiles):
+                blob = cp.pack_climate(read_band, cp.tile_lonlat_bounds(gi, gj))
+                if blob is not None:
+                    pieces[tile_id(gi, gj)] = enc(np.frombuffer(cp.gzip_piece(blob), np.uint8))
+            windows[key] = {
+                "lat": lat, "lon": lon, "km": km, "u": enc(u), "v": enc(v), "lons": enc(lons), "lats": enc(lats),
+                "terrarium": enc(terrarium), "blended": enc(blended),
+                "weight": enc(ed.dateline_weight(lons)),
+                "climatePieces": pieces, "climate": {c: enc(a) for c, a in climate.items()},
+            }
+    out["windows"] = windows
+    out["seaTiles"] = {k: enc(np.round(t * 8.0).astype(np.int16)) for k, t in sea_tiles.items()}
+    probe = np.array([180.0, -180.0, 180.0 - ed.STRIP_DEG, -180.0 + ed.STRIP_DEG, 180.0 - ed.STRIP_DEG - ed.BLEND_DEG,
+                      -(180.0 - ed.STRIP_DEG - ed.BLEND_DEG), 178.55, -178.55, 0.0, 540.0 - 0.05, -179.0 - 360.0])
+    out["probe"] = {"lon": enc(probe), "weight": enc(ed.dateline_weight(probe))}
+    out["touches"] = [[a, b, ed.touches_strip(a, b)] for a, b in ((178.0, 179.0), (178.5, 179.5), (-179.5, -178.0),
+                                                                  (-178.4, 0.0), (179.0, -179.0), (178.49374, 178.49376))]
+    write_json("dateline", out)
+
+
 def main(argv):
     names = argv or list(SECTIONS)
     for name in names:

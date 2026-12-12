@@ -11,16 +11,41 @@ For every Earth tile with land (the baked tiles of earth_manifest.json) or a lak
 this writes <tileId>.lakes.binz, .rivers.binz and .climate.binz (a piece with nothing in it is not
 written), the BedMachine ice grids as chunks (below), and one index.json:
 
-    {"version": 3,
+    {"version": 4,
      "tiles": {<tileId>: {"pieces": ["lakes", "rivers", "climate"], "ice": bool}},
-     "ice": {<region>: {...the chunk grid, below...}}}
+     "ice": {<region>: {...the chunk grid, below...}},
+     "dateline": {"index": "copernicus/index.json", "tiles": <count>}}   (after --dateline)
 
 `pieces` lists the files that exist. `ice` is true where the tile's ground may read BedMachine
 (earth_ice.ice_at cover > 0 is possible there): the bounding rectangle, in the grid's projection, of
 the cells a read inside the tile can weight holds a cell with a surface (checked on 16 x 16 cell
 blocks, so it errs only towards marking). A tile with ice and nothing else is listed with no pieces.
 With --tiles, only those tiles are (re)written and merged into an existing index.json; --ice-only
-recuts the ice chunks and flags into an existing index and leaves the tile pieces alone.
+recuts the ice chunks and flags into an existing index and leaves the tile pieces alone; --dateline
+cuts only the Copernicus tiles below into an existing index.
+
+Dateline ground (--dateline). Near 180 degrees earth_dateline takes land from Copernicus DEM GLO-30,
+whose bucket a browser cannot read (no CORS). It reads each 1 x 1 degree tile whole, at full
+resolution, as float32 (nodata as 0), and sums only rows r0:r1, columns c0:c1 of it, so the tiles are
+cut into square chunks and a bake fetches the chunks holding those rows and columns. Every tile in
+the longitude columns DATELINE_LON_FLOORS (178, 179, -180, -179: all the blend can reach) for latitude
+floors -86..85 is asked for through earth_dateline.copernicus_tile (its cache, and its `.missing`
+404 markers). copernicus/index.json:
+
+    {"chunk": 256, "lonFloors": [178, 179, -180, -179], "latFloors": [-86, 85],
+     "tiles": {<copernicus_name>: {"shape": [h, w], "transform": [a, b, c, d, e, f],
+                                   "chunks": [k, ...], "bytes": [size of chunk k's file, ...]}}}
+
+`transform` is the tile's rasterio Affine (the six numbers, exact). A tile that is not in "tiles" does
+not exist (a 404, open ocean: earth_dateline's `.missing`, read as None, adding nothing). A tile that
+is listed has every chunk k = chunkRow * ceil(w / chunk) + chunkCol not in "chunks" equal to +0.0 in
+every pixel (bitwise; such chunks are not written). A tile outside lonFloors x latFloors was not
+asked for, and a reader must not take it as ocean.
+
+  copernicus/<copernicus_name>/<chunkRow>_<chunkCol>.binz   gzip (level 9, no timestamp) of the h x w
+                 pixels of the chunk (`chunk`, smaller in the last row and column of chunks), float32
+                 little-endian, row-major, split into byte planes: byte 0 of every pixel, then byte 1,
+                 byte 2, byte 3. The values are the tile's float32 as earth_dateline reads them.
 
 Ice chunks. earth_ice reads BedMachine by position (a cubic B-spline over the 4 x 4 cells around a
 point, no prefilter), not by tile, so each grid (Greenland EPSG:3413, Antarctica EPSG:3031) is cut in
@@ -100,7 +125,12 @@ ICE_REGIONS = (  # (name, index into earth_ice.load_grids(), the projection's st
     ("antarctica", 1, {"lat0": -90, "latTs": -71, "lon0": 0}),
 )
 PIECE_EXT = "binz"  # a piece's bytes, gzipped (not .gz: a server may send those with Content-Encoding)
-INDEX_VERSION = 3  # 3: tile pieces gzipped as .binz
+INDEX_VERSION = 4  # 3: tile pieces gzipped as .binz; 4: and the dateline's Copernicus chunks
+COPERNICUS_CHUNK = 256  # pixels: see the task 11 report for the size against fetch trade-off
+# The Copernicus tile columns earth_dateline's blend can read: the strip plus the blend reaches
+# 180 - STRIP_DEG - BLEND_DEG = 178.49 degrees, and a box's half width plus TILE_SLACK_DEG is < 0.02
+DATELINE_LON_FLOORS = (178, 179, -180, -179)
+DATELINE_LAT_FLOORS = (-86, 85)  # a close-up's window stays within +-85.06 degrees
 REPO = Path(__file__).resolve().parent.parent
 
 # read_band(name, west, south, east, north) -> (raw integer array, west, north, dLon, dLat, scale, offset) or None
@@ -399,8 +429,11 @@ def add_ice(out_dir: Path, regions: dict[str, dict], flags: set[tuple[int, int]]
         entry["ice"] = False
     for gi, gj in flags:
         tiles.setdefault(tile_id(gi, gj), {"pieces": []})["ice"] = True
-    version = json.loads(index_path.read_text())["version"] if index_path.exists() else INDEX_VERSION  # --ice-only keeps the tile pieces' version
+    old = json.loads(index_path.read_text()) if index_path.exists() else {}
+    version = old.get("version", INDEX_VERSION)  # --ice-only keeps the tile pieces' version
     index = {"version": version, "tiles": dict(sorted(tiles.items())), "ice": regions}
+    if "dateline" in old:
+        index["dateline"] = old["dateline"]  # the Copernicus chunks are not recut here (cut_dateline)
     index_path.write_text(json.dumps(index, separators=(",", ":")))
     return index
 
@@ -447,8 +480,9 @@ def cut_pieces(
     extra = {}
     if index_path.exists():
         old = json.loads(index_path.read_text())
-        if "ice" in old:
-            extra["ice"] = old["ice"]  # the ice chunks are not recut here (add_ice)
+        for key in ("ice", "dateline"):  # not recut here (add_ice, cut_dateline)
+            if key in old:
+                extra[key] = old[key]
         if only is not None:
             index = {**old["tiles"], **index}
     index_path.write_text(json.dumps({"version": INDEX_VERSION, "tiles": dict(sorted(index.items())), **extra}, separators=(",", ":")))
@@ -458,6 +492,63 @@ def cut_pieces(
     return index
 
 
+def pack_copernicus_chunk(block: np.ndarray) -> bytes | None:
+    """One Copernicus chunk's file (see the docstring), or None when every pixel is +0.0."""
+    a = np.ascontiguousarray(block, dtype="<f4")
+    if not a.view(np.uint32).any():
+        return None
+    return gzip_piece(np.ascontiguousarray(a.reshape(-1).view(np.uint8).reshape(-1, 4).T).tobytes())
+
+
+def cut_dateline(out_dir: Path, tile_reader=None, chunk: int = COPERNICUS_CHUNK) -> dict:
+    """Writes the Copernicus chunks under out_dir/copernicus/ and its index.json, and points
+    out_dir/index.json at it. `tile_reader(lat_floor, lon_floor)` is earth_dateline.copernicus_tile
+    by default. Returns copernicus/index.json's contents."""
+    import shutil
+
+    import earth_dateline
+
+    tile_reader = tile_reader or earth_dateline.copernicus_tile
+    folder = out_dir / "copernicus"
+    folder.mkdir(parents=True, exist_ok=True)
+    tiles: dict[str, dict] = {}
+    size = 0
+    for la in range(DATELINE_LAT_FLOORS[0], DATELINE_LAT_FLOORS[1] + 1):
+        for lo in DATELINE_LON_FLOORS:
+            got = tile_reader(la, lo)
+            if got is None:
+                continue  # open ocean
+            heights, tr = got
+            name = earth_dateline.copernicus_name(la, lo)
+            tile_dir = folder / name
+            if tile_dir.exists():
+                shutil.rmtree(tile_dir)
+            tile_dir.mkdir()
+            h, w = heights.shape
+            n_cols = -(-w // chunk)
+            keys, sizes = [], []
+            for a in range(0, h, chunk):
+                for b in range(0, w, chunk):
+                    blob = pack_copernicus_chunk(heights[a : a + chunk, b : b + chunk])
+                    if blob is None:
+                        continue
+                    (tile_dir / f"{a // chunk}_{b // chunk}.{PIECE_EXT}").write_bytes(blob)
+                    keys.append((a // chunk) * n_cols + b // chunk)
+                    sizes.append(len(blob))
+            tiles[name] = {"shape": [h, w], "transform": [float(x) for x in list(tr)[:6]], "chunks": keys, "bytes": sizes}
+            size += sum(sizes)
+            print(f"  {name}: {len(keys)} chunks, {sum(sizes) / 1e6:.1f} MB", flush=True)
+    sub = {"chunk": chunk, "lonFloors": list(DATELINE_LON_FLOORS), "latFloors": list(DATELINE_LAT_FLOORS), "tiles": tiles}
+    (folder / "index.json").write_text(json.dumps(sub, separators=(",", ":")))
+    index_path = out_dir / "index.json"
+    index = json.loads(index_path.read_text()) if index_path.exists() else {"tiles": {}}
+    index["version"] = INDEX_VERSION
+    index["dateline"] = {"index": "copernicus/index.json", "tiles": len(tiles)}
+    index_path.write_text(json.dumps(index, separators=(",", ":")))
+    print(f"dateline: {len(tiles)} Copernicus tiles, {size / 1e6:.1f} MB")
+    return sub
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--out", type=Path, default=REPO / "out" / "closeup_pieces")
@@ -465,7 +556,11 @@ def main() -> None:
     ap.add_argument("--manifest", type=Path, default=REPO / "viewer" / "public" / "worlds" / "earth_manifest.json")
     ap.add_argument("--ice-only", action="store_true", help="recut only the ice chunks and flags into an existing index")
     ap.add_argument("--ice-chunk", type=int, default=ICE_CHUNK, help="ice chunk side in cells")
+    ap.add_argument("--dateline", action="store_true", help="cut only the Copernicus tiles near 180 degrees into an existing index")
     args = ap.parse_args()
+    if args.dateline:
+        cut_dateline(args.out)
+        return
 
     import earth_ice
 

@@ -7,6 +7,7 @@ import { mercToLonLat } from './geo.js';
 /** @typedef {import('./ndimage.js').Grid} Grid */
 
 const MARGIN_DEG = 0.1; // read_climate reads its window plus this much
+const CHELSA_WEST = -180.0; // CHELSA's first column starts here and its columns run to +180
 const KEYS = ['temp', 'precip', 'season'];
 
 /**
@@ -70,6 +71,14 @@ export function readClimate(u, v, climate) {
   });
   // The window's transform: its north-west corner, and the (negative) row step
   const c = origin.west + win.col * origin.dLon, f = origin.north - win.row * origin.dLat;
+  // A window past the 180 degree join: rasterio reads only the columns inside the raster, into the
+  // first columns of the array, but window_transform keeps the window's own corner. So past +180
+  // the last column is held (mode nearest), and past -180 the climate is read shifted west by the
+  // columns cut off. Both as Python does: it is the reference.
+  const first = Math.round((origin.west - CHELSA_WEST) / origin.dLon); // the origin piece's column in the raster
+  const lastCol = Math.round(360 / origin.dLon) - first; // one past the raster's last column, from the origin piece
+  const col0 = Math.max(win.col, -first), col1 = Math.min(win.col + win.w, lastCol);
+  const read = { col: col0, row: win.row, w: col1 - col0, h: win.h };
   const rows = new Float64Array(ny * nx), cols = new Float64Array(ny * nx);
   for (let y = 0; y < ny; y++) {
     for (let x = 0; x < nx; x++) {
@@ -78,6 +87,6 @@ export function readClimate(u, v, climate) {
     }
   }
   const out = {};
-  for (const key of KEYS) out[key] = mapCoordinates1({ data: assemble(climate, origin, win, key), ny: win.h, nx: win.w }, rows, cols, ny, nx);
+  for (const key of KEYS) out[key] = mapCoordinates1({ data: assemble(climate, origin, read, key), ny: read.h, nx: read.w }, rows, cols, ny, nx);
   return out;
 }
