@@ -1,0 +1,168 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+
+import { bakeCloseup, checkRequest } from '../src/closeupBake/bake.js';
+import { piecesFor } from '../src/closeupBake/pieces.js';
+import { slug } from '../src/closeupBake/slug.js';
+import { createHandler } from '../src/closeupBake/worker.js';
+import { decodeHeights, decodePlanes, gunzip } from '../src/tilePack.js';
+import { loadFixture } from './closeupFixtures.mjs';
+
+// The Task 2 fixture pieces (lakes, rivers and CHELSA climate around 46 N, 8 E), served under the
+// tile ids a close-up there asks for, and synthetic Terrarium tiles
+const fx = loadFixture('sources');
+const [LAT, LON, KM] = [46.0, 8.0, 20];
+const OPTS = { tilePx: 128 };
+const bytes = (a) => a.buffer.slice(a.byteOffset, a.byteOffset + a.byteLength);
+
+function piecesServer({ ice = false, hydro = true } = {}) {
+  const ids = piecesFor(LAT, LON, KM);
+  const served = new Map();
+  ids.climate.forEach((id, i) => served.set(`${id}.climate.bin`, bytes(i % 2 ? fx.pieces.climate1 : fx.pieces.climate0)));
+  if (hydro) {
+    for (const id of ids.hydro) {
+      served.set(`${id}.lakes.bin`, bytes(fx.pieces.lakes));
+      served.set(`${id}.rivers.bin`, bytes(fx.pieces.rivers));
+    }
+  }
+  const tiles = Object.fromEntries(ids.climate.map((id) => [id, { pieces: ['climate'], ice }]));
+  served.set('index.json', new TextEncoder().encode(JSON.stringify({ version: 1, tiles })).buffer);
+  return async (path) => served.get(path) ?? null;
+}
+
+// Hills (200 to 1300 m) at zoom 7 and over; a sheet of sea when `sea`
+const TILE = 256;
+const terrain = ({ sea = false } = {}) => async (z, x, y) => {
+  const out = new Float32Array(TILE * TILE);
+  for (let j = 0; j < TILE; j++) {
+    for (let i = 0; i < TILE; i++) {
+      const gx = (x * TILE + i) / 2 ** (z - 7), gy = (y * TILE + j) / 2 ** (z - 7);
+      out[j * TILE + i] = sea ? -200 : 750 + 550 * Math.sin(gx / 9) * Math.cos(gy / 7);
+    }
+  }
+  return out;
+};
+
+test('slug: NFKD, ASCII only, underscores, 40 characters', () => {
+  assert.equal(slug('Zürich'), 'zurich');
+  assert.equal(slug('東京'), '');
+  assert.equal(slug('Lake Como!'), 'lake_como');
+  assert.equal(slug('  --Mt. St. Helens--  '), 'mt_st_helens');
+  assert.equal(slug('x'.repeat(50)).length, 40);
+});
+
+test('checkRequest gives the id and title, and refuses with Python\'s messages', () => {
+  assert.deepEqual(checkRequest({ name: ' Lake Como! ', lat: 46, lon: 9.3, km: 45 }), { id: 'earth_closeup_local_lake_como', title: 'Lake Como!' });
+  assert.equal(checkRequest({ name: 'a'.repeat(70), lat: 0, lon: 0, km: 8 }).title.length, 60);
+  assert.throws(() => checkRequest({ name: '東京', lat: 35, lon: 139, km: 45 }), /needs a name with letters or digits/);
+  assert.throws(() => checkRequest({ name: 'x', lat: 85.5, lon: 0, km: 45 }), /that is not a place on the map/);
+  assert.throws(() => checkRequest({ name: 'x', lat: 0, lon: NaN, km: 45 }), /not a place on the map/);
+  assert.throws(() => checkRequest({ name: 'x', lat: 0, lon: 0, km: 7 }), /a close-up shows between 8 and 400 km/);
+  assert.throws(() => checkRequest({ name: 'x', lat: 0, lon: 0, km: 401 }), /between 8 and 400 km/);
+});
+
+test('checkRequest refuses the dateline strip and the edge of the map', () => {
+  assert.throws(() => checkRequest({ name: 'x', lat: 84.9, lon: 0, km: 45 }), /this close to the edge of the map can't be made yet/);
+  assert.throws(() => checkRequest({ name: 'x', lat: -84.9, lon: 0, km: 45 }), /edge of the map/);
+  assert.throws(() => checkRequest({ name: 'x', lat: 0, lon: 179.5, km: 45 }), /near 180° longitude can't be made in the browser yet/);
+  assert.throws(() => checkRequest({ name: 'x', lat: 0, lon: -180, km: 45 }), /near 180° longitude/);
+  assert.throws(() => checkRequest({ name: 'x', lat: 0, lon: 178.3, km: 45 }), /near 180° longitude/, 'the padded window reaches the strip');
+  assert.doesNotThrow(() => checkRequest({ name: 'x', lat: 0, lon: 170, km: 45 }));
+});
+
+test('bakeCloseup bakes the six files, and the heights decode', async () => {
+  const steps = [];
+  const out = await bakeCloseup({ name: 'Test Hills', lat: LAT, lon: LON, km: KM, redRock: 0.5 }, {
+    getTile: terrain(), getPiece: piecesServer(), onProgress: (step, fraction) => steps.push([step, fraction]),
+  }, OPTS);
+  assert.equal(out.id, 'earth_closeup_local_test_hills');
+  assert.deepEqual(Object.keys(out.files).sort(), ['climate.u8z', 'height.u16z', 'json', 'lakes.json', 'masks.u8z', 'rivers.json'].sort());
+  for (const f of Object.values(out.files)) assert.ok(f instanceof Uint8Array && f.length > 0);
+
+  const meta = JSON.parse(new TextDecoder().decode(out.files.json));
+  assert.deepEqual(meta, JSON.parse(JSON.stringify(out.meta)));
+  assert.ok(meta.closeup && meta.packed && meta.landmarks);
+  assert.deepEqual(Object.keys(meta), [
+    'id', 'title', 'subtitle', 'size', 'climateSize', 'lakeGridSize', 'resolution', 'biome', 'worldSpan', 'minElev', 'maxElev',
+    'seaLevel', 'hasClimate', 'climateVersion', 'hasRock', 'packed', 'tempRange', 'precipRange', 'riverCount', 'lakeCount',
+    'closeup', 'landmarks',
+  ]);
+  assert.equal(meta.title, 'Earth close-up · Test Hills');
+  assert.equal(meta.subtitle, '46.00°N 8.00°E · 20 km across, 157 m/px, heights x1.5');
+  assert.deepEqual([meta.size, meta.climateSize, meta.worldSpan, meta.seaLevel], [128, 512, 4800, 0]);
+  assert.deepEqual(Object.keys(meta.closeup), ['name', 'latDeg', 'lonDeg', 'km', 'realMetresPerUnit', 'redRock']);
+  assert.deepEqual([meta.closeup.name, meta.closeup.latDeg, meta.closeup.km, meta.closeup.redRock], ['Test Hills', LAT, KM, 0.5]);
+  assert.equal(meta.closeup.realMetresPerUnit, Math.round((KM * 1000 / 4800 / 1.5) * 1000) / 1000);
+  assert.equal(meta.riverCount, JSON.parse(new TextDecoder().decode(out.files['rivers.json'])).length);
+  assert.equal(meta.lakeCount, JSON.parse(new TextDecoder().decode(out.files['lakes.json'])).length);
+
+  const heights = decodeHeights(await gunzip(out.files['height.u16z']), 128, meta.packed.heightOffset, meta.packed.heightStep);
+  const [lo, hi] = [Math.min(...heights), Math.max(...heights)];
+  assert.ok(Math.abs(lo - meta.minElev) <= 0.05 && Math.abs(hi - meta.maxElev) <= 0.05, `${lo}..${hi} vs ${meta.minElev}..${meta.maxElev}`);
+  assert.ok(hi - lo > 50, 'hills, not a plain');
+  assert.equal(decodePlanes(await gunzip(out.files['masks.u8z']), 128, 4).length, 128 * 128 * 4);
+  assert.equal(decodePlanes(await gunzip(out.files['climate.u8z']), 512, 4).length, 512 * 512 * 4);
+
+  assert.deepEqual(steps.map(([s]) => s), ['pieces', 'elevation', 'climate', 'lakes', 'rivers', 'finishing', 'packing', 'done']);
+  assert.ok(steps.every(([, p], i) => p >= 0 && p <= 1 && (i === 0 || p > steps[i - 1][1])), 'fractions only rise');
+});
+
+test('open sea: no rivers, no lakes, a flat sea', async () => {
+  const out = await bakeCloseup({ name: 'Open Sea', lat: LAT, lon: LON, km: KM }, { getTile: terrain({ sea: true }), getPiece: piecesServer({ hydro: false }) }, OPTS);
+  assert.equal(out.meta.riverCount, 0);
+  assert.equal(out.meta.lakeCount, 0);
+  const { heightOffset, heightStep } = out.meta.packed;
+  const heights = decodeHeights(await gunzip(out.files['height.u16z']), 128, heightOffset, heightStep);
+  assert.ok(Math.max(...heights) - Math.min(...heights) <= 2 * heightStep + 1e-9, `sea spans ${Math.min(...heights)}..${Math.max(...heights)}`);
+  assert.ok(Math.max(...heights) < 0);
+});
+
+test('a window with ice in its tiles is refused', async () => {
+  await assert.rejects(
+    bakeCloseup({ name: 'Ice', lat: LAT, lon: LON, km: KM }, { getTile: terrain(), getPiece: piecesServer({ ice: true }) }, OPTS),
+    { message: "close-ups on the ice sheets can't be made in the browser yet" },
+  );
+});
+
+test('cancelling mid-bake rejects with an AbortError and goes quiet', async () => {
+  const ctl = new AbortController();
+  const steps = [];
+  await assert.rejects(
+    bakeCloseup({ name: 'Cancel', lat: LAT, lon: LON, km: KM }, {
+      getTile: terrain(), getPiece: piecesServer(), signal: ctl.signal,
+      onProgress: (step) => { steps.push(step); if (step === 'lakes') ctl.abort(); },
+    }, OPTS),
+    (err) => err.name === 'AbortError',
+  );
+  assert.deepEqual(steps, ['pieces', 'elevation', 'climate', 'lakes']);
+});
+
+test('a getTile that always throws is a fetch failure', async () => {
+  await assert.rejects(
+    bakeCloseup({ name: 'Down', lat: LAT, lon: LON, km: KM }, { getTile: async () => { throw new Error('offline'); }, getPiece: piecesServer() }, OPTS),
+    /elevation tile \d+\/\d+\/\d+ could not be fetched/,
+  );
+});
+
+test('the worker handler posts progress, then done with transferable buffers; cancel and errors', async () => {
+  const posted = [];
+  const handle = createHandler((m, transfer) => posted.push([m, transfer]), { getTile: terrain(), getPiece: piecesServer(), opts: OPTS });
+  await handle({ type: 'bake', req: { name: 'Worker', lat: LAT, lon: LON, km: KM } });
+  assert.ok(posted.slice(0, -1).every(([m]) => m.type === 'progress' && typeof m.step === 'string'));
+  const [done, transfer] = posted.at(-1);
+  assert.equal(done.type, 'done');
+  assert.equal(done.id, 'earth_closeup_local_worker');
+  assert.equal(transfer.length, 6);
+  assert.ok(transfer.every((b) => b instanceof ArrayBuffer));
+
+  posted.length = 0;
+  await handle({ type: 'bake', req: { name: '', lat: LAT, lon: LON, km: KM } });
+  assert.deepEqual(posted.map(([m]) => m), [{ type: 'error', message: 'the close-up needs a name with letters or digits in it', cancelled: false }]);
+
+  posted.length = 0;
+  const running = handle({ type: 'bake', req: { name: 'Stopped', lat: LAT, lon: LON, km: KM } });
+  await handle({ type: 'cancel' });
+  await running;
+  assert.equal(posted.at(-1)[0].type, 'error');
+  assert.equal(posted.at(-1)[0].cancelled, true);
+});
