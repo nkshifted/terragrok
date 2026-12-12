@@ -3,7 +3,9 @@
 // worker (worker.js) in the browser.
 import { readElevation, fetchTerrariumTile } from './elevation.js';
 import { MAX_COPERNICUS_BYTES, copernicusBytes, copernicusSource, touchesStrip, windowLonLat } from './dateline.js';
-import { limitConcurrency, loadPieces, piecesFor } from './pieces.js';
+import { PIECE_EXT, limitConcurrency, loadPieces, piecesFor } from './pieces.js';
+import { dryGround, dryWeight, parseDry } from './dry.js';
+import { gunzip } from '../tilePack.js';
 import { applyIce, iceAt, iceChunksFor, loadIceChunks } from './ice.js';
 import { readClimate } from './climate.js';
 import { realLakes } from './lakes.js';
@@ -16,7 +18,7 @@ import { pyRound } from './riverTrace.js';
 import { slug } from './slug.js';
 import { RADIANS_PER_DEGREE, pyMod1 } from './geo.js';
 import {
-  CLIMATE_PRECIP_RANGE, CLIMATE_TEMP_RANGE, CLIMATE_VERSION, DETAIL_SEED, HEIGHT_STEP, MAX_SLOPE_DEG, SEA_MIN_DEPTH,
+  CLIMATE_PRECIP_RANGE, CLIMATE_TEMP_RANGE, CLIMATE_VERSION, DETAIL_SEED, HEIGHT_STEP, INLAND_MASK, MAX_SLOPE_DEG, SEA_MIN_DEPTH,
 } from './constants.js';
 
 const f = Math.fround;
@@ -184,6 +186,11 @@ export async function bakeCloseup(req, deps, opts = {}) {
     copernicus = copernicusSource(sub, (path) => getPiece(`copernicus/${path}`));
   }
   const sources = await loadPieces(tiles, getPiece, index.tiles);
+  // The planet's dry basins: ground below sea level the sea cannot reach (earth_ocean.py)
+  if (!index.dry) throw new Error('the close-up data index is out of date');
+  const dryBuf = await getPiece(index.dry.piece ?? `dry.${PIECE_EXT}`);
+  if (!dryBuf) throw new Error('the dry-basin data could not be fetched');
+  const dryField = parseDry(await gunzip(dryBuf), index.dry.size);
 
   const realMPerPx = (km * 1000.0) / (n - 1);
   const realMPerUnit = (km * 1000.0) / WORLD_SPAN_M;
@@ -206,6 +213,9 @@ export async function bakeCloseup(req, deps, opts = {}) {
   await tick('elevation', 0.05);
   const ice = icePieces.length ? iceAt(u, v, icePieces) : null;
   const elevM = applyIce(await readElevation(u, v, realMPerPx, getTile, copernicus), ice).elev;
+  // Ground below sea level that the sea cannot reach (the Jordan valley, the Dead Sea, Death
+  // Valley) is land at its true height, as in the planet's tiles
+  const inlandPad = dryGround(elevM, dryWeight(u, v, dryField), realMPerPx);
   const upm32 = f(unitsPerM);
   const lo = f(-120.0), hi = f(-SEA_MIN_DEPTH);
   const scaled = new Float32Array(pad * pad);
@@ -213,7 +223,7 @@ export async function bakeCloseup(req, deps, opts = {}) {
     const e = elevM.data[i];
     const s = f(e * upm32);
     // Land to scale; the sea bed at half its real depth, always clear of the surface
-    scaled[i] = e >= 0.0 ? s : Math.min(Math.max(f(s * 0.5), lo), hi);
+    scaled[i] = e >= 0.0 || (inlandPad && inlandPad.data[i]) ? s : Math.min(Math.max(f(s * 0.5), lo), hi);
   }
   let elev = relaxAngleOfRepose({ data: scaled, ny: pad, nx: pad }, WORLD_SPAN_M / n, MAX_SLOPE_DEG, 6);
 
@@ -238,14 +248,18 @@ export async function bakeCloseup(req, deps, opts = {}) {
   const lakeSeed = { mask: cut(lakes.mask), level: cut(lakes.level) };
   const temp = cut({ data: tempC, ny: pad, nx: pad });
   const precip = cut(clim.precip), season = cut(clim.season);
+  const inland = inlandPad === null ? null : cut(inlandPad);
 
   await tick('rivers', 0.6);
   const hydroProf = biomeHydrologyProfile(elev, temp, precip, (n / 512.0) ** 2);
   const arriving = enteringRivers(elev, u.subarray(margin, margin + n), v.subarray(margin, margin + n), realMPerUnit, sources.rivers);
   const solved = solveHydrologyMultires({
-    elev, worldSpanM: WORLD_SPAN_M, hydroProf, minLakeDepthM: 0.55, lakeSeed, inflowPoints: arriving, hydroN: HYDRO_N,
+    elev, worldSpanM: WORLD_SPAN_M, hydroProf, minLakeDepthM: 0.55, lakeSeed, inflowPoints: arriving, hydroN: HYDRO_N, inland,
   });
-  const { riverU8, lakeU8, lakes: lakesData, rivers: riversData } = solved;
+  const { riverU8, lakes: lakesData, rivers: riversData } = solved;
+  // Tells the explorer the sea is not here (INLAND_MASK in earth_bake.py)
+  const lakeU8 = solved.lakeU8;
+  if (inland) for (let i = 0; i < lakeU8.data.length; i++) if (inland.data[i] && lakeU8.data[i] < INLAND_MASK) lakeU8.data[i] = INLAND_MASK;
 
   await tick('finishing', 0.8);
   const carved = dryLandlockedBasins(solved.carved, lakeU8).elev;

@@ -20,7 +20,28 @@ const SOURCES_GRID = { west: 7.5, north: 46.5, dLon: 0.02, dLat: 0.02, cols: 50,
 const bytes = (a) => a.buffer.slice(a.byteOffset, a.byteOffset + a.byteLength);
 const gz = (a) => bytes(gzipSync(a));
 
-function piecesServer({ ice = false, hydro = true, km = KM } = {}) {
+// earth_ocean's dry-basin field (closeup_pieces.pack_dry): its cells over a lat/lon box at full
+// weight, or none
+const DRY_SIZE = 16384;
+function dryPiece(box = null) {
+  const cells = [];
+  if (box) {
+    const merc = (lat, lon) => [((lon + 180) / 360) * DRY_SIZE, (0.5 - Math.log(Math.tan(Math.PI / 4 + (lat * Math.PI) / 360)) / (2 * Math.PI)) * DRY_SIZE];
+    const [c0, r1] = merc(box.south, box.west), [c1, r0] = merc(box.north, box.east);
+    for (let r = Math.floor(r0); r <= Math.ceil(r1); r++) for (let c = Math.floor(c0); c <= Math.ceil(c1); c++) cells.push([r, c]);
+  }
+  const raw = new Uint8Array(4 + 5 * cells.length);
+  const view = new DataView(raw.buffer);
+  view.setUint32(0, cells.length, true);
+  cells.forEach(([r, c], i) => {
+    view.setUint16(4 + 2 * i, r, true);
+    view.setUint16(4 + 2 * cells.length + 2 * i, c, true);
+    raw[4 + 4 * cells.length + i] = 255;
+  });
+  return gz(raw);
+}
+
+function piecesServer({ ice = false, hydro = true, km = KM, dry = null } = {}) {
   const ids = piecesFor(LAT, LON, km);
   const served = new Map();
   ids.climate.forEach((id, i) => served.set(`${id}.climate.binz`, gz(i % 2 ? fx.pieces.climate1 : fx.pieces.climate0)));
@@ -32,7 +53,9 @@ function piecesServer({ ice = false, hydro = true, km = KM } = {}) {
       tiles[id] = { pieces: [...(tiles[id]?.pieces ?? []), 'lakes', 'rivers'], ice: tiles[id]?.ice ?? false };
     }
   }
-  served.set('index.json', new TextEncoder().encode(JSON.stringify({ version: 5, tiles, climateGrid: SOURCES_GRID })).buffer);
+  served.set('dry.binz', dryPiece(dry));
+  const index = { version: 5, tiles, climateGrid: SOURCES_GRID, dry: { piece: 'dry.binz', size: DRY_SIZE, version: 6 } };
+  served.set('index.json', new TextEncoder().encode(JSON.stringify(index)).buffer);
   return async (path) => served.get(path) ?? null;
 }
 
@@ -119,6 +142,32 @@ test('open sea: no rivers, no lakes, a flat sea', async () => {
   const heights = decodeHeights(await gunzip(out.files['height.u16z']), 128, heightOffset, heightStep);
   assert.ok(Math.max(...heights) - Math.min(...heights) <= 2 * heightStep + 1e-9, `sea spans ${Math.min(...heights)}..${Math.max(...heights)}`);
   assert.ok(Math.max(...heights) < 0);
+});
+
+test('ground below sea level in a dry basin is land at its true height, not sea', async () => {
+  const box = { south: LAT - 1, north: LAT + 1, west: LON - 1, east: LON + 1 };
+  const out = await bakeCloseup(
+    { name: 'Dry Basin', lat: LAT, lon: LON, km: KM }, { getTile: terrain({ sea: true }), getPiece: piecesServer({ hydro: false, dry: box }) }, OPTS,
+  );
+  const { heightOffset, heightStep } = out.meta.packed;
+  const heights = decodeHeights(await gunzip(out.files['height.u16z']), 128, heightOffset, heightStep);
+  const want = (-200 * 1.5) / ((KM * 1000) / 4800); // -200 m to scale, not a sea bed at half depth
+  assert.ok(heights.every((h) => Math.abs(h - want) < 0.5), `ground at ${Math.min(...heights)}..${Math.max(...heights)}, want ${want}`);
+  const masks = decodePlanes(await gunzip(out.files['masks.u8z']), 128, 4);
+  for (let i = 1; i < masks.length; i += 4) assert.equal(masks[i], 32, 'the lake mask marks it not sea (INLAND_MASK)');
+});
+
+test('an index without the dry-basin data is refused', async () => {
+  const plain = piecesServer();
+  const old = async (path) => {
+    if (path !== 'index.json') return plain(path);
+    const index = JSON.parse(new TextDecoder().decode(await plain(path)));
+    return new TextEncoder().encode(JSON.stringify({ ...index, dry: undefined })).buffer;
+  };
+  await assert.rejects(
+    bakeCloseup({ name: 'Old', lat: LAT, lon: LON, km: KM }, { getTile: terrain(), getPiece: old }, OPTS),
+    { message: 'the close-up data index is out of date' },
+  );
 });
 
 /** A synthetic BedMachine region over the test window: north polar stereographic, 2 km cells, one

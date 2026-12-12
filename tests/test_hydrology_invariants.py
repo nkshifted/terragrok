@@ -143,3 +143,37 @@ def test_without_inflow_the_same_arid_tile_stays_dry():
         runoff_map=np.full((n, n), 0.4, dtype=np.float32),
     )
     assert lakes == [] and rivers == []
+
+
+def test_dry_ground_below_sea_level_is_not_ocean():
+    """The Jordan valley at the Sea of Galilee: the whole tile is below sea level and reaches
+    its edges. Marked inland, a river crosses it to the far edge at its own height, instead of
+    the tile being ocean."""
+    n = 128
+    elev = _valley_plain(n) - 300.0  # -180 m in the west to -256 m in the east
+    runoff = np.full((n, n), 0.4, dtype=np.float32)
+    args = dict(world_span_m=4800.0, max_spring_rivers=0, max_lakes=0, runoff_map=runoff, inflows=[(n // 2, 1, 5.0e6)])
+
+    _, _, _, _, sea_rivers = solve_physical_hydrology(elev=elev, **args)
+    assert sea_rivers == [], "without the mask the whole tile is ocean"
+
+    _, _, _, _, rivers = solve_physical_hydrology(elev=elev, inland=np.ones((n, n), dtype=bool), **args)
+    assert [r["dest"] for r in rivers] == ["edge"]
+    assert rivers[0]["points"][-1][0] > 2300.0, "runs out through the east edge"
+    assert rivers[0]["points"][-1][2] < -200.0, "and ends at the valley's height, not raised to the sea's"
+
+
+def test_the_sea_cannot_reach_a_hollow_across_dry_ground():
+    """A hollow below sea level ringed by dry ground that reaches the edge is not ocean."""
+    n = 96
+    elev = np.full((n, n), -100.0, dtype=np.float32)
+    inland = np.ones((n, n), dtype=bool)
+    inland[40:56, 40:56] = False  # a gap in the coarse dry-basin field
+    seed = np.zeros((n, n), dtype=bool)
+    seed[30:66, 30:66] = True
+    level = np.where(seed, -60.0, 0.0).astype(np.float32)
+    _, _, lake_u8, lakes, _ = solve_physical_hydrology(
+        elev=elev, world_span_m=2400.0, runoff_map=np.full((n, n), 0.4, dtype=np.float32), lake_seed=(seed, level), inland=inland
+    )
+    assert len(lakes) == 1
+    assert (lake_u8[42:54, 42:54] > 200).all(), "the lake fills the gap too"

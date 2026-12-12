@@ -172,8 +172,12 @@ def solve_hydrology_multires(
     inflows: list[dict] | None = None,
     lake_seed: tuple[np.ndarray, np.ndarray] | None = None,
     inflow_points: list[dict] | None = None,
+    inland: np.ndarray | None = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, list, list, int]:
     """
+    `inland`: dry ground below sea level (bool, at the size of `elev`), never ocean; see
+    solve_physical_hydrology.
+
     `inflow_points`: rivers that arrive from outside, fed in at a point inside the tile instead
     of at its edge, as {r, c: 0..1 down and across the tile, q: discharge}. (Water put in at
     the edge runs straight back out of it: every edge is an outlet.) Unused by chart tiles.
@@ -212,6 +216,7 @@ def solve_hydrology_multires(
             min_lake_runoff=hydro_prof["min_lake_runoff"],
             inflows=cells,
             lake_seed=lake_seed,
+            inland=inland,
         )
         return carved, riv_u8, lak_u8, lakes_data, rivers_data, out_n
 
@@ -238,6 +243,7 @@ def solve_hydrology_multires(
             zoom(np.asarray(lake_seed[0], dtype=np.uint8), down, order=0) > 0,
             zoom(np.asarray(lake_seed[1], dtype=np.float32), down, order=0),
         ),
+        inland=None if inland is None else zoom(np.asarray(inland, dtype=np.uint8), down, order=0) > 0,
     )
 
     if len(lakes_data) == 0 and len(rivers_data) == 0:

@@ -328,6 +328,7 @@ def write_constants():
         "MAX_SLOPE_DEG": earth_bake.MAX_SLOPE_DEG,
         "DETAIL_SEED": earth_bake.DETAIL_SEED,
         "SEA_MIN_DEPTH": earth_bake.SEA_MIN_DEPTH,
+        "INLAND_MASK": earth_bake.INLAND_MASK,
         # chart
         "CLIMATE_TEMP_RANGE": list(chart.CLIMATE_TEMP_RANGE),
         "CLIMATE_PRECIP_RANGE": list(chart.CLIMATE_PRECIP_RANGE),
@@ -338,6 +339,7 @@ def write_constants():
         "LAKE_MASK_MIN": basins.LAKE_MASK_MIN,
         # earth_closeup
         "HEIGHT_STEP": earth_closeup.HEIGHT_STEP,
+        "DRY_REACH_M": earth_closeup.DRY_REACH_M,
     }
     write_json("constants", consts)
     lines = [

@@ -146,6 +146,7 @@ def solve_physical_hydrology(
     min_lake_runoff: float = 0.0,
     inflows: list[tuple[int, int, float | None]] | None = None,
     lake_seed: tuple[np.ndarray, np.ndarray] | None = None,
+    inland: np.ndarray | None = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, list[dict], list[dict]]:
     """
     Solve exact Barnes Priority-Flood lake hierarchy & pit-free D8 drainage tree.
@@ -159,6 +160,9 @@ def solve_physical_hydrology(
     river source ("inflow"), so a river that reaches a tile edge carries on across it.
     A discharge of None means "a substantial river" (the neighbour predates recorded discharge).
     Requires `runoff_map`.
+
+    `inland` (bool, at the size of `elev`, or None) marks dry ground below sea level (Earth's
+    dry basins, earth_ocean.py): never ocean, though it may reach the grid's edge.
 
     Returns:
       carved_elev   : float32 (ny, nx) with smooth carved river channels & banks
@@ -181,6 +185,8 @@ def solve_physical_hydrology(
     #    Inland depressions whose floor dips below sea level are landlocked crater/valley lakes,
     #    NEVER ocean holes inside a lake!
     below_sea = elev <= 0.0
+    if inland is not None:  # the sea cannot cross dry ground to reach a hollow beyond it
+        below_sea &= ~np.asarray(inland, dtype=bool)
     conn8 = np.ones((3, 3), dtype=int)
     lbl_sea, _ = label(below_sea, structure=conn8)
     border_labels = set(
@@ -407,7 +413,7 @@ def solve_physical_hydrology(
             nxt = int(rec[idx])
             if nxt == idx:
                 # Reached open outer boundary of the grid (sea or continental map-edge outflow)
-                if is_ocean[r, c] or elev[r, c] <= 0.5:
+                if is_ocean[r, c] or (elev[r, c] <= 0.5 and not (inland is not None and inland[r, c])):
                     dest_type = "sea"
                 elif r == 0 or r == ny - 1 or c == 0 or c == nx - 1:
                     dest_type = "edge"

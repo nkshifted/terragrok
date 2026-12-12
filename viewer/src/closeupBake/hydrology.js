@@ -52,11 +52,13 @@ export function zoom0(g, factor) {
  * @param {number} [opts.minLakeRunoff]
  * @param {Array<[number, number, number | null]>} [opts.inflows] (row, col, discharge or null)
  * @param {{mask: Grid, level: Grid} | null} [opts.lakeSeed] lakes known in advance: the only lakes
+ * @param {Grid | null} [opts.inland] dry ground below sea level (Uint8, at elev's size): never ocean,
+ *   though it may reach the grid's edge
  * @returns {{carved: Grid, riverU8: Grid, lakeU8: Grid, lakes: object[], rivers: object[]}}
  */
 export function solvePhysicalHydrology(elev, worldSpanM, {
   minLakeCells = 28, minLakeDepthM = 0.45, maxSpringRivers = 16, runoffMap = null, maxLakes = null,
-  minLakeRunoff = 0.0, inflows = null, lakeSeed = null,
+  minLakeRunoff = 0.0, inflows = null, lakeSeed = null, inland = null,
 } = {}) {
   const { ny, nx } = elev;
   const N = ny * nx;
@@ -73,6 +75,8 @@ export function solvePhysicalHydrology(elev, worldSpanM, {
   // 1. The true ocean: cells <= 0 8-connected to the border
   const belowSea = new Uint8Array(N);
   for (let i = 0; i < N; i++) belowSea[i] = E[i] <= 0.0 ? 1 : 0;
+  // Dry ground below sea level (Earth's dry basins) is never ocean, and the sea cannot cross it
+  if (inland) for (let i = 0; i < N; i++) if (inland.data[i]) belowSea[i] = 0;
   const { labels: lblSea } = label({ data: belowSea, ny, nx }, true);
   const borderLabel = new Set();
   for (let x = 0; x < nx; x++) { borderLabel.add(lblSea[x]); borderLabel.add(lblSea[(ny - 1) * nx + x]); }
@@ -291,7 +295,7 @@ export function solvePhysicalHydrology(elev, worldSpanM, {
       if (claimed[idx] && pr.length > 3) { dest = 'confluence'; break; }
       const nxt = rec[idx];
       if (nxt === idx) {
-        if (isOcean[idx] || E[idx] <= 0.5) dest = 'sea';
+        if (isOcean[idx] || (E[idx] <= 0.5 && !(inland && inland.data[idx]))) dest = 'sea';
         else if (r === 0 || r === ny - 1 || c === 0 || c === nx - 1) dest = 'edge';
         break;
       }
@@ -413,10 +417,11 @@ export function solvePhysicalHydrology(elev, worldSpanM, {
  * @param {{mask: Grid, level: Grid} | null} [a.lakeSeed] at the size of elev
  * @param {Array<{r: number, c: number, q: number | null}>} [a.inflowPoints] rivers fed in inside the tile (r, c: 0..1)
  * @param {number} [a.hydroN] the solve size (1024 in the bake; tests use smaller)
+ * @param {Grid | null} [a.inland] dry ground below sea level (Uint8, at elev's size)
  * @returns {{carved: Grid, riverU8: Grid, lakeU8: Grid, lakes: object[], rivers: object[], lakeGridSize: number}}
  */
 export function solveHydrologyMultires({
-  elev, worldSpanM, hydroProf, minLakeDepthM = 0.55, lakeSeed = null, inflowPoints = null, hydroN = 1024,
+  elev, worldSpanM, hydroProf, minLakeDepthM = 0.55, lakeSeed = null, inflowPoints = null, hydroN = 1024, inland = null,
 }) {
   const outN = elev.ny;
   const hn = Math.min(outN, hydroN);
@@ -427,7 +432,7 @@ export function solveHydrologyMultires({
   };
   if (outN <= hydroN) {
     const r = solvePhysicalHydrology(elev, worldSpanM, {
-      ...common, minLakeCells: hydroProf.min_lake_cells, runoffMap: hydroProf.runoff_map, lakeSeed,
+      ...common, minLakeCells: hydroProf.min_lake_cells, runoffMap: hydroProf.runoff_map, lakeSeed, inland,
     });
     return { ...r, lakeGridSize: outN };
   }
@@ -441,8 +446,9 @@ export function solveHydrologyMultires({
     const m = zoom0({ data: Uint8Array.from(lakeSeed.mask.data, (v) => (v ? 1 : 0)), ny: outN, nx: outN }, down);
     seedLo = { mask: m, level: zoom0({ data: Float32Array.from(lakeSeed.level.data), ny: outN, nx: outN }, down) };
   }
+  const inlandLo = inland === null ? null : zoom0({ data: Uint8Array.from(inland.data, (v) => (v ? 1 : 0)), ny: outN, nx: outN }, down);
   const lo = solvePhysicalHydrology(elevLo, worldSpanM, {
-    ...common, minLakeCells: minCellsLo, runoffMap: runoffLo, lakeSeed: seedLo,
+    ...common, minLakeCells: minCellsLo, runoffMap: runoffLo, lakeSeed: seedLo, inland: inlandLo,
   });
   const { lakes, rivers } = lo;
   const N = outN * outN;

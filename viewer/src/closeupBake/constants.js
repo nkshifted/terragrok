@@ -5,6 +5,7 @@
 export const MAX_SLOPE_DEG = 72.0;
 export const DETAIL_SEED = 2026;
 export const SEA_MIN_DEPTH = 0.2;
+export const INLAND_MASK = 32;
 export const CLIMATE_TEMP_RANGE = [-16.0, 32.0];
 export const CLIMATE_PRECIP_RANGE = [0.0, 1800.0];
 export const CLIMATE_SEASON_MAX = 1500.0;
@@ -12,3 +13,4 @@ export const CLIMATE_VERSION = 2;
 export const PAN_LEVEL_M = 0.7;
 export const LAKE_MASK_MIN = 13;
 export const HEIGHT_STEP = 0.03125;
+export const DRY_REACH_M = 3000.0;

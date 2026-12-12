@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { gzipSync } from 'node:zlib';
 
 import {
   BLEND_DEG, STRIP_DEG, blendDateline, copernicusSource, datelineWeight, touchesStrip,
@@ -125,12 +126,14 @@ test('a small bake at Taveuni fetches the Copernicus chunks it reads and bakes',
   const req = { name: 'Taveuni', lat: win.lat, lon: win.lon, km: win.km };
   const ids = piecesFor(req.lat, req.lon, req.km);
   const tiles = Object.fromEntries(ids.climate.filter((id) => win.climatePieces[id]).map((id) => [id, { pieces: ['climate'], ice: false }]));
-  const index = { version: 5, tiles, climateGrid: fx.climateGrids.south, dateline: { index: 'copernicus/index.json', tiles: 2 } };
+  const dry = { piece: 'dry.binz', size: 16384, version: 6 }; // with no cells: nothing there is a dry basin
+  const index = { version: 5, tiles, climateGrid: fx.climateGrids.south, dateline: { index: 'copernicus/index.json', tiles: 2 }, dry };
   const asked = [];
   const getPiece = async (path) => {
     asked.push(path);
     if (path === 'index.json') return bytes(new TextEncoder().encode(JSON.stringify(index)));
     if (path.startsWith('copernicus/')) return getCopernicus(path.slice('copernicus/'.length));
+    if (path === 'dry.binz') return bytes(gzipSync(new Uint8Array(4)));
     const id = path.replace('.climate.binz', '');
     return win.climatePieces[id] ? bytes(win.climatePieces[id]) : null;
   };

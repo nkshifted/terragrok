@@ -15,12 +15,18 @@ written), the BedMachine ice grids as chunks (below), and one index.json:
      "tiles": {<tileId>: {"pieces": ["lakes", "rivers", "climate"], "ice": bool}},
      "ice": {<region>: {...the chunk grid, below...}},
      "climateGrid": {"west", "north", "dLon", "dLat", "cols", "rows"},
-     "dateline": {"index": "copernicus/index.json", "tiles": <count>}}   (after --dateline)
+     "dateline": {"index": "copernicus/index.json", "tiles": <count>},   (after --dateline)
+     "dry": {"piece": "dry.binz", "size": <SIZE>, "version": <VERSION>}}   (earth_ocean's dry basins)
 
 `climateGrid` is the CHELSA raster's own grid (its transform's corner and cell size, and its size):
 read_climate's window is clipped to it by rasterio, which keeps the window's unclipped corner as its
 transform, so a reader needs the raster's edges to read as Python does (the top edge, 83.99986 N,
 and the -180 / +180 join). --climate-grid writes only this key into an existing index.
+
+`dry` is earth_ocean's dry-basin field (ground below sea level the sea cannot reach), the whole
+planet in one piece (cut_dry; --dry alone): uint32 count, then count uint16 rows, count uint16
+columns and count uint8 weights (0..255) of the cells of its SIZE x SIZE Mercator grid that lie in
+or beside a dry basin, little-endian, sorted by row. A reader without it bakes as before the key.
 
 `pieces` lists the files that exist. Climate pieces are also written for tiles with no land, lake
 or river wherever CHELSA has cells (fill_climate; --climate-fill alone): read_climate reads CHELSA
@@ -440,7 +446,7 @@ def add_ice(out_dir: Path, regions: dict[str, dict], flags: set[tuple[int, int]]
     old = json.loads(index_path.read_text()) if index_path.exists() else {}
     version = old.get("version", INDEX_VERSION)  # --ice-only keeps the tile pieces' version
     index = {"version": version, "tiles": dict(sorted(tiles.items())), "ice": regions}
-    for key in ("climateGrid", "dateline"):  # not recut here (add_climate_grid, cut_dateline)
+    for key in ("climateGrid", "dateline", "dry"):  # not recut here (add_climate_grid, cut_dateline, cut_dry)
         if key in old:
             index[key] = old[key]
     index_path.write_text(json.dumps(index, separators=(",", ":")))
@@ -489,7 +495,7 @@ def cut_pieces(
     extra = {}
     if index_path.exists():
         old = json.loads(index_path.read_text())
-        for key in ("ice", "climateGrid", "dateline"):  # not recut here (add_ice, add_climate_grid, cut_dateline)
+        for key in ("ice", "climateGrid", "dateline", "dry"):  # not recut here (add_ice, add_climate_grid, cut_dateline, cut_dry)
             if key in old:
                 extra[key] = old[key]
         if only is not None:
@@ -619,6 +625,30 @@ def cut_dateline(out_dir: Path, tile_reader=None, chunk: int = COPERNICUS_CHUNK)
     return sub
 
 
+def pack_dry(field: dict) -> bytes:
+    """earth_ocean's dry-basin cells as the `dry` piece (see the module docstring)."""
+    rows, cols, weight = (np.asarray(field[k]) for k in ("rows", "cols", "weight"))
+    head = np.array([len(weight)], dtype="<u4").tobytes()
+    return gzip_piece(head + rows.astype("<u2").tobytes() + cols.astype("<u2").tobytes() + weight.astype(np.uint8).tobytes())
+
+
+def cut_dry(out_dir: Path) -> dict:
+    """Write dry.binz and its `dry` key into an existing index."""
+    import earth_ocean
+
+    field = earth_ocean.load()
+    blob = pack_dry(field)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    (out_dir / f"dry.{PIECE_EXT}").write_bytes(blob)
+    index_path = out_dir / "index.json"
+    index = json.loads(index_path.read_text()) if index_path.exists() else {"tiles": {}}
+    index.setdefault("version", INDEX_VERSION)
+    index["dry"] = {"piece": f"dry.{PIECE_EXT}", "size": int(earth_ocean.SIZE), "version": int(earth_ocean.VERSION)}
+    index_path.write_text(json.dumps(index, separators=(",", ":")))
+    print(f"dry basins: {len(field['weight'])} cells, {len(blob) / 1e3:.0f} KB")
+    return index["dry"]
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--out", type=Path, default=REPO / "out" / "closeup_pieces")
@@ -629,7 +659,11 @@ def main() -> None:
     ap.add_argument("--dateline", action="store_true", help="cut only the Copernicus tiles near 180 degrees into an existing index")
     ap.add_argument("--climate-grid", action="store_true", help="write only the CHELSA grid into an existing index")
     ap.add_argument("--climate-fill", action="store_true", help="write only the climate pieces of tiles without land into an existing index")
+    ap.add_argument("--dry", action="store_true", help="write only the dry-basin piece into an existing index")
     args = ap.parse_args()
+    if args.dry:
+        cut_dry(args.out)
+        return
     if args.dateline:
         cut_dateline(args.out)
         return
@@ -661,6 +695,7 @@ def main() -> None:
         add_climate_grid(args.out, climate_grid(CACHE_DIR))
         if not args.tiles:
             fill_climate(args.out, chelsa_band_reader(CACHE_DIR))
+        cut_dry(args.out)
 
 
 if __name__ == "__main__":

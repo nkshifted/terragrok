@@ -28,7 +28,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import numpy as np
-from scipy.ndimage import distance_transform_edt, gaussian_filter, map_coordinates, zoom
+from scipy.ndimage import binary_dilation, distance_transform_edt, gaussian_filter, label, map_coordinates, zoom
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -37,6 +37,7 @@ from earth_bake import (  # noqa: E402
     CHELSA_URL,
     DETAIL_SEED,
     MAX_SLOPE_DEG,
+    INLAND_MASK,
     SEA_MIN_DEPTH,
     TERRARIUM_URL,
     _fetch,
@@ -46,6 +47,7 @@ from earth_bake import (  # noqa: E402
 import earth_dateline  # noqa: E402
 from earth_grid import EARTH_CIRCUMFERENCE_M, WORLD_SPAN_M, lonlat_to_merc, merc_to_lonlat  # noqa: E402
 from earth_ice import apply_ice, ice_at  # noqa: E402
+from earth_ocean import dry_weight  # noqa: E402
 from earth_hydro import RIVER_MIN_CMS, _hits, load_lakes, load_rivers  # noqa: E402
 from paths import VIEWER_WORLDS_DIR  # noqa: E402
 from tile_pack import pack_heights, pack_planes  # noqa: E402
@@ -131,6 +133,37 @@ def read_climate(u: np.ndarray, v: np.ndarray) -> dict[str, np.ndarray]:
             rr, cc = np.meshgrid((lats - tr.f) / tr.e - 0.5, (lons - tr.c) / tr.a - 0.5, indexing="ij")
             out[key] = map_coordinates(val, [rr, cc], order=1, mode="nearest").astype(np.float32)
     return out
+
+
+DRY_REACH_M = 3000.0  # dry basin ground spreads this far over low ground the coarse field misses
+
+
+def dry_ground(elev_m: np.ndarray, dry: np.ndarray | None, real_m_per_px: float) -> np.ndarray | None:
+    """Where the close-up's ground below sea level is dry land (or a lake of its own), not sea:
+    earth_ocean's dry basins (`dry`, its dry_weight here, or None), spread up to DRY_REACH_M over
+    neighbouring ground below sea level. The basins are found on cells of about 2 km, so a shore
+    strip of a low lake (the Sea of Galilee's east shore) can fall outside them; the reach stops
+    a nearby real coast from being taken in. Low ground walled off from the window's edge by dry
+    ground joins it. None when no ground here is in a dry basin."""
+    if dry is None:
+        return None
+    seed = dry >= 0.5
+    if not seed.any():
+        return None
+    below = elev_m < 0.0
+    conn8 = np.ones((3, 3), dtype=bool)
+    steps = int(math.ceil(DRY_REACH_M / real_m_per_px))
+    inland = binary_dilation(seed, structure=conn8, iterations=steps, mask=below)
+    # Low ground the sea could reach only across dry ground (a gully into the Dead Sea's shore)
+    # is dry ground too; low ground that reaches the window's edge by itself stays sea
+    lbl, count = label(below & ~inland, structure=conn8)
+    if count:
+        edge = np.unique(np.concatenate([lbl[0], lbl[-1], lbl[:, 0], lbl[:, -1]]))
+        touching = np.unique(lbl[binary_dilation(inland, structure=conn8) & (lbl > 0)])
+        enclosed = np.setdiff1d(touching, edge)
+        if enclosed.size:
+            inland |= np.isin(lbl, enclosed)
+    return inland
 
 
 def real_lakes(elev: np.ndarray, u: np.ndarray, v: np.ndarray, units_per_m: float) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
@@ -268,9 +301,13 @@ def bake_closeup(
     elev_m = read_elevation(u, v, real_m_per_px)
     ice = ice_at(u, v)
     elev_m, _ice_land = apply_ice(elev_m, ice)
+    # Ground below sea level that the sea cannot reach (the Jordan valley, the Dead Sea, Death
+    # Valley: earth_ocean.py) is land at its true height, as in the planet's tiles
+    inland_pad = dry_ground(elev_m, dry_weight(u, v), real_m_per_px)
+    land = elev_m >= 0.0 if inland_pad is None else (elev_m >= 0.0) | inland_pad
     # Land to scale; the sea bed at half its real depth (a fjord is a kilometre deep), always
     # clear of the surface
-    elev = np.where(elev_m >= 0.0, elev_m * units_per_m, np.clip(elev_m * units_per_m * 0.5, -120.0, -SEA_MIN_DEPTH)).astype(np.float32)
+    elev = np.where(land, elev_m * units_per_m, np.clip(elev_m * units_per_m * 0.5, -120.0, -SEA_MIN_DEPTH)).astype(np.float32)
     elev = _relax_angle_of_repose(elev, cell_size_m=WORLD_SPAN_M / n, max_slope_deg=MAX_SLOPE_DEG, iterations=6)
 
     clim = read_climate(u, v)
@@ -290,6 +327,7 @@ def bake_closeup(
         np.ascontiguousarray(a[crop, crop]) for a in (elev, lake_mask, lake_level, temp_c, precip_mm, t_season)
     )
 
+    inland = None if inland_pad is None else np.ascontiguousarray(inland_pad[crop, crop])
     hydro_prof = compute_biome_hydrology_profile(elev, temp_c, precip_mm, (n / 512.0) ** 2)
     arriving = entering_rivers(elev, u[crop], v[crop], real_m_per_unit)
     carved, riv_u8, lak_u8, lakes_data, rivers_data, lake_grid = solve_hydrology_multires(
@@ -299,9 +337,12 @@ def bake_closeup(
         min_lake_depth_m=0.55,
         lake_seed=(lake_mask, lake_level),
         inflow_points=arriving,
+        inland=inland,
     )
     for f in arriving:
         print(f"  river arriving with {f['cms']:.0f} m3/s, fed in at row {f['r']:.2f}, column {f['c']:.2f}", flush=True)
+    if inland is not None:  # tells the explorer the sea is not here (INLAND_MASK in earth_bake.py)
+        lak_u8 = np.maximum(lak_u8, np.where(inland, INLAND_MASK, 0).astype(np.uint8))
     carved, _salt = dry_landlocked_basins(carved, lak_u8)
 
     curv = compute_curvature_ao(zoom(carved, 1024.0 / n, order=1).astype(np.float32))

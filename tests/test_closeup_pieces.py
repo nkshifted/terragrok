@@ -467,3 +467,18 @@ def test_fill_climate_gives_every_tile_chelsa_covers_a_climate_piece(tmp_path):
     assert all(index["tiles"][t]["pieces"] == ["rivers"] for t in far)
     assert index["climateGrid"] == GRID and index["version"] == cp.INDEX_VERSION
     assert {k: v for k, v in index["tiles"].items() if k in before["tiles"]} == before["tiles"]
+
+
+def test_dry_piece_holds_the_field_cells_in_order():
+    field = {
+        "rows": np.array([3, 3, 900], dtype=np.uint16),
+        "cols": np.array([7, 8, 16000], dtype=np.uint16),
+        "weight": np.array([255, 128, 1], dtype=np.uint8),
+    }
+    raw = gunzip(cp.pack_dry(field))
+    (count,) = struct.unpack_from("<I", raw, 0)
+    assert count == 3 and len(raw) == 4 + 3 * 5
+    rows = np.frombuffer(raw, "<u2", 3, 4)
+    cols = np.frombuffer(raw, "<u2", 3, 10)
+    weight = np.frombuffer(raw, np.uint8, 3, 16)
+    assert rows.tolist() == [3, 3, 900] and cols.tolist() == [7, 8, 16000] and weight.tolist() == [255, 128, 1]
