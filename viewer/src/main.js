@@ -628,20 +628,19 @@ async function createCloseupAtPin() {
   }
   const inBrowser = appMode.mode === 'earth';
   let id = null;
-  if (inBrowser) {
-    try {
-      const { checkRequest } = await import('./closeupBake/bake.js');
-      id = checkRequest({ name, lat: at.lat, lon: at.lon, km: closeupUi.km }).id;
-    } catch (err) {
-      status.textContent = `Could not make it: ${err.message}`;
-      return;
-    }
-    if (await hasLocal(id) && !confirm(`You already have a close-up called “${name}”. Replace it?`)) return;
-  }
+  // Busy from the first await on, so a second click cannot start a second bake
   closeupUi.busy = true;
   button.disabled = true;
   try {
     if (inBrowser) {
+      try {
+        const { checkRequest } = await import('./closeupBake/bake.js');
+        id = checkRequest({ name, lat: at.lat, lon: at.lon, km: closeupUi.km }).id;
+      } catch (err) {
+        status.textContent = `Could not make it: ${err.message}`;
+        return;
+      }
+      if ((await hasLocal(id)) && !confirm(`You already have a close-up called “${name}”. Replace it?`)) return;
       const started = performance.now();
       const baking = `Baking ${closeupUi.km} km around the pin…`;
       status.textContent = baking;
@@ -3033,17 +3032,26 @@ async function goToLatLon(lat, lon) {
 
 // On Earth, offer the close-up of where the explorer stands, if there is one; inside a
 // close-up, offer the way back to the same spot on the planet.
+document.getElementById('closeup-link')?.addEventListener('click', (e) => {
+  const el = e.currentTarget;
+  if (!el.dataset.localId) return;
+  e.preventDefault();
+  openLocalCloseup(el.dataset.localId, { lat: Number(el.dataset.atLat), lon: Number(el.dataset.atLon) });
+});
+
 function updateCloseupLink() {
   const el = document.getElementById('closeup-link');
   if (!el) return;
   const at = explorerLatLon();
   let href = null;
   let text = '';
+  let localId = null;
   if (at && world.meta.earth) {
     const c = closeupAt(earthCloseups, at.lat, at.lon);
     if (c) {
-      href = `/index.html?world=${encodeURIComponent(c.id)}&at=${at.lat.toFixed(5)},${at.lon.toFixed(5)}`;
+      href = closeupHref(c.id, at);
       text = `Enter close-up · ${c.name}`;
+      localId = c.local ? c.id : null;
     }
   } else if (at && world.meta.closeup) {
     const m = lonLatToMerc(at.lon, at.lat);
@@ -3054,6 +3062,10 @@ function updateCloseupLink() {
     el.hidden = true;
     return;
   }
+  // A close-up made here opens in-page: a page load would lose one the browser would not keep
+  el.dataset.localId = localId ?? '';
+  el.dataset.atLat = at.lat;
+  el.dataset.atLon = at.lon;
   if (el.getAttribute('href') !== href) el.setAttribute('href', href);
   if (el.textContent !== text) el.textContent = text;
   el.hidden = false;
