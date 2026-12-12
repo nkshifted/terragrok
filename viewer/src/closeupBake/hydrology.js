@@ -5,7 +5,7 @@
 // river mouths and tributaries is not, and is taken as stable here). No three.js or DOM here: this
 // runs under node for the tests.
 
-import { flowAccumulation, priorityFlood } from './flood.js';
+import { cellAreaAtNode, flowAccumulation, priorityFlood } from './flood.js';
 import { label, zoom1 } from './ndimage.js';
 import { carveRiver, carveScratch, pairwiseSum64, percentileLinear, pyRound, rint } from './riverTrace.js';
 import { meanFloat32 } from './surface.js';
@@ -115,12 +115,13 @@ export function solvePhysicalHydrology(elev, worldSpanM, {
   const flood = priorityFlood({ data: zRouter, ny, nx }, boundary);
   const rec = flood.receiver;
   // What each node puts in: landlab weighs water__unit_flux_in by dx^2 on core nodes, unless it is
-  // all ones, when it uses the cell areas (0 on the perimeter only)
-  const weight = new Float64Array(N);
+  // all ones, when it uses its cell areas (0 on the perimeter only; not quite dx^2, see cellAreaAtNode)
   const allOnes = flux === null || flux.every((v) => v === 1);
-  for (let i = 0; i < N; i++) {
-    if (allOnes) weight[i] = perimeter(i) ? 0 : cellM * cellM;
-    else weight[i] = boundary[i] ? 0 : flux[i] * cellM * cellM;
+  let weight;
+  if (allOnes) weight = cellAreaAtNode(ny, nx, cellM);
+  else {
+    weight = new Float64Array(N);
+    for (let i = 0; i < N; i++) weight[i] = boundary[i] ? 0 : flux[i] * cellM * cellM;
   }
   const da = flowAccumulation(rec, flood.order, weight, boundary);
 
@@ -338,6 +339,9 @@ export function solvePhysicalHydrology(elev, worldSpanM, {
     }
     return curr;
   };
+  // Most water first. numpy's argsort(-da) here is quicksort, not stable; this sort is. Exact da
+  // ties are common where runoff is uniform or clipped (to 0.001): equal catchments give equal
+  // discharge. Then the two can pick sources in a different order (accepted; see the task 6 report).
   const byDaDesc = (cells) => cells.sort((a, b) => da[b] - da[a]);
 
   // Coastal mouths (land cells 4-adjacent to the sea) with the most water, traced up to springs

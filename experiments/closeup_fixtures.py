@@ -635,6 +635,7 @@ def write_hydrology():
         ("valley", valley, dict(inflows=[(3, 50, 6.0)], lake_seed=seed_of(seed_lbl))),
         ("coast", coast, dict()),
         ("coast", coast, dict(max_lakes=1, max_spring_rivers=3)),
+        ("coast", coast, dict(runoff_map=None)),  # plain drainage area (landlab's all-ones branch)
     ]
     out_cases = []
     for land, elev, extra in cases:
@@ -647,6 +648,7 @@ def write_hydrology():
         print(f"  {land}: {len(lakes)} lakes, {len(rivers)} rivers ({[r['source'] + '>' + r['dest'] for r in rivers]})")
         case = {
             "land": land,
+            "noRunoff": kw["runoff_map"] is None,
             "opts": {
                 "minLakeCells": kw["min_lake_cells"], "minLakeDepthM": kw["min_lake_depth_m"],
                 "maxSpringRivers": kw["max_spring_rivers"], "maxLakes": kw["max_lakes"], "minLakeRunoff": kw["min_lake_runoff"],

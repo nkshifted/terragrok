@@ -99,7 +99,7 @@ class LibcxxMinHeap {
   }
 }
 
-/** Indices 0..n-1 sorted by key ascending, ties by index (stable LSD radix sort on the double's bits). */
+/** Indices 0..n-1 sorted by key ascending, ties by index (stable LSD radix sort on the double's bits; landlab's np.argsort is not stable). */
 function argsortFloat64(key) {
   const n = key.length;
   const hi = new Uint32Array(n), lo = new Uint32Array(n);
@@ -132,7 +132,9 @@ function argsortFloat64(key) {
  *   the caller marks too, and the sea): they drain to themselves; every other node is routed
  * @returns {{filled: Grid, receiver: Int32Array, order: Int32Array}} the filled surface (Float64);
  *   each node's receiver (itself for boundary nodes); node ids by filled height ascending, ties by
- *   id (landlab's flow__upstream_node_order)
+ *   id. landlab's flow__upstream_node_order is a plain np.argsort (quicksort, not stable), so
+ *   its order among equal heights can differ; that only reorders the additions into a shared
+ *   receiver in flowAccumulation, which can move a discharge by an ulp
  */
 export function priorityFlood(z, boundary) {
   const { ny, nx } = z;
@@ -196,6 +198,54 @@ export function priorityFlood(z, boundary) {
   }
 
   return { filled: { data: dem, ny, nx }, receiver, order: argsortFloat64(dem) };
+}
+
+const SPLIT = 134217729; // 2^27 + 1
+
+/**
+ * a * b + c rounded once (a fused multiply-add): Dekker's exact product, then the sum of the three
+ * parts. Correctly rounded except in contrived half-way cases.
+ */
+function fma(a, b, c) {
+  const p = a * b;
+  let t = SPLIT * a;
+  const ah = t - (t - a), al = a - ah;
+  t = SPLIT * b;
+  const bh = t - (t - b), bl = b - bh;
+  const e = ((ah * bh - p) + ah * bl + al * bh) + al * bl; // a * b = p + e exactly
+  const s = p + c;
+  const bb = s - p;
+  const r = (p - (s - bb)) + (c - bb); // p + c = s + r exactly
+  return s + (r + e);
+}
+
+/**
+ * landlab's RasterModelGrid.cell_area_at_node for a grid of `dx` spacing: each cell's area by the
+ * shoelace formula over its dual-graph corners (at dx/2 + k dx), which is dx^2 give or take an
+ * ulp or two of the corner coordinates; 0 on the perimeter, which has no cells.
+ * @returns {Float64Array}
+ */
+export function cellAreaAtNode(ny, nx, dx) {
+  const cx = new Float64Array(nx - 1), cy = new Float64Array(ny - 1);
+  for (let k = 0; k < nx - 1; k++) cx[k] = k * dx + dx / 2;
+  for (let k = 0; k < ny - 1; k++) cy[k] = k * dx + dx / 2;
+  const out = new Float64Array(ny * nx);
+  for (let i = 0; i < ny - 2; i++) {
+    for (let j = 0; j < nx - 2; j++) {
+      // corners NE, NW, SW, SE
+      const x = [cx[j + 1], cx[j], cx[j], cx[j + 1]], y = [cy[i + 1], cy[i + 1], cy[i], cy[i]];
+      // The compiled loop fuses each multiply-add (AppleClang contracts to fma on arm64)
+      let area = 0;
+      for (let n = 0; n < 3; n++) {
+        area = fma(x[n], y[n + 1], area);
+        area = fma(-x[n + 1], y[n], area);
+      }
+      area = fma(x[3], y[0], area);
+      area = fma(-x[0], y[3], area);
+      out[(i + 1) * nx + j + 1] = area * 0.5;
+    }
+  }
+  return out;
 }
 
 /**

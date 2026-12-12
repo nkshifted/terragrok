@@ -59,6 +59,20 @@ const meanAbs = (a, b) => {
 };
 const toPx = (w, size, span) => (w / span + 0.5) * (size - 1);
 
+/**
+ * Beyond the brief's thresholds: the port reproduces the Python exactly, so pin that too. Lakes and
+ * rivers deep-equal (every field, through a JSON round trip, so -0 and 0 count as the same), masks
+ * byte-equal, carved heights bit-equal.
+ */
+function assertExact(got, want, label) {
+  const plain = (v) => JSON.parse(JSON.stringify(v));
+  assert.deepEqual(plain(got.lakes), plain(want.lakes), `${label}: lakes`);
+  assert.deepEqual(plain(got.rivers), plain(want.rivers), `${label}: rivers`);
+  assert.ok(Buffer.from(got.riverU8.data).equals(Buffer.from(want.riverU8)), `${label}: river mask bytes`);
+  assert.ok(Buffer.from(got.lakeU8.data).equals(Buffer.from(want.lakeU8)), `${label}: lake mask bytes`);
+  assert.ok(Buffer.from(got.carved.data.buffer).equals(Buffer.from(want.carved.buffer)), `${label}: carved bits`);
+}
+
 /** Lakes and rivers agree in count, and each river's ends are within 2 px of the Python one's. */
 function assertFeatures(got, want, size, span, label) {
   assert.equal(got.lakes.length, want.lakes.length, `${label}: lake count`);
@@ -87,6 +101,9 @@ for (const land of ['valley', 'coast']) {
     }
     assert.ok(worst <= 1e-4, `filled off by ${worst}`);
     assert.ok(same / (n * n) >= 0.99, `receivers agree on ${(100 * same / (n * n)).toFixed(2)} %`);
+    // and exactly: the fill is bit-identical and every receiver the same
+    assert.equal(worst, 0, 'filled bit-identical');
+    assert.equal(same, n * n, 'every receiver identical');
   });
 
   test(`flowAccumulation on the ${land} matches the router's discharge`, () => {
@@ -110,12 +127,14 @@ for (const land of ['valley', 'coast']) {
     const q = flowAccumulation(receiver, order, weight, boundary);
     let worst = 0;
     for (let i = 0; i < n * n; i++) worst = Math.max(worst, Math.abs(q[i] - flood.discharge[i]) / Math.max(1, flood.discharge[i]));
-    assert.ok(worst <= 1e-6, `discharge off by ${worst} (relative)`);
+    // Within an ulp or so, not exact: landlab's donor order among equal heights (np.argsort,
+    // unstable) and this test's own inflow arithmetic can each move the last bit
+    assert.ok(worst <= 1e-12, `discharge off by ${worst} (relative)`);
   });
 }
 
 fx.cases.forEach((c, k) => {
-  test(`solvePhysicalHydrology case ${k} (${c.land}${c.opts.lakeSeed ? ', known lakes' : ''}${c.opts.inflows.length ? ', inflows' : ''})`, () => {
+  test(`solvePhysicalHydrology case ${k} (${c.land}${c.noRunoff ? ', no runoff map' : ''}${c.opts.lakeSeed ? ', known lakes' : ''}${c.opts.inflows.length ? ', inflows' : ''})`, () => {
     const elev = grid(fx[c.land]);
     let lakeSeed = null;
     if (c.opts.lakeSeed) {
@@ -124,13 +143,14 @@ fx.cases.forEach((c, k) => {
       lakeSeed = { mask: { data: mask, ny: n, nx: n }, level: { data: level, ny: n, nx: n } };
     }
     const got = solvePhysicalHydrology(elev, fx.worldSpanM, {
-      ...c.opts, runoffMap: grid(fx.runoff), lakeSeed,
+      ...c.opts, runoffMap: c.noRunoff ? null : grid(fx.runoff), lakeSeed,
     });
     assertFeatures(got, c, n, fx.worldSpanM, `case ${k}`);
     assert.ok(iou(got.riverU8.data, c.riverU8) >= 0.95, `river IoU ${iou(got.riverU8.data, c.riverU8)}`);
     assert.ok(iou(got.lakeU8.data, c.lakeU8) >= 0.95, `lake IoU ${iou(got.lakeU8.data, c.lakeU8)}`);
     const mad = meanAbs(got.carved.data, c.carved);
     assert.ok(mad < 0.02, `carved mean abs diff ${mad}`);
+    assertExact(got, c, `case ${k}`);
   });
 });
 
@@ -168,5 +188,6 @@ mfx.cases.forEach((c, k) => {
     assert.ok(iou(got.lakeU8.data, c.lakeU8) >= 0.95, `lake IoU ${iou(got.lakeU8.data, c.lakeU8)}`);
     const mad = meanAbs(got.carved.data, c.carved);
     assert.ok(mad < 0.02, `carved mean abs diff ${mad}`);
+    assertExact(got, c, `multires ${c.land}`);
   });
 });
