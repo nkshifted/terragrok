@@ -92,6 +92,10 @@ infra-output name:
 deploy-tiles:
     uv run python scripts/deploy_tiles.py
 
+# Upload out/closeup_pieces to R2 under closeup_pieces/ (--dry-run to list; no cache purge)
+deploy-closeup-pieces *args:
+    uv run python scripts/deploy_tiles.py --closeup-pieces out/closeup_pieces {{args}}
+
 # Build the Earth explorer and publish it to Cloudflare Pages (after deploy-tiles)
 deploy-site:
     bash scripts/deploy_site.sh
