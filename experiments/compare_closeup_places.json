@@ -1,0 +1,6 @@
+[
+  {"name": "matterhorn", "lat": 45.9766, "lon": 7.6585, "km": 45.0, "redRock": 0.0},
+  {"name": "crater_lake", "lat": 43.0226, "lon": -122.0957, "km": 45.0, "redRock": 0.0},
+  {"name": "grand_canyon", "lat": 36.10, "lon": -112.10, "km": 45.0, "redRock": 0.9},
+  {"name": "baikal_olkhon", "lat": 53.15, "lon": 107.40, "km": 140.0, "redRock": 0.0}
+]

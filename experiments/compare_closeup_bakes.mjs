@@ -7,18 +7,16 @@ import { readFile, writeFile, mkdir } from 'node:fs/promises';
 import { inflateSync } from 'node:zlib';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import os from 'node:os';
 import { bakeCloseup } from '../viewer/src/closeupBake/bake.js';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const out = path.join(root, 'out');
 const dest = path.join(out, 'compare_closeups', 'js');
 
-export const PLACES = {
-  matterhorn: { name: 'matterhorn', lat: 45.9766, lon: 7.6585, km: 45.0 },
-  crater_lake: { name: 'crater_lake', lat: 43.0226, lon: -122.0957, km: 45.0 },
-  grand_canyon: { name: 'grand_canyon', lat: 36.10, lon: -112.10, km: 45.0, redRock: 0.9 },
-  baikal_olkhon: { name: 'baikal_olkhon', lat: 53.15, lon: 107.40, km: 140.0 },
-};
+const PLACES = Object.fromEntries(
+  JSON.parse(await readFile(path.join(root, 'experiments', 'compare_closeup_places.json'), 'utf8')).map((p) => [p.name, p]),
+);
 
 /** 8-bit RGB/RGBA non-interlaced PNG to metres (Terrarium: r*256 + g + b/256 - 32768). */
 function decodeTerrariumPng(buf) {
@@ -78,7 +76,10 @@ const getPiece = async (p) => {
 
 const names = process.argv.slice(2);
 const timings = {};
-for (const key of names.length ? names : Object.keys(PLACES)) {
+const keys = names.length ? names : Object.keys(PLACES);
+// A throwaway bake first, so the timed ones are not paying for the JIT warming up
+await bakeCloseup(PLACES[keys[0]], { getTile, getPiece });
+for (const key of keys) {
   const req = PLACES[key];
   const t0 = performance.now();
   const { meta, files } = await bakeCloseup(req, { getTile, getPiece });
@@ -92,4 +93,4 @@ for (const key of names.length ? names : Object.keys(PLACES)) {
 await mkdir(dest, { recursive: true });
 const timingsFile = path.join(dest, 'timings.json');
 const before = await readFile(timingsFile, 'utf8').then(JSON.parse, () => ({}));
-await writeFile(timingsFile, JSON.stringify({ ...before, ...timings }, null, 1));
+await writeFile(timingsFile, JSON.stringify({ ...before, machine: { node: process.version, cpu: os.cpus()[0].model, os: `${os.type()} ${os.release()}` }, ...timings }, null, 1));
