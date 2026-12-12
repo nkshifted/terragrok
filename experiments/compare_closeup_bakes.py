@@ -1,0 +1,109 @@
+"""Compare the Python close-up bake with the JS one (viewer/src/closeupBake) on real places.
+
+    uv run --extra diffusion python experiments/compare_closeup_bakes.py [--reuse] [name ...]
+
+Bakes each place with Python (timed) into out/compare_closeups/python/, runs
+compare_closeup_bakes.mjs for the JS bake (timed, after one warm-up bake) into
+out/compare_closeups/js/, then prints the metrics and writes out/compare_closeups/metrics.json.
+The places are in compare_closeup_places.json. Python bakes are always redone, so a changed
+earth_closeup.py cannot be compared against a stale bake; --reuse keeps an existing one (and the
+time it was baked in). Nothing under out/ is committed.
+"""
+import argparse
+import json
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+import numpy as np
+
+HERE = Path(__file__).resolve().parent
+REPO = HERE.parent
+sys.path.insert(0, str(HERE))
+OUT = REPO / "out" / "compare_closeups"
+PLACES = {p["name"]: p for p in json.loads((HERE / "compare_closeup_places.json").read_text())}
+
+
+def load(dirpath: Path, stem: str):
+    import tile_pack
+
+    meta = json.loads((dirpath / f"{stem}json").read_text())
+    n, p = meta["size"], meta["packed"]
+    h = tile_pack.unpack_heights((dirpath / f"{stem}height.u16z").read_bytes(), n)  # at the default offset
+    steps = np.rint((h - np.float32(tile_pack.HEIGHT_OFFSET)) / np.float32(tile_pack.HEIGHT_STEP)).astype(np.int64)
+    h = steps * p["heightStep"] + p["heightOffset"]  # this bake's own
+    masks = tile_pack.unpack_planes((dirpath / f"{stem}masks.u8z").read_bytes(), n)
+    clim = tile_pack.unpack_planes((dirpath / f"{stem}climate.u8z").read_bytes(), meta["climateSize"])
+    rivers = json.loads((dirpath / f"{stem}rivers.json").read_text())
+    lakes = json.loads((dirpath / f"{stem}lakes.json").read_text())
+    return meta, h, masks, clim, rivers, lakes
+
+
+def iou(a: np.ndarray, b: np.ndarray) -> float:
+    union = np.count_nonzero(a | b)
+    return 1.0 if union == 0 else np.count_nonzero(a & b) / union
+
+
+def same_items(a: list, b: list) -> dict:
+    """Deep equality of two lists of records, and how many differ (by position) when not."""
+    if a == b:
+        return {"equal": True, "differ": 0}
+    pairs = list(zip(a, b))
+    out = {"equal": False, "lengths": [len(a), len(b)], "differ": sum(x != y for x, y in pairs) + abs(len(a) - len(b))}
+    # a river's discharge `q` is a sum over thousands of cells: say how far it is off, and what else differs
+    out["differ_besides_q"] = sum({k: v for k, v in x.items() if k != "q"} != {k: v for k, v in y.items() if k != "q"} for x, y in pairs)
+    out["max_rel_q"] = max((abs(x["q"] - y["q"]) / max(abs(x["q"]), 1e-9) for x, y in pairs if "q" in x and "q" in y), default=0.0)
+    return out
+
+
+def main() -> None:
+    import earth_closeup as ec
+    ap = argparse.ArgumentParser()
+    ap.add_argument("names", nargs="*")
+    ap.add_argument("--reuse", action="store_true", help="keep existing Python bakes instead of baking again")
+    args = ap.parse_args()
+    names = args.names or list(PLACES)
+    py_dir = OUT / "python"
+    py_seconds = {}
+    for name in names:
+        pl, d = PLACES[name], py_dir / name
+        stamp = d / "python_seconds.json"
+        if args.reuse and stamp.exists():
+            py_seconds[name] = json.loads(stamp.read_text())
+            continue
+        t0 = time.perf_counter()
+        ec.bake_closeup(name, pl["lat"], pl["lon"], pl["km"], pl["redRock"], worlds_dir=d)
+        py_seconds[name] = time.perf_counter() - t0
+        stamp.write_text(json.dumps(py_seconds[name]))
+    subprocess.run(["node", str(HERE / "compare_closeup_bakes.mjs"), *names], check=True, cwd=REPO)
+    timings = json.loads((OUT / "js" / "timings.json").read_text())
+    rows = []
+    for name in names:
+        pm, ph, pk, pc, pr, pl_ = load(py_dir / name, f"earth_closeup_{name}.")
+        jm, jh, jk, jc, jr, jl = load(OUT / "js" / name, "")  # the JS bake's files are not prefixed with the id
+        d = np.abs(ph - jh)
+        step = pm["packed"]["heightStep"]  # the close-up's own step, 1/32
+        rows.append({
+            "place": name,
+            "h_mean": float(d.mean()), "h_p99": float(np.percentile(d, 99)), "h_max": float(d.max()),
+            "h_px_differ": int(np.count_nonzero(d > 0)), "h_px_over_one_step": int(np.count_nonzero(d > step * 1.01)),
+            "river_iou": iou(pk[..., 0] > 0, jk[..., 0] > 0), "lake_iou": iou(pk[..., 1] > 0, jk[..., 1] > 0),
+            "river_px_differ": int(np.count_nonzero((pk[..., 0] > 0) != (jk[..., 0] > 0))),
+            "lake_px_differ": int(np.count_nonzero((pk[..., 1] > 0) != (jk[..., 1] > 0))),
+            "curvature_px_differ": int(np.count_nonzero(pk[..., 2] != jk[..., 2])),
+            "moisture_px_differ": int(np.count_nonzero(pk[..., 3] != jk[..., 3])),
+            "moisture_mean_diff": float(np.abs(pk[..., 3].astype(np.int16) - jk[..., 3]).mean()),
+            "rivers": (pm["riverCount"], jm["riverCount"]), "lakes": (pm["lakeCount"], jm["lakeCount"]),
+            "rivers_json": same_items(pr, jr), "lakes_json": same_items(pl_, jl),
+            "clim": [float(np.abs(pc[..., c].astype(np.int16) - jc[..., c].astype(np.int16)).mean()) for c in range(4)],
+            "biome": pm["biome"] == jm["biome"],
+            "py_seconds": py_seconds[name], "js_seconds": timings[name],
+        })
+    result = {"machine": timings["machine"], "places": rows}
+    (OUT / "metrics.json").write_text(json.dumps(result, indent=1))
+    print(json.dumps(result, indent=1))
+
+
+if __name__ == "__main__":
+    main()

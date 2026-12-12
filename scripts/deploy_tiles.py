@@ -76,6 +76,82 @@ def upload_commands(bucket: str, endpoint: str, worlds: Path, ids: list[str], st
     ]  # fmt: skip
 
 
+PIECES_PREFIX = "closeup_pieces/"
+INDEX_CACHE = "public, max-age=300"  # index.json changes when pieces are re-cut; the tiles have no mutable file but no-cache ones
+OCTET_SUFFIXES = (".binz", ".icez")
+
+
+def piece_headers(rel: str) -> tuple[str, str]:
+    """(Content-Type, Cache-Control) for a file under out/closeup_pieces. Never a Content-Encoding:
+    the .binz/.icez/chunk files are gzip inside, and the browser unzips them itself."""
+    if rel.endswith(".json"):
+        return "application/json", INDEX_CACHE if rel.rsplit("/", 1)[-1] == "index.json" else CACHE
+    if rel.endswith(OCTET_SUFFIXES):
+        return "application/octet-stream", CACHE
+    raise SystemExit(f"unexpected file in the close-up pieces: {rel}")
+
+
+def piece_key(rel: str) -> str:
+    return PIECES_PREFIX + rel
+
+
+def piece_files(folder: Path) -> list[tuple[str, int]]:
+    """(relative path with /, size) of every file under folder, sorted."""
+    found = sorted((p.relative_to(folder).as_posix(), p.stat().st_size) for p in folder.rglob("*") if p.is_file())
+    if not any(rel == "index.json" for rel, _ in found):
+        raise SystemExit(f"{folder / 'index.json'} is missing: cut the close-up pieces first")
+    return found
+
+
+def piece_summary(files: list[tuple[str, int]]) -> dict[str, tuple[int, int]]:
+    """{content type + cache: (count, bytes)} for the dry run."""
+    out: dict[str, tuple[int, int]] = {}
+    for rel, size in files:
+        kind = " ".join(piece_headers(rel))
+        n, b = out.get(kind, (0, 0))
+        out[kind] = (n + 1, b + size)
+    return out
+
+
+def piece_commands(bucket: str, endpoint: str, folder: Path, files: list[tuple[str, int]]) -> list[list[str]]:
+    """The aws calls: the unchanged-skipping sync of the pieces, then the index.json files last, so an
+    index never names a piece that is not there yet."""
+    dest = f"s3://{bucket}/{PIECES_PREFIX}"
+    common = ["--endpoint-url", endpoint, "--only-show-errors"]
+    commands = [
+        ["aws", "s3", "sync", str(folder), dest, *common, "--exclude", "*",
+         *[a for suffix in OCTET_SUFFIXES for a in ("--include", f"*{suffix}")],
+         "--content-type", "application/octet-stream", "--cache-control", CACHE]
+    ]  # fmt: skip
+    jsons = sorted((rel for rel, _ in files if rel.endswith(".json")), key=lambda rel: rel == "index.json")
+    for rel in jsons:  # sub-indexes first, the root index.json last
+        ctype, cache = piece_headers(rel)
+        commands.append(
+            ["aws", "s3", "cp", str(folder / rel), f"s3://{bucket}/{piece_key(rel)}", *common,
+             "--cache-control", cache, "--content-type", ctype]
+        )  # fmt: skip
+    return commands
+
+
+def deploy_pieces(folder: Path, dry_run: bool) -> None:
+    files = piece_files(folder)
+    total = sum(size for _, size in files)
+    if dry_run:
+        print(f"close-up pieces under {PIECES_PREFIX}: {len(files)} files, {total} bytes ({total / 1e9:.2f} GB)")
+        for kind, (n, b) in piece_summary(files).items():
+            print(f"  {kind}: {n} files, {b} bytes")
+        for command in piece_commands("<bucket>", "<r2_endpoint>", folder, files):
+            print(shlex.join(command))
+        return
+    print(f"uploading {len(files)} files, {total} bytes ({total / 1e9:.2f} GB) to {PIECES_PREFIX}")
+    bucket = tofu_output("bucket_name")
+    endpoint = tofu_output("r2_endpoint")
+    env = child_env(os.environ, tofu_output("r2_access_key_id"), tofu_output("r2_secret_access_key"))
+    for command in piece_commands(bucket, endpoint, folder, files):
+        subprocess.run(command, env=env, check=True)
+    print(f"uploaded the close-up pieces to {bucket}/{PIECES_PREFIX}")
+
+
 def child_env(base: dict[str, str], access_key_id: str, secret_access_key: str) -> dict[str, str]:
     """The upload's environment: R2 keys set, stray AWS settings that could break R2 auth dropped."""
     env = {k: v for k, v in base.items() if k not in ("AWS_PROFILE", "AWS_SESSION_TOKEN", "AWS_DEFAULT_PROFILE")}
@@ -116,7 +192,11 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--worlds", type=Path, default=ROOT / "viewer/public/worlds")
     parser.add_argument("--dry-run", action="store_true", help="print the plan; no tofu, no network")
+    parser.add_argument("--closeup-pieces", type=Path, help="upload this folder (out/closeup_pieces) under closeup_pieces/ instead of the tiles")
     args = parser.parse_args()
+    if args.closeup_pieces:
+        deploy_pieces(args.closeup_pieces, args.dry_run)
+        return
     worlds: Path = args.worlds
 
     if not (worlds / "earth_manifest.json").is_file():

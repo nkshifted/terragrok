@@ -1,0 +1,323 @@
+// The whole close-up bake, in the order of earth_closeup.bake_closeup, from a request to the
+// files the viewer loads. No three.js or DOM here: this runs under node for the tests, and in the
+// worker (worker.js) in the browser.
+import { readElevation, fetchTerrariumTile } from './elevation.js';
+import { MAX_COPERNICUS_BYTES, copernicusBytes, copernicusSource, touchesStrip, windowLonLat } from './dateline.js';
+import { limitConcurrency, loadPieces, piecesFor } from './pieces.js';
+import { applyIce, iceAt, iceChunksFor, loadIceChunks } from './ice.js';
+import { readClimate } from './climate.js';
+import { realLakes } from './lakes.js';
+import { enteringRivers } from './arriving.js';
+import { relaxAngleOfRepose, biomeSurfaceRefinement, biomeHydrologyProfile } from './surface.js';
+import { solveHydrologyMultires } from './hydrology.js';
+import { dryLandlockedBasins, curvatureAo, packClimate, findLandmarks, packHeights, packPlanes } from './finish.js';
+import { gaussianFilter, zoom1 } from './ndimage.js';
+import { pyRound } from './riverTrace.js';
+import { slug } from './slug.js';
+import { RADIANS_PER_DEGREE, pyMod1 } from './geo.js';
+import {
+  CLIMATE_PRECIP_RANGE, CLIMATE_TEMP_RANGE, CLIMATE_VERSION, DETAIL_SEED, HEIGHT_STEP, MAX_SLOPE_DEG, SEA_MIN_DEPTH,
+} from './constants.js';
+
+const f = Math.fround;
+const TILE_PX = 2048;
+const MARGIN_PX = 64; // earth_closeup.MARGIN_PX
+const WORLD_SPAN_M = 4800.0; // earth_grid.WORLD_SPAN_M
+const EARTH_CIRCUMFERENCE_M = 40_075_017.0;
+const VERTICAL_EXAGGERATION = 1.5;
+const LAPSE_C_PER_M = -0.0065;
+const MIN_KM = 8.0, MAX_KM = 400.0;
+const MAX_LAT_DEG = 85.0511287798066;
+const CLIMATE_N = 512;
+const HYDRO_N = 1024;
+const INDEX_VERSION = 5; // closeup_pieces.INDEX_VERSION: gzipped .binz pieces, ice chunks, the dateline's Copernicus chunks, climateGrid
+
+const abortError = () => new DOMException('The close-up bake was cancelled', 'AbortError');
+
+/** Python's format(x, '.<d>f'): halves go to the even digit where javascript's toFixed rounds them up. */
+function pyFixed(x, d) {
+  const exact = Math.abs(x).toFixed(Math.min(100, d + 40));
+  const [whole, frac = ''] = exact.split('.');
+  if (/^50*$/.test(frac.slice(d))) {
+    const kept = d > 0 ? `${whole}.${frac.slice(0, d)}` : whole;
+    if (Number(kept.slice(-1)) % 2 === 0) return (x < 0 ? '-' : '') + kept;
+  }
+  return x.toFixed(d);
+}
+
+/** The Mercator half-width of the padded window, and its centre. */
+function windowOf(lat, lon, km, tilePx) {
+  const clamped = Math.max(-MAX_LAT_DEG, Math.min(MAX_LAT_DEG, lat));
+  // earth_grid.lonlat_to_merc, operation for operation
+  const cu = pyMod1((lon + 180) / 360);
+  const cv = 0.5 - Math.log(Math.tan(Math.PI / 4 + (clamped * RADIANS_PER_DEGREE) / 2)) / (2 * Math.PI);
+  // Mercator stretches the ground by 1 / cos(latitude): `km` is real ground
+  const half = (0.5 * km * 1000.0) / (EARTH_CIRCUMFERENCE_M * Math.cos(lat * RADIANS_PER_DEGREE));
+  return { cu, cv, half, padded: (half * (tilePx - 1 + 2 * MARGIN_PX)) / (tilePx - 1) };
+}
+
+/** The padded window's Mercator columns u and rows v, as bake_closeup lays them out. */
+function windowAxes(lat, lon, km, n) {
+  const { cu, cv, half } = windowOf(lat, lon, km, n);
+  const pad = n + 2 * MARGIN_PX;
+  const u = new Float64Array(pad), v = new Float64Array(pad);
+  for (let i = 0; i < pad; i++) {
+    const k = (((i - MARGIN_PX) / (n - 1)) - 0.5) * 2.0 * half;
+    u[i] = cu + k;
+    v[i] = cv + k;
+  }
+  return { u, v };
+}
+
+/**
+ * The bytes of Copernicus chunks a close-up near 180 degrees fetches (0 away from it), from
+ * copernicus/index.json alone.
+ * @param {{lat: number, lon: number, km: number}} req
+ * @param {number} tilePx
+ * @param {object} sub copernicus/index.json
+ */
+export function datelineFetchBytes({ lat, lon, km }, tilePx, sub) {
+  const { u, v } = windowAxes(lat, lon, km, tilePx);
+  const { lonCols, latRows } = windowLonLat(u, v);
+  return copernicusBytes(lonCols, latRows, (km * 1000.0) / (tilePx - 1), sub);
+}
+
+/** Whether a close-up's padded window reaches the 180 degree strip (or its blend). */
+function nearDateline(lat, lon, km, tilePx) {
+  const { u } = windowAxes(lat, lon, km, tilePx);
+  return touchesStrip(u[0] * 360.0 - 180.0, u[u.length - 1] * 360.0 - 180.0);
+}
+
+/**
+ * earth_closeup.create_closeup's checks, plus the ones the browser bake adds: the edge of the map,
+ * and, given copernicus/index.json, a close-up near 180 degrees whose Copernicus chunks come to
+ * more than MAX_COPERNICUS_BYTES.
+ * @param {{name: string, lat: number, lon: number, km: number}} req
+ * @param {number} [tilePx]
+ * @param {object | null} [dateline] copernicus/index.json
+ * @returns {{id: string, title: string}}
+ */
+export function checkRequest({ name, lat, lon, km }, tilePx = TILE_PX, dateline = null) {
+  const tail = slug(name);
+  if (!tail) throw new Error('the close-up needs a name with letters or digits in it');
+  if (!(lat >= -85.0 && lat <= 85.0 && lon >= -180.0 && lon <= 180.0)) throw new Error('that is not a place on the map');
+  if (!(km >= MIN_KM && km <= MAX_KM)) throw new Error(`a close-up shows between ${MIN_KM.toFixed(0)} and ${MAX_KM.toFixed(0)} km`);
+  const { cv, padded } = windowOf(lat, lon, km, tilePx);
+  if (cv - padded < 0 || cv + padded > 1) throw new Error("close-ups this close to the edge of the map can't be made yet");
+  if (dateline) {
+    const size = datelineFetchBytes({ lat, lon, km }, tilePx, dateline);
+    if (size > MAX_COPERNICUS_BYTES) {
+      throw new Error(`there is too much ground data near 180° to fetch for a close-up this big (${(size / 1e6).toFixed(1)} MB, over ${(MAX_COPERNICUS_BYTES / 1e6).toFixed(0)} MB): try a smaller one`);
+    }
+  }
+  return { id: `earth_closeup_local_${tail}`, title: String(name).trim().slice(0, 60) };
+}
+
+const crop = (g, margin, n) => {
+  const out = new g.data.constructor(n * n);
+  for (let y = 0; y < n; y++) out.set(g.data.subarray((y + margin) * g.nx + margin, (y + margin) * g.nx + margin + n), y * n);
+  return { data: out, ny: n, nx: n };
+};
+
+const minMax = (a) => {
+  let lo = Infinity, hi = -Infinity;
+  for (let i = 0; i < a.length; i++) {
+    if (a[i] < lo) lo = a[i];
+    if (a[i] > hi) hi = a[i];
+  }
+  return [lo, hi];
+};
+
+const json = (value, indent) => new TextEncoder().encode(JSON.stringify(value, null, indent));
+
+/**
+ * Bakes a close-up the way earth_closeup.bake_closeup does.
+ * @param {{name: string, lat: number, lon: number, km: number, redRock?: number}} req
+ * @param {object} deps
+ * @param {(z: number, x: number, y: number) => Promise<Float32Array>} [deps.getTile] 256 x 256 metres, x wrapped
+ * @param {(path: string) => Promise<ArrayBuffer | null>} deps.getPiece path under closeup_pieces/ (`index.json`, `<tile>.lakes.binz`, ...); at most 16 calls are in flight
+ * @param {(step: string, fraction: number) => void} [deps.onProgress]
+ * @param {AbortSignal} [deps.signal]
+ * @param {{tilePx?: number}} [opts] tilePx under 2048 is for tests
+ * @returns {Promise<{id: string, meta: object, files: Record<string, Uint8Array>}>}
+ */
+export async function bakeCloseup(req, deps, opts = {}) {
+  const { onProgress, signal } = deps;
+  const getPiece = limitConcurrency(deps.getPiece);
+  const n = opts.tilePx ?? TILE_PX;
+  const margin = MARGIN_PX;
+  const { id, title } = checkRequest(req, n);
+  const { lat, lon, km } = req;
+  const redRock = req.redRock ?? 0.0;
+
+  // Between steps: stop if asked to, tell the caller, and let queued messages (a cancel) in
+  const tick = async (step, fraction) => {
+    if (signal?.aborted) throw abortError();
+    onProgress?.(step, fraction);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    if (signal?.aborted) throw abortError();
+  };
+  const getTile = async (z, x, y) => {
+    if (signal?.aborted) throw abortError();
+    try {
+      return await (deps.getTile ?? fetchTerrariumTile)(z, x, y);
+    } catch (err) {
+      if (err?.name === 'AbortError' || /could not be fetched/.test(err?.message ?? '')) throw err;
+      throw new Error(`elevation tile ${z}/${x}/${y} could not be fetched`, { cause: err });
+    }
+  };
+
+  await tick('pieces', 0.0);
+  const tiles = piecesFor(lat, lon, km);
+  const indexBuf = await getPiece('index.json');
+  if (!indexBuf) throw new Error('the close-up data index could not be fetched');
+  const index = JSON.parse(new TextDecoder().decode(indexBuf));
+  if (index.version !== INDEX_VERSION || !index.climateGrid) throw new Error('the close-up data index is out of date');
+  // Near 180 degrees, the Copernicus ground: refused before any of it is fetched if it is too much
+  let copernicus = null;
+  if (nearDateline(lat, lon, km, n)) {
+    if (!index.dateline) throw new Error('the close-up data index has no ground data near 180°');
+    const subBuf = await getPiece(index.dateline.index);
+    if (!subBuf) throw new Error('the close-up data index has no ground data near 180°');
+    const sub = JSON.parse(new TextDecoder().decode(subBuf));
+    checkRequest(req, n, sub);
+    copernicus = copernicusSource(sub, (path) => getPiece(`copernicus/${path}`));
+  }
+  const sources = await loadPieces(tiles, getPiece, index.tiles);
+
+  const realMPerPx = (km * 1000.0) / (n - 1);
+  const realMPerUnit = (km * 1000.0) / WORLD_SPAN_M;
+  const unitsPerM = VERTICAL_EXAGGERATION / realMPerUnit;
+  const pad = n + 2 * margin;
+  const { u, v } = windowAxes(lat, lon, km, n);
+
+  // The ice sheets: the BedMachine chunks the window's points read, from the grid on the pin's side
+  // of the equator (the index marks the tiles that may read one)
+  const icePieces = [];
+  if (tiles.climate.some((t) => index.tiles?.[t]?.ice)) {
+    if (!index.ice) throw new Error('the close-up data index has no ice sheet data');
+    for (const region of Object.values(index.ice)) {
+      if ((region.proj.lat0 > 0) !== (lat > 0)) continue;
+      const keys = iceChunksFor(u, v, region);
+      if (keys.length) icePieces.push(await loadIceChunks(region, keys, getPiece));
+    }
+  }
+
+  await tick('elevation', 0.05);
+  const ice = icePieces.length ? iceAt(u, v, icePieces) : null;
+  const elevM = applyIce(await readElevation(u, v, realMPerPx, getTile, copernicus), ice).elev;
+  const upm32 = f(unitsPerM);
+  const lo = f(-120.0), hi = f(-SEA_MIN_DEPTH);
+  const scaled = new Float32Array(pad * pad);
+  for (let i = 0; i < scaled.length; i++) {
+    const e = elevM.data[i];
+    const s = f(e * upm32);
+    // Land to scale; the sea bed at half its real depth, always clear of the surface
+    scaled[i] = e >= 0.0 ? s : Math.min(Math.max(f(s * 0.5), lo), hi);
+  }
+  let elev = relaxAngleOfRepose({ data: scaled, ny: pad, nx: pad }, WORLD_SPAN_M / n, MAX_SLOPE_DEG, 6);
+
+  await tick('climate', 0.35);
+  const clim = readClimate(u, v, sources.climate, index.climateGrid);
+  // The climate grid is about a kilometre: a summit and the valley under it share a cell.
+  // Shift the temperature by each pixel's height above its cell's average ground.
+  const coarse = gaussianFilter(elevM, 450.0 / realMPerPx);
+  const lapse = f(LAPSE_C_PER_M);
+  let tempC = new Float32Array(pad * pad);
+  for (let i = 0; i < tempC.length; i++) tempC[i] = f(clim.temp.data[i] + f(lapse * f(elevM.data[i] - coarse.data[i])));
+  const warm = new Float32Array(tempC.length);
+  for (let i = 0; i < warm.length; i++) warm[i] = Math.max(tempC[i], f(-2.5));
+  elev = biomeSurfaceRefinement(
+    elev, { data: warm, ny: pad, nx: pad }, clim.precip, (WORLD_SPAN_M * pad) / n, DETAIL_SEED, { allowSmall: n < TILE_PX },
+  );
+
+  await tick('lakes', 0.5);
+  const lakes = realLakes(elev, u, v, unitsPerM, sources.lakes);
+  const cut = (g) => crop(g, margin, n);
+  elev = cut(lakes.elev);
+  const lakeSeed = { mask: cut(lakes.mask), level: cut(lakes.level) };
+  const temp = cut({ data: tempC, ny: pad, nx: pad });
+  const precip = cut(clim.precip), season = cut(clim.season);
+
+  await tick('rivers', 0.6);
+  const hydroProf = biomeHydrologyProfile(elev, temp, precip, (n / 512.0) ** 2);
+  const arriving = enteringRivers(elev, u.subarray(margin, margin + n), v.subarray(margin, margin + n), realMPerUnit, sources.rivers);
+  const solved = solveHydrologyMultires({
+    elev, worldSpanM: WORLD_SPAN_M, hydroProf, minLakeDepthM: 0.55, lakeSeed, inflowPoints: arriving, hydroN: HYDRO_N,
+  });
+  const { riverU8, lakeU8, lakes: lakesData, rivers: riversData } = solved;
+
+  await tick('finishing', 0.8);
+  const carved = dryLandlockedBasins(solved.carved, lakeU8).elev;
+  const curv = curvatureAo(zoom1(carved, HYDRO_N / n));
+  const curvFit = zoom1({ data: Float32Array.from(curv.data), ny: curv.ny, nx: curv.nx }, n / curv.ny).data;
+  const count = n * n;
+  const wet = new Float32Array(count);
+  let wetMax = 0;
+  for (let i = 0; i < count; i++) {
+    wet[i] = Math.min(Math.max(f(f(riverU8.data[i] + lakeU8.data[i]) / f(255)), 0), 1);
+    if (wet[i] > wetMax) wetMax = wet[i];
+  }
+  let halo = null;
+  if (wetMax > 0.01) {
+    const up = zoom1({ data: wet, ny: n, nx: n }, HYDRO_N / n);
+    halo = zoom1(gaussianFilter(up, 10.0), n / HYDRO_N).data;
+  }
+  const masks = new Uint8Array(count * 4);
+  for (let i = 0; i < count; i++) {
+    const m = Math.min(Math.max(f(hydroProf.abs_moist.data[i] + (halo ? f(halo[i] * f(0.75)) : 0.0)), 0), 1);
+    masks[4 * i] = riverU8.data[i];
+    masks[4 * i + 1] = lakeU8.data[i];
+    masks[4 * i + 2] = Math.min(Math.max(curvFit[i], 0), 255);
+    masks[4 * i + 3] = f(m * f(255));
+  }
+
+  const [minH, maxH] = minMax(carved.data);
+  const heightOffset = Math.floor(minH) - 8.0;
+  if (!(maxH - heightOffset < 65535 * HEIGHT_STEP)) throw new Error('relief too great for the packed heights');
+
+  await tick('packing', 0.9);
+  const climRgba = ice ? packClimate(temp, precip, season, CLIMATE_N, cut(ice.ice), cut(ice.cover)) : packClimate(temp, precip, season, CLIMATE_N);
+  const files = {
+    'height.u16z': await packHeights(carved, heightOffset, HEIGHT_STEP),
+    'masks.u8z': await packPlanes(masks, n, 4),
+    'climate.u8z': await packPlanes(climRgba, CLIMATE_N, 4),
+    'rivers.json': json(riversData),
+    'lakes.json': json(lakesData),
+  };
+  const where = `${pyFixed(Math.abs(lat), 2)}°${lat >= 0 ? 'N' : 'S'} ${pyFixed(Math.abs(lon), 2)}°${lon >= 0 ? 'E' : 'W'}`;
+  const meta = {
+    id,
+    title: `Earth close-up · ${title}`,
+    subtitle: `${where} · ${pyFixed(km, 0)} km across, ${pyFixed(realMPerPx, 0)} m/px, heights x${VERTICAL_EXAGGERATION}`,
+    size: n,
+    climateSize: CLIMATE_N,
+    lakeGridSize: solved.lakeGridSize,
+    resolution: `${Math.floor(n / 1024)}K`,
+    biome: hydroProf.biome,
+    worldSpan: WORLD_SPAN_M,
+    minElev: pyRound(minH, 2),
+    maxElev: pyRound(maxH, 2),
+    seaLevel: 0.0,
+    hasClimate: true,
+    climateVersion: CLIMATE_VERSION,
+    hasRock: false,
+    packed: { heightOffset, heightStep: HEIGHT_STEP },
+    tempRange: [...CLIMATE_TEMP_RANGE],
+    precipRange: [...CLIMATE_PRECIP_RANGE],
+    riverCount: riversData.length,
+    lakeCount: lakesData.length,
+    closeup: {
+      name: title,
+      latDeg: lat,
+      lonDeg: lon,
+      km,
+      realMetresPerUnit: pyRound(1.0 / unitsPerM, 3),
+      redRock,
+    },
+    landmarks: findLandmarks(carved, riverU8, lakeU8, lakesData, riversData, WORLD_SPAN_M),
+  };
+  files.json = json(meta, 1);
+  await tick('done', 1.0);
+  return { id, meta, files };
+}

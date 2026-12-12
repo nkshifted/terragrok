@@ -65,3 +65,57 @@ def test_child_env_drops_stray_aws_settings_and_sets_r2_keys():
         "AWS_DEFAULT_REGION": "auto",
     }
     assert "AWS_PROFILE" in base
+
+
+from deploy_tiles import CACHE, INDEX_CACHE, piece_commands, piece_files, piece_headers, piece_key, piece_summary  # noqa: E402
+
+
+def test_piece_headers():
+    assert piece_headers("earth_x00_y02.climate.binz") == ("application/octet-stream", CACHE)
+    assert piece_headers("ice/greenland/3_4.icez") == ("application/octet-stream", CACHE)
+    assert piece_headers("index.json") == ("application/json", INDEX_CACHE)
+    assert piece_headers("copernicus/index.json") == ("application/json", INDEX_CACHE)
+    with pytest.raises(SystemExit):
+        piece_headers("notes.txt")
+
+
+def test_piece_key_keeps_relative_path():
+    assert piece_key("copernicus/T/1_2.binz") == "closeup_pieces/copernicus/T/1_2.binz"
+
+
+def _tree(tmp_path):
+    for rel, n in {"index.json": 5, "copernicus/index.json": 3, "a.lakes.binz": 10, "ice/r/0_0.icez": 7, "copernicus/T/1_2.binz": 4}.items():
+        f = tmp_path / rel
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_bytes(b"x" * n)
+    return piece_files(tmp_path)
+
+
+def test_piece_files_summary_and_commands(tmp_path):
+    files = _tree(tmp_path)
+    assert sum(s for _, s in files) == 29
+    summary = piece_summary(files)
+    assert summary["application/octet-stream " + CACHE] == (3, 21)
+    assert summary["application/json " + INDEX_CACHE] == (2, 8)
+    commands = piece_commands("b", "e", tmp_path, files)
+    flat = [" ".join(c) for c in commands]
+    assert all("Content-Encoding" not in f and "content-encoding" not in f for f in flat)
+    assert commands[0][:3] == ["aws", "s3", "sync"]
+    assert flat[-1].count("s3://b/closeup_pieces/index.json") == 1  # root index last
+    assert "s3://b/closeup_pieces/copernicus/index.json" in flat[1]
+
+
+def test_piece_files_needs_index(tmp_path):
+    (tmp_path / "a.binz").write_bytes(b"x")
+    with pytest.raises(SystemExit):
+        piece_files(tmp_path)
+
+
+def test_root_index_is_uploaded_last_even_if_a_sub_index_sorts_after_it(tmp_path):
+    for rel in ("index.json", "zzz/index.json", "a.binz"):
+        f = tmp_path / rel
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_bytes(b"x")
+    commands = piece_commands("b", "e", tmp_path, piece_files(tmp_path))
+    assert commands[-1][3] == str(tmp_path / "index.json")
+    assert commands[-2][3] == str(tmp_path / "zzz/index.json")

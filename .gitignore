@@ -29,3 +29,6 @@ viewer/public/worlds/synthesized_catalog.json
 viewer/public/worlds/earth_*
 # ...except the close-ups of single places (experiments/earth_closeup.py): few, and kept
 !viewer/public/worlds/earth_closeup*
+
+# The close-up pieces (experiments/closeup_pieces.py): big, served from R2; dev may symlink out/closeup_pieces here
+viewer/public/worlds/closeup_pieces
