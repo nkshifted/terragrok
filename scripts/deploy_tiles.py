@@ -123,15 +123,13 @@ def piece_commands(bucket: str, endpoint: str, folder: Path, files: list[tuple[s
          *[a for suffix in OCTET_SUFFIXES for a in ("--include", f"*{suffix}")],
          "--content-type", "application/octet-stream", "--cache-control", CACHE]
     ]  # fmt: skip
-    for rel, _ in files:
-        if rel.endswith(".json"):
-            ctype, cache = piece_headers(rel)
-            commands.append(
-                ["aws", "s3", "cp", str(folder / rel), f"s3://{bucket}/{piece_key(rel)}", *common,
-                 "--cache-control", cache, "--content-type", ctype]
-            )  # fmt: skip
-    # sub-indexes before the root one
-    commands[1:] = sorted(commands[1:], key=lambda c: c[4] == str(folder / "index.json"))
+    jsons = sorted((rel for rel, _ in files if rel.endswith(".json")), key=lambda rel: rel == "index.json")
+    for rel in jsons:  # sub-indexes first, the root index.json last
+        ctype, cache = piece_headers(rel)
+        commands.append(
+            ["aws", "s3", "cp", str(folder / rel), f"s3://{bucket}/{piece_key(rel)}", *common,
+             "--cache-control", cache, "--content-type", ctype]
+        )  # fmt: skip
     return commands
 
 

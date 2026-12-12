@@ -109,3 +109,13 @@ def test_piece_files_needs_index(tmp_path):
     (tmp_path / "a.binz").write_bytes(b"x")
     with pytest.raises(SystemExit):
         piece_files(tmp_path)
+
+
+def test_root_index_is_uploaded_last_even_if_a_sub_index_sorts_after_it(tmp_path):
+    for rel in ("index.json", "zzz/index.json", "a.binz"):
+        f = tmp_path / rel
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_bytes(b"x")
+    commands = piece_commands("b", "e", tmp_path, piece_files(tmp_path))
+    assert commands[-1][3] == str(tmp_path / "index.json")
+    assert commands[-2][3] == str(tmp_path / "zzz/index.json")
