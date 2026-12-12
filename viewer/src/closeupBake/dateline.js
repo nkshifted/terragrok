@@ -221,10 +221,10 @@ async function terrariumSea(lonDeg, latDeg, getTile) {
 export async function datelineElevation(lons, lats, footprintM, deps) {
   const n = lats.length;
   const { reads, halfLat, halfLon } = plan(lons, lats, footprintM, deps.copernicus);
-  const regions = await Promise.all(reads.map((r) => deps.copernicus.read(r.t, r.r0, r.r1, r.c0, r.c1)));
   const total = new Float64Array(n);
-  reads.forEach((r, k) => {
-    const heights = regions[k];
+  // One tile at a time, in Python's order (a whole tile is 52 MB of float32, its table twice that)
+  for (const r of reads) {
+    const heights = await deps.copernicus.read(r.t, r.r0, r.r1, r.c0, r.c1);
     const h = r.r1 - r.r0, w = r.c1 - r.c0, W = w + 1;
     // The summed-area table: cumsum down the columns (float64), then along the rows
     const sat = new Float64Array((h + 1) * W);
@@ -243,7 +243,7 @@ export async function datelineElevation(lons, lats, footprintM, deps) {
       const areaPx = satAt(sat, h, w, y1, x1) - satAt(sat, h, w, y0, x1) - satAt(sat, h, w, y1, x0) + satAt(sat, h, w, y0, x0);
       total[r.hit[i]] += areaPx * pixelArea;
     }
-  });
+  }
   const out = new Float32Array(n);
   const sea = [];
   for (let p = 0; p < n; p++) {

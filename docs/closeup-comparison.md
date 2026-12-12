@@ -13,7 +13,7 @@ JavaScript, and writes `out/compare_closeups/metrics.json`. The places are in
 
 ## Results
 
-All nine places come out the same: the decoded height, mask and climate planes are equal byte for
+All ten places come out the same: the decoded height, mask and climate planes are equal byte for
 byte, and `rivers.json` and `lakes.json` are equal (as parsed JSON; the files differ only in
 whitespace). The `.json` meta differs only where it should (the `local_` id and the title, which the
 comparison takes from the place's key).
@@ -29,6 +29,7 @@ comparison takes from the place's key).
 | Canadian Shield (52.0N 70.0W), 400 km | 0 | 0 / 0 | 0 / 0 | 0 | equal / equal | 1063, 2131 | 36.7 s | 5.4 s |
 | Taveuni (16.85S 179.95E), 45 km, across +180 | 0 | 0 / 0 | 0 / 0 | 0 | equal / equal | 29, 0 | 13.9 s | 7.9 s |
 | Wrangel Island west (71.2N 179.8W), 45 km, across -180 | 0 | 0 / 0 | 0 / 0 | 0 | equal / equal | 8, 9 | 17.9 s | 8.5 s |
+| North Greenland (83.5N 35.0W), 90 km, past CHELSA's top | 0 | 0 / 0 | 0 / 0 | 0 | equal / equal | 2, 3 | 16.9 s | 7.9 s |
 
 The Canadian Shield place is the one that fetches most (lakes everywhere): since Task 10b the pieces
 are gzipped and the lakes come from the window's tiles only, not the ring of neighbours the rivers need
@@ -52,6 +53,15 @@ is read about 33 cells west of where it belongs. climate.js reproduces that, sin
 reference (a follow-up could fix it in both). Both places agree to the bit in every plane. They
 also exercise V8's `Math.cos`, `Math.tan` and `Math.log` in the dateline code (footprints and the
 zoom-6 sea positions); none of their last-bit differences reached a float32 value here.
+
+North Greenland's climate window reaches past CHELSA's top edge (83.99986 N). rasterio clips the rows
+the same way it clips columns at -180: only the rows inside the raster are read, into the array's first
+rows, under the window's unclipped corner, so the climate is read shifted south. climate.js clips rows
+and columns against the raster's grid, which index.json now carries (`climateGrid`, index version 5).
+Before that fix this place differed in 94% of its temperature pixels (by up to 6.8 C). It also needed
+climate pieces for tiles with no land (the Arctic Ocean north of it): read_climate reads CHELSA over the
+sea too, where the JavaScript had been filling from the nearest cell it had. `closeup_pieces.py`
+now writes a climate piece for every tile CHELSA covers (2,702 more, 531 MB).
 
 ### What made them differ before
 
@@ -102,7 +112,7 @@ than Node (a worker, and downloading and decoding several hundred 256 px PNG til
 
 ## Proposed pass thresholds
 
-The bakes now agree exactly at all nine places, so the thresholds can be tight. They leave a little room
+The bakes now agree exactly at all ten places, so the thresholds can be tight. They leave a little room
 for the last-bit differences above (JavaScript's `Math` functions) landing on a tie somewhere else.
 
 | Metric | Threshold | Why |

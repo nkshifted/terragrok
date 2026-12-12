@@ -15,6 +15,8 @@ import { loadFixture } from './closeupFixtures.mjs';
 const fx = loadFixture('sources');
 const [LAT, LON, KM] = [46.0, 8.0, 20];
 const OPTS = { tilePx: 128 };
+// The synthetic CHELSA raster the sources fixture's climate pieces were cut from (closeup_fixtures.write_sources)
+const SOURCES_GRID = { west: 7.5, north: 46.5, dLon: 0.02, dLat: 0.02, cols: 50, rows: 50 };
 const bytes = (a) => a.buffer.slice(a.byteOffset, a.byteOffset + a.byteLength);
 const gz = (a) => bytes(gzipSync(a));
 
@@ -30,7 +32,7 @@ function piecesServer({ ice = false, hydro = true, km = KM } = {}) {
       tiles[id] = { pieces: [...(tiles[id]?.pieces ?? []), 'lakes', 'rivers'], ice: tiles[id]?.ice ?? false };
     }
   }
-  served.set('index.json', new TextEncoder().encode(JSON.stringify({ version: 4, tiles })).buffer);
+  served.set('index.json', new TextEncoder().encode(JSON.stringify({ version: 5, tiles, climateGrid: SOURCES_GRID })).buffer);
   return async (path) => served.get(path) ?? null;
 }
 
@@ -177,15 +179,15 @@ test('tiles marked for ice that no grid reaches bake as without ice, fetching no
   for (const k of Object.keys(without.files)) assert.deepEqual(withIce.files[k], without.files[k], k);
 });
 
-test('an index of another version (no dateline chunks) is refused', async () => {
-  const v4 = piecesServer();
-  const v3 = async (path) => {
-    if (path !== 'index.json') return v4(path);
-    const index = JSON.parse(new TextDecoder().decode(await v4(path)));
-    return new TextEncoder().encode(JSON.stringify({ ...index, version: 3 })).buffer;
+test('an index of another version (no climate grid) is refused', async () => {
+  const v5 = piecesServer();
+  const v4 = async (path) => {
+    if (path !== 'index.json') return v5(path);
+    const index = JSON.parse(new TextDecoder().decode(await v5(path)));
+    return new TextEncoder().encode(JSON.stringify({ ...index, version: 4 })).buffer;
   };
   await assert.rejects(
-    bakeCloseup({ name: 'Old', lat: LAT, lon: LON, km: KM }, { getTile: terrain(), getPiece: v3 }, OPTS),
+    bakeCloseup({ name: 'Old', lat: LAT, lon: LON, km: KM }, { getTile: terrain(), getPiece: v4 }, OPTS),
     { message: 'the close-up data index is out of date' },
   );
 });

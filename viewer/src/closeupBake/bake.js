@@ -30,7 +30,7 @@ const MIN_KM = 8.0, MAX_KM = 400.0;
 const MAX_LAT_DEG = 85.0511287798066;
 const CLIMATE_N = 512;
 const HYDRO_N = 1024;
-const INDEX_VERSION = 4; // closeup_pieces.INDEX_VERSION: gzipped .binz pieces, ice chunks and the dateline's Copernicus chunks
+const INDEX_VERSION = 5; // closeup_pieces.INDEX_VERSION: gzipped .binz pieces, ice chunks, the dateline's Copernicus chunks, climateGrid
 
 const abortError = () => new DOMException('The close-up bake was cancelled', 'AbortError');
 
@@ -107,7 +107,7 @@ export function checkRequest({ name, lat, lon, km }, tilePx = TILE_PX, dateline 
   if (dateline) {
     const size = datelineFetchBytes({ lat, lon, km }, tilePx, dateline);
     if (size > MAX_COPERNICUS_BYTES) {
-      throw new Error(`there is too much ground data near 180° to fetch for a close-up this big (${(size / 1e6).toFixed(0)} MB): try a smaller one`);
+      throw new Error(`there is too much ground data near 180° to fetch for a close-up this big (${(size / 1e6).toFixed(1)} MB, over ${(MAX_COPERNICUS_BYTES / 1e6).toFixed(0)} MB): try a smaller one`);
     }
   }
   return { id: `earth_closeup_local_${tail}`, title: String(name).trim().slice(0, 60) };
@@ -172,7 +172,7 @@ export async function bakeCloseup(req, deps, opts = {}) {
   const indexBuf = await getPiece('index.json');
   if (!indexBuf) throw new Error('the close-up data index could not be fetched');
   const index = JSON.parse(new TextDecoder().decode(indexBuf));
-  if (index.version !== INDEX_VERSION) throw new Error('the close-up data index is out of date');
+  if (index.version !== INDEX_VERSION || !index.climateGrid) throw new Error('the close-up data index is out of date');
   // Near 180 degrees, the Copernicus ground: refused before any of it is fetched if it is too much
   let copernicus = null;
   if (nearDateline(lat, lon, km, n)) {
@@ -218,7 +218,7 @@ export async function bakeCloseup(req, deps, opts = {}) {
   let elev = relaxAngleOfRepose({ data: scaled, ny: pad, nx: pad }, WORLD_SPAN_M / n, MAX_SLOPE_DEG, 6);
 
   await tick('climate', 0.35);
-  const clim = readClimate(u, v, sources.climate);
+  const clim = readClimate(u, v, sources.climate, index.climateGrid);
   // The climate grid is about a kilometre: a summit and the valley under it share a cell.
   // Shift the temperature by each pixel's height above its cell's average ground.
   const coarse = gaussianFilter(elevM, 450.0 / realMPerPx);

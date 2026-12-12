@@ -7,5 +7,6 @@
   {"name": "antarctic_peninsula", "lat": -64.8, "lon": -63.5, "km": 45.0, "redRock": 0.0},
   {"name": "canadian_shield", "lat": 52.0, "lon": -70.0, "km": 400.0, "redRock": 0.0},
   {"name": "taveuni", "lat": -16.85, "lon": 179.95, "km": 45.0, "redRock": 0.0},
-  {"name": "wrangel_west", "lat": 71.2, "lon": -179.8, "km": 45.0, "redRock": 0.0}
+  {"name": "wrangel_west", "lat": 71.2, "lon": -179.8, "km": 45.0, "redRock": 0.0},
+  {"name": "greenland_north", "lat": 83.5, "lon": -35.0, "km": 90.0, "redRock": 0.0}
 ]

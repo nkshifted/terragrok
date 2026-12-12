@@ -795,7 +795,9 @@ def write_dateline():
     reads them as a bake does. The footprint is 1500 m (several tile pixels).
 
     The climate: a synthetic CHELSA raster from -180 to 180 degrees (0.1 degree cells) in a temporary
-    cache, read by read_climate, and cut into pieces by closeup_pieces' own reader."""
+    cache, read by read_climate, and cut into pieces by closeup_pieces' own reader; and a window at
+    83.5 N, 35 W, 90 km whose read passes the top of another such raster (its top at 83.95 N), as
+    close-ups in north Greenland pass CHELSA's. climateGrids holds each raster's grid."""
     import math
     import tempfile
 
@@ -863,17 +865,33 @@ def write_dateline():
 
     out = {"footprint": footprint, "files": files}
     windows = {}
-    with tempfile.TemporaryDirectory() as tmp:
+    # The north window has its own raster, whose top edge (83.95 N) the window reaches past, as
+    # CHELSA's 83.99986 N is reached by close-ups in north Greenland: read_climate is clipped there
+    rr_n, cc_n = np.mgrid[0:40, 0:w]
+    smooth_n = np.sin(cc_n / 3.0) * np.cos(rr_n / 2.0) + rr_n / 10.0  # changes from row to row
+    raster_n = {
+        "bio1": ((2600 + 60 * smooth_n + rng.integers(0, 12, (40, w))).astype(np.uint16), 0.1, -273.15),
+        "bio12": ((2000 + 300 * smooth_n + rng.integers(0, 30, (40, w))).astype(np.uint16), 0.1, 0.0),
+        "bio4": ((50000 + 4000 * smooth_n + rng.integers(0, 500, (40, w))).astype(np.uint16), 0.01, 0.0),
+    }
+    cases = (
+        ("south", raster, north, h, DATELINE_WINDOWS, True),
+        ("north", raster_n, 83.95, 40, (("north", 83.5, -35.0, 90.0),), False),
+    )
+    grids = {}
+    for case, rasters, r_north, r_h, case_windows, blend in cases:
+      with tempfile.TemporaryDirectory() as tmp:
         (Path(tmp) / "chelsa").mkdir()
-        for name, (raw, scale, offset) in raster.items():
-            with rasterio.open(Path(tmp) / "chelsa" / f"{name}.tif", "w", driver="GTiff", height=h, width=w, count=1,
-                               dtype="uint16", crs="EPSG:4326", transform=from_origin(west, north, d, d)) as dst:
+        for name, (raw, scale, offset) in rasters.items():
+            with rasterio.open(Path(tmp) / "chelsa" / f"{name}.tif", "w", driver="GTiff", height=r_h, width=w, count=1,
+                               dtype="uint16", crs="EPSG:4326", transform=from_origin(west, r_north, d, d)) as dst:
                 dst.write(raw, 1)
                 dst.scales, dst.offsets = (scale,), (offset,)
         earth_closeup.CACHE_DIR = Path(tmp)
         earth_closeup.CHELSA_URL = "https://example.invalid/{name}.tif"
         read_band = cp.chelsa_band_reader(Path(tmp))
-        for key, lat, lon, km in DATELINE_WINDOWS:
+        grids[case] = cp.climate_grid(Path(tmp))
+        for key, lat, lon, km in case_windows:
             cu, cv = lonlat_to_merc(lon, lat)
             half = 0.5 * km * 1000.0 / (EARTH_CIRCUMFERENCE_M * math.cos(math.radians(lat)))
             pad = half * (2047 + 2 * 64) / 2047  # the bake's padded window
@@ -881,15 +899,18 @@ def write_dateline():
             u, v = cu + k, cv + k
             lons = u * 360.0 - 180.0
             lats = np.array([merc_to_lonlat(0.5, float(b))[1] for b in v])
-            rng2 = np.random.default_rng(5)
-            terrarium = (40.0 * np.sin(np.arange(n)[None, :] / 7.0) + 30.0 * np.cos(np.arange(n)[:, None] / 5.0)
-                         + rng2.normal(0, 3, (n, n)) - 20.0).astype(np.float32)
-            blended = ed.blend_dateline(terrarium, lons, lats, footprint)
+            win = {"lat": lat, "lon": lon, "km": km, "u": enc(u), "v": enc(v), "lons": enc(lons), "lats": enc(lats), "grid": case}
+            if blend:
+                rng2 = np.random.default_rng(5)
+                terrarium = (40.0 * np.sin(np.arange(n)[None, :] / 7.0) + 30.0 * np.cos(np.arange(n)[:, None] / 5.0)
+                             + rng2.normal(0, 3, (n, n)) - 20.0).astype(np.float32)
+                win.update(terrarium=enc(terrarium), blended=enc(ed.blend_dateline(terrarium, lons, lats, footprint)),
+                           weight=enc(ed.dateline_weight(lons)))
             climate = earth_closeup.read_climate(u, v)
             # The climate pieces of every tile the window (and read_climate's 0.1 degrees) can touch
             tiles = set()
-            for la in (lats[0] + 0.2, lats[-1] - 0.2):
-                for lo_ in (lons[0] - 0.2, lons[-1] + 0.2):
+            for la in np.linspace(lats[-1] - 0.2, min(lats[0] + 0.2, 85.0), 40):
+                for lo_ in np.linspace(lons[0] - 0.2, lons[-1] + 0.2, 40):
                     gu, gv = lonlat_to_merc(lo_, la)
                     tiles.add((int(gu * GRID) % GRID, int(gv * GRID)))
             pieces = {}
@@ -897,12 +918,9 @@ def write_dateline():
                 blob = cp.pack_climate(read_band, cp.tile_lonlat_bounds(gi, gj))
                 if blob is not None:
                     pieces[tile_id(gi, gj)] = enc(np.frombuffer(cp.gzip_piece(blob), np.uint8))
-            windows[key] = {
-                "lat": lat, "lon": lon, "km": km, "u": enc(u), "v": enc(v), "lons": enc(lons), "lats": enc(lats),
-                "terrarium": enc(terrarium), "blended": enc(blended),
-                "weight": enc(ed.dateline_weight(lons)),
-                "climatePieces": pieces, "climate": {c: enc(a) for c, a in climate.items()},
-            }
+            win.update(climatePieces=pieces, climate={c: enc(a) for c, a in climate.items()})
+            windows[key] = win
+    out["climateGrids"] = grids
     out["windows"] = windows
     out["seaTiles"] = {k: enc(np.round(t * 8.0).astype(np.int16)) for k, t in sea_tiles.items()}
     probe = np.array([180.0, -180.0, 180.0 - ed.STRIP_DEG, -180.0 + ed.STRIP_DEG, 180.0 - ed.STRIP_DEG - ed.BLEND_DEG,

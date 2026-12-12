@@ -44,7 +44,7 @@ test('datelineWeight is earth_dateline.dateline_weight, exact at the strip and t
   sameBits(datelineWeight(fx.probe.lon), fx.probe.weight, 'probe weights');
   const w = datelineWeight(Float64Array.of(180.0, -180.0, 180 - STRIP_DEG, -180 + STRIP_DEG, 180 - STRIP_DEG - BLEND_DEG));
   assert.deepEqual([...w], [1, 1, 1, 1, 0]);
-  for (const win of Object.values(fx.windows)) sameBits(datelineWeight(win.lons), win.weight, 'window weights');
+  for (const key of ['east', 'west']) sameBits(datelineWeight(fx.windows[key].lons), fx.windows[key].weight, 'window weights');
 });
 
 test('touchesStrip is earth_dateline.touches_strip', () => {
@@ -82,7 +82,10 @@ for (const key of ['east', 'west']) {
     assert.ok(Array.from(win.terrarium).some((x, i) => x !== out.data[i]));
   });
 
-  test(`readClimate matches earth_closeup.read_climate across 180 (${key}), whatever the order of the pieces`, async () => {
+}
+
+for (const key of ['east', 'west', 'north']) {
+  test(`readClimate matches earth_closeup.read_climate past the raster's edge (${key}), whatever the order of the pieces`, async () => {
     const win = fx.windows[key];
     const get = async (path) => {
       const id = path.replace('.climate.binz', '');
@@ -91,7 +94,7 @@ for (const key of ['east', 'west']) {
     const ids = piecesFor(win.lat, win.lon, win.km).climate;
     for (const order of [ids, [...ids].reverse()]) {
       const { climate } = await loadPieces({ climate: order, hydro: [] }, get);
-      const got = readClimate(win.u, win.v, climate);
+      const got = readClimate(win.u, win.v, climate, fx.climateGrids[win.grid]);
       for (const k of ['temp', 'precip', 'season']) sameBits(got[k].data, win.climate[k], `${key} ${k}`);
     }
   });
@@ -122,7 +125,7 @@ test('a small bake at Taveuni fetches the Copernicus chunks it reads and bakes',
   const req = { name: 'Taveuni', lat: win.lat, lon: win.lon, km: win.km };
   const ids = piecesFor(req.lat, req.lon, req.km);
   const tiles = Object.fromEntries(ids.climate.filter((id) => win.climatePieces[id]).map((id) => [id, { pieces: ['climate'], ice: false }]));
-  const index = { version: 4, tiles, dateline: { index: 'copernicus/index.json', tiles: 2 } };
+  const index = { version: 5, tiles, climateGrid: fx.climateGrids.south, dateline: { index: 'copernicus/index.json', tiles: 2 } };
   const asked = [];
   const getPiece = async (path) => {
     asked.push(path);

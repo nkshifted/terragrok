@@ -11,12 +11,20 @@ For every Earth tile with land (the baked tiles of earth_manifest.json) or a lak
 this writes <tileId>.lakes.binz, .rivers.binz and .climate.binz (a piece with nothing in it is not
 written), the BedMachine ice grids as chunks (below), and one index.json:
 
-    {"version": 4,
+    {"version": 5,
      "tiles": {<tileId>: {"pieces": ["lakes", "rivers", "climate"], "ice": bool}},
      "ice": {<region>: {...the chunk grid, below...}},
+     "climateGrid": {"west", "north", "dLon", "dLat", "cols", "rows"},
      "dateline": {"index": "copernicus/index.json", "tiles": <count>}}   (after --dateline)
 
-`pieces` lists the files that exist. `ice` is true where the tile's ground may read BedMachine
+`climateGrid` is the CHELSA raster's own grid (its transform's corner and cell size, and its size):
+read_climate's window is clipped to it by rasterio, which keeps the window's unclipped corner as its
+transform, so a reader needs the raster's edges to read as Python does (the top edge, 83.99986 N,
+and the -180 / +180 join). --climate-grid writes only this key into an existing index.
+
+`pieces` lists the files that exist. Climate pieces are also written for tiles with no land, lake
+or river wherever CHELSA has cells (fill_climate; --climate-fill alone): read_climate reads CHELSA
+over sea as over land, and a close-up's window reaches tiles with no land in them. `ice` is true where the tile's ground may read BedMachine
 (earth_ice.ice_at cover > 0 is possible there): the bounding rectangle, in the grid's projection, of
 the cells a read inside the tile can weight holds a cell with a surface (checked on 16 x 16 cell
 blocks, so it errs only towards marking). A tile with ice and nothing else is listed with no pieces.
@@ -125,7 +133,7 @@ ICE_REGIONS = (  # (name, index into earth_ice.load_grids(), the projection's st
     ("antarctica", 1, {"lat0": -90, "latTs": -71, "lon0": 0}),
 )
 PIECE_EXT = "binz"  # a piece's bytes, gzipped (not .gz: a server may send those with Content-Encoding)
-INDEX_VERSION = 4  # 3: tile pieces gzipped as .binz; 4: and the dateline's Copernicus chunks
+INDEX_VERSION = 5  # 3: tile pieces gzipped as .binz; 4: the dateline's Copernicus chunks; 5: climateGrid
 COPERNICUS_CHUNK = 256  # pixels: see the task 11 report for the size against fetch trade-off
 # The Copernicus tile columns earth_dateline's blend can read: the strip plus the blend reaches
 # 180 - STRIP_DEG - BLEND_DEG = 178.49 degrees, and a box's half width plus TILE_SLACK_DEG is < 0.02
@@ -262,8 +270,8 @@ def chelsa_band_reader(cache_dir: Path) -> BandReader:
             datasets[name] = rasterio.open(str(local) if local.exists() else "/vsicurl/" + url)
         ds = datasets[name]
         win = from_bounds(west, south, east, north, ds.transform).round_offsets().round_lengths()
-        if win.col_off >= ds.width or win.row_off >= ds.height:
-            return None
+        if win.col_off >= ds.width or win.row_off >= ds.height or win.col_off + win.width <= 0 or win.row_off + win.height <= 0:
+            return None  # wholly off the raster (north of its top, at 84 N)
         win = win.intersection(Window(0, 0, ds.width, ds.height))  # the 180 degree join is not wrapped here
         if win.width < 1 or win.height < 1:
             return None
@@ -432,8 +440,9 @@ def add_ice(out_dir: Path, regions: dict[str, dict], flags: set[tuple[int, int]]
     old = json.loads(index_path.read_text()) if index_path.exists() else {}
     version = old.get("version", INDEX_VERSION)  # --ice-only keeps the tile pieces' version
     index = {"version": version, "tiles": dict(sorted(tiles.items())), "ice": regions}
-    if "dateline" in old:
-        index["dateline"] = old["dateline"]  # the Copernicus chunks are not recut here (cut_dateline)
+    for key in ("climateGrid", "dateline"):  # not recut here (add_climate_grid, cut_dateline)
+        if key in old:
+            index[key] = old[key]
     index_path.write_text(json.dumps(index, separators=(",", ":")))
     return index
 
@@ -480,7 +489,7 @@ def cut_pieces(
     extra = {}
     if index_path.exists():
         old = json.loads(index_path.read_text())
-        for key in ("ice", "dateline"):  # not recut here (add_ice, cut_dateline)
+        for key in ("ice", "climateGrid", "dateline"):  # not recut here (add_ice, add_climate_grid, cut_dateline)
             if key in old:
                 extra[key] = old[key]
         if only is not None:
@@ -489,6 +498,67 @@ def cut_pieces(
     if sizes:
         big = max(sizes, key=sizes.get)
         print(f"{len(tiles)} tiles, {sum(sizes.values()) / 1e6:.1f} MB in {len(sizes)} pieces; largest {big} {sizes[big] / 1e6:.2f} MB")
+    return index
+
+
+def climate_grid(cache_dir: Path) -> dict:
+    """The CHELSA raster's grid, as index.json's climateGrid (the three bands share it)."""
+    import rasterio
+
+    from earth_closeup import CHELSA_URL
+
+    grids = []
+    for _key, name in CLIMATE_BANDS:
+        url = CHELSA_URL.format(name=name)
+        local = cache_dir / "chelsa" / url.rsplit("/", 1)[1]
+        with rasterio.open(str(local) if local.exists() else "/vsicurl/" + url) as ds:
+            tr = ds.transform
+            if tr.b != 0 or tr.d != 0 or tr.e >= 0:
+                raise ValueError(f"CHELSA {name} is not a north-up grid: climate.js assumes one")
+            grids.append({"west": float(tr.c), "north": float(tr.f), "dLon": float(tr.a), "dLat": float(-tr.e), "cols": ds.width, "rows": ds.height})
+    if any(g != grids[0] for g in grids):
+        raise ValueError(f"the CHELSA bands do not share a grid: {grids}")
+    return grids[0]
+
+
+def fill_climate(out_dir: Path, read_band: BandReader) -> list[str]:
+    """Writes a climate piece for every tile of the grid whose index entry has none and where
+    read_band has cells, and lists it in out_dir/index.json (a new entry: no ice, as add_ice has
+    already listed every tile with ice). Returns the tile ids written."""
+    index_path = out_dir / "index.json"
+    index = json.loads(index_path.read_text())
+    tiles = index["tiles"]
+    added, size = [], 0
+    for gj in range(GRID):
+        for gi in range(GRID):
+            tid = tile_id(gi, gj)
+            if "climate" in tiles.get(tid, {}).get("pieces", []):
+                continue
+            blob = pack_climate(read_band, tile_lonlat_bounds(gi, gj))
+            if blob is None:
+                continue
+            packed = gzip_piece(blob)
+            (out_dir / f"{tid}.climate.{PIECE_EXT}").write_bytes(packed)
+            entry = tiles.setdefault(tid, {"pieces": [], "ice": False})
+            entry["pieces"] = [*entry["pieces"], "climate"]
+            added.append(tid)
+            size += len(packed)
+    index["tiles"] = dict(sorted(tiles.items()))
+    index_path.write_text(json.dumps(index, separators=(",", ":")))
+    print(f"climate filled in for {len(added)} more tiles, {size / 1e6:.1f} MB")
+    return added
+
+
+def add_climate_grid(out_dir: Path, grid: dict) -> dict:
+    """Puts climateGrid into out_dir/index.json (version 3 or later: .binz pieces) and makes it
+    version INDEX_VERSION. Returns the whole index."""
+    index_path = out_dir / "index.json"
+    index = json.loads(index_path.read_text())
+    if index.get("version", 0) < 3:
+        raise ValueError(f"index.json is version {index.get('version')}: cut the pieces again first")
+    index["climateGrid"] = grid
+    index["version"] = INDEX_VERSION
+    index_path.write_text(json.dumps(index, separators=(",", ":")))
     return index
 
 
@@ -542,7 +612,7 @@ def cut_dateline(out_dir: Path, tile_reader=None, chunk: int = COPERNICUS_CHUNK)
     (folder / "index.json").write_text(json.dumps(sub, separators=(",", ":")))
     index_path = out_dir / "index.json"
     index = json.loads(index_path.read_text()) if index_path.exists() else {"tiles": {}}
-    index["version"] = INDEX_VERSION
+    index.setdefault("version", INDEX_VERSION)  # the tile pieces' version: an old index stays old
     index["dateline"] = {"index": "copernicus/index.json", "tiles": len(tiles)}
     index_path.write_text(json.dumps(index, separators=(",", ":")))
     print(f"dateline: {len(tiles)} Copernicus tiles, {size / 1e6:.1f} MB")
@@ -557,9 +627,21 @@ def main() -> None:
     ap.add_argument("--ice-only", action="store_true", help="recut only the ice chunks and flags into an existing index")
     ap.add_argument("--ice-chunk", type=int, default=ICE_CHUNK, help="ice chunk side in cells")
     ap.add_argument("--dateline", action="store_true", help="cut only the Copernicus tiles near 180 degrees into an existing index")
+    ap.add_argument("--climate-grid", action="store_true", help="write only the CHELSA grid into an existing index")
+    ap.add_argument("--climate-fill", action="store_true", help="write only the climate pieces of tiles without land into an existing index")
     args = ap.parse_args()
     if args.dateline:
         cut_dateline(args.out)
+        return
+    if args.climate_fill:
+        from earth_closeup import CACHE_DIR
+
+        fill_climate(args.out, chelsa_band_reader(CACHE_DIR))
+        return
+    if args.climate_grid:
+        from earth_closeup import CACHE_DIR
+
+        print(add_climate_grid(args.out, climate_grid(CACHE_DIR))["climateGrid"])
         return
 
     import earth_ice
@@ -575,6 +657,10 @@ def main() -> None:
         only = [tuple(int(x) for x in s.split(",")) for s in args.tiles] if args.tiles else None
         cut_pieces(args.out, load_lakes(), load_rivers(), chelsa_band_reader(CACHE_DIR), land, lambda gi, gj: (gi, gj) in flags, only)
     add_ice(args.out, cut_ice(args.out, grids, args.ice_chunk), flags)
+    if not args.ice_only:
+        add_climate_grid(args.out, climate_grid(CACHE_DIR))
+        if not args.tiles:
+            fill_climate(args.out, chelsa_band_reader(CACHE_DIR))
 
 
 if __name__ == "__main__":

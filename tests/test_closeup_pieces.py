@@ -396,7 +396,7 @@ def test_cut_dateline_writes_present_tiles_only_and_indexes_them(tmp_path):
     assert np.array_equal(got.view(np.uint32), heights[256:, 256:512].view(np.uint32))
     assert json.loads((tmp_path / "copernicus" / "index.json").read_text()) == sub
     index = json.loads((tmp_path / "index.json").read_text())
-    assert index["version"] == cp.INDEX_VERSION == 4
+    assert index["version"] == cp.INDEX_VERSION == 5
     assert index["dateline"] == {"index": "copernicus/index.json", "tiles": 2}
     # recutting tiles or ice keeps the dateline
     cut(tmp_path, only=[B])
@@ -411,3 +411,59 @@ def test_dateline_columns_cover_every_tile_the_blend_can_read():
     edge = 180.0 - ed.STRIP_DEG - ed.BLEND_DEG
     reach = 400_000.0 / 2047 / 2 / ed.M_PER_DEG / np.cos(np.radians(85.06)) + ed.TILE_SLACK_DEG  # widest half box
     assert np.floor(edge - reach) == 178 and np.floor(-edge + reach) == -179
+
+
+GRID = {"west": -180.0, "north": 84.0, "dLon": 0.5, "dLat": 0.5, "cols": 720, "rows": 348}
+
+
+def test_climate_grid_is_the_chelsa_rasters_own(tmp_path, monkeypatch):
+    import rasterio
+    from rasterio.transform import from_origin
+
+    import earth_closeup
+
+    (tmp_path / "chelsa").mkdir()
+    for name in ("bio1", "bio12", "bio4"):
+        with rasterio.open(tmp_path / "chelsa" / f"{name}.tif", "w", driver="GTiff", height=6, width=8, count=1,
+                           dtype="uint16", crs="EPSG:4326", transform=from_origin(-180.0, 83.99986, 45.0, 0.25)) as dst:
+            dst.write(np.zeros((6, 8), np.uint16), 1)
+    monkeypatch.setattr(earth_closeup, "CHELSA_URL", "https://example.invalid/{name}.tif")
+    assert cp.climate_grid(tmp_path) == {"west": -180.0, "north": 83.99986, "dLon": 45.0, "dLat": 0.25, "cols": 8, "rows": 6}
+
+
+def test_the_climate_grid_is_kept_by_every_writer(tmp_path):
+    cut(tmp_path)
+    index = cp.add_climate_grid(tmp_path, GRID)
+    assert index["version"] == cp.INDEX_VERSION == 5 and index["climateGrid"] == GRID
+    cut(tmp_path, only=[B])
+    cp.add_ice(tmp_path, {}, set())
+    cp.cut_dateline(tmp_path, lambda la, lo: None, chunk=256)
+    index = json.loads((tmp_path / "index.json").read_text())
+    assert index["climateGrid"] == GRID and index["version"] == 5 and "dateline" in index
+
+
+def test_cut_dateline_keeps_the_index_version(tmp_path):
+    (tmp_path / "index.json").write_text(json.dumps({"version": 2, "tiles": {}}))
+    cp.cut_dateline(tmp_path, lambda la, lo: None, chunk=256)
+    assert json.loads((tmp_path / "index.json").read_text())["version"] == 2  # an old index stays old
+    with pytest.raises(ValueError, match="version 2"):
+        cp.add_climate_grid(tmp_path, GRID)
+
+
+def test_fill_climate_gives_every_tile_chelsa_covers_a_climate_piece(tmp_path):
+    cut(tmp_path)
+    cp.add_climate_grid(tmp_path, GRID)
+    before = json.loads((tmp_path / "index.json").read_text())
+    a_bytes = (tmp_path / f"{tile_id(*A)}.climate.binz").read_bytes()
+    added = cp.fill_climate(tmp_path, read_band)
+    index = json.loads((tmp_path / "index.json").read_text())
+    # the raster reaches a degree past A and B: their neighbours (no land, lake or river) get climate
+    west = (A[0] - 1, A[1])
+    assert tile_id(*west) in added and index["tiles"][tile_id(*west)] == {"pieces": ["climate"], "ice": False}
+    assert (tmp_path / f"{tile_id(*west)}.climate.binz").exists()
+    assert (tmp_path / f"{tile_id(*A)}.climate.binz").read_bytes() == a_bytes and tile_id(*A) not in added
+    # the far stream's tiles have no CHELSA here: still rivers only
+    far = [t for t in before["tiles"] if t not in (tile_id(*A), tile_id(*B))]
+    assert all(index["tiles"][t]["pieces"] == ["rivers"] for t in far)
+    assert index["climateGrid"] == GRID and index["version"] == cp.INDEX_VERSION
+    assert {k: v for k, v in index["tiles"].items() if k in before["tiles"]} == before["tiles"]
