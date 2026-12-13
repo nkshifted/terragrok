@@ -211,7 +211,8 @@ export function seaLevelWater(mosaic, coarse) {
  * blended in north of 60 degrees N and in the bad boxes (copernicus.js blendCopernicus: GLO-30 where
  * a pixel is under FINE_BELOW_M across), then the ground near 180 degrees (dateline.js blendDateline).
  * `sources.boxes` are index.json's "defects"; cop30 and cop90 are dateline.js copernicusSource of
- * sets "30" and "90", each needed only where it is read (a read without it throws). With no
+ * sets "30" and "90", each needed only where it is read (a read without it throws; cop90 may be an
+ * async function giving it, for the sea's fake-land rim, which reads it rarely). With no
  * `sources`, there are no boxes and no Copernicus data.
  * @param {Float64Array} u
  * @param {Float64Array} v

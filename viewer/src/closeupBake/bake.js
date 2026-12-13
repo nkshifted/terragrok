@@ -218,7 +218,17 @@ export async function bakeCloseup(req, deps, opts = {}) {
   }
   if (need.sets.size) checkRequest(req, n, { boxes, subs });
   const source = (set) => (subs[set] ? copernicusSource(subs[set], (path) => getPiece(`${folders[set]}${path}`), set) : null);
-  const copernicus = { boxes, cop30: source('30'), cop90: source('90') };
+  // The sea's fake-land rim reads GLO-90 even where the blend reads GLO-30: that set's sub-index is
+  // loaded only if it does (copernicus.js areaSea)
+  const load90 = async () => {
+    const ref = index.copernicus?.['90'];
+    const subBuf = ref?.index ? await getPiece(ref.index) : null;
+    if (!subBuf) return null;
+    subs['90'] = JSON.parse(new TextDecoder().decode(subBuf));
+    folders['90'] = ref.index.replace(/[^/]*$/, '');
+    return source('90');
+  };
+  const copernicus = { boxes, cop30: source('30'), cop90: source('90') ?? load90 };
   const sources = await loadPieces(tiles, getPiece, index.tiles);
   // The planet's dry basins: ground below sea level the sea cannot reach (earth_ocean.py)
   if (!index.dry) throw new Error('the close-up data index is out of date: reload the page (if it persists, try again in a few minutes)');

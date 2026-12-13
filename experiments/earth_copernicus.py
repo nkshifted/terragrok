@@ -19,6 +19,7 @@ from pathlib import Path
 import numpy as np
 from rasterio.transform import Affine
 
+import det_math
 import earth_dateline as edl
 from earth_dateline import SEA_CEILING_M, SEA_Z, SeaReader, TileReader
 
@@ -37,6 +38,24 @@ QUANT_MAX_M = 8191.75
 SEA_REACH_PX = 8
 # Under this height the caller's own Terrarium reading is already sea and is kept
 OWN_SEA_M = -1.0
+# ...except in a rim round fake land, where it is not to be trusted either. Off Kanin
+# (earth_x49_y20) earth_bake.sea_level_water turns the fake rectangle's flat outer bands into a
+# -20 m trench a few zoom-10 pixels wide, beside and just inside the zoom-6 pixels that hold the
+# rectangle: kept as own sea, it drew a deep outline round the filled rectangle. A zoom-6 pixel is
+# fake land if its Terrarium zoom-6 height is above OWN_SEA_M and at most FAKE_LAND_MAX_M (the top
+# of earth_bake.FLAT_SEA_RANGE_M: only such flat sheets become the trench, and real islands a pixel
+# off, 100 m and more at zoom 6 round Alesund, stay out) and Copernicus averaged over the pixel is
+# sea. Only solid blocks of it count, FAKE_BLOCK_PX across (the Kanin rectangle is 9 pixels wide;
+# real coasts and fjords a pixel off make thin or small patches, none 5 x 5 in Sognefjord, Geiranger,
+# Trondheimsfjord or Lofoten), and the rim is every pixel within FAKE_RIM_PX of such a block: the
+# trench lies within the pixel next to the block's edge.
+FAKE_LAND_MAX_M = 10.0
+FAKE_BLOCK_PX = 5
+FAKE_RIM_PX = 1
+# How far beyond a position the rim's fake-land test reads GLO-90 (degrees, at most): the cores
+# within FAKE_BLOCK_PX // 2 + FAKE_RIM_PX zoom-6 pixels, their blocks FAKE_BLOCK_PX // 2 more, and
+# a pixel for the position's own and the last pixel's average (closeup_pieces.asked_rects)
+FAKE_TEST_REACH_DEG = (2 * (FAKE_BLOCK_PX // 2) + FAKE_RIM_PX + 1) * 360.0 / (256 * 2**SEA_Z)
 
 Box = tuple[float, float, float, float]  # west, south, east, north
 
@@ -122,11 +141,45 @@ def quantised(reader: TileReader) -> TileReader:
     return read
 
 
+def fake_land_cores(mosaic: np.ndarray, tx0: int, ty0: int, need: np.ndarray) -> np.ndarray:
+    """The zoom-6 pixels of `mosaic` (tiles from column tx0, row ty0) at the middle of a
+    FAKE_BLOCK_PX x FAKE_BLOCK_PX block of fake land (bool, the mosaic's shape), decided only where
+    `need` is set and FAKE_BLOCK_PX // 2 around (False elsewhere: only the cores near `need` are
+    right).
+
+    A pixel is fake land if OWN_SEA_M < height <= FAKE_LAND_MAX_M and Copernicus GLO-90 (quantised)
+    averaged over it is sea by dateline_elevation's test (mean not above LAND_MIN_M; no tile is
+    sea). The average is over a square of side (lat(y) - lat(y + 1)) * M_PER_DEG metres centred on
+    lon (x + 0.5) / world * 360 - 180 (x taken into the world), lat lat(y + 0.5), with
+    lat(v) = det_math.merc_lat(v / world) and det=True: the same for map tiles and close-ups. The
+    pixels are read in C order (row-major over the mosaic). Outside the mosaic counts as not fake.
+    """
+    from scipy.ndimage import binary_dilation, binary_erosion
+
+    half = FAKE_BLOCK_PX // 2
+    world = 256 * 2**SEA_Z
+    cand = binary_dilation(need, np.ones((2 * half + 1, 2 * half + 1), dtype=bool)) & (mosaic > OWN_SEA_M) & (mosaic <= FAKE_LAND_MAX_M)
+    fake = np.zeros(mosaic.shape, dtype=bool)
+    if cand.any():
+        r, c = np.nonzero(cand)
+        y = (r + ty0 * 256).astype(np.float64)
+        x = ((c + tx0 * 256) % world).astype(np.float64)
+        lon = (x + 0.5) / world * 360.0 - 180.0
+        lat = det_math.merc_lat((y + 0.5) / world)
+        fp = (det_math.merc_lat(y / world) - det_math.merc_lat((y + 1.0) / world)) * edl.M_PER_DEG
+        mean = edl.dateline_elevation(lon, lat, fp, tile_reader=quantised(copernicus90_tile),
+                                      sea_reader=lambda lo, la: np.full(lo.shape, -np.inf), det=True)
+        fake[r, c] = np.isneginf(mean)
+    return binary_erosion(fake, np.ones((FAKE_BLOCK_PX, FAKE_BLOCK_PX), dtype=bool), border_value=0)
+
+
 def area_sea(lon_deg: np.ndarray, lat_deg: np.ndarray, own: np.ndarray, det: bool = False) -> np.ndarray:
     """Sea heights for positions Copernicus calls sea (float64, never above SEA_CEILING_M).
 
-    Where `own` (the caller's Terrarium height there) is below OWN_SEA_M it is kept. Elsewhere (fake
-    land, or Terrarium's own zoom-10 misplacement) the value is the distance-weighted average of the
+    Where `own` (the caller's Terrarium height there) is below OWN_SEA_M it is kept, except in the
+    rim round fake land: where a fake_land_cores pixel lies within +-(FAKE_BLOCK_PX // 2 +
+    FAKE_RIM_PX) zoom-6 pixels (a square) of the pixel holding the position. Elsewhere (fake
+    land, its rim, or Terrarium's own zoom-10 misplacement) the value is the distance-weighted average of the
     real-sea zoom-6 Terrarium pixels (those at or below SEA_CEILING_M) within +-SEA_REACH_PX pixels
     (a (2R+1)^2 square) of the pixel holding the position, weight 1 / (1 + dx^2 + dy^2), summed dy
     outer, dx inner in float64; SEA_CEILING_M if none qualifies; then
@@ -136,6 +189,8 @@ def area_sea(lon_deg: np.ndarray, lat_deg: np.ndarray, own: np.ndarray, det: boo
     of the middle position's x, so a window across 180 degrees is contiguous. Nearest pixel (no
     interpolation), so the value is a function of position only whatever else is in the window. `det` as in earth_dateline.sea_v.
     """
+    from scipy.ndimage import binary_dilation
+
     own = np.asarray(own, dtype=np.float64)
     world = 256 * 2**SEA_Z
     # The pixel from the position's own longitude, then made continuous across 180 degrees around
@@ -171,7 +226,17 @@ def area_sea(lon_deg: np.ndarray, lat_deg: np.ndarray, own: np.ndarray, det: boo
     has = den > 0.0
     avg = np.where(has, num / np.where(has, den, 1.0), SEA_CEILING_M)
     out = np.minimum(avg, SEA_CEILING_M)
-    return np.where(own < OWN_SEA_M, own, out)
+    keep = own < OWN_SEA_M
+    if keep.any():
+        # The rim: cores near the positions that would keep their own height
+        ry, rx = iy - ty0 * 256, ix - tx0 * 256
+        need = np.zeros(mosaic.shape, dtype=bool)
+        need[ry[keep], rx[keep]] = True
+        reach = FAKE_BLOCK_PX // 2 + FAKE_RIM_PX
+        need = binary_dilation(need, np.ones((2 * reach + 1, 2 * reach + 1), dtype=bool))
+        near = binary_dilation(fake_land_cores(mosaic, tx0, ty0, need), np.ones((2 * reach + 1, 2 * reach + 1), dtype=bool))
+        keep = keep & ~near[ry, rx]
+    return np.where(keep, own, out)
 
 
 def blend_copernicus(

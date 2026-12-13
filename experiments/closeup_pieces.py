@@ -70,7 +70,8 @@ chunkCol not in "chunks" equal to zero in every pixel (such chunks are not writt
 What is asked (asked_rects), from the tiles whose area the bake's weight can reach:
   north  latitude floors 59..85 (the ramp starts at 59.5 N; the map stops at 85.06 N), every longitude
          floor -180..179; in both sets;
-  boxes  every floor each bad box plus its BOX_BLEND_DEG blend touches; in both sets;
+  boxes  every floor each bad box plus its BOX_BLEND_DEG blend touches; in both sets; in "90" also
+         what earth_copernicus.FAKE_TEST_REACH_DEG beyond that touches (the sea's fake-land rim);
   strip  latitude floors -86..85 at DATELINE_LON_FLOORS (178, 179, -180, -179: all the dateline blend
          can reach); the "30" set only.
 A tile name appears once per set. dtype follows the tile's longitude floor: in the "30" set a tile at
@@ -662,6 +663,8 @@ def asked_rects(which: str, boxes=None) -> list[list[int]]:
     for west, south, east, north in boxes:
         d = ec.BOX_BLEND_DEG + half_lat
         d_lon = ec.BOX_BLEND_DEG + (half_lat - edl.TILE_SLACK_DEG) / np.cos(np.radians(min(max(abs(south), abs(north)), 85.06))) + edl.TILE_SLACK_DEG
+        if which == "90":  # the sea's fake-land rim reads GLO-90 a few zoom-6 pixels further (earth_copernicus.area_sea)
+            d, d_lon = d + ec.FAKE_TEST_REACH_DEG, d_lon + ec.FAKE_TEST_REACH_DEG
         rects.append([max(int(np.floor(south - d)), -90), min(int(np.floor(north + d)), 89), _wrap_floor(west - d_lon), _wrap_floor(east + d_lon)])
     if which == "30":
         rects.append([DATELINE_LAT_FLOORS[0], DATELINE_LAT_FLOORS[1], DATELINE_LON_FLOORS[0], DATELINE_LON_FLOORS[-1]])

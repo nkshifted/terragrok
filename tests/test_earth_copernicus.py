@@ -78,6 +78,7 @@ def test_area_sea_keeps_own_depth_and_replaces_fake_land(monkeypatch):
         return t
 
     _fake_terrarium(monkeypatch, tile)
+    monkeypatch.setattr(ecp, "copernicus90_tile", lambda la, lo: None)  # sea: but a 3 x 3 block leaves no rim
     # Zoom-6 pixel (100*?) : find the lon/lat of pixel (x=32*256+101, y=20*256+101)
     world = 256 * 2**edl.SEA_Z
     px, py = 32 * 256 + 101.5, 20 * 256 + 101.5
@@ -352,3 +353,102 @@ def test_area_sea_across_180_matches_each_position_alone(monkeypatch):
     alone = [ecp.area_sea(lon[i : i + 1], lat[i : i + 1], own[i : i + 1])[0] for i in range(3)]
     np.testing.assert_array_equal(together, alone)
     assert together[0] < -40.0 - 1e-6 and together[1] < -40.0 - 1e-6
+
+
+# --- the rim round fake land (terragrok: the Kanin outline)
+
+
+def _block_world(monkeypatch, height=3.0, size=7, cop=None):
+    """Zoom-6 real sea at -40 m with a `size` x `size` block of `height` at columns/rows 100.. of
+    tile (32, 20); Copernicus `cop` (default: no tile, open sea) for the fake-land test."""
+    def tile(z, x, y):
+        t = np.full((256, 256), -40.0, dtype=np.float32)
+        if (x, y) == (32, 20):
+            t[100 : 100 + size, 100 : 100 + size] = height
+        return t
+
+    _fake_terrarium(monkeypatch, tile)
+    monkeypatch.setattr(ecp, "copernicus90_tile", cop or (lambda la, lo: None))
+
+
+def _row_positions(cols, row=103):
+    lon = np.concatenate([_pixel_position(32 * 256 + c, 20 * 256 + row)[0] for c in cols])
+    return lon, np.full(len(cols), _pixel_position(0, 20 * 256 + row)[1][0])
+
+
+def test_fake_rim_constants():
+    assert (ecp.FAKE_LAND_MAX_M, ecp.FAKE_BLOCK_PX, ecp.FAKE_RIM_PX) == (10.0, 5, 1)
+
+
+def test_area_sea_rim_beside_fake_land_takes_the_fill(monkeypatch):
+    # A trench of own -20 m round a 7 x 7 block of fake land (columns 100..106): within FAKE_RIM_PX
+    # of the block (99, 107) it takes the fill, as the block does; further out (98, 108) it is kept
+    _block_world(monkeypatch)
+    lon, lat = _row_positions([97, 98, 99, 103, 107, 108])
+    out = ecp.area_sea(lon, lat, np.array([-20.0, -20.0, -20.0, -20.0, -20.0, -20.0]))
+    fill = ecp.area_sea(lon[2:3], lat[2:3], np.array([3.0]))[0]
+    assert fill < -30.0
+    np.testing.assert_array_equal(out, [-20.0, -20.0, fill, ecp.area_sea(lon[3:4], lat[3:4], np.array([3.0]))[0],
+                                        ecp.area_sea(lon[4:5], lat[4:5], np.array([3.0]))[0], -20.0])
+
+
+def test_area_sea_rim_also_above_and_below_the_block(monkeypatch):
+    _block_world(monkeypatch)
+    lon, lat = np.concatenate([_pixel_position(32 * 256 + 103, 20 * 256 + r)[0] for r in (98, 99, 107, 108)]), np.concatenate(
+        [_pixel_position(32 * 256 + 103, 20 * 256 + r)[1] for r in (98, 99, 107, 108)])
+    out = ecp.area_sea(lon, lat, np.full(4, -20.0))
+    assert out[0] == -20.0 and out[3] == -20.0
+    assert out[1] < -30.0 and out[2] < -30.0
+
+
+def test_area_sea_keeps_own_beside_a_block_smaller_than_five(monkeypatch):
+    # Real coasts a zoom-6 pixel off (islands, fjord sides) make thin or small fake patches
+    _block_world(monkeypatch, size=4)
+    lon, lat = _row_positions([99])
+    np.testing.assert_array_equal(ecp.area_sea(lon, lat, np.array([-20.0])), [-20.0])
+
+
+def test_area_sea_keeps_own_beside_fake_land_above_ten_metres(monkeypatch):
+    # Misplaced real land (Alesund's islands are 100+ m at zoom 6) is not the flat fake sheet
+    _block_world(monkeypatch, height=10.25)
+    lon, lat = _row_positions([99])
+    np.testing.assert_array_equal(ecp.area_sea(lon, lat, np.array([-20.0])), [-20.0])
+    _block_world(monkeypatch, height=10.0)
+    assert ecp.area_sea(lon, lat, np.array([-20.0]))[0] < -30.0
+
+
+def test_area_sea_keeps_own_where_copernicus_has_land_under_the_block(monkeypatch):
+    _block_world(monkeypatch, cop=lambda la, lo: (np.full((3600, 3600), 200.0, dtype=np.float32), _transform(la, lo)))
+    lon, lat = _row_positions([99])
+    np.testing.assert_array_equal(ecp.area_sea(lon, lat, np.array([-20.0])), [-20.0])
+
+
+def test_area_sea_rim_is_the_same_alone_and_in_a_bigger_window(monkeypatch):
+    _block_world(monkeypatch)
+    cols = [96, 97, 98, 99, 100, 106, 107, 108, 109]
+    lon, lat = _row_positions(cols)
+    own = np.array([-20.0, -3.0, -20.0, -20.0, 3.0, 3.0, -20.0, -20.0, -7.0])
+    # the same row inside a window reaching 40 pixels further west and 3 rows up
+    far_lon, far_lat = _row_positions([60, 70], row=100)
+    together = ecp.area_sea(np.concatenate([far_lon, lon]), np.concatenate([far_lat, lat]), np.concatenate([[-5.0, -6.0], own]))[2:]
+    alone = np.array([ecp.area_sea(lon[i : i + 1], lat[i : i + 1], own[i : i + 1])[0] for i in range(len(cols))])
+    np.testing.assert_array_equal(together, alone)
+    assert alone[0] == -20.0 and alone[3] < -30.0 and alone[8] == -7.0
+
+
+def test_blend_gives_the_rim_the_fill(monkeypatch):
+    # Through blend_copernicus (north of 60, open-sea Copernicus): the trench beside the block is filled
+    def tile(z, x, y):
+        t = np.full((256, 256), -40.0, dtype=np.float32)
+        if (x, y) == (32, 8):
+            t[100:107, 100:107] = 3.0
+        return t
+
+    _fake_terrarium(monkeypatch, tile)
+    monkeypatch.setattr(ecp, "copernicus90_tile", lambda la, lo: None)
+    lon_rim, lat = _pixel_position(32 * 256 + 99, 8 * 256 + 103)
+    lon_out, _ = _pixel_position(32 * 256 + 97, 8 * 256 + 103)
+    assert lat[0] > 60.5
+    terr = np.array([[-20.0, -20.0]], dtype=np.float32)
+    out = ecp.blend_copernicus(terr, np.array([lon_out[0], lon_rim[0]]), lat, 500.0, False, [])
+    assert out[0, 0] == -20.0 and out[0, 1] < -30.0

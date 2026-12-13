@@ -3,12 +3,13 @@
 // the same float64 arithmetic, so it agrees with Python to the bit. AWS Terrarium has stitching
 // defects there; the land comes from Copernicus (GLO-30 where a pixel is under FINE_BELOW_M across,
 // GLO-90 otherwise), averaged over the footprint by dateline.js's datelineElevation, and the sea from
-// the lowest zoom-6 Terrarium pixel near by. The chunks are closeup_pieces.py --copernicus's sets.
+// the caller's own Terrarium or the real-sea zoom-6 Terrarium pixels near by (areaSea). The chunks are closeup_pieces.py --copernicus's sets.
 // No three.js or DOM here: this runs under node for the tests.
 import {
-  BOX_BLEND_DEG, NORTH_BLEND_DEG, NORTH_LAT, QUANT_M, SEA_REACH_PX,
+  BOX_BLEND_DEG, FAKE_BLOCK_PX, FAKE_LAND_MAX_M, FAKE_RIM_PX, NORTH_BLEND_DEG, NORTH_LAT, OWN_SEA_M, QUANT_M, SEA_REACH_PX,
 } from './constants.js';
-import { SEA_CEILING_M, SEA_Z, datelineElevation, fetchBytes, seaV } from './dateline.js';
+import { M_PER_DEG, SEA_CEILING_M, SEA_Z, datelineElevation, fetchBytes, seaV } from './dateline.js';
+import { mercLat } from './detMath.js';
 import { mosaicOfTiles } from './elevation.js';
 
 /** @typedef {import('./ndimage.js').Grid} Grid */
@@ -16,8 +17,6 @@ import { mosaicOfTiles } from './elevation.js';
 
 // earth_copernicus.QUANT_MAX_M: the largest height int16 * QUANT_M holds (8191.75 m)
 const QUANT_MAX_M = 32767 * QUANT_M;
-// earth_copernicus.OWN_SEA_M: under this the caller's own Terrarium height is already sea and is kept
-const OWN_SEA_M = -1.0;
 
 /**
  * numpy's round (np.round, np.rint): halves go to the even integer (0.5 -> 0, 1.5 -> 2, -2.5 -> -2),
@@ -110,18 +109,89 @@ export function touchesArea(lonMin, lonMax, latMin, latMax, boxes) {
 const pyModInt = (a, b) => ((a % b) + b) % b;
 
 /**
+ * scipy's binary_dilation (r > 0) or binary_erosion (r < 0) of an h x w 0/1 mask by a
+ * (2|r|+1)-square, outside the mask counting as 0: one pass along the rows, then the columns.
+ * @param {Uint8Array} mask
+ * @returns {Uint8Array}
+ */
+function squareMorph(mask, h, w, r) {
+  const k = Math.abs(r), grow = r > 0;
+  const pass = (src, along) => {
+    const out = new Uint8Array(h * w);
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        let v = grow ? 0 : 1;
+        for (let d = -k; d <= k && v === (grow ? 0 : 1); d++) {
+          const yy = along ? y : y + d, xx = along ? x + d : x;
+          const inside = yy >= 0 && yy < h && xx >= 0 && xx < w;
+          const m = inside ? src[yy * w + xx] : 0;
+          if (grow ? m : !m) v = grow ? 1 : 0;
+        }
+        out[y * w + x] = v;
+      }
+    }
+    return out;
+  };
+  return pass(pass(mask, true), false);
+}
+
+/**
+ * earth_copernicus.fake_land_cores: the zoom-6 pixels of `mosaic` (tiles from column tx0, row ty0)
+ * at the middle of a FAKE_BLOCK_PX square of fake land, decided where `need` is set and
+ * FAKE_BLOCK_PX >> 1 around. Fake land: OWN_SEA_M < height <= FAKE_LAND_MAX_M, and GLO-90
+ * (`cop90`, quantised) averaged over the pixel is sea by datelineElevation's test. The pixels are
+ * read in row-major order, as numpy's nonzero.
+ * @param {Grid} mosaic
+ * @param {Uint8Array} need
+ * @param {object | (() => Promise<object | null>) | null} cop90 a quantisedSource of set "90", or an
+ *   async function giving one (called only if some pixel needs the test)
+ * @returns {Promise<Uint8Array>}
+ */
+async function fakeLandCores(mosaic, tx0, ty0, need, cop90) {
+  const h = mosaic.ny, w = mosaic.nx;
+  const half = Math.floor(FAKE_BLOCK_PX / 2);
+  const world = 256 * 2 ** SEA_Z;
+  const near = squareMorph(need, h, w, half);
+  const cells = [];
+  for (let k = 0; k < h * w; k++) {
+    const v = mosaic.data[k];
+    if (near[k] && v > OWN_SEA_M && v <= FAKE_LAND_MAX_M) cells.push(k);
+  }
+  const fake = new Uint8Array(h * w);
+  if (cells.length) {
+    const source = typeof cop90 === 'function' ? await cop90() : cop90;
+    if (!source) throw new Error('the close-up data index has no Copernicus ground data here (GLO-90)');
+    const lon = new Float64Array(cells.length), lat = new Float64Array(cells.length), fp = new Float64Array(cells.length);
+    cells.forEach((k, i) => {
+      const y = Math.floor(k / w) + ty0 * 256;
+      const x = pyModInt((k % w) + tx0 * 256, world);
+      lon[i] = ((x + 0.5) / world) * 360.0 - 180.0;
+      lat[i] = mercLat((y + 0.5) / world);
+      fp[i] = (mercLat(y / world) - mercLat((y + 1.0) / world)) * M_PER_DEG;
+    });
+    const sea = async (lo) => new Float64Array(lo.length).fill(-Infinity);
+    const mean = await datelineElevation(lon, lat, fp, { copernicus: source, sea });
+    cells.forEach((k, i) => { fake[k] = mean[i] === -Infinity ? 1 : 0; });
+  }
+  return squareMorph(fake, h, w, -half);
+}
+
+/**
  * earth_copernicus.area_sea: sea heights for positions Copernicus calls sea (float64, never above
- * SEA_CEILING_M). Where `own` (the caller's Terrarium height there) is below OWN_SEA_M it is kept;
- * elsewhere the distance-weighted average (weight 1 / (1 + dx^2 + dy^2)) of the real-sea zoom-6
+ * SEA_CEILING_M). Where `own` (the caller's Terrarium height there) is below OWN_SEA_M it is kept,
+ * but in the rim round fake land (a fakeLandCores pixel within +-(FAKE_BLOCK_PX >> 1) + FAKE_RIM_PX
+ * of the position's pixel); elsewhere the distance-weighted average (weight 1 / (1 + dx^2 + dy^2)) of the real-sea zoom-6
  * Terrarium pixels (at or below SEA_CEILING_M) within +-SEA_REACH_PX pixels of the pixel holding the
  * position, SEA_CEILING_M if none, then min(that, SEA_CEILING_M). A function of position only.
  * @param {Float64Array} lonDeg
  * @param {Float64Array} latDeg
  * @param {ArrayLike<number>} own
  * @param {(z: number, x: number, y: number) => Promise<Float32Array>} getTile x already wrapped
+ * @param {object | (() => Promise<object | null>) | null} [cop90] a quantisedSource of set "90" (or an async
+ *   function giving one), for the rim: read only near fake-land candidates
  * @returns {Promise<Float64Array>}
  */
-export async function areaSea(lonDeg, latDeg, own, getTile) {
+export async function areaSea(lonDeg, latDeg, own, getTile, cop90 = null) {
   const n = latDeg.length;
   const world = 256 * 2 ** SEA_Z;
   const ix = new Float64Array(n), iy = new Float64Array(n);
@@ -162,7 +232,19 @@ export async function areaSea(lonDeg, latDeg, own, getTile) {
       }
     }
     const avg = den > 0.0 ? num / den : SEA_CEILING_M;
-    out[p] = own[p] < OWN_SEA_M ? own[p] : Math.min(avg, SEA_CEILING_M);
+    out[p] = Math.min(avg, SEA_CEILING_M);
+  }
+  // Own sea is kept but in the rim: cores near the positions that would keep it
+  const keep = [];
+  for (let p = 0; p < n; p++) if (own[p] < OWN_SEA_M) keep.push(p);
+  if (keep.length) {
+    const at = (p) => (iy[p] - ty0 * 256) * w + (ix[p] - tx0 * 256);
+    const reach = Math.floor(FAKE_BLOCK_PX / 2) + FAKE_RIM_PX;
+    let need = new Uint8Array(h * w);
+    for (const p of keep) need[at(p)] = 1;
+    need = squareMorph(need, h, w, reach);
+    const near = squareMorph(await fakeLandCores(mosaic, tx0, ty0, need, cop90), h, w, reach);
+    for (const p of keep) if (!near[at(p)]) out[p] = own[p];
   }
   return out;
 }
@@ -195,7 +277,7 @@ function selection(lonCols, latRows, footprintM, boxes) {
 /** The source blend_copernicus reads: quantised GLO-30 (`fine`) or GLO-90. */
 function areaSource(fine, deps) {
   const source = fine ? deps.cop30 : deps.cop90;
-  if (!source) throw new Error(`the close-up data index has no Copernicus ground data here (GLO-${fine ? 30 : 90})`);
+  if (!source || typeof source === 'function') throw new Error(`the close-up data index has no Copernicus ground data here (GLO-${fine ? 30 : 90})`);
   return quantisedSource(source);
 }
 
@@ -217,6 +299,15 @@ export async function blendCopernicus(elev, lonCols, latRows, footprintM, fine, 
   const s = selection(lonCols, latRows, footprintM, deps.boxes);
   if (!s) return elev;
   const source = areaSource(fine, deps);
+  // The rim's fake-land test reads GLO-90 whatever `fine` is, and rarely: deps.cop90 may be an async
+  // function that loads the set's sub-index only then
+  let cop90 = null;
+  if (typeof deps.cop90 === 'function') {
+    let loaded = null;
+    cop90 = () => (loaded ??= deps.cop90().then((src) => (src ? quantisedSource(src) : null)));
+  } else if (deps.cop90) {
+    cop90 = quantisedSource(deps.cop90);
+  }
   const own = elev.data;
   const nx = elev.nx;
   // The first column and row holding each longitude and latitude (np.unique's return_index), to
@@ -226,7 +317,7 @@ export async function blendCopernicus(elev, lonCols, latRows, footprintM, fine, 
   latRows.forEach((y, i) => { if (!rowFirst.has(y)) rowFirst.set(y, i); });
   const sea = (lons, lats) => {
     const ownHere = Float64Array.from(lons, (x, p) => own[rowFirst.get(lats[p]) * nx + colFirst.get(x)]);
-    return areaSea(lons, lats, ownHere, deps.getTile);
+    return areaSea(lons, lats, ownHere, deps.getTile, cop90);
   };
   const ground = await datelineElevation(s.lons, s.lats, s.footprint, { copernicus: source, getTile: deps.getTile, sea });
   const out = Float32Array.from(own);

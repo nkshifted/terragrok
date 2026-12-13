@@ -5,7 +5,7 @@ import { gzipSync } from 'node:zlib';
 import {
   areaSea, areaWeight, blendCopernicus, quantise, quantisedSource, roundHalfEven, touchesArea,
 } from '../src/closeupBake/copernicus.js';
-import { SEA_REACH_PX } from '../src/closeupBake/constants.js';
+import { FAKE_BLOCK_PX, FAKE_LAND_MAX_M, FAKE_RIM_PX, SEA_REACH_PX } from '../src/closeupBake/constants.js';
 import { MAX_COPERNICUS_BYTES, SEA_Z, blendDateline, copernicusSource } from '../src/closeupBake/dateline.js';
 import { readElevation } from '../src/closeupBake/elevation.js';
 import { bakeCloseup, checkRequest, copernicusFetchBytes } from '../src/closeupBake/bake.js';
@@ -127,8 +127,106 @@ test('area_sea keeps own depth and replaces fake land', async () => {
   const px = 32 * 256 + 101.5, py = 20 * 256 + 101.5;
   const lon = (px / world) * 360.0 - 180.0;
   const lat = (2 * Math.atan(Math.exp(Math.PI * (1 - (2 * py) / world))) - Math.PI / 2) * (180 / Math.PI);
-  const out = await areaSea(Float64Array.of(lon, lon), Float64Array.of(lat, lat), Float64Array.of(-5.0, 3.0), getTile);
+  // Copernicus open sea: but a 3 x 3 block leaves no rim
+  const out = await areaSea(Float64Array.of(lon, lon), Float64Array.of(lat, lat), Float64Array.of(-5.0, 3.0), getTile, fakeSource(null));
   close(out, [-5.0, -40.0], 1e-7);
+});
+
+// --- the rim round fake land (the Kanin outline): the cases of tests/test_earth_copernicus.py
+
+// Zoom-6 real sea at -40 m with a size x size block of `height` at columns/rows 100.. of tile (32, 20)
+const blockWorld = (height = 3.0, size = 7, tile = [32, 20]) => async (z, x, y) => {
+  const t = new Float32Array(256 * 256).fill(-40.0);
+  if (x === tile[0] && y === tile[1]) for (let r = 100; r < 100 + size; r++) for (let c = 100; c < 100 + size; c++) t[r * 256 + c] = height;
+  return t;
+};
+const rowPositions = (cols, row = 103) => [
+  Float64Array.from(cols, (c) => pixelPosition(32 * 256 + c, 0)[0][0]),
+  new Float64Array(cols.length).fill(pixelPosition(0, 20 * 256 + row)[1][0]),
+];
+const fill1 = async (lon, lat, i, getTile) => (await areaSea(lon.subarray(i, i + 1), lat.subarray(i, i + 1), Float64Array.of(3.0), getTile, fakeSource(null)))[0];
+
+test('fake rim constants', () => {
+  assert.deepEqual([FAKE_LAND_MAX_M, FAKE_BLOCK_PX, FAKE_RIM_PX], [10.0, 5, 1]);
+});
+
+test('area_sea rim beside fake land takes the fill', async () => {
+  const getTile = blockWorld();
+  const [lon, lat] = rowPositions([97, 98, 99, 103, 107, 108]);
+  const out = await areaSea(lon, lat, new Float64Array(6).fill(-20.0), getTile, fakeSource(null));
+  const fill = await fill1(lon, lat, 2, getTile);
+  assert.ok(fill < -30.0);
+  assert.deepEqual([...out], [-20.0, -20.0, fill, await fill1(lon, lat, 3, getTile), await fill1(lon, lat, 4, getTile), -20.0]);
+});
+
+test('area_sea rim also above and below the block', async () => {
+  const rows = [98, 99, 107, 108];
+  const lon = Float64Array.from(rows, () => pixelPosition(32 * 256 + 103, 0)[0][0]);
+  const lat = Float64Array.from(rows, (r) => pixelPosition(0, 20 * 256 + r)[1][0]);
+  const out = await areaSea(lon, lat, new Float64Array(4).fill(-20.0), blockWorld(), fakeSource(null));
+  assert.ok(out[0] === -20.0 && out[3] === -20.0);
+  assert.ok(out[1] < -30.0 && out[2] < -30.0, [...out].join());
+});
+
+test('area_sea keeps own beside a block smaller than five', async () => {
+  const [lon, lat] = rowPositions([99]);
+  assert.deepEqual([...await areaSea(lon, lat, Float64Array.of(-20.0), blockWorld(3.0, 4), fakeSource(null))], [-20.0]);
+});
+
+test('area_sea keeps own beside fake land above ten metres', async () => {
+  const [lon, lat] = rowPositions([99]);
+  assert.deepEqual([...await areaSea(lon, lat, Float64Array.of(-20.0), blockWorld(10.25), fakeSource(null))], [-20.0]);
+  assert.ok((await areaSea(lon, lat, Float64Array.of(-20.0), blockWorld(10.0), fakeSource(null)))[0] < -30.0);
+});
+
+test('area_sea keeps own where Copernicus has land under the block', async () => {
+  const [lon, lat] = rowPositions([99]);
+  assert.deepEqual([...await areaSea(lon, lat, Float64Array.of(-20.0), blockWorld(), fakeSource(() => 200.0))], [-20.0]);
+});
+
+test('area_sea rim is the same alone and in a bigger window', async () => {
+  const getTile = blockWorld();
+  const cols = [96, 97, 98, 99, 100, 106, 107, 108, 109];
+  const [lon, lat] = rowPositions(cols);
+  const own = Float64Array.of(-20.0, -3.0, -20.0, -20.0, 3.0, 3.0, -20.0, -20.0, -7.0);
+  const [farLon, farLat] = rowPositions([60, 70], 100);
+  const together = (await areaSea(Float64Array.of(...farLon, ...lon), Float64Array.of(...farLat, ...lat), Float64Array.of(-5.0, -6.0, ...own),
+    getTile, fakeSource(null))).subarray(2);
+  const alone = [];
+  for (let i = 0; i < cols.length; i++) {
+    alone.push((await areaSea(lon.subarray(i, i + 1), lat.subarray(i, i + 1), own.subarray(i, i + 1), getTile, fakeSource(null)))[0]);
+  }
+  assert.deepEqual([...together], alone);
+  assert.ok(alone[0] === -20.0 && alone[3] < -30.0 && alone[8] === -7.0);
+});
+
+test('area_sea refuses a rim it has no GLO-90 for, and reads none without one', async () => {
+  const [lon, lat] = rowPositions([99]);
+  await assert.rejects(areaSea(lon, lat, Float64Array.of(-20.0), blockWorld(), null), /no Copernicus ground data/);
+  // no fake-land candidate near (all real sea): nothing to read
+  close(await areaSea(lon, lat, Float64Array.of(-20.0), flat(-40.0), null), [-20.0], 0);
+});
+
+test('a fine blend loads GLO-90 for the rim only where fake land is near', async () => {
+  const [lonRim, lat] = pixelPosition(32 * 256 + 99, 8 * 256 + 103);
+  let loads = 0;
+  const cop90 = async () => { loads++; return fakeSource(null); };
+  const deps = { boxes: [], cop30: fakeSource(null), cop90, getTile: flat(-40.0) };
+  await blendCopernicus(grid([[-20.0]]), Float64Array.of(lonRim[0]), lat, 30.0, true, deps);
+  assert.equal(loads, 0, 'no fake land near: GLO-90 not loaded');
+  const out = await blendCopernicus(grid([[-20.0, -20.0]]), Float64Array.of(lonRim[0], lonRim[0] + 1e-4), lat, 30.0, true,
+    { ...deps, getTile: blockWorld(3.0, 7, [32, 8]) });
+  assert.equal(loads, 1, 'loaded once');
+  assert.ok(out.data[0] < -30.0, `${out.data[0]}`);
+});
+
+test('blend gives the rim the fill', async () => {
+  const [lonRim, lat] = pixelPosition(32 * 256 + 99, 8 * 256 + 103);
+  const [lonOut] = pixelPosition(32 * 256 + 97, 8 * 256 + 103);
+  assert.ok(lat[0] > 60.5);
+  const out = await blendCopernicus(grid([[-20.0, -20.0]]), Float64Array.of(lonOut[0], lonRim[0]), lat, 500.0, false,
+    { boxes: [], cop90: fakeSource(null), getTile: blockWorld(3.0, 7, [32, 8]) });
+  assert.ok(out.data[0] === -20.0 && out.data[1] < -30.0, [...out.data].join());
 });
 
 for (const [dcol, drow, reached] of [[8, 0, true], [-8, 0, true], [0, 8, true], [0, -8, true], [8, 8, true],
@@ -321,6 +419,7 @@ for (const key of ['north', 'box', 'strip']) {
     const deps = { boxes: fx.boxes, cop30: setOf('30'), cop90: setOf('90'), getTile: seaTile };
     const out = await blendCopernicus(elev, win.lons, win.lats, win.footprint, win.fine, deps);
     sameBits(out.data, win.blended, 'blended');
+    if (key === 'north') assert.ok(win.rimCells > 0, 'the rim round the fake-land block changed some cells');
     assert.ok(out.data.some((x, i) => x !== win.terrarium[i]), 'the blend changed something');
     assert.ok(out.data.some((x, i) => x === win.terrarium[i]), 'and left something alone');
     if (win.final) {

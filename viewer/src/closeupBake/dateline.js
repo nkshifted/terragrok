@@ -17,7 +17,7 @@ import { mosaicOfTiles } from './elevation.js';
 export const STRIP_DEG = (4 * 360) / 1024; // the four bad zoom-10 columns on each side of 180 degrees
 export const BLEND_DEG = 0.1; // beyond the strip, Copernicus ramps to Terrarium over this much longitude
 export const SEA_Z = 6; // the finest Terrarium zoom placed correctly at 180 degrees
-const M_PER_DEG = 111_320.0;
+export const M_PER_DEG = 111_320.0;
 const TILE_SLACK_DEG = 0.002; // GLO-30 tiles are offset from whole degrees by half a pixel
 export const SEA_CEILING_M = -1.0; // sea under the strip is never at or above sea level
 export const LAND_MIN_M = 0.01; // a footprint's mean must be above this to be land

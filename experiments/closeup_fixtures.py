@@ -348,6 +348,10 @@ def write_constants():
         "FINE_BELOW_M": earth_copernicus.FINE_BELOW_M,
         "QUANT_M": earth_copernicus.QUANT_M,
         "SEA_REACH_PX": earth_copernicus.SEA_REACH_PX,
+        "OWN_SEA_M": earth_copernicus.OWN_SEA_M,
+        "FAKE_LAND_MAX_M": earth_copernicus.FAKE_LAND_MAX_M,
+        "FAKE_BLOCK_PX": earth_copernicus.FAKE_BLOCK_PX,
+        "FAKE_RIM_PX": earth_copernicus.FAKE_RIM_PX,
     }
     write_json("constants", consts)
     lines = [
@@ -954,7 +958,8 @@ def write_copernicus():
     reading of the caller's own (some of it sea below OWN_SEA_M, some fake land).
 
       north  59.2..61.3 N at 10.2..10.8 E, 500 m footprint: GLO-90 ("90" set, i16), across the ramp;
-             tile N60 E010 is missing (open ocean, so area_sea gives the sea there)
+             tile N60 E010 is missing (open ocean, so area_sea gives the sea there), with a 7 x 7
+             block of fake land in the zoom-6 sea there (its rim takes the fill)
       box    a bad box south of 60 N (40.3..40.6 N, 5..6 E), 500 m footprint: GLO-90, the box's ramp
       strip  66.4..66.6 N, 179.2..180.3 E (past 180, as a close-up's columns run), 30 m footprint:
              GLO-30 ("30" set: f32 strip tiles, which the area reads quantised half to even), then the strip
@@ -994,6 +999,7 @@ def write_copernicus():
         return out, tr
 
     sea_tiles = {}
+    rim_y0 = int(ed.sea_v(np.array([60.52]))[0] * 256 * 2**ed.SEA_Z)
 
     def sea_tile(z, x, y):
         key = f"{z}/{x % 2**z}/{y}"
@@ -1001,6 +1007,9 @@ def write_copernicus():
             px, py = np.meshgrid((x % 2**z) * 256 + np.arange(256) + 0.5, y * 256 + np.arange(256) + 0.5)
             depth = -60.0 - 45.0 * np.sin(px * 1.3) * np.cos(py * 0.7) - 20.0 * np.sin(px / 5.0 + py / 3.0)
             depth = np.where((px + py) % 23 < 2, 6.0, depth)  # banks above sea level: the ceiling holds them under
+            # A block of fake land under the north window's open sea (60.44..60.52 N, 10.44..10.60 E):
+            # the caller's own sea within FAKE_RIM_PX of it takes the fill
+            depth = np.where((px >= 8667) & (px < 8674) & (py >= rim_y0) & (py < rim_y0 + 7), 4.0, depth)
             sea_tiles[key] = (np.round(depth * 8.0) / 8.0).astype(np.float32)
         return sea_tiles[key]
 
@@ -1009,7 +1018,8 @@ def write_copernicus():
     ed._terrarium_tile = sea_tile
 
     with tempfile.TemporaryDirectory() as tmp:
-        cp.cut_copernicus(Path(tmp), "90", [[59, 61, 10, 10], [40, 40, 4, 6]], tile, chunk=128)
+        # The "90" set covers the strip's tiles too (the north is in both sets): the rim's fake-land test reads GLO-90
+        cp.cut_copernicus(Path(tmp), "90", [[59, 61, 10, 10], [40, 40, 4, 6], [66, 66, 179, -180], [65, 65, 179, 179]], tile, chunk=128)
         cp.cut_copernicus(Path(tmp), "30", [[66, 66, 179, -180], [65, 65, 179, 179]], tile, chunk=128)
         files = {which: _served_files(Path(tmp) / cp.COPERNICUS_FOLDERS[which]) for which in ("30", "90")}
 
@@ -1026,7 +1036,13 @@ def write_copernicus():
                 + rng.normal(0, 4, (n, n)) - 8.0).astype(np.float32)
         fine = footprint < ecp.FINE_BELOW_M
         blended = ecp.blend_copernicus(terr, lons, lats, footprint, fine, boxes, det=True)
-        win = {"lons": enc(lons), "lats": enc(lats), "footprint": footprint, "fine": bool(fine), "terrarium": enc(terr),
+        # The cells the rim round fake land changed (no fake land above -inf m: no rim)
+        cap, ecp.FAKE_LAND_MAX_M = ecp.FAKE_LAND_MAX_M, -np.inf
+        rim_cells = int((ecp.blend_copernicus(terr, lons, lats, footprint, fine, boxes, det=True) != blended).sum())
+        ecp.FAKE_LAND_MAX_M = cap
+        if key == "north" and not rim_cells:
+            raise SystemExit("the north window's fake-land block left no rim: move it")
+        win = {"rimCells": rim_cells, "lons": enc(lons), "lats": enc(lats), "footprint": footprint, "fine": bool(fine), "terrarium": enc(terr),
                "weight": enc(ecp.area_weight(*np.meshgrid(lons, lats), boxes)), "blended": enc(blended)}
         if key == "strip":
             win["final"] = enc(ed.blend_dateline(blended, lons, lats, footprint, det=True))

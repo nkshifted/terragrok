@@ -131,6 +131,18 @@ there. South of 60°N it is mostly built from 30 m SRTM, about as sharp as Coper
   the zoom-6 data too, so along its middle the 9 × 9 window saw only fake land and gave the −1 m
   cap (a walkable wading strip), and elsewhere the minimum was deeper than the smooth sea outside
   (a visible frame). Averaging only real sea from twice the reach follows the sea round the block.
+- **The rim round fake land is filled too.** `earth_bake.sea_level_water` turns the fake
+  rectangle's flat outer bands into a −20 m "unsounded" trench a few zoom-10 pixels wide, just
+  inside and beside it; below −1 m, it was kept as own sea and drew a deep outline round the
+  filled rectangle. So own sea is not kept within `FAKE_RIM_PX = 1` zoom-6 pixel of a solid block
+  of fake land: a zoom-6 pixel is fake land if its Terrarium zoom-6 height is above −1 m and at
+  most `FAKE_LAND_MAX_M = 10` m (the top of the flat-sea range: only such sheets become the
+  trench; real islands a pixel off, 100 m and more at zoom 6, stay out) and GLO-90 averaged over
+  the pixel is sea; only blocks `FAKE_BLOCK_PX = 5` pixels square count (the Kanin rectangle is 9
+  wide; fjord sides and islands a pixel off make thin or small patches: none in Sognefjord,
+  Geiranger, Trondheimsfjord or Lofoten). Decided on the fixed zoom-6 grid from fixed data, so it is
+  a function of position only; the GLO-90 reads reach `FAKE_TEST_REACH_DEG` (6 zoom-6 pixels)
+  past a position, which the "90" set's box tiles include.
 - **BedMachine still wins.** `apply_ice` runs after the elevation read in both bakes and replaces
   the heights wherever BedMachine covers (Greenland's ice, ice-free land and nearby sea floor), as
   today. Greenland defects inside that cover are already hidden; Copernicus fixes the ones outside

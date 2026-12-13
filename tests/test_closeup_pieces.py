@@ -546,7 +546,8 @@ def test_asked_rects_cover_north_boxes_and_strip():
     box_floors = ({(la, 154) for la in (54, 55, 56)} | {(la, 155) for la in (54, 55, 56)}
                   | {(la, lo) for la in (-4,) for lo in (179, -180)}
                   | {(la, lo) for la in (9, 10, 11) for lo in (-71, -70, -69)})
-    assert f90 == north | box_floors
+    # GLO-90 reaches FAKE_TEST_REACH_DEG further (the sea's fake-land rim): -3.1 S + 0.05 + 0.13 is in floor -3
+    assert f90 == north | box_floors | {(-3, 179), (-3, -180)}
     assert f30 == north | box_floors | strip
     assert [-86, 85, 178, -179] in r30
     # the blend reaches: 59.5 N ramp starts in floor 59; a box edge at 155.0261 + 0.05 stays in 155
@@ -697,6 +698,17 @@ def test_drop_source_also_deletes_the_source_of_a_resumed_tile(tmp_path, monkeyp
     tif.write_bytes(b"x")
     cp.cut_copernicus(out, "30", [[60, 60, 100, 100]], lambda la, lo: _cop_tile(la, lo), drop_source=True, chunk=256)
     assert not tif.exists()
+
+
+def test_glo90_box_rects_reach_the_fake_land_rim():
+    # The Gulf of Aden box's west edge, 50.07 E: blended to 50.02, in floor 50 for "30"; the sea's
+    # fake-land test reads GLO-90 up to FAKE_TEST_REACH_DEG (6 zoom-6 pixels) further, into floor 49
+    import earth_copernicus as ec
+
+    box = [(50.07, 14.9564, 50.4253, 15.0074)]
+    assert ec.FAKE_TEST_REACH_DEG == 6 * 360.0 / 16384
+    assert cp.asked_rects("30", box)[1] == [14, 15, 50, 50]
+    assert cp.asked_rects("90", box)[1] == [14, 15, 49, 50]
 
 
 def test_box_rects_include_the_widest_footprint_and_slack():
