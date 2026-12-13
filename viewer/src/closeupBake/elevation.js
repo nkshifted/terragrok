@@ -1,10 +1,13 @@
-// Elevation for the browser's close-up bake: earth_closeup.read_elevation (with the 180 degree
-// dateline blend of dateline.js) and the earth_bake helpers under it, ported in the same order of
-// operations and with float32 where the Python is float32.
+// Elevation for the browser's close-up bake: earth_closeup.read_elevation (with the north's and the
+// bad boxes' Copernicus blend of copernicus.js, then the 180 degree dateline blend of dateline.js)
+// and the earth_bake helpers under it, ported in the same order of operations and with float32
+// where the Python is float32.
 import { RADIANS_PER_DEGREE, mercToLonLat } from './geo.js';
 import { decodeTerrariumPng } from './png.js';
 import { gaussianFilter, mapCoordinates1 } from './ndimage.js';
 import { blendDateline, touchesStrip, windowLonLat } from './dateline.js';
+import { blendCopernicus } from './copernicus.js';
+import { FINE_BELOW_M } from './constants.js';
 
 /** @typedef {import('./ndimage.js').Grid} Grid */
 
@@ -203,16 +206,20 @@ export function seaLevelWater(mosaic, coarse) {
 
 /**
  * earth_closeup.read_elevation: real elevation (m) at Mercator positions u (columns) x v (rows),
- * from the coarsest Terrarium zoom whose pixels are no bigger than the close-up's, with the ground
- * near 180 degrees blended in from `copernicus` (dateline.js copernicusSource).
+ * from the coarsest Terrarium zoom whose pixels are no bigger than the close-up's, with Copernicus
+ * blended in north of 60 degrees N and in the bad boxes (copernicus.js blendCopernicus: GLO-30 where
+ * a pixel is under FINE_BELOW_M across), then the ground near 180 degrees (dateline.js blendDateline).
+ * `sources.boxes` are index.json's "defects"; cop30 and cop90 are dateline.js copernicusSource of
+ * sets "30" and "90", each needed only where it is read (a read without it throws). With no
+ * `sources`, there are no boxes and no Copernicus data.
  * @param {Float64Array} u
  * @param {Float64Array} v
  * @param {number} realMPerPx
  * @param {(z: number, x: number, y: number) => Promise<Float32Array>} getTile 256 x 256 metres; x already wrapped
- * @param {ReturnType<import('./dateline.js').copernicusSource> | null} [copernicus] needed only near 180 degrees
+ * @param {{boxes: Array<[number, number, number, number]>, cop30?: object | null, cop90?: object | null} | null} [sources]
  * @returns {Promise<Grid>} Float32, v.length rows by u.length columns
  */
-export async function readElevation(u, v, realMPerPx, getTile, copernicus = null) {
+export async function readElevation(u, v, realMPerPx, getTile, sources = null) {
   const lat = mercToLonLat(0.5, v[Math.floor(v.length / 2)])[1];
   let z = Math.ceil(Math.log2((EARTH_CIRCUMFERENCE_M * Math.cos(lat * RADIANS_PER_DEGREE)) / (TILE * realMPerPx)));
   z = Math.min(Math.max(z, 0), 15);
@@ -234,11 +241,17 @@ export async function readElevation(u, v, realMPerPx, getTile, copernicus = null
       cols[i * nx + j] = sx[j] - tx0 * TILE;
     }
   }
-  const elev = mapCoordinates1(mosaic, rows, cols, ny, nx);
-  // Near 180 degrees Terrarium is misplaced: the ground there comes from dateline.js
+  let elev = mapCoordinates1(mosaic, rows, cols, ny, nx);
   const { lonCols, latRows } = windowLonLat(u, v);
-  if (!copernicus && touchesStrip(Math.min(...lonCols), Math.max(...lonCols))) {
+  // North of 60 N and in the source's bad boxes the ground comes from Copernicus: GLO-30 where a
+  // pixel is under FINE_BELOW_M across. Then the 180-degree strip, which wins.
+  const cop30 = sources?.cop30 ?? null;
+  elev = await blendCopernicus(elev, lonCols, latRows, realMPerPx, realMPerPx < FINE_BELOW_M, {
+    boxes: sources?.boxes ?? [], cop30, cop90: sources?.cop90 ?? null, getTile,
+  });
+  // Near 180 degrees Terrarium is misplaced: the ground there comes from dateline.js
+  if (!cop30 && touchesStrip(Math.min(...lonCols), Math.max(...lonCols))) {
     throw new Error('the close-up data index has no ground data near 180°');
   }
-  return blendDateline(elev, lonCols, latRows, realMPerPx, { copernicus, getTile });
+  return blendDateline(elev, lonCols, latRows, realMPerPx, { copernicus: cop30, getTile });
 }

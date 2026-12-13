@@ -2,9 +2,11 @@
 // operation for operation and in the same float64 arithmetic, so it agrees with Python to the bit.
 // AWS Terrarium's zoom-10 columns within STRIP_DEG of 180 degrees are misplaced (terragrok-0cv);
 // there the land comes from Copernicus DEM GLO-30 and the sea floor from Terrarium zoom 6. GLO-30's
-// bucket sends no CORS header, so its tiles are read from the chunks closeup_pieces.py --dateline
-// cuts (format in that script's docstring). No three.js or DOM here: this runs under node for the tests.
+// bucket sends no CORS header, so its tiles are read from the chunks closeup_pieces.py --copernicus
+// and --dateline cut (format in that script's docstring). copernicus.js reuses datelineElevation for
+// the north and the bad boxes. No three.js or DOM here: this runs under node for the tests.
 import { gunzip } from '../tilePack.js';
+import { QUANT_M } from './constants.js';
 import { RADIANS_PER_DEGREE, mercToLonLat } from './geo.js';
 import { mapCoordinates1 } from './ndimage.js';
 import { mosaicOfTiles } from './elevation.js';
@@ -30,7 +32,7 @@ function pyMod(a, b) {
 const wrap = (lon) => pyMod(lon + 180.0, 360.0) - 180.0;
 
 /** earth_dateline._unwrap: longitudes made continuous around the array's middle element. */
-function unwrap(lon) {
+export function unwrap(lon) {
   const ref = lon[lon.length >> 1];
   return Float64Array.from(lon, (x) => ref + pyMod(x - ref + 180.0, 360.0) - 180.0);
 }
@@ -54,25 +56,30 @@ export function touchesStrip(lonMin, lonMax) {
   return lonMax > edge || lonMin < -edge;
 }
 
-/** earth_dateline.copernicus_name */
-export function copernicusName(latFloor, lonFloor) {
+/** earth_dateline.copernicus_name (GLO-30); set "90" is closeup_pieces._tile_name's GLO-90 name */
+export function copernicusName(latFloor, lonFloor, set = '30') {
   const ns = `${latFloor >= 0 ? 'N' : 'S'}${String(Math.abs(latFloor)).padStart(2, '0')}`;
   const ew = `${lonFloor >= 0 ? 'E' : 'W'}${String(Math.abs(lonFloor)).padStart(3, '0')}`;
-  return `Copernicus_DSM_COG_10_${ns}_00_${ew}_00_DEM`;
+  return `Copernicus_DSM_COG_${set === '90' ? 30 : 10}_${ns}_00_${ew}_00_DEM`;
+}
+
+/** Whether (latFloor, lonFloor) is in one of a sub-index's `asked` rectangles (lonFloor0 > lonFloor1 wraps). */
+function isAsked(asked, la, lo) {
+  return asked.some(([la0, la1, lo0, lo1]) => la >= la0 && la <= la1 && (lo0 <= lo1 ? lo >= lo0 && lo <= lo1 : lo >= lo0 || lo <= lo1));
 }
 
 /**
- * The Copernicus tiles as closeup_pieces cut them. `sub` is copernicus/index.json; `get(path)`
- * resolves a path under copernicus/ to the gzipped chunk (an ArrayBuffer).
- * - tile(latFloor, lonFloor): {name, h, w, a, c, e, f, entry}, or null where there is no tile (open
- *   ocean, as earth_dateline's `.missing`). Throws for a tile outside the columns and rows cut.
- * - read(tile, r0, r1, c0, c1): the tile's rows r0:r1, columns c0:c1 as float32, row-major. A chunk
- *   the tile does not list is +0.0 throughout.
+ * One set of Copernicus tiles as closeup_pieces cut them. `sub` is the set's sub-index
+ * (copernicus/index.json for set "30", copernicus90/index.json for "90"); `get(path)` resolves a
+ * path under the set's folder to the gzipped chunk (an ArrayBuffer).
+ * - tile(latFloor, lonFloor): {name, h, w, a, c, e, f, entry}, or null where there is no tile (asked
+ *   and not listed: open ocean, as earth_dateline's `.missing`). Throws for a tile outside `asked`.
+ * - read(tile, r0, r1, c0, c1): the tile's rows r0:r1, columns c0:c1 as float32, row-major: f32
+ *   chunks as they are, i16 chunks as int16 * QUANT_M. A chunk the tile does not list is +0.0 throughout.
  * - bytes(tile, r0, r1, c0, c1): the size of the chunk files that read fetches.
  */
-export function copernicusSource(sub, get) {
+export function copernicusSource(sub, get, set = '30') {
   const { chunk } = sub;
-  const lonFloors = new Set(sub.lonFloors);
   const chunkRange = (t, r0, r1, c0, c1) => {
     const out = [];
     const chunkCols = Math.ceil(t.w / chunk);
@@ -86,12 +93,11 @@ export function copernicusSource(sub, get) {
   };
   return {
     tile(latFloor, lonFloor) {
-      if (!lonFloors.has(lonFloor) || latFloor < sub.latFloors[0] || latFloor > sub.latFloors[1]) {
-        throw new Error(`no Copernicus data was cut for ${latFloor}, ${lonFloor}`);
-      }
-      const name = copernicusName(latFloor, lonFloor);
+      if (!isAsked(sub.asked, latFloor, lonFloor)) throw new Error(`no Copernicus data was cut for ${latFloor}, ${lonFloor}`);
+      const name = copernicusName(latFloor, lonFloor, set);
       const entry = sub.tiles[name];
       if (!entry) return null;
+      if (entry.dtype !== 'f32' && entry.dtype !== 'i16') throw new Error(`Copernicus tile ${name} has an unknown dtype ${entry.dtype}`);
       const [a, , c, , e, f] = entry.transform;
       const listed = new Map(entry.chunks.map((k, i) => [k, i]));
       return { name, h: entry.shape[0], w: entry.shape[1], a, c, e, f, entry, listed };
@@ -105,17 +111,25 @@ export function copernicusSource(sub, get) {
       await Promise.all(chunkRange(t, r0, r1, c0, c1).map(async ({ cr, cc }) => {
         const path = `${t.name}/${cr}_${cc}.binz`;
         const buf = await get(path);
-        if (!buf) throw new Error(`the ground data near 180° could not be fetched (${path})`);
+        if (!buf) throw new Error(`the Copernicus ground data could not be fetched (${path})`);
         const raw = await gunzip(buf);
         const ch = Math.min(chunk, t.h - cr * chunk), cw = Math.min(chunk, t.w - cc * chunk);
         const n = ch * cw;
-        if (raw.length !== 4 * n) throw new Error(`Copernicus chunk ${path} is the wrong size`);
-        // byte planes back into little-endian float32
-        const le = new Uint8Array(4 * n);
-        for (let i = 0; i < n; i++) {
-          le[4 * i] = raw[i]; le[4 * i + 1] = raw[n + i]; le[4 * i + 2] = raw[2 * n + i]; le[4 * i + 3] = raw[3 * n + i];
+        const i16 = t.entry.dtype === 'i16';
+        if (raw.length !== (i16 ? 2 : 4) * n) throw new Error(`Copernicus chunk ${path} is the wrong size`);
+        let px;
+        if (i16) {
+          // byte planes back into int16 (low bytes, then high), times QUANT_M: exact in float32
+          px = new Float32Array(n);
+          for (let i = 0; i < n; i++) px[i] = (((raw[n + i] << 24) | (raw[i] << 16)) >> 16) * QUANT_M;
+        } else {
+          // byte planes back into little-endian float32
+          const le = new Uint8Array(4 * n);
+          for (let i = 0; i < n; i++) {
+            le[4 * i] = raw[i]; le[4 * i + 1] = raw[n + i]; le[4 * i + 2] = raw[2 * n + i]; le[4 * i + 3] = raw[3 * n + i];
+          }
+          px = new Float32Array(le.buffer);
         }
-        const px = new Float32Array(le.buffer);
         const y0 = cr * chunk, x0 = cc * chunk;
         for (let y = Math.max(r0, y0); y < Math.min(r1, y0 + ch); y++) {
           for (let x = Math.max(c0, x0); x < Math.min(c1, x0 + cw); x++) out[(y - r0) * w + (x - c0)] = px[(y - y0) * cw + (x - x0)];
@@ -127,16 +141,35 @@ export function copernicusSource(sub, get) {
 }
 
 /**
+ * The strip's view of set "30": its tiles at the strip's longitudes are f32, the raw GLO-30
+ * earth_dateline reads. An i16 tile there (already quantised) could not give Python's numbers, so it
+ * is refused rather than read.
+ * @param {ReturnType<typeof copernicusSource>} source
+ */
+export function stripSource(source) {
+  return {
+    ...source,
+    tile(latFloor, lonFloor) {
+      const t = source.tile(latFloor, lonFloor);
+      if (t && t.entry.dtype !== 'f32') throw new Error(`the Copernicus tile ${t.name} near 180° is not raw (f32)`);
+      return t;
+    },
+  };
+}
+
+/**
  * The tiles dateline_elevation reads for these positions, and per tile the boxes it sums: the
  * clipped column and row bounds (x0, x1, y0, y1) of each position it hits, and the rows r0:r1 and
  * columns c0:c1 of the tile its summed-area table covers. Nothing is fetched.
  */
 function plan(lonIn, lat, footprintM, source) {
   const n = lat.length;
+  const fpAt = typeof footprintM === 'number' ? () => footprintM : (p) => footprintM[p];
   const halfLat = new Float64Array(n), halfLon = new Float64Array(n), lat0 = new Float64Array(n), lat1 = new Float64Array(n);
   for (let p = 0; p < n; p++) {
-    if (!(footprintM > 0)) throw new Error('footprint_m must be positive');
-    halfLat[p] = footprintM / 2.0 / M_PER_DEG;
+    const fp = fpAt(p);
+    if (!(fp > 0)) throw new Error('footprint_m must be positive');
+    halfLat[p] = fp / 2.0 / M_PER_DEG;
     halfLon[p] = halfLat[p] / Math.max(Math.cos(lat[p] * RADIANS_PER_DEGREE), 1e-6);
     lat0[p] = lat[p] - halfLat[p];
     lat1[p] = lat[p] + halfLat[p];
@@ -187,6 +220,15 @@ function satAt(sat, h, w, y, x) {
   return top * (1 - fy) + bot * fy;
 }
 
+/**
+ * Web Mercator v of a latitude as earth_dateline.terrarium_sea and earth_copernicus.area_sea compute
+ * it (clipped to the map, then numpy's expression in the same order), so both readers agree with Python.
+ */
+export function seaV(latDeg) {
+  const lat = Math.min(Math.max(latDeg, -85.05112878), 85.05112878);
+  return (1.0 - Math.log(Math.tan(Math.PI / 4 + (lat * RADIANS_PER_DEGREE) / 2)) / Math.PI) / 2.0;
+}
+
 /** earth_dateline.terrarium_sea: Terrarium zoom-6 heights (bilinear) at each position. */
 async function terrariumSea(lonDeg, latDeg, getTile) {
   const n = lonDeg.length;
@@ -195,10 +237,8 @@ async function terrariumSea(lonDeg, latDeg, getTile) {
   const x = new Float64Array(n), y = new Float64Array(n);
   let xMin = Infinity, xMax = -Infinity, yMin = Infinity, yMax = -Infinity;
   for (let i = 0; i < n; i++) {
-    const lat = Math.min(Math.max(latDeg[i], -85.05112878), 85.05112878);
     x[i] = ((lon[i] + 180.0) / 360.0) * world - 0.5;
-    const v = (1.0 - Math.log(Math.tan(Math.PI / 4 + (lat * RADIANS_PER_DEGREE) / 2)) / Math.PI) / 2.0;
-    y[i] = v * world - 0.5;
+    y[i] = seaV(latDeg[i]) * world - 0.5;
     xMin = Math.min(xMin, x[i]); xMax = Math.max(xMax, x[i]); yMin = Math.min(yMin, y[i]); yMax = Math.max(yMax, y[i]);
   }
   const tx0 = Math.floor(xMin / 256), tx1 = Math.floor((xMax + 1) / 256);
@@ -212,10 +252,13 @@ async function terrariumSea(lonDeg, latDeg, getTile) {
  * earth_dateline.dateline_elevation: real heights (metres, sea floor negative) for the strip at
  * each position, Copernicus averaged over a box `footprintM` across, Terrarium zoom 6 where that is
  * sea. Positions are flat arrays, in the order Python's arrays hold them (C order).
+ * `deps.copernicus` is Python's tile_reader (a copernicusSource, or a wrapper of one) and
+ * `deps.sea(lons, lats)` its sea_reader (default terrarium_sea through `deps.getTile`).
  * @param {Float64Array} lons
  * @param {Float64Array} lats
- * @param {number} footprintM
- * @param {{copernicus: ReturnType<typeof copernicusSource>, getTile: (z: number, x: number, y: number) => Promise<Float32Array>}} deps
+ * @param {number | ArrayLike<number>} footprintM one value, or one per position
+ * @param {{copernicus: ReturnType<typeof copernicusSource>, getTile: (z: number, x: number, y: number) => Promise<Float32Array>,
+ *   sea?: (lons: Float64Array, lats: Float64Array) => Promise<ArrayLike<number>>}} deps
  * @returns {Promise<Float32Array>}
  */
 export async function datelineElevation(lons, lats, footprintM, deps) {
@@ -252,7 +295,8 @@ export async function datelineElevation(lons, lats, footprintM, deps) {
     if (!(mean > LAND_MIN_M)) sea.push(p);
   }
   if (sea.length) {
-    const depth = await terrariumSea(Float64Array.from(sea, (p) => lons[p]), Float64Array.from(sea, (p) => lats[p]), deps.getTile);
+    const seaLons = Float64Array.from(sea, (p) => lons[p]), seaLats = Float64Array.from(sea, (p) => lats[p]);
+    const depth = await (deps.sea ? deps.sea(seaLons, seaLats) : terrariumSea(seaLons, seaLats, deps.getTile));
     sea.forEach((p, i) => { out[p] = Math.min(depth[i], SEA_CEILING_M); });
   }
   return out;
@@ -292,7 +336,7 @@ function strip(lonCols, latRows) {
 export async function blendDateline(elev, lonCols, latRows, footprintM, deps) {
   const s = strip(lonCols, latRows);
   if (!s) return elev;
-  const ground = await datelineElevation(s.lons, s.lats, footprintM, deps);
+  const ground = await datelineElevation(s.lons, s.lats, footprintM, { ...deps, copernicus: stripSource(deps.copernicus) });
   const out = Float32Array.from(elev.data);
   const nc = s.cols.length;
   for (let i = 0; i < elev.ny; i++) {
@@ -318,7 +362,19 @@ export function windowLonLat(u, v) {
 }
 
 /**
- * The bytes of Copernicus chunks the blend fetches for a window, from copernicus/index.json alone.
+ * The bytes of Copernicus chunks datelineElevation fetches for these positions from `source`
+ * (nothing is fetched: only the sub-index is read).
+ * @param {Float64Array} lons
+ * @param {Float64Array} lats
+ * @param {number | ArrayLike<number>} footprintM
+ * @param {ReturnType<typeof copernicusSource>} source
+ */
+export function fetchBytes(lons, lats, footprintM, source) {
+  return plan(lons, lats, footprintM, source).reads.reduce((sum, r) => sum + source.bytes(r.t, r.r0, r.r1, r.c0, r.c1), 0);
+}
+
+/**
+ * The bytes of Copernicus chunks the strip's blend fetches for a window, from copernicus/index.json alone.
  * @param {Float64Array} lonCols
  * @param {Float64Array} latRows
  * @param {number} footprintM
@@ -327,6 +383,5 @@ export function windowLonLat(u, v) {
 export function copernicusBytes(lonCols, latRows, footprintM, sub) {
   const s = strip(lonCols, latRows);
   if (!s) return 0;
-  const source = copernicusSource(sub, () => null);
-  return plan(s.lons, s.lats, footprintM, source).reads.reduce((sum, r) => sum + source.bytes(r.t, r.r0, r.r1, r.c0, r.c1), 0);
+  return fetchBytes(s.lons, s.lats, footprintM, stripSource(copernicusSource(sub, () => null, '30')));
 }

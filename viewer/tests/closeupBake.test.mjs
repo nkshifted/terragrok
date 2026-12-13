@@ -54,7 +54,7 @@ function piecesServer({ ice = false, hydro = true, km = KM, dry = null } = {}) {
     }
   }
   served.set('dry.binz', dryPiece(dry));
-  const index = { version: 5, tiles, climateGrid: SOURCES_GRID, dry: { piece: 'dry.binz', size: DRY_SIZE, version: 6 } };
+  const index = { version: 6, tiles, climateGrid: SOURCES_GRID, defects: [], dry: { piece: 'dry.binz', size: DRY_SIZE, version: 6 } };
   served.set('index.json', new TextEncoder().encode(JSON.stringify(index)).buffer);
   return async (path) => served.get(path) ?? null;
 }
@@ -229,10 +229,10 @@ test('tiles marked for ice that no grid reaches bake as without ice, fetching no
 });
 
 test('an index of another version (no climate grid) is refused', async () => {
-  const v5 = piecesServer();
+  const v6 = piecesServer();
   const v4 = async (path) => {
-    if (path !== 'index.json') return v5(path);
-    const index = JSON.parse(new TextDecoder().decode(await v5(path)));
+    if (path !== 'index.json') return v6(path);
+    const index = JSON.parse(new TextDecoder().decode(await v6(path)));
     return new TextEncoder().encode(JSON.stringify({ ...index, version: 4 })).buffer;
   };
   await assert.rejects(

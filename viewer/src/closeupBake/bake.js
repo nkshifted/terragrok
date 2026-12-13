@@ -3,6 +3,7 @@
 // worker (worker.js) in the browser.
 import { readElevation, fetchTerrariumTile } from './elevation.js';
 import { MAX_COPERNICUS_BYTES, copernicusBytes, copernicusSource, touchesStrip, windowLonLat } from './dateline.js';
+import { areaFetchBytes, quantisedSource, touchesArea } from './copernicus.js';
 import { PIECE_EXT, limitConcurrency, loadPieces, piecesFor } from './pieces.js';
 import { dryGround, dryWeight, parseDry } from './dry.js';
 import { gunzip } from '../tilePack.js';
@@ -18,7 +19,8 @@ import { pyRound } from './riverTrace.js';
 import { slug } from './slug.js';
 import { RADIANS_PER_DEGREE, pyMod1 } from './geo.js';
 import {
-  CLIMATE_PRECIP_RANGE, CLIMATE_TEMP_RANGE, CLIMATE_VERSION, DETAIL_SEED, HEIGHT_STEP, INLAND_MASK, MAX_SLOPE_DEG, SEA_MIN_DEPTH,
+  CLIMATE_PRECIP_RANGE, CLIMATE_TEMP_RANGE, CLIMATE_VERSION, DETAIL_SEED, FINE_BELOW_M, HEIGHT_STEP, INLAND_MASK, MAX_SLOPE_DEG,
+  SEA_MIN_DEPTH,
 } from './constants.js';
 
 const f = Math.fround;
@@ -32,7 +34,7 @@ const MIN_KM = 8.0, MAX_KM = 400.0;
 const MAX_LAT_DEG = 85.0511287798066;
 const CLIMATE_N = 512;
 const HYDRO_N = 1024;
-const INDEX_VERSION = 5; // closeup_pieces.INDEX_VERSION: gzipped .binz pieces, ice chunks, the dateline's Copernicus chunks, climateGrid
+const INDEX_VERSION = 6; // closeup_pieces.INDEX_VERSION: gzipped .binz pieces, ice chunks, climateGrid, the bad boxes and the Copernicus sets
 
 const abortError = () => new DOMException('The close-up bake was cancelled', 'AbortError');
 
@@ -72,44 +74,64 @@ function windowAxes(lat, lon, km, n) {
 }
 
 /**
- * The bytes of Copernicus chunks a close-up near 180 degrees fetches (0 away from it), from
- * copernicus/index.json alone.
+ * The bytes of Copernicus chunks a close-up fetches, from the sub-indexes alone: the north's and the
+ * bad boxes' blend (set "30" where a pixel is under FINE_BELOW_M across, else "90") plus the 180
+ * degree strip's (set "30"); a chunk both read is counted twice, as it is fetched twice. A set not
+ * in `subs` counts nothing.
  * @param {{lat: number, lon: number, km: number}} req
  * @param {number} tilePx
- * @param {object} sub copernicus/index.json
+ * @param {{boxes: Array<[number, number, number, number]>, subs: {30?: object, 90?: object}}} copernicus
  */
-export function datelineFetchBytes({ lat, lon, km }, tilePx, sub) {
+export function copernicusFetchBytes({ lat, lon, km }, tilePx, { boxes, subs }) {
   const { u, v } = windowAxes(lat, lon, km, tilePx);
   const { lonCols, latRows } = windowLonLat(u, v);
-  return copernicusBytes(lonCols, latRows, (km * 1000.0) / (tilePx - 1), sub);
+  const footprint = (km * 1000.0) / (tilePx - 1);
+  const fine = footprint < FINE_BELOW_M;
+  const area = subs[fine ? 30 : 90];
+  let size = subs[30] ? copernicusBytes(lonCols, latRows, footprint, subs[30]) : 0;
+  if (area) size += areaFetchBytes(lonCols, latRows, footprint, fine, boxes, quantisedSource(copernicusSource(area, () => null, fine ? '30' : '90')));
+  return size;
 }
 
-/** Whether a close-up's padded window reaches the 180 degree strip (or its blend). */
-function nearDateline(lat, lon, km, tilePx) {
-  const { u } = windowAxes(lat, lon, km, tilePx);
-  return touchesStrip(u[0] * 360.0 - 180.0, u[u.length - 1] * 360.0 - 180.0);
+/**
+ * The Copernicus sets a close-up reads: "30" near the 180 degree strip (or its blend) and for the
+ * north's and the bad boxes' blend where its pixels are under FINE_BELOW_M across, "90" for that
+ * blend otherwise. None away from all of them.
+ */
+function copernicusSetsFor(lat, lon, km, tilePx, boxes) {
+  const { u, v } = windowAxes(lat, lon, km, tilePx);
+  const { lonCols, latRows } = windowLonLat(u, v);
+  const strip = touchesStrip(lonCols[0], lonCols[lonCols.length - 1]);
+  // As blend_copernicus tests its window: the columns' and rows' extremes
+  const area = touchesArea(Math.min(...lonCols), Math.max(...lonCols), Math.min(...latRows), Math.max(...latRows), boxes);
+  const fine = (km * 1000.0) / (tilePx - 1) < FINE_BELOW_M;
+  const sets = new Set();
+  if (strip || (area && fine)) sets.add('30');
+  if (area && !fine) sets.add('90');
+  return { strip, sets };
 }
 
 /**
  * earth_closeup.create_closeup's checks, plus the ones the browser bake adds: the edge of the map,
- * and, given copernicus/index.json, a close-up near 180 degrees whose Copernicus chunks come to
- * more than MAX_COPERNICUS_BYTES.
+ * and, given the bad boxes and the Copernicus sub-indexes it reads, a close-up whose Copernicus
+ * chunks (both sets together) come to more than MAX_COPERNICUS_BYTES.
  * @param {{name: string, lat: number, lon: number, km: number}} req
  * @param {number} [tilePx]
- * @param {object | null} [dateline] copernicus/index.json
+ * @param {Parameters<typeof copernicusFetchBytes>[2] | null} [copernicus]
  * @returns {{id: string, title: string}}
  */
-export function checkRequest({ name, lat, lon, km }, tilePx = TILE_PX, dateline = null) {
+export function checkRequest({ name, lat, lon, km }, tilePx = TILE_PX, copernicus = null) {
   const tail = slug(name);
   if (!tail) throw new Error('the close-up needs a name with letters or digits in it');
   if (!(lat >= -85.0 && lat <= 85.0 && lon >= -180.0 && lon <= 180.0)) throw new Error('that is not a place on the map');
   if (!(km >= MIN_KM && km <= MAX_KM)) throw new Error(`a close-up shows between ${MIN_KM.toFixed(0)} and ${MAX_KM.toFixed(0)} km`);
   const { cv, padded } = windowOf(lat, lon, km, tilePx);
   if (cv - padded < 0 || cv + padded > 1) throw new Error("close-ups this close to the edge of the map can't be made yet");
-  if (dateline) {
-    const size = datelineFetchBytes({ lat, lon, km }, tilePx, dateline);
+  if (copernicus) {
+    const size = copernicusFetchBytes({ lat, lon, km }, tilePx, copernicus);
     if (size > MAX_COPERNICUS_BYTES) {
-      throw new Error(`there is too much ground data near 180° to fetch for a close-up this big (${(size / 1e6).toFixed(1)} MB, over ${(MAX_COPERNICUS_BYTES / 1e6).toFixed(0)} MB): try a smaller one`);
+      const where = copernicusSetsFor(lat, lon, km, tilePx, copernicus.boxes).strip ? ' near 180°' : '';
+      throw new Error(`there is too much ground data${where} to fetch for a close-up this big (${(size / 1e6).toFixed(1)} MB, over ${(MAX_COPERNICUS_BYTES / 1e6).toFixed(0)} MB): try a smaller one`);
     }
   }
   return { id: `earth_closeup_local_${tail}`, title: String(name).trim().slice(0, 60) };
@@ -174,17 +196,28 @@ export async function bakeCloseup(req, deps, opts = {}) {
   const indexBuf = await getPiece('index.json');
   if (!indexBuf) throw new Error('the close-up data index could not be fetched');
   const index = JSON.parse(new TextDecoder().decode(indexBuf));
-  if (index.version !== INDEX_VERSION || !index.climateGrid) throw new Error('the close-up data index is out of date');
-  // Near 180 degrees, the Copernicus ground: refused before any of it is fetched if it is too much
-  let copernicus = null;
-  if (nearDateline(lat, lon, km, n)) {
-    if (!index.dateline) throw new Error('the close-up data index has no ground data near 180°');
-    const subBuf = await getPiece(index.dateline.index);
-    if (!subBuf) throw new Error('the close-up data index has no ground data near 180°');
-    const sub = JSON.parse(new TextDecoder().decode(subBuf));
-    checkRequest(req, n, sub);
-    copernicus = copernicusSource(sub, (path) => getPiece(`copernicus/${path}`));
+  // Version 6 lists the bad boxes: without them the boxes' ground cannot be read as Python reads it
+  if (index.version !== INDEX_VERSION || !index.climateGrid || !Array.isArray(index.defects)) {
+    throw new Error('the close-up data index is out of date');
   }
+  // North of 60 N, in the bad boxes and near 180 degrees, the Copernicus ground: only the sets the
+  // window reads, refused before any chunk is fetched if it is too much
+  const boxes = index.defects;
+  const need = copernicusSetsFor(lat, lon, km, n, boxes);
+  const subs = {}, folders = {};
+  for (const set of need.sets) {
+    const missing = set === '30' && need.strip ? 'the close-up data index has no ground data near 180°'
+      : `the close-up data index has no Copernicus ground data here (GLO-${set})`;
+    const ref = index.copernicus?.[set];
+    if (!ref?.index) throw new Error(missing);
+    const subBuf = await getPiece(ref.index);
+    if (!subBuf) throw new Error(missing);
+    subs[set] = JSON.parse(new TextDecoder().decode(subBuf));
+    folders[set] = ref.index.replace(/[^/]*$/, ''); // copernicus/index.json -> copernicus/
+  }
+  if (need.sets.size) checkRequest(req, n, { boxes, subs });
+  const source = (set) => (subs[set] ? copernicusSource(subs[set], (path) => getPiece(`${folders[set]}${path}`), set) : null);
+  const copernicus = { boxes, cop30: source('30'), cop90: source('90') };
   const sources = await loadPieces(tiles, getPiece, index.tiles);
   // The planet's dry basins: ground below sea level the sea cannot reach (earth_ocean.py)
   if (!index.dry) throw new Error('the close-up data index is out of date');

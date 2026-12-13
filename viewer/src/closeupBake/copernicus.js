@@ -1,0 +1,239 @@
+// Ground from Copernicus DEM north of 60 degrees N and inside the source's bad boxes, for the
+// browser's close-up bake: a port of experiments/earth_copernicus.py, operation for operation and in
+// the same float64 arithmetic, so it agrees with Python to the bit. AWS Terrarium has stitching
+// defects there; the land comes from Copernicus (GLO-30 where a pixel is under FINE_BELOW_M across,
+// GLO-90 otherwise), averaged over the footprint by dateline.js's datelineElevation, and the sea from
+// the lowest zoom-6 Terrarium pixel near by. The chunks are closeup_pieces.py --copernicus's sets.
+// No three.js or DOM here: this runs under node for the tests.
+import {
+  BOX_BLEND_DEG, NORTH_BLEND_DEG, NORTH_LAT, QUANT_M, SEA_REACH_PX,
+} from './constants.js';
+import { SEA_CEILING_M, SEA_Z, datelineElevation, fetchBytes, seaV, unwrap } from './dateline.js';
+import { mosaicOfTiles } from './elevation.js';
+
+/** @typedef {import('./ndimage.js').Grid} Grid */
+/** @typedef {[number, number, number, number]} Box west, south, east, north */
+
+// earth_copernicus.QUANT_MAX_M: the largest height int16 * QUANT_M holds (8191.75 m)
+const QUANT_MAX_M = 32767 * QUANT_M;
+// earth_copernicus.OWN_SEA_M: under this the caller's own Terrarium height is already sea and is kept
+const OWN_SEA_M = -1.0;
+
+/**
+ * numpy's round (np.round, np.rint): halves go to the even integer (0.5 -> 0, 1.5 -> 2, -2.5 -> -2),
+ * where Math.round sends them up. The sign of zero is numpy's too (-0.5 -> -0).
+ */
+export function roundHalfEven(x) {
+  const r = Math.round(x); // halves up; exact for every double
+  // a half that Math.round sent up to an odd integer goes back down to the even one
+  return r - x === 0.5 && r % 2 !== 0 ? r - 1 : r;
+}
+
+/**
+ * earth_copernicus.quantised on some of a tile's heights: float32(round(h / QUANT_M) * QUANT_M),
+ * half to even, in float64 and then to float32 (Math.fround). A rounded height beyond
+ * +-QUANT_MAX_M throws, as the Python raises ValueError. (Python checks the whole tile; this checks
+ * the pixels read.)
+ * @param {Float32Array} heights
+ * @param {string} what the tile, for the message
+ * @returns {Float32Array}
+ */
+export function quantise(heights, what) {
+  const out = new Float32Array(heights.length);
+  for (let i = 0; i < heights.length; i++) {
+    const q = Math.fround(roundHalfEven(heights[i] / QUANT_M) * QUANT_M);
+    if (q > QUANT_MAX_M || q < -QUANT_MAX_M) throw new Error(`tile ${what} has heights beyond +-${QUANT_MAX_M} m`);
+    out[i] = q;
+  }
+  return out;
+}
+
+/**
+ * earth_copernicus.quantised(reader): `source` (a dateline.js copernicusSource) with its heights
+ * rounded to QUANT_M on read. i16 tiles are already multiples of QUANT_M (rounding them again changes
+ * nothing); set "30"'s f32 tiles at the strip's longitudes are the raw GLO-30 and need it.
+ * @param {ReturnType<import('./dateline.js').copernicusSource>} source
+ */
+export function quantisedSource(source) {
+  return {
+    ...source,
+    async read(t, r0, r1, c0, c1) {
+      const raw = await source.read(t, r0, r1, c0, c1);
+      return t.entry?.dtype === 'i16' ? raw : quantise(raw, t.name);
+    },
+  };
+}
+
+/**
+ * earth_copernicus.area_weight: the weight of Copernicus against Terrarium at each position
+ * (float64). north = clip((lat - (NORTH_LAT - NORTH_BLEND_DEG)) / NORTH_BLEND_DEG, 0, 1); each box
+ * clip(1 - d / BOX_BLEND_DEG, 0, 1) with d = max(dx, dy) its distance in degrees (0 inside); the
+ * largest of them. Longitudes are not wrapped.
+ * @param {ArrayLike<number>} lons
+ * @param {ArrayLike<number>} lats same length
+ * @param {Box[]} boxes
+ * @returns {Float64Array}
+ */
+export function areaWeight(lons, lats, boxes) {
+  const out = new Float64Array(lats.length);
+  for (let p = 0; p < out.length; p++) {
+    const lon = lons[p], lat = lats[p];
+    let w = Math.min(Math.max((lat - (NORTH_LAT - NORTH_BLEND_DEG)) / NORTH_BLEND_DEG, 0.0), 1.0);
+    for (const [west, south, east, north] of boxes) {
+      const dx = Math.max(Math.max(west - lon, 0.0), lon - east);
+      const dy = Math.max(Math.max(south - lat, 0.0), lat - north);
+      const d = Math.max(dx, dy);
+      w = Math.max(w, Math.min(Math.max(1.0 - d / BOX_BLEND_DEG, 0.0), 1.0));
+    }
+    out[p] = w;
+  }
+  return out;
+}
+
+/**
+ * earth_copernicus.touches_area: whether any position in the rectangle can have a weight above 0
+ * (a rectangle that wraps, lonMin > lonMax, touches only through the north test).
+ * @param {Box[]} boxes
+ */
+export function touchesArea(lonMin, lonMax, latMin, latMax, boxes) {
+  if (latMax > NORTH_LAT - NORTH_BLEND_DEG) return true;
+  for (const [west, south, east, north] of boxes) {
+    if (lonMin > lonMax) continue;
+    if (lonMax > west - BOX_BLEND_DEG && lonMin < east + BOX_BLEND_DEG && latMax > south - BOX_BLEND_DEG && latMin < north + BOX_BLEND_DEG) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * earth_copernicus.area_sea: sea heights for positions Copernicus calls sea (float64, never above
+ * SEA_CEILING_M). Where `own` (the caller's Terrarium height there) is below OWN_SEA_M it is kept;
+ * elsewhere the lowest zoom-6 Terrarium pixel within +-SEA_REACH_PX pixels of the pixel holding the
+ * position, then min(that, SEA_CEILING_M). Nearest pixel: a function of position only.
+ * @param {Float64Array} lonDeg
+ * @param {Float64Array} latDeg
+ * @param {ArrayLike<number>} own
+ * @param {(z: number, x: number, y: number) => Promise<Float32Array>} getTile x already wrapped
+ * @returns {Promise<Float64Array>}
+ */
+export async function areaSea(lonDeg, latDeg, own, getTile) {
+  const n = latDeg.length;
+  const lon = unwrap(lonDeg);
+  const world = 256 * 2 ** SEA_Z;
+  const ix = new Float64Array(n), iy = new Float64Array(n);
+  let ixMin = Infinity, ixMax = -Infinity, iyMin = Infinity, iyMax = -Infinity;
+  for (let p = 0; p < n; p++) {
+    const wx = ((lon[p] + 180.0) / 360.0) * world;
+    const wy = seaV(latDeg[p]) * world; // the same v as terrarium_sea's (clipped to the map)
+    ix[p] = Math.floor(wx);
+    iy[p] = Math.min(Math.max(Math.floor(wy), 0), world - 1);
+    ixMin = Math.min(ixMin, ix[p]); ixMax = Math.max(ixMax, ix[p]);
+    iyMin = Math.min(iyMin, iy[p]); iyMax = Math.max(iyMax, iy[p]);
+  }
+  const r = SEA_REACH_PX;
+  const tx0 = Math.floor((ixMin - r) / 256), tx1 = Math.floor((ixMax + r) / 256);
+  const ty0 = Math.max(Math.floor((iyMin - r) / 256), 0), ty1 = Math.min(Math.floor((iyMax + r) / 256), 2 ** SEA_Z - 1);
+  const { grid: mosaic } = await mosaicOfTiles(SEA_Z, tx0, tx1, ty0, ty1, true, getTile);
+  const h = mosaic.ny, w = mosaic.nx;
+  const out = new Float64Array(n);
+  for (let p = 0; p < n; p++) {
+    let low = Infinity;
+    for (let dy = -r; dy <= r; dy++) {
+      // Rows above or below the world repeat its edge row
+      let yy = Math.min(Math.max(iy[p] + dy, 0), world - 1) - ty0 * 256;
+      yy = Math.min(Math.max(yy, 0), h - 1);
+      for (let dx = -r; dx <= r; dx++) {
+        const xx = Math.min(Math.max(ix[p] + dx - tx0 * 256, 0), w - 1);
+        low = Math.min(low, mosaic.data[yy * w + xx]);
+      }
+    }
+    out[p] = own[p] < OWN_SEA_M ? own[p] : Math.min(low, SEA_CEILING_M);
+  }
+  return out;
+}
+
+/** The positions blend_copernicus reads: the cells with a weight above 0, in C order. */
+function selection(lonCols, latRows, footprintM, boxes) {
+  let lonMin = Infinity, lonMax = -Infinity, latMin = Infinity, latMax = -Infinity;
+  for (const x of lonCols) { lonMin = Math.min(lonMin, x); lonMax = Math.max(lonMax, x); }
+  for (const y of latRows) { latMin = Math.min(latMin, y); latMax = Math.max(latMax, y); }
+  if (!touchesArea(lonMin, lonMax, latMin, latMax, boxes)) return null;
+  const nx = lonCols.length, ny = latRows.length;
+  const lon2 = new Float64Array(ny * nx), lat2 = new Float64Array(ny * nx);
+  for (let i = 0; i < ny; i++) {
+    for (let j = 0; j < nx; j++) { lon2[i * nx + j] = lonCols[j]; lat2[i * nx + j] = latRows[i]; }
+  }
+  const weight = areaWeight(lon2, lat2, boxes);
+  const cells = [];
+  for (let k = 0; k < weight.length; k++) if (weight[k] > 0.0) cells.push(k);
+  if (!cells.length) return null;
+  const perRow = typeof footprintM !== 'number';
+  return {
+    cells,
+    weight,
+    lons: Float64Array.from(cells, (k) => lon2[k]),
+    lats: Float64Array.from(cells, (k) => lat2[k]),
+    footprint: perRow ? Float64Array.from(cells, (k) => footprintM[Math.floor(k / nx)]) : footprintM,
+  };
+}
+
+/** The source blend_copernicus reads: quantised GLO-30 (`fine`) or GLO-90. */
+function areaSource(fine, deps) {
+  const source = fine ? deps.cop30 : deps.cop90;
+  if (!source) throw new Error(`the close-up data index has no Copernicus ground data here (GLO-${fine ? 30 : 90})`);
+  return quantisedSource(source);
+}
+
+/**
+ * earth_copernicus.blend_copernicus: Terrarium heights `elev` (rows at `latRows`, columns at
+ * `lonCols`) with Copernicus blended in by areaWeight; `elev` itself, and nothing read, where
+ * touchesArea is false or no cell has a weight. The result is w * ground + (1 - w) * terrarium
+ * in float64, then float32.
+ * @param {Grid} elev Float32
+ * @param {Float64Array} lonCols
+ * @param {Float64Array} latRows
+ * @param {number | ArrayLike<number>} footprintM one value, or one per row
+ * @param {boolean} fine GLO-30 (pixels under FINE_BELOW_M) or GLO-90
+ * @param {{boxes: Box[], cop30?: object | null, cop90?: object | null,
+ *   getTile: (z: number, x: number, y: number) => Promise<Float32Array>}} deps cop30 / cop90: dateline.js copernicusSource of set "30" / "90"
+ * @returns {Promise<Grid>}
+ */
+export async function blendCopernicus(elev, lonCols, latRows, footprintM, fine, deps) {
+  const s = selection(lonCols, latRows, footprintM, deps.boxes);
+  if (!s) return elev;
+  const source = areaSource(fine, deps);
+  const own = elev.data;
+  const nx = elev.nx;
+  // The first column and row holding each longitude and latitude (np.unique's return_index), to
+  // find a position's own height
+  const colFirst = new Map(), rowFirst = new Map();
+  lonCols.forEach((x, j) => { if (!colFirst.has(x)) colFirst.set(x, j); });
+  latRows.forEach((y, i) => { if (!rowFirst.has(y)) rowFirst.set(y, i); });
+  const sea = (lons, lats) => {
+    const ownHere = Float64Array.from(lons, (x, p) => own[rowFirst.get(lats[p]) * nx + colFirst.get(x)]);
+    return areaSea(lons, lats, ownHere, deps.getTile);
+  };
+  const ground = await datelineElevation(s.lons, s.lats, s.footprint, { copernicus: source, getTile: deps.getTile, sea });
+  const out = Float32Array.from(own);
+  s.cells.forEach((k, p) => {
+    const w = s.weight[k];
+    out[k] = w * ground[p] + (1.0 - w) * own[k];
+  });
+  return { data: out, ny: elev.ny, nx };
+}
+
+/**
+ * The bytes of Copernicus chunks blendCopernicus fetches for a window (0 where it reads nothing),
+ * from the set's sub-index alone.
+ * @param {Float64Array} lonCols
+ * @param {Float64Array} latRows
+ * @param {number} footprintM
+ * @param {boolean} fine
+ * @param {Box[]} boxes
+ * @param {ReturnType<import('./dateline.js').copernicusSource>} source the set `fine` picks
+ */
+export function areaFetchBytes(lonCols, latRows, footprintM, fine, boxes, source) {
+  const s = selection(lonCols, latRows, footprintM, boxes);
+  return s ? fetchBytes(s.lons, s.lats, s.footprint, source) : 0;
+}

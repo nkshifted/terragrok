@@ -859,8 +859,7 @@ def write_dateline():
 
     with tempfile.TemporaryDirectory() as tmp:
         cp.cut_dateline(Path(tmp), cop_tile, chunk=128)
-        files = {str(f.relative_to(Path(tmp) / "copernicus")): enc(np.frombuffer(f.read_bytes(), np.uint8))
-                 for f in sorted((Path(tmp) / "copernicus").rglob("*")) if f.is_file()}
+        files = _served_files(Path(tmp) / "copernicus")
 
     # Climate: integer rasters of 0.1 degree cells over the whole width of the map, -10 to -25 degrees
     d, west, north, h, w = 0.1, -180.0, -10.0, 150, 3600
@@ -939,6 +938,103 @@ def write_dateline():
     out["touches"] = [[a, b, ed.touches_strip(a, b)] for a, b in ((178.0, 179.0), (178.5, 179.5), (-179.5, -178.0),
                                                                   (-178.4, 0.0), (179.0, -179.0), (178.49374, 178.49376))]
     write_json("dateline", out)
+
+
+def _served_files(folder):
+    """The files a bake can fetch under a Copernicus set's folder (not the cutter's .entries)."""
+    return {str(f.relative_to(folder)): enc(np.frombuffer(f.read_bytes(), np.uint8))
+            for f in sorted(folder.rglob("*")) if f.is_file() and ".entries" not in f.relative_to(folder).parts}
+
+
+@section
+def write_copernicus():
+    """earth_copernicus.blend_copernicus (and, on the strip, earth_dateline.blend_dateline after it, as
+    earth_closeup.read_elevation does) on 48 x 48 windows, from synthetic Copernicus tiles cut by
+    closeup_pieces.cut_copernicus, synthetic Terrarium zoom-6 sea tiles and a synthetic Terrarium
+    reading of the caller's own (some of it sea below OWN_SEA_M, some fake land).
+
+      north  59.2..61.3 N at 10.2..10.8 E, 500 m footprint: GLO-90 ("90" set, i16), across the ramp;
+             tile N60 E010 is missing (open ocean, so area_sea gives the sea there)
+      box    a bad box south of 60 N (40.3..40.6 N, 5..6 E), 500 m footprint: GLO-90, the box's ramp
+      strip  66.4..66.6 N, 179.2..180.3 E (past 180, as a close-up's columns run), 30 m footprint:
+             GLO-30 ("30" set: f32 strip tiles, which the area reads quantised half to even), then the strip
+
+    Tiles are 300 x 300 pixels a degree with GLO-30's half-pixel offset; heights have fractions,
+    including exact quarter-metre ties (k + 0.125, k + 0.375), so the quantisation is exercised."""
+    import math
+    import tempfile
+
+    from rasterio.transform import Affine
+
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import closeup_pieces as cp
+    import earth_copernicus as ecp
+    import earth_dateline as ed
+
+    side, n = 300, 48
+    boxes = [(5.0, 40.3, 6.0, 40.6)]
+    present = {(59, 10), (61, 10), (40, 4), (40, 5), (40, 6), (66, 179), (66, -180)}
+
+    def tile(la, lo):
+        if (la, lo) not in present:
+            return None
+        tr = Affine(1.0 / side, 0.0, lo - 0.5 / side, 0.0, -1.0 / side, la + 1 + 0.5 / side)
+        cols, rows = np.meshgrid(np.arange(side) + 0.5, np.arange(side) + 0.5)
+        lon = tr.c + cols * tr.a
+        lat = tr.f + rows * tr.e
+        h = (300.0 * np.sin(lon * 37.0) * np.cos(lat * 23.0) + 40.0 * np.sin(cols / 3.1) + 0.37 * np.cos(rows * 1.3))
+        h = np.where(h < 20.0, 0.0, h)  # sea in Copernicus: zero
+        out = h.astype(np.float32)
+        # Exact ties where the strip window samples (rows 115..185 are 66.38..66.62 N): half to even
+        # takes 12.125 down and 12.375 up
+        r_i, c_i = np.meshgrid(np.arange(side), np.arange(side), indexing="ij")
+        ties = (r_i >= 115) & (r_i < 185) & ((c_i // 10) % 3 == 0)
+        out[ties] = np.where(r_i[ties] % 2 == 0, np.float32(12.125), np.float32(12.375))
+        out[13, 5:40] = np.float32(-0.125)
+        return out, tr
+
+    sea_tiles = {}
+
+    def sea_tile(z, x, y):
+        key = f"{z}/{x % 2**z}/{y}"
+        if key not in sea_tiles:
+            px, py = np.meshgrid((x % 2**z) * 256 + np.arange(256) + 0.5, y * 256 + np.arange(256) + 0.5)
+            depth = -60.0 - 45.0 * np.sin(px * 1.3) * np.cos(py * 0.7) - 20.0 * np.sin(px / 5.0 + py / 3.0)
+            depth = np.where((px + py) % 23 < 2, 6.0, depth)  # banks above sea level: the ceiling holds them under
+            sea_tiles[key] = (np.round(depth * 8.0) / 8.0).astype(np.float32)
+        return sea_tiles[key]
+
+    ed.copernicus_tile = tile
+    ecp.copernicus90_tile = tile
+    ed._terrarium_tile = sea_tile
+
+    with tempfile.TemporaryDirectory() as tmp:
+        cp.cut_copernicus(Path(tmp), "90", [[59, 61, 10, 10], [40, 40, 4, 6]], tile, chunk=128)
+        cp.cut_copernicus(Path(tmp), "30", [[66, 66, 179, -180], [65, 65, 179, 179]], tile, chunk=128)
+        files = {which: _served_files(Path(tmp) / cp.COPERNICUS_FOLDERS[which]) for which in ("30", "90")}
+
+    rng = np.random.default_rng(12)
+    windows = {}
+    for key, (lat0, lat1, lon0, lon1, footprint) in {
+        "north": (61.3, 59.2, 10.2, 10.8, 500.0),
+        "box": (40.75, 40.15, 4.9, 6.15, 500.0),
+        "strip": (66.6, 66.4, 179.2, 180.3, 30.0),
+    }.items():
+        lons = np.linspace(lon0, lon1, n)
+        lats = np.linspace(lat0, lat1, n)
+        terr = (25.0 * np.sin(np.arange(n)[None, :] / 4.0) + 20.0 * np.cos(np.arange(n)[:, None] / 3.0)
+                + rng.normal(0, 4, (n, n)) - 8.0).astype(np.float32)
+        fine = footprint < ecp.FINE_BELOW_M
+        blended = ecp.blend_copernicus(terr, lons, lats, footprint, fine, boxes)
+        win = {"lons": enc(lons), "lats": enc(lats), "footprint": footprint, "fine": bool(fine), "terrarium": enc(terr),
+               "weight": enc(ecp.area_weight(*np.meshgrid(lons, lats), boxes)), "blended": enc(blended)}
+        if key == "strip":
+            win["final"] = enc(ed.blend_dateline(blended, lons, lats, footprint))
+        windows[key] = win
+    write_json("copernicus", {
+        "boxes": [list(b) for b in boxes], "files": files, "windows": windows,
+        "seaTiles": {k: enc(np.round(t * 8.0).astype(np.int16)) for k, t in sea_tiles.items()},
+    })
 
 
 def main(argv):

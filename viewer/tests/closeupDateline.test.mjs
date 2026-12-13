@@ -7,12 +7,12 @@ import {
 } from '../src/closeupBake/dateline.js';
 import { readClimate } from '../src/closeupBake/climate.js';
 import { loadPieces, piecesFor } from '../src/closeupBake/pieces.js';
-import { bakeCloseup, checkRequest, datelineFetchBytes } from '../src/closeupBake/bake.js';
+import { bakeCloseup, checkRequest, copernicusFetchBytes } from '../src/closeupBake/bake.js';
 import { loadFixture } from './closeupFixtures.mjs';
 
 // Written by experiments/closeup_fixtures.py (section dateline): earth_dateline.blend_dateline and
 // earth_closeup.read_climate on 96 x 96 windows either side of 180 degrees at Taveuni, from two
-// synthetic Copernicus tiles (cut by closeup_pieces.cut_dateline), synthetic zoom-6 sea tiles and a
+// synthetic Copernicus tiles (cut by closeup_pieces.cut_dateline into set "30"), synthetic zoom-6 sea tiles and a
 // synthetic CHELSA raster
 const fx = loadFixture('dateline');
 const bytes = (a) => a.buffer.slice(a.byteOffset, a.byteOffset + a.byteLength);
@@ -56,8 +56,10 @@ test('touchesStrip is earth_dateline.touches_strip', () => {
   assert.equal(touchesStrip(178.5, 179.5), true);
 });
 
-test('the Copernicus pieces: a tile not listed is open ocean, an omitted chunk is zeros, other columns are refused', async () => {
+test('the Copernicus pieces: a tile not listed is open ocean, an omitted chunk is zeros, tiles not asked are refused', async () => {
   const src = copernicusSource(subIndex, getCopernicus);
+  assert.deepEqual(subIndex.asked, [[-86, 85, 178, -179]]);
+  assert.equal(subIndex.tiles.Copernicus_DSM_COG_10_S17_00_E179_00_DEM.dtype, 'f32');
   assert.equal(src.tile(-18, 179), null);
   assert.throws(() => src.tile(-17, 177), /no Copernicus data was cut/);
   const t = src.tile(-17, 179);
@@ -112,13 +114,13 @@ test('blendDateline leaves ground away from the strip alone and reads nothing', 
 test('checkRequest takes Taveuni, and refuses a close-up whose Copernicus ground is too much to fetch', () => {
   const taveuni = { name: 'Taveuni', lat: -16.85, lon: 179.95, km: 45 };
   assert.doesNotThrow(() => checkRequest(taveuni));
-  assert.doesNotThrow(() => checkRequest(taveuni, 2048, subIndex));
+  assert.doesNotThrow(() => checkRequest(taveuni, 2048, { boxes: [], subs: { 30: subIndex } }));
   // The same tiles, each chunk now 2 MB
   const heavy = structuredClone(subIndex);
   for (const t of Object.values(heavy.tiles)) t.bytes = t.bytes.map(() => 2e6);
-  assert.ok(datelineFetchBytes(taveuni, 2048, heavy) > 8e6);
+  assert.ok(copernicusFetchBytes(taveuni, 2048, { boxes: [], subs: { 30: heavy } }) > 8e6);
   heavy.tiles.Copernicus_DSM_COG_10_S17_00_E179_00_DEM.bytes[0] = 30e6;
-  assert.throws(() => checkRequest(taveuni, 2048, heavy), /too much ground data near 180°.*smaller/);
+  assert.throws(() => checkRequest(taveuni, 2048, { boxes: [], subs: { 30: heavy } }), /too much ground data near 180°.*smaller/);
 });
 
 test('a small bake at Taveuni fetches the Copernicus chunks it reads and bakes', async () => {
@@ -127,7 +129,7 @@ test('a small bake at Taveuni fetches the Copernicus chunks it reads and bakes',
   const ids = piecesFor(req.lat, req.lon, req.km);
   const tiles = Object.fromEntries(ids.climate.filter((id) => win.climatePieces[id]).map((id) => [id, { pieces: ['climate'], ice: false }]));
   const dry = { piece: 'dry.binz', size: 16384, version: 6 }; // with no cells: nothing there is a dry basin
-  const index = { version: 5, tiles, climateGrid: fx.climateGrids.south, dateline: { index: 'copernicus/index.json', tiles: 2 }, dry };
+  const index = { version: 6, tiles, climateGrid: fx.climateGrids.south, defects: [], copernicus: { 30: { index: 'copernicus/index.json' } }, dry };
   const asked = [];
   const getPiece = async (path) => {
     asked.push(path);
@@ -142,7 +144,8 @@ test('a small bake at Taveuni fetches the Copernicus chunks it reads and bakes',
   assert.ok(asked.includes('copernicus/index.json'));
   assert.ok(asked.some((p) => /^copernicus\/Copernicus_DSM_COG_10_S17_00_(E179|W180)_00_DEM\/\d+_\d+\.binz$/.test(p)));
   assert.ok(out.meta.maxElev > 0, 'the islands are land');
-  // an index without dateline data refuses a pin on the strip
-  const plain = async (path) => (path === 'index.json' ? bytes(new TextEncoder().encode(JSON.stringify({ ...index, dateline: undefined }))) : getPiece(path));
+  assert.ok(!asked.some((p) => p.startsWith('copernicus90/')), 'GLO-90 is not read away from the areas');
+  // an index without the "30" set refuses a pin on the strip
+  const plain = async (path) => (path === 'index.json' ? bytes(new TextEncoder().encode(JSON.stringify({ ...index, copernicus: {} }))) : getPiece(path));
   await assert.rejects(bakeCloseup(req, { getTile, getPiece: plain }, { tilePx: 128 }), /no ground data near 180°/);
 });
