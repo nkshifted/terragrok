@@ -55,9 +55,13 @@ def main() -> None:
             continue
         if meta.get("ocean"):
             print(f"  {wid}: ocean, files removed", flush=True)
-            if not args.no_sea_log:
-                sea = set(json.loads(sea_log.read_text())) if sea_log.exists() else set()
-                sea.add(wid)
+        if not args.no_sea_log:
+            # Kept in step both ways, as earth_bake does: a tile that bakes to land leaves the list
+            # (bake_all skips listed tiles)
+            sea = set(json.loads(sea_log.read_text())) if sea_log.exists() else set()
+            before = set(sea)
+            (sea.add if meta.get("ocean") else sea.discard)(wid)
+            if sea != before:
                 sea_log.write_text(json.dumps(sorted(sea)))
         with args.done.open("a") as f:
             f.write(wid + "\n")

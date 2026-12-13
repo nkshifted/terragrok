@@ -272,3 +272,22 @@ def test_area_sea_on_a_pixel_edge_ignores_the_other_positions(monkeypatch):
     beside = ecp.area_sea(np.array([-67.5, -67.74621397166585]), np.array([lat, lat]), np.array([3.0, 3.0]))
     np.testing.assert_array_equal(alone, [-40.0])
     np.testing.assert_array_equal(beside[:1], alone)
+
+
+def test_area_sea_across_180_matches_each_position_alone(monkeypatch):
+    # A window across 180 degrees: pixels just east of -180 sit at index 0.., just west of 180 at
+    # world-1..; read together they must give what each gives alone (the reach wraps)
+    def tile(z, x, y):
+        t = np.full((256, 256), -40.0, dtype=np.float32)
+        if x == 0:
+            t[:, 2] = -70.0  # within reach of 179.99 E only through the wrap
+        return t
+
+    _fake_terrarium(monkeypatch, tile)
+    lon = np.array([179.99, -179.99, 179.9])
+    lat = np.array([70.0, 70.0, 70.0])
+    own = np.array([3.0, 3.0, 3.0])
+    together = ecp.area_sea(lon, lat, own)
+    alone = [ecp.area_sea(lon[i : i + 1], lat[i : i + 1], own[i : i + 1])[0] for i in range(3)]
+    np.testing.assert_array_equal(together, alone)
+    assert together[0] == -70.0 and together[1] == -70.0

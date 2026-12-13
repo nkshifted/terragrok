@@ -131,8 +131,8 @@ def area_sea(lon_deg: np.ndarray, lat_deg: np.ndarray, own: np.ndarray, det: boo
     min(that, SEA_CEILING_M). The pixel holding a position is floor(world_x), floor(world_y) with
     world = 256 * 2**SEA_Z * (lon + 180) / 360 and the Web Mercator v for y, y clamped to the world
     rows and x (an integer) shifted by whole multiples of the world width to lie within half a world
-    of the middle position's x, so a window across 180 degrees is contiguous. Nearest pixel (no interpolation), so the value is a
-    function of position only whatever else is in the window. `det` as in earth_dateline.sea_v.
+    of the middle position's x, so a window across 180 degrees is contiguous. Nearest pixel (no
+    interpolation), so the value is a function of position only whatever else is in the window. `det` as in earth_dateline.sea_v.
     """
     own = np.asarray(own, dtype=np.float64)
     world = 256 * 2**SEA_Z
