@@ -17,7 +17,8 @@ import { dryLandlockedBasins, curvatureAo, packClimate, findLandmarks, packHeigh
 import { gaussianFilter, zoom1 } from './ndimage.js';
 import { pyRound } from './riverTrace.js';
 import { slug } from './slug.js';
-import { RADIANS_PER_DEGREE, pyMod1 } from './geo.js';
+import { pyMod1 } from './geo.js';
+import { RAD, cos as detCos, mercV } from './detMath.js';
 import {
   CLIMATE_PRECIP_RANGE, CLIMATE_TEMP_RANGE, CLIMATE_VERSION, DETAIL_SEED, FINE_BELOW_M, HEIGHT_STEP, INLAND_MASK, MAX_SLOPE_DEG,
   SEA_MIN_DEPTH,
@@ -52,11 +53,11 @@ function pyFixed(x, d) {
 /** The Mercator half-width of the padded window, and its centre. */
 function windowOf(lat, lon, km, tilePx) {
   const clamped = Math.max(-MAX_LAT_DEG, Math.min(MAX_LAT_DEG, lat));
-  // earth_grid.lonlat_to_merc, operation for operation
+  // earth_closeup.window_centre, operation for operation (det_math, not the C library's log and tan)
   const cu = pyMod1((lon + 180) / 360);
-  const cv = 0.5 - Math.log(Math.tan(Math.PI / 4 + (clamped * RADIANS_PER_DEGREE) / 2)) / (2 * Math.PI);
+  const cv = mercV(clamped);
   // Mercator stretches the ground by 1 / cos(latitude): `km` is real ground
-  const half = (0.5 * km * 1000.0) / (EARTH_CIRCUMFERENCE_M * Math.cos(lat * RADIANS_PER_DEGREE));
+  const half = (0.5 * km * 1000.0) / (EARTH_CIRCUMFERENCE_M * detCos(lat * RAD));
   return { cu, cv, half, padded: (half * (tilePx - 1 + 2 * MARGIN_PX)) / (tilePx - 1) };
 }
 

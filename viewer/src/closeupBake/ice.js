@@ -4,7 +4,7 @@
 // as rasterio.warp.transform does it) and weights the 4 x 4 cells around it by the cubic B-spline
 // (scipy's map_coordinates, order 3, no prefilter). No three.js or DOM here: this runs under node
 // for the tests.
-import { mercToLonLat, RADIANS_PER_DEGREE } from './geo.js';
+import { DEGREES_PER_RADIAN, RADIANS_PER_DEGREE } from './geo.js';
 import { gunzip } from '../tilePack.js';
 
 const f = Math.fround;
@@ -123,7 +123,8 @@ function placePoints(u, v, region) {
   const proj = polarStereographic(region.proj);
   const { x0, y0, dx, dy, rows, cols } = region;
   const k = new Float64Array(ny), sn = new Float64Array(nx), cs = new Float64Array(nx);
-  for (let j = 0; j < ny; j++) k[j] = proj.rowK(mercToLonLat(0, v[j])[1]);
+  // earth_ice (shared with the map tiles) takes the row's latitude from numpy's arctan / sinh, not det_math
+  for (let j = 0; j < ny; j++) k[j] = proj.rowK(Math.atan(Math.sinh(Math.PI * (1 - 2 * v[j]))) * DEGREES_PER_RADIAN);
   for (let i = 0; i < nx; i++) [sn[i], cs[i]] = proj.colSinCos(u[i] * 360.0 - 180.0);
   const r = new Float64Array(ny * nx), c = new Float64Array(ny * nx), near = new Uint8Array(ny * nx);
   let rMin = Infinity, cMin = Infinity, any = false;

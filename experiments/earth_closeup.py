@@ -45,9 +45,10 @@ from earth_bake import (  # noqa: E402
     coarse_on_mosaic,
     sea_level_water,
 )
+import det_math  # noqa: E402
 import earth_copernicus  # noqa: E402
 import earth_dateline  # noqa: E402
-from earth_grid import EARTH_CIRCUMFERENCE_M, WORLD_SPAN_M, lonlat_to_merc, merc_to_lonlat  # noqa: E402
+from earth_grid import EARTH_CIRCUMFERENCE_M, MAX_LAT_DEG, WORLD_SPAN_M  # noqa: E402
 from earth_ice import apply_ice, ice_at  # noqa: E402
 from earth_ocean import dry_weight  # noqa: E402
 from earth_hydro import RIVER_MIN_CMS, _hits, load_lakes, load_rivers  # noqa: E402
@@ -90,11 +91,23 @@ def _source_tile(z: int, x: int, y: int) -> np.ndarray:
     return rgb[..., 0] * 256.0 + rgb[..., 1] + rgb[..., 2] / 256.0 - 32768.0
 
 
+def window_centre(lon: float, lat: float) -> tuple[float, float]:
+    """earth_grid.lonlat_to_merc, with det_math's log and sin / cos so the browser bake gets the same
+    bits (the map tiles keep earth_grid's)."""
+    u = ((lon + 180.0) / 360.0) % 1.0
+    return u, float(det_math.merc_v(max(-MAX_LAT_DEG, min(MAX_LAT_DEG, lat))))
+
+
+def _lonlat(u: float, v: float) -> tuple[float, float]:
+    """earth_grid.merc_to_lonlat, with det_math's latitude."""
+    return float(u) * 360.0 - 180.0, float(det_math.merc_lat(float(v)))
+
+
 def read_elevation(u: np.ndarray, v: np.ndarray, real_m_per_px: float) -> np.ndarray:
     """Real elevation (m) at Mercator positions u (columns) x v (rows)."""
-    lat = merc_to_lonlat(0.5, float(v[len(v) // 2]))[1]
+    lat = float(det_math.merc_lat(float(v[len(v) // 2])))
     # The coarsest zoom whose pixels are no bigger than ours
-    z = int(math.ceil(math.log2(EARTH_CIRCUMFERENCE_M * math.cos(math.radians(lat)) / (256.0 * real_m_per_px))))
+    z = det_math.ceil_log2(EARTH_CIRCUMFERENCE_M * float(det_math.cos(lat * det_math.RAD)) / (256.0 * real_m_per_px))
     z = min(max(z, 0), 15)
     world_px = 256 * 2**z
     sx, sy = u * world_px - 0.5, v * world_px - 0.5
@@ -114,7 +127,7 @@ def read_elevation(u: np.ndarray, v: np.ndarray, real_m_per_px: float) -> np.nda
     elev = map_coordinates(mosaic, [yy, xx], order=1, mode="nearest").astype(np.float32)
     # Near 180 degrees Terrarium is misplaced: the ground there comes from earth_dateline
     lons = np.asarray(u, dtype=np.float64) * 360.0 - 180.0
-    lats = np.array([merc_to_lonlat(0.5, float(b))[1] for b in v])
+    lats = det_math.merc_lat(v)
     # North of 60 N and in the source's bad boxes the ground comes from Copernicus: GLO-30 where a
     # pixel is under FINE_BELOW_M across. Then the 180-degree strip, which wins.
     elev = earth_copernicus.blend_copernicus(
@@ -127,8 +140,8 @@ def read_climate(u: np.ndarray, v: np.ndarray) -> dict[str, np.ndarray]:
     import rasterio
     from rasterio.windows import from_bounds
 
-    lons = np.array([merc_to_lonlat(float(a), 0.5)[0] for a in u])
-    lats = np.array([merc_to_lonlat(0.5, float(b))[1] for b in v])
+    lons = np.asarray(u, dtype=np.float64) * 360.0 - 180.0
+    lats = det_math.merc_lat(v)
     out: dict[str, np.ndarray] = {}
     for key, name in (("temp", "bio1"), ("precip", "bio12"), ("season", "bio4")):
         url = CHELSA_URL.format(name=name)
@@ -180,15 +193,14 @@ def real_lakes(elev: np.ndarray, u: np.ndarray, v: np.ndarray, units_per_m: floa
 
     lakes = load_lakes()
     n = elev.shape[0]
-    west, north = merc_to_lonlat(float(u[0]), float(v[0]))
-    east, south = merc_to_lonlat(float(u[-1]), float(v[-1]))
+    west, north = _lonlat(u[0], v[0])
+    east, south = _lonlat(u[-1], v[-1])
     mask_img, level_img, depth_img = Image.new("L", (n, n), 0), Image.new("F", (n, n), 0.0), Image.new("F", (n, n), 0.0)
     dm, dl, dd = ImageDraw.Draw(mask_img), ImageDraw.Draw(level_img), ImageDraw.Draw(depth_img)
     for r in _hits(lakes["bbox"], (west, south, east, north)):
         ll = lakes["xy"][lakes["off"][r] : lakes["off"][r + 1]].astype(np.float64)
         mu = (ll[:, 0] + 180.0) / 360.0
-        lat = np.radians(np.clip(ll[:, 1], -85.0, 85.0))
-        mv = 0.5 - np.log(np.tan(np.pi / 4.0 + lat / 2.0)) / (2.0 * np.pi)
+        mv = det_math.merc_v(np.clip(ll[:, 1], -85.0, 85.0))
         poly = [(float(x), float(y)) for x, y in zip((mu - u[0]) / (u[1] - u[0]), (mv - v[0]) / (v[1] - v[0]))]
         lake = int(lakes["ring_lake"][r])
         if r > 0 and lakes["ring_lake"][r - 1] == lake:
@@ -226,14 +238,13 @@ def entering_rivers(elev: np.ndarray, u: np.ndarray, v: np.ndarray, real_m_per_u
     """
     net = load_rivers()
     n = elev.shape[0]
-    west, north = merc_to_lonlat(float(u[0]), float(v[0]))
-    east, south = merc_to_lonlat(float(u[-1]), float(v[-1]))
+    west, north = _lonlat(u[0], v[0])
+    east, south = _lonlat(u[-1], v[-1])
 
     def px(r: int) -> np.ndarray:
         ll = net["xy"][net["off"][r] : net["off"][r + 1]].astype(np.float64)
         mu = (ll[:, 0] + 180.0) / 360.0
-        lat = np.radians(np.clip(ll[:, 1], -85.0, 85.0))
-        mv = 0.5 - np.log(np.tan(np.pi / 4.0 + lat / 2.0)) / (2.0 * np.pi)
+        mv = det_math.merc_v(np.clip(ll[:, 1], -85.0, 85.0))
         return np.stack([(mu - u[0]) / (u[1] - u[0]), (mv - v[0]) / (v[1] - v[0])], axis=1)  # x, y
 
     def depth(p: np.ndarray) -> np.ndarray:  # pixels inside the window; negative outside
@@ -300,9 +311,9 @@ def bake_closeup(
     real_m_per_px = km * 1000.0 / (n - 1)
     real_m_per_unit = km * 1000.0 / WORLD_SPAN_M
     units_per_m = VERTICAL_EXAGGERATION / real_m_per_unit
-    cu, cv = lonlat_to_merc(lon, lat)
+    cu, cv = window_centre(lon, lat)
     # Mercator stretches the ground by 1 / cos(latitude): `km` is real ground
-    half = 0.5 * km * 1000.0 / (EARTH_CIRCUMFERENCE_M * math.cos(math.radians(lat)))
+    half = 0.5 * km * 1000.0 / (EARTH_CIRCUMFERENCE_M * float(det_math.cos(lat * det_math.RAD)))
     k = (np.arange(-margin, n + margin, dtype=np.float64) / (n - 1) - 0.5) * 2.0 * half
     u, v = cu + k, cv + k
 

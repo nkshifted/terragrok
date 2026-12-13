@@ -1,6 +1,8 @@
 // Mercator and bounding-box helpers the close-up sources share (lakes, rivers, climate). They are
 // earth_grid.merc_to_lonlat and earth_hydro._hits, and the lon/lat -> window pixel step both
-// earth_closeup.real_lakes and entering_rivers repeat.
+// earth_closeup.real_lakes and entering_rivers repeat. Latitudes and Mercator rows come from
+// detMath.js (earth_closeup uses det_math.py): the C library's atan, sinh, log and tan are not V8's.
+import { mercLat, mercV } from './detMath.js';
 
 // Python's math.radians / math.degrees and numpy's np.radians multiply by these constants; (x * PI) / 180
 // rounds differently, an ulp now and then, and that ulp moves a close-up's window.
@@ -13,9 +15,9 @@ export function pyMod1(x) {
   return m < 0 ? m + 1 : m;
 }
 
-/** Mercator square position -> [lon, lat] in degrees (earth_grid.merc_to_lonlat). */
+/** Mercator square position -> [lon, lat] in degrees: earth_closeup's _lonlat, det_math's latitude. */
 export function mercToLonLat(u, v) {
-  return [u * 360 - 180, Math.atan(Math.sinh(Math.PI * (1 - 2 * v))) * DEGREES_PER_RADIAN];
+  return [u * 360 - 180, mercLat(v)];
 }
 
 /**
@@ -46,8 +48,7 @@ export function shapeToPixels(off, xy, r, u0, du, v0, dv) {
   const x = new Float64Array(n), y = new Float64Array(n);
   for (let k = 0; k < n; k++) {
     const p = off[r] + k;
-    const lat = Math.min(Math.max(xy[2 * p + 1], -85), 85) * RADIANS_PER_DEGREE;
-    const mv = 0.5 - Math.log(Math.tan(Math.PI / 4 + lat / 2)) / (2 * Math.PI);
+    const mv = mercV(Math.min(Math.max(xy[2 * p + 1], -85), 85));
     x[k] = ((xy[2 * p] + 180) / 360 - u0) / du;
     y[k] = (mv - v0) / dv;
   }

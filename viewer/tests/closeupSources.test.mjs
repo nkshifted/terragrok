@@ -124,9 +124,9 @@ test('geo: the window\'s Mercator and degree arithmetic is Python\'s, operation 
   assert.equal(pyMod1((-112.10 + 180) / 360), 0.18861111111111112);
   assert.equal(pyMod1((107.40 + 180) / 360), 0.7983333333333332);
   assert.equal(pyMod1(-0.25), 0.75);
-  // earth_grid.merc_to_lonlat's math.degrees multiplies by 180 / pi; (x * 180) / pi differs here.
-  // (Values from Python. V8's Math.atan / Math.sinh are not the C library's, so not every v agrees.)
-  for (const [v, lat] of [[0.3004, 58.1503756695596], [0.3008, 58.074306918179936], [0.3013, 57.978992529106904]]) {
+  // earth_closeup._lonlat's latitude is det_math.merc_lat (values from Python), not the C library's
+  // atan(sinh(...)): that gives 58.1503756695596 for the first, and V8's Math functions disagree with it
+  for (const [v, lat] of [[0.3004, 58.15037566955961], [0.3008, 58.074306918179936], [0.3013, 57.978992529106904]]) {
     assert.equal(mercToLonLat(0.5, v)[1], lat, `v ${v}`);
   }
 });

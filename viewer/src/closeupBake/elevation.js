@@ -2,7 +2,8 @@
 // bad boxes' Copernicus blend of copernicus.js, then the 180 degree dateline blend of dateline.js)
 // and the earth_bake helpers under it, ported in the same order of operations and with float32
 // where the Python is float32.
-import { RADIANS_PER_DEGREE, mercToLonLat } from './geo.js';
+import { mercToLonLat } from './geo.js';
+import { RAD, ceilLog2, cos as detCos } from './detMath.js';
 import { decodeTerrariumPng } from './png.js';
 import { gaussianFilter, mapCoordinates1 } from './ndimage.js';
 import { blendDateline, touchesStrip, windowLonLat } from './dateline.js';
@@ -221,7 +222,7 @@ export function seaLevelWater(mosaic, coarse) {
  */
 export async function readElevation(u, v, realMPerPx, getTile, sources = null) {
   const lat = mercToLonLat(0.5, v[Math.floor(v.length / 2)])[1];
-  let z = Math.ceil(Math.log2((EARTH_CIRCUMFERENCE_M * Math.cos(lat * RADIANS_PER_DEGREE)) / (TILE * realMPerPx)));
+  let z = ceilLog2((EARTH_CIRCUMFERENCE_M * detCos(lat * RAD)) / (TILE * realMPerPx));
   z = Math.min(Math.max(z, 0), 15);
   const worldPx = TILE * 2 ** z;
   const sx = u.map((a) => a * worldPx - 0.5), sy = v.map((a) => a * worldPx - 0.5);
