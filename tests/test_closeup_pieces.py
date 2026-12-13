@@ -194,7 +194,7 @@ def test_index_lists_pieces_and_ice(tmp_path):
     index = cut(tmp_path)
     assert index[tile_id(*A)] == {"pieces": ["lakes", "rivers", "climate"], "ice": False}
     assert index[tile_id(*B)]["ice"] is True
-    assert json.loads((tmp_path / "index.json").read_text()) == {"version": cp.INDEX_VERSION, "tiles": index, "defects": [list(b) for b in earth_copernicus.load_boxes()]}
+    assert json.loads((tmp_path / "index.json").read_text()) == {"version": cp.INDEX_VERSION, "tiles": index}
     # the far-away stream's tile has a river piece and, with no climate raster there, nothing else
     far = [t for t in index if t not in (tile_id(*A), tile_id(*B))]
     assert len(far) == 2 and all(index[t]["pieces"] == ["rivers"] for t in far)  # it straddles the equator
@@ -446,12 +446,29 @@ def test_the_climate_grid_is_kept_by_every_writer(tmp_path):
     assert index["climateGrid"] == GRID and index["version"] == 6 and "copernicus" in index
 
 
-def test_cut_dateline_keeps_the_index_version(tmp_path):
-    (tmp_path / "index.json").write_text(json.dumps({"version": 2, "tiles": {}}))
+def test_cut_copernicus_upgrades_a_v5_index_and_refuses_older(tmp_path):
+    (tmp_path / "index.json").write_text(json.dumps({"version": 5, "tiles": {}, "dateline": {"index": "copernicus/index.json", "tiles": 2}}))
     cp.cut_dateline(tmp_path, lambda la, lo: None, chunk=256)
-    assert json.loads((tmp_path / "index.json").read_text())["version"] == 2  # an old index stays old
+    index = json.loads((tmp_path / "index.json").read_text())
+    assert index["version"] == 6 and "dateline" not in index and "copernicus" in index
+    (tmp_path / "index.json").write_text(json.dumps({"version": 2, "tiles": {}}))
+    with pytest.raises(ValueError, match="version 2"):
+        cp.cut_dateline(tmp_path, lambda la, lo: None, chunk=256)
     with pytest.raises(ValueError, match="version 2"):
         cp.add_climate_grid(tmp_path, GRID)
+
+
+def test_other_writers_keep_the_defects_they_find(tmp_path):
+    cut(tmp_path)
+    cp.cut_dateline(tmp_path, lambda la, lo: None, chunk=256)
+    p = tmp_path / "index.json"
+    index = json.loads(p.read_text())
+    index["defects"] = [[1.0, 2.0, 3.0, 4.0]]
+    p.write_text(json.dumps(index))
+    cut(tmp_path, only=[B])
+    cp.add_climate_grid(tmp_path, GRID)
+    cp.add_ice(tmp_path, {}, set())
+    assert json.loads(p.read_text())["defects"] == [[1.0, 2.0, 3.0, 4.0]]
 
 
 def test_fill_climate_gives_every_tile_chelsa_covers_a_climate_piece(tmp_path):
@@ -641,3 +658,39 @@ def test_stops_when_disk_is_nearly_full(tmp_path, monkeypatch):
     monkeypatch.setattr(cp.shutil, "disk_usage", lambda p: type("U", (), {"free": 10 * 10**9})())
     with pytest.raises(SystemExit, match="15 GB"):
         cp.cut_copernicus(tmp_path, "90", [[60, 60, 100, 100]], lambda la, lo: _cop_tile(la, lo), chunk=256)
+
+
+def test_batches_add_up_and_ocean_counts_as_asked(tmp_path):
+    from earth_dateline import copernicus_name
+
+    def make():
+        return lambda la, lo: _cop_tile(la, lo) if (la, lo) != (60, 11) else None
+
+    cp.cut_copernicus(tmp_path, "30", [[60, 60, 10, 12]], make(), chunk=256, floors=[(60, 60, 10, 11)])
+    sub = cp.cut_copernicus(tmp_path, "30", [[60, 60, 10, 12]], make(), chunk=256, floors=[(60, 60, 12, 12)])
+    assert sub["asked"] == [[60, 60, 10, 12]] and set(sub["tiles"]) == {copernicus_name(60, 10), copernicus_name(60, 12)}
+    # a strip cut after a full one does not shrink it; a floors range matching nothing changes nothing
+    cp.cut_dateline(tmp_path, lambda la, lo: None, chunk=256)
+    sub = cp.cut_copernicus(tmp_path, "30", [[60, 60, 10, 12]], make(), chunk=256, floors=[(0, 0, 0, 0)])
+    assert [60, 60, 10, 12] in sub["asked"] and [-86, 85, 178, -179] in sub["asked"] and len(sub["tiles"]) == 2
+    assert not list((tmp_path / "copernicus" / ".entries").glob("*.tmp"))
+
+
+def test_drop_source_also_deletes_the_source_of_a_resumed_tile(tmp_path, monkeypatch):
+    import earth_dateline as ed
+
+    src = tmp_path / "src"
+    src.mkdir()
+    monkeypatch.setattr(ed, "COPERNICUS_DIR", src)
+    out = tmp_path / "out"
+    cp.cut_copernicus(out, "30", [[60, 60, 100, 100]], lambda la, lo: _cop_tile(la, lo), chunk=256)
+    tif = src / f"{ed.copernicus_name(60, 100)}.tif"
+    tif.write_bytes(b"x")
+    cp.cut_copernicus(out, "30", [[60, 60, 100, 100]], lambda la, lo: _cop_tile(la, lo), drop_source=True, chunk=256)
+    assert not tif.exists()
+
+
+def test_box_rects_include_the_widest_footprint_and_slack():
+    # a box edge 0.0005 degrees inside its floor: the half footprint (about 0.0009) reaches the next floor
+    r = cp.asked_rects("90", [(10.5, 20.5, 11.9999, 21.9999)])[-1]
+    assert r == [20, 22, 10, 12]

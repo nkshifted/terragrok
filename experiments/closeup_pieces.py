@@ -89,12 +89,16 @@ a strip longitude floor is f32, every other tile i16; the "90" set holds only i1
   read quantised GLO-30, and where a strip tile is also a north tile only the f32 form exists.
 
 Cutting (cut_copernicus) is resumable: each tile's entry is written to <folder>/.entries/<name>.json
-as soon as its chunks are, tiles with an entry are skipped (unless --force), and the sub-index is
-merged from the entries at the end (a tile with no entry is incomplete: its folder is recut). It
+as soon as its chunks are (a tile that does not exist gets {"missing": true}), tiles with an entry are
+skipped (unless --force; --drop-source still deletes their GeoTIFFs), and the sub-index is merged from
+ALL the entries in the folder at the end, so batches (--floors) and --dateline after a full cut add up:
+`asked` is every tile looked for so far (a tile with no entry is incomplete: its folder is recut).
+cut_copernicus sets index.json's version to 6 (it refuses an index below 5: no climateGrid) and is the
+only writer of "defects"; the other writers keep it. It
 stops with a message when free disk falls below MIN_FREE_BYTES (15 GB; checked between tiles).
 --drop-source deletes each GLO-30 GeoTIFF once its chunks are written, except tiles at the strip's
 longitude floors; it never touches the 90m cache. --floors LAT0,LAT1,LON0,LON1 (inclusive, repeatable)
-cuts only the asked tiles inside it, and then `asked` lists only the floors actually cut (a reader
+cuts only the asked tiles inside it, and then `asked` lists only the floors cut so far (a reader
 would take any other asked tile as ocean). Files are written under --out only.
 
 Ice chunks. earth_ice reads BedMachine by position (a cubic B-spline over the 4 x 4 cells around a
@@ -152,6 +156,8 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
+import re
 import shutil
 import struct
 import sys
@@ -184,6 +190,7 @@ DATELINE_LON_FLOORS = (178, 179, -180, -179)
 DATELINE_LAT_FLOORS = (-86, 85)  # a close-up's window stays within +-85.06 degrees
 NORTH_LAT_FLOORS = (59, 85)  # the weight ramp starts at 59.5 N; the map stops at 85.06 N
 MIN_FREE_BYTES = 15 * 10**9  # a Copernicus cut stops below this much free disk
+WINDOW_M, WINDOW_PX = 400_000.0, 2047  # the widest close-up window and its size: a box's reach past its blend
 COPERNICUS_FOLDERS = {"30": "copernicus", "90": "copernicus90"}
 REPO = Path(__file__).resolve().parent.parent
 
@@ -535,12 +542,11 @@ def cut_pieces(
     extra = {}
     if index_path.exists():
         old = json.loads(index_path.read_text())
-        for key in ("ice", "climateGrid", "copernicus", "dry"):  # not recut here (add_ice, add_climate_grid, cut_copernicus, cut_dry)
+        for key in ("ice", "climateGrid", "defects", "copernicus", "dry"):  # not recut here (add_ice, add_climate_grid, cut_copernicus, cut_dry)
             if key in old:
                 extra[key] = old[key]
         if only is not None:
             index = {**old["tiles"], **index}
-    extra["defects"] = defects_list()
     index_path.write_text(json.dumps({"version": INDEX_VERSION, "tiles": dict(sorted(index.items())), **extra}, separators=(",", ":")))
     if sizes:
         big = max(sizes, key=sizes.get)
@@ -604,7 +610,6 @@ def add_climate_grid(out_dir: Path, grid: dict) -> dict:
     if index.get("version", 0) < 3:
         raise ValueError(f"index.json is version {index.get('version')}: cut the pieces again first")
     index["climateGrid"] = grid
-    index["defects"] = defects_list()
     index["version"] = INDEX_VERSION
     index_path.write_text(json.dumps(index, separators=(",", ":")))
     return index
@@ -650,9 +655,14 @@ def asked_rects(which: str, boxes=None) -> list[list[int]]:
 
     boxes = ec.load_boxes() if boxes is None else boxes
     rects = [[NORTH_LAT_FLOORS[0], NORTH_LAT_FLOORS[1], -180, 179]]
+    import earth_dateline as edl
+
+    # the widest half footprint a bake uses (400 km over 2047 px, as the dateline's reach) plus the tile slack
+    half_lat = WINDOW_M / WINDOW_PX / 2.0 / edl.M_PER_DEG + edl.TILE_SLACK_DEG
     for west, south, east, north in boxes:
-        d = ec.BOX_BLEND_DEG
-        rects.append([max(int(np.floor(south - d)), -90), min(int(np.floor(north + d)), 89), _wrap_floor(west - d), _wrap_floor(east + d)])
+        d = ec.BOX_BLEND_DEG + half_lat
+        d_lon = ec.BOX_BLEND_DEG + (half_lat - edl.TILE_SLACK_DEG) / np.cos(np.radians(min(max(abs(south), abs(north)), 85.06))) + edl.TILE_SLACK_DEG
+        rects.append([max(int(np.floor(south - d)), -90), min(int(np.floor(north + d)), 89), _wrap_floor(west - d_lon), _wrap_floor(east + d_lon)])
     if which == "30":
         rects.append([DATELINE_LAT_FLOORS[0], DATELINE_LAT_FLOORS[1], DATELINE_LON_FLOORS[0], DATELINE_LON_FLOORS[-1]])
     elif which != "90":
@@ -666,17 +676,37 @@ def rect_floors(rects) -> list[tuple[int, int]]:
     return sorted(out)
 
 
-def restrict_rects(rects, floors) -> list[list[int]]:
-    """The tiles of `rects` inside any of the (lat0, lat1, lon0, lon1) `floors`, as rectangles (one per
-    run of longitude floors in a latitude floor)."""
-    keep = set(rect_floors(rects)) & set(rect_floors([list(f) for f in floors]))
+def floors_to_rects(floors) -> list[list[int]]:
+    """Inclusive rectangles [lat0, lat1, lon0, lon1] covering exactly the (lat, lon) floors: a run of
+    longitude floors (cyclic: 179 then -180 is one run, lon0 > lon1) per latitude floor, identical runs
+    in consecutive latitude floors stacked."""
+    rows: dict[int, set[int]] = {}
+    for la, lo in floors:
+        rows.setdefault(la, set()).add(lo)
     out: list[list[int]] = []
-    for la, lo in sorted(keep):
-        if out and out[-1][0] == la and out[-1][3] == lo - 1:
-            out[-1][3] = lo
+    for la in sorted(rows):
+        los = rows[la]
+        if len(los) == 360:
+            runs = [(-180, 179)]
         else:
-            out.append([la, la, lo, lo])
+            runs = []
+            for lo in sorted(l for l in los if (l - 1 if l > -180 else 179) not in los):  # run starts
+                end = lo
+                while (end + 1 if end < 179 else -180) in los:
+                    end = end + 1 if end < 179 else -180
+                runs.append((lo, end))
+        for lo0, lo1 in runs:
+            prev = next((r for r in out if r[1] == la - 1 and r[2] == lo0 and r[3] == lo1), None)
+            if prev:
+                prev[1] = la
+            else:
+                out.append([la, la, lo0, lo1])
     return out
+
+
+def restrict_rects(rects, floors) -> list[list[int]]:
+    """The tiles of `rects` inside any of the (lat0, lat1, lon0, lon1) `floors`, as rectangles."""
+    return floors_to_rects(set(rect_floors(rects)) & set(rect_floors([list(f) for f in floors])))
 
 
 def defects_list() -> list[list[float]]:
@@ -735,6 +765,10 @@ def cut_copernicus(
     rects = [list(r) for r in rects]
     if floors is not None:
         rects = restrict_rects(rects, floors)
+    index_path = out_dir / "index.json"
+    index = json.loads(index_path.read_text()) if index_path.exists() else {"tiles": {}}
+    if index.get("version", INDEX_VERSION) < 5:
+        raise ValueError(f"index.json is version {index.get('version')}: cut the pieces again first (version 5 or later has climateGrid)")
     reader = tile_reader or (edl.copernicus_tile if which == "30" else ec.copernicus90_tile)
     quant = ec.quantised(reader)
     folder = out_dir / COPERNICUS_FOLDERS[which]
@@ -742,45 +776,51 @@ def cut_copernicus(
     entries.mkdir(parents=True, exist_ok=True)
     todo = rect_floors(rects)
     size, cut_n, done_n = 0, 0, 0
-    names = []
     for n, (la, lo) in enumerate(todo):
         name = _tile_name(which, la, lo)
-        names.append(name)
         entry_path = entries / f"{name}.json"
+        strip = which == "30" and lo in DATELINE_LON_FLOORS
+        drop = drop_source and which == "30" and not strip
         if entry_path.exists() and not force:
             done_n += 1
+            if drop:
+                (edl.COPERNICUS_DIR / f"{edl.copernicus_name(la, lo)}.tif").unlink(missing_ok=True)
             continue
         free = shutil.disk_usage(out_dir).free
         if free < MIN_FREE_BYTES:
-            raise SystemExit(f"stopping: {free / 1e9:.1f} GB free is under 15 GB; made room and run again (the cut resumes), {done_n + cut_n}/{len(todo)} tiles done")
-        strip = which == "30" and lo in DATELINE_LON_FLOORS
+            raise SystemExit(f"stopping: {free / 1e9:.1f} GB free is under 15 GB; make room and run again (the cut resumes), {done_n + cut_n}/{len(todo)} tiles done")
         got = (reader if strip else quant)(la, lo)
         if got is None:
-            entry_path.unlink(missing_ok=True)  # open ocean (cached as .missing by the reader)
-            continue
-        heights, tr = got
-        entry = _cut_tile(folder, name, heights, tr, "f32" if strip else "i16", chunk)
-        entry_path.write_text(json.dumps(entry, separators=(",", ":")))
-        size += sum(entry["bytes"])
+            entry = {"missing": True}  # open ocean (cached as .missing by the reader): looked for, not there
+        else:
+            heights, tr = got
+            entry = _cut_tile(folder, name, heights, tr, "f32" if strip else "i16", chunk)
+            size += sum(entry["bytes"])
+            print(f"  [{n + 1}/{len(todo)}] {name}: {len(entry['chunks'])} chunks, {sum(entry['bytes']) / 1e6:.1f} MB; total {size / 1e6:.0f} MB, {shutil.disk_usage(out_dir).free / 1e9:.0f} GB free", flush=True)
+        tmp = entry_path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(entry, separators=(",", ":")))
+        os.replace(tmp, entry_path)
         cut_n += 1
-        print(f"  [{n + 1}/{len(todo)}] {name}: {len(entry['chunks'])} chunks, {sum(entry['bytes']) / 1e6:.1f} MB; total {size / 1e6:.0f} MB, {shutil.disk_usage(out_dir).free / 1e9:.0f} GB free", flush=True)
-        if drop_source and which == "30" and not strip:
+        if drop:
             (edl.COPERNICUS_DIR / f"{edl.copernicus_name(la, lo)}.tif").unlink(missing_ok=True)
-    tiles = {}
-    for name in names:
-        path = entries / f"{name}.json"
-        if path.exists():
-            tiles[name] = json.loads(path.read_text())
-    sub = {"chunk": chunk, "asked": rects, "tiles": tiles}
+    # the sub-index is every entry in the folder, so batches (--floors, --dateline after a full cut) add up
+    asked_floors, tiles = [], {}
+    for path in sorted(entries.glob("*.json")):
+        m = re.search(r"_(N|S)(\d+)_00_(E|W)(\d+)_00_DEM", path.stem)
+        la = int(m.group(2)) * (1 if m.group(1) == "N" else -1)
+        lo = int(m.group(4)) * (1 if m.group(3) == "E" else -1)
+        asked_floors.append((la, lo))
+        entry = json.loads(path.read_text())
+        if not entry.get("missing"):
+            tiles[path.stem] = entry
+    sub = {"chunk": chunk, "asked": floors_to_rects(asked_floors), "tiles": tiles}
     (folder / "index.json").write_text(json.dumps(sub, separators=(",", ":")))
-    index_path = out_dir / "index.json"
-    index = json.loads(index_path.read_text()) if index_path.exists() else {"tiles": {}}
-    index.setdefault("version", INDEX_VERSION)  # the tile pieces' version: an old index stays old
+    index["version"] = INDEX_VERSION  # an older index keeps its pieces, but its layout is now this one
     index.pop("dateline", None)
     index["defects"] = defects_list()
     index.setdefault("copernicus", {})[which] = {"index": f"{COPERNICUS_FOLDERS[which]}/index.json"}
     index_path.write_text(json.dumps(index, separators=(",", ":")))
-    print(f"copernicus {which}: {len(tiles)} tiles ({cut_n} cut now), {sum(sum(t['bytes']) for t in tiles.values()) / 1e6:.1f} MB")
+    print(f"copernicus {which}: {len(tiles)} tiles of {len(asked_floors)} asked ({cut_n} done now), {sum(sum(t['bytes']) for t in tiles.values()) / 1e6:.1f} MB")
     return sub
 
 
