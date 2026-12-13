@@ -339,7 +339,7 @@ def test_flat_sea_eases_from_the_soundings_beside_it_to_its_own_floor():
     assert np.array_equal(out[:, :40], src[:, :40]), "the soundings themselves are left alone"
     row = out[45, 40 : 40 + SOUNDED_BLEND_PX + 2]
     assert -7.0 - 2.0 < float(row[0]) < -4.0, "beside the soundings the sheet is about as deep as they are"
-    assert all(float(a) >= float(b) for a, b in zip(row[:-1], row[1:])), "it deepens steadily away from them"
+    assert bool(np.all(np.diff(row) <= 0)), "it deepens steadily away from them"
     assert float(out[45, 40 + SOUNDED_BLEND_PX]) == -FLAT_SEA_UNSOUNDED_M and float(out[45, -3]) == -FLAT_SEA_UNSOUNDED_M
     # Across land there is no line to hide: the sheet keeps its own bed beside the strip...
     assert float(out[5, 41]) < -10.0
