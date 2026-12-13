@@ -691,6 +691,6 @@ def test_drop_source_also_deletes_the_source_of_a_resumed_tile(tmp_path, monkeyp
 
 
 def test_box_rects_include_the_widest_footprint_and_slack():
-    # a box edge 0.0005 degrees inside its floor: the half footprint (about 0.0009) reaches the next floor
-    r = cp.asked_rects("90", [(10.5, 20.5, 11.9999, 21.9999)])[-1]
+    # a box edge 0.0005 degrees short of the floor once blended (0.05): the half footprint and slack reach it
+    r = cp.asked_rects("90", [(10.5, 20.5, 11.9495, 21.9495)])[-1]
     assert r == [20, 22, 10, 12]
