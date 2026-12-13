@@ -1,0 +1,143 @@
+import sys
+from pathlib import Path
+
+import numpy as np
+import pytest
+from rasterio.transform import Affine
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "experiments"))
+
+import earth_copernicus as ecp
+import earth_dateline as edl
+
+PX = 1.0 / 3600.0
+
+
+def _transform(lat_floor: int, lon_floor: int) -> Affine:
+    return Affine(PX, 0.0, lon_floor - PX / 2, 0.0, -PX, lat_floor + 1 + PX / 2)
+
+
+def test_north_weight_ramps_from_59_5_to_60():
+    w = ecp.area_weight(np.zeros(4), np.array([59.4, 59.75, 60.0, 80.0]), [])
+    np.testing.assert_allclose(w, [0.0, 0.5, 1.0, 1.0], atol=1e-12)
+
+
+def test_box_weight_is_one_inside_and_ramps_outside():
+    box = [(10.0, 20.0, 11.0, 21.0)]
+    lon = np.array([10.5, 11.025, 11.025, 11.06])
+    lat = np.array([20.5, 20.5, 21.025, 20.5])
+    np.testing.assert_allclose(ecp.area_weight(lon, lat, box), [1.0, 0.5, 0.5, 0.0], atol=1e-9)
+
+
+def test_load_boxes_missing_file_is_empty(tmp_path):
+    assert ecp.load_boxes(tmp_path / "nope.json") == []
+
+
+def test_load_boxes_reads_rows(tmp_path):
+    p = tmp_path / "d.json"
+    p.write_text('[{"id": 1, "west": 1, "south": 2, "east": 3, "north": 4, "note": "x"}]')
+    assert ecp.load_boxes(p) == [(1.0, 2.0, 3.0, 4.0)]
+
+
+def test_touches_area():
+    box = [(10.0, 20.0, 11.0, 21.0)]
+    assert not ecp.touches_area(0, 1, 40, 41, [])
+    assert ecp.touches_area(0, 1, 59.6, 61, [])
+    assert ecp.touches_area(11.04, 12, 20.5, 20.6, box)
+    assert not ecp.touches_area(11.06, 12, 20.5, 20.6, box)
+
+
+def _tile_with(values):
+    def reader(la, lo):
+        return np.array(values, dtype=np.float32), _transform(la, lo)
+
+    return reader
+
+
+def test_quantised_rounds_to_quarter_metres():
+    q = ecp.quantised(_tile_with([[1.12, -0.13], [8191.7, 0.0]]))
+    got, _ = q(60, 10)
+    assert got.dtype == np.float32
+    np.testing.assert_array_equal(got, np.array([[1.0, -0.25], [8191.75, 0.0]], dtype=np.float32))
+    assert not got.flags.writeable
+
+
+def test_quantised_refuses_out_of_range():
+    with pytest.raises(ValueError):
+        ecp.quantised(_tile_with([[8192.2]]))(60, 10)
+
+
+def _fake_terrarium(monkeypatch, own_world):
+    monkeypatch.setattr(edl, "_terrarium_tile", lambda z, x, y: own_world(z, x % 2**z, y))
+
+
+def test_area_sea_keeps_own_depth_and_replaces_fake_land(monkeypatch):
+    def tile(z, x, y):
+        t = np.full((256, 256), -40.0, dtype=np.float32)
+        t[100:103, 100:103] = 3.0
+        return t
+
+    _fake_terrarium(monkeypatch, tile)
+    # Zoom-6 pixel (100*?) : find the lon/lat of pixel (x=32*256+101, y=20*256+101)
+    world = 256 * 2**edl.SEA_Z
+    px, py = 32 * 256 + 101.5, 20 * 256 + 101.5
+    lon = px / world * 360.0 - 180.0
+    lat = float(np.degrees(2 * np.arctan(np.exp(np.pi * (1 - 2 * py / world))) - np.pi / 2))
+    out = ecp.area_sea(np.array([lon, lon]), np.array([lat, lat]), np.array([-5.0, 3.0]))
+    np.testing.assert_allclose(out, [-5.0, -40.0])
+
+
+def test_blend_reads_nothing_away_from_the_areas(monkeypatch):
+    calls = []
+    monkeypatch.setattr(ecp, "copernicus90_tile", lambda *a: calls.append(a))
+    monkeypatch.setattr(edl, "copernicus_tile", lambda *a: calls.append(a))
+    monkeypatch.setattr(edl, "_terrarium_tile", lambda *a: calls.append(a))
+    terr = np.full((3, 3), 10.0, dtype=np.float32)
+    out = ecp.blend_copernicus(terr, np.array([5.0, 5.1, 5.2]), np.array([40.0, 40.5, 41.0]), 100.0, False, [])
+    assert out is terr
+    assert calls == []
+
+
+def test_blend_takes_copernicus_north_of_60_and_terrarium_south_of_59_5(monkeypatch):
+    def reader(la, lo):
+        return np.full((3600, 3600), 200.0, dtype=np.float32), _transform(la, lo)
+
+    monkeypatch.setattr(ecp, "copernicus90_tile", reader)
+    monkeypatch.setattr(edl, "_terrarium_tile", lambda z, x, y: np.full((256, 256), -30.0, dtype=np.float32))
+    terr = np.full((3, 2), 10.0, dtype=np.float32)
+    lat = np.array([59.0, 59.75, 60.5])
+    out = ecp.blend_copernicus(terr, np.array([5.4, 5.5]), lat, 500.0, False, [])
+    assert out is not terr
+    np.testing.assert_array_equal(out[0], [10.0, 10.0])  # weight 0
+    np.testing.assert_allclose(out[1], [105.0, 105.0], atol=1e-3)  # 0.5 * 200 + 0.5 * 10
+    np.testing.assert_allclose(out[2], [200.0, 200.0], atol=1e-3)
+    assert (terr == 10.0).all()
+
+
+def test_blend_sea_keeps_own_depth_under_copernicus_sea(monkeypatch):
+    monkeypatch.setattr(ecp, "copernicus90_tile", lambda la, lo: None)
+    monkeypatch.setattr(edl, "_terrarium_tile", lambda z, x, y: np.full((256, 256), -30.0, dtype=np.float32))
+    terr = np.array([[-7.0, 4.0]], dtype=np.float32)
+    out = ecp.blend_copernicus(terr, np.array([5.0, 5.2]), np.array([61.0]), 500.0, False, [])
+    np.testing.assert_allclose(out, [[-7.0, -30.0]])
+
+
+def test_fine_selects_glo30_else_glo90(monkeypatch):
+    n30, n90 = [], []
+
+    def r30(la, lo):
+        n30.append((la, lo))
+
+    def r90(la, lo):
+        n90.append((la, lo))
+
+    monkeypatch.setattr(edl, "copernicus_tile", r30)
+    monkeypatch.setattr(ecp, "copernicus90_tile", r90)
+    monkeypatch.setattr(edl, "_terrarium_tile", lambda z, x, y: np.full((256, 256), -30.0, dtype=np.float32))
+    terr = np.full((1, 1), 10.0, dtype=np.float32)
+    args = (terr, np.array([5.5]), np.array([61.5]), 30.0)
+    ecp.blend_copernicus(*args, True, [])
+    assert n30 and not n90
+    n30.clear()
+    ecp.blend_copernicus(*args, False, [])
+    assert n90 and not n30

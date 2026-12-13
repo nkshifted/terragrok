@@ -1,0 +1,205 @@
+"""Ground from Copernicus DEM north of 60 degrees N and inside known bad boxes (terragrok-0hz).
+
+AWS Terrarium has stitching defects there (see docs/superpowers/specs/2026-12-12-copernicus-north-design.md).
+This reuses the 180-degree strip's machinery (`earth_dateline.dateline_elevation`): land from
+Copernicus averaged over the footprint, sea from a sea reader. Callers blend the result with their
+own Terrarium reading by `area_weight` and skip the work when `touches_area` is False.
+
+Every value is a function of position (and footprint) only, so overlapping windows agree. A later
+task ports this to JavaScript in float64, operation for operation, so the arithmetic is kept plain;
+the order of operations is stated in each docstring.
+"""
+
+from __future__ import annotations
+
+import json
+from functools import lru_cache
+from pathlib import Path
+
+import numpy as np
+from rasterio.transform import Affine
+
+import earth_dateline as edl
+from earth_dateline import SEA_CEILING_M, SEA_Z, SeaReader, TileReader
+
+# Weight is 0 at 59.5 N, ramping linearly to 1 at 60 N and everywhere north
+NORTH_LAT = 60.0
+NORTH_BLEND_DEG = 0.5
+# Inside a bad box the weight is 1; it ramps to 0 over this many degrees outside it
+BOX_BLEND_DEG = 0.05
+# Where the footprint is under this many metres across, GLO-30 is read; otherwise GLO-90
+FINE_BELOW_M = 50.0
+# Heights are rounded to this many metres (as the JavaScript reader will see them)
+QUANT_M = 0.25
+# Quantised heights beyond this are refused (they would not survive the 16-bit encoding)
+QUANT_MAX_M = 8191.75
+# Under-sea heights come from the lowest zoom-6 pixel within this many pixels (a square window)
+SEA_REACH_PX = 4
+# Under this height the caller's own Terrarium reading is already sea and is kept
+OWN_SEA_M = -1.0
+
+Box = tuple[float, float, float, float]  # west, south, east, north
+
+DEFECTS_PATH = Path(__file__).resolve().parent / "source_defects.json"
+COP90_URL = "https://copernicus-dem-90m.s3.amazonaws.com/{name}/{name}.tif"
+COP90_DIR = edl.CACHE_DIR / "copernicus" / "90m"
+
+
+def load_boxes(path: Path = DEFECTS_PATH) -> list[Box]:
+    """The bad boxes (west, south, east, north) from the committed list; a missing file is empty."""
+    if not path.exists():
+        return []
+    rows = json.loads(path.read_text())
+    return [(float(r["west"]), float(r["south"]), float(r["east"]), float(r["north"])) for r in rows]
+
+
+def area_weight(lon_deg: np.ndarray, lat_deg: np.ndarray, boxes: list[Box]) -> np.ndarray:
+    """Weight of Copernicus against Terrarium, float64, same shape as the broadcast inputs.
+
+    north = clip((lat - (NORTH_LAT - NORTH_BLEND_DEG)) / NORTH_BLEND_DEG, 0, 1).
+    box   = clip(1 - d / BOX_BLEND_DEG, 0, 1) where d = max(dx, dy), dx = max(west - lon, 0, lon - east),
+            dy likewise in latitude (distance 0 inside the box).
+    The result is the maximum of the north weight and every box's weight. (The 180-degree strip is
+    not included: callers blend that separately.) Longitudes are not wrapped.
+    """
+    lon, lat = np.broadcast_arrays(np.asarray(lon_deg, dtype=np.float64), np.asarray(lat_deg, dtype=np.float64))
+    w = np.clip((lat - (NORTH_LAT - NORTH_BLEND_DEG)) / NORTH_BLEND_DEG, 0.0, 1.0)
+    for west, south, east, north in boxes:
+        dx = np.maximum(np.maximum(west - lon, 0.0), lon - east)
+        dy = np.maximum(np.maximum(south - lat, 0.0), lat - north)
+        d = np.maximum(dx, dy)
+        w = np.maximum(w, np.clip(1.0 - d / BOX_BLEND_DEG, 0.0, 1.0))
+    return w
+
+
+def touches_area(lon_min: float, lon_max: float, lat_min: float, lat_max: float, boxes: list[Box]) -> bool:
+    """Whether any position in the rectangle can have a weight above 0 (conservative: a rectangle
+    that wraps, lon_min > lon_max, counts as touching only through the north test)."""
+    if lat_max > NORTH_LAT - NORTH_BLEND_DEG:
+        return True
+    for west, south, east, north in boxes:
+        if lon_min > lon_max:
+            continue
+        if (
+            lon_max > west - BOX_BLEND_DEG
+            and lon_min < east + BOX_BLEND_DEG
+            and lat_max > south - BOX_BLEND_DEG
+            and lat_min < north + BOX_BLEND_DEG
+        ):
+            return True
+    return False
+
+
+def copernicus90_tile(lat_floor: int, lon_floor: int) -> tuple[np.ndarray, Affine] | None:
+    """A GLO-90 tile's heights (metres, nodata as 0; read-only) and transform, or None where there
+    is none. Cached on disk in out/earth_cache/copernicus/90m/, and in memory as GLO-30 is."""
+    name = edl.copernicus_name(lat_floor, lon_floor).replace("_COG_10_", "_COG_30_")
+    dest = COP90_DIR / f"{name}.tif"
+    if not edl._fetch(COP90_URL.format(name=name), dest):
+        return None
+    return edl._read_tile(str(dest))
+
+
+@lru_cache(maxsize=8)
+def quantised(reader: TileReader) -> TileReader:
+    """`reader` with heights rounded to QUANT_M: float32(round(h / QUANT_M) * QUANT_M), read-only,
+    cached per tile like `earth_dateline._read_tile`. A rounded height beyond +-QUANT_MAX_M raises
+    ValueError. Calling `quantised` twice with the same reader gives the same wrapper (and cache)."""
+
+    @lru_cache(maxsize=edl.TILE_CACHE_SIZE)
+    def read(lat_floor: int, lon_floor: int) -> tuple[np.ndarray, Affine] | None:
+        got = reader(lat_floor, lon_floor)
+        if got is None:
+            return None
+        heights, transform = got
+        q = np.float32(np.round(np.asarray(heights, dtype=np.float64) / QUANT_M) * QUANT_M)
+        if q.size and (float(q.max()) > QUANT_MAX_M or float(q.min()) < -QUANT_MAX_M):
+            raise ValueError(f"tile {lat_floor},{lon_floor} has heights beyond +-{QUANT_MAX_M} m")
+        q.setflags(write=False)
+        return q, transform
+
+    return read
+
+
+def area_sea(lon_deg: np.ndarray, lat_deg: np.ndarray, own: np.ndarray) -> np.ndarray:
+    """Sea heights for positions Copernicus calls sea (float64, never above SEA_CEILING_M).
+
+    Where `own` (the caller's Terrarium height there) is below OWN_SEA_M it is kept. Elsewhere (fake
+    land, or Terrarium's own zoom-10 misplacement) the value is the lowest zoom-6 Terrarium pixel
+    within +-SEA_REACH_PX pixels (a (2R+1)^2 square) of the pixel holding the position, then
+    min(that, SEA_CEILING_M). The pixel holding a position is floor(world_x), floor(world_y) with
+    world = 256 * 2**SEA_Z * (lon + 180) / 360 and the Web Mercator v for y, y clamped to the world
+    rows and x wrapped across 180 degrees. Nearest pixel (no interpolation), so the value is a
+    function of position only whatever else is in the window.
+    """
+    lon = edl._unwrap(lon_deg)
+    lat = np.clip(np.asarray(lat_deg, dtype=np.float64), -85.05112878, 85.05112878)
+    own = np.asarray(own, dtype=np.float64)
+    world = 256 * 2**SEA_Z
+    wx = (lon + 180.0) / 360.0 * world
+    v = (1.0 - np.log(np.tan(np.pi / 4 + np.radians(lat) / 2)) / np.pi) / 2.0
+    wy = v * world
+    ix = np.floor(wx).astype(np.int64)
+    iy = np.minimum(np.maximum(np.floor(wy).astype(np.int64), 0), world - 1)
+    r = SEA_REACH_PX
+    tx0, tx1 = (int(ix.min()) - r) // 256, (int(ix.max()) + r) // 256
+    ty0, ty1 = max((int(iy.min()) - r) // 256, 0), min((int(iy.max()) + r) // 256, 2**SEA_Z - 1)
+    rows = [np.hstack([edl._terrarium_tile(SEA_Z, tx, ty) for tx in range(tx0, tx1 + 1)]) for ty in range(ty0, ty1 + 1)]
+    mosaic = np.vstack(rows).astype(np.float64)
+    h, w = mosaic.shape
+    low = np.full(ix.shape, np.inf)
+    for dy in range(-r, r + 1):
+        # Rows above or below the world repeat its edge row
+        yy = np.minimum(np.maximum(iy + dy, 0), world - 1) - ty0 * 256
+        yy = np.minimum(np.maximum(yy, 0), h - 1)
+        for dx in range(-r, r + 1):
+            xx = ix + dx - tx0 * 256
+            low = np.minimum(low, mosaic[yy, np.minimum(np.maximum(xx, 0), w - 1)])
+    out = np.minimum(low, SEA_CEILING_M)
+    return np.where(own < OWN_SEA_M, own, out)
+
+
+def blend_copernicus(
+    terrarium: np.ndarray,
+    lon_cols: np.ndarray,
+    lat_rows: np.ndarray,
+    footprint_m: float | np.ndarray,
+    fine: bool,
+    boxes: list[Box],
+) -> np.ndarray:
+    """A caller's Terrarium heights (rows at `lat_rows`, columns at `lon_cols`) with Copernicus
+    blended in by `area_weight`: the same object, and nothing read, where `touches_area` is False.
+
+    Ground comes from `dateline_elevation` over the cells with weight above 0, reading GLO-30
+    (`fine`) or GLO-90 through `quantised`, and `area_sea` for sea, given the caller's own heights
+    at those positions. The result is w * ground + (1 - w) * terrarium, cast to the input's dtype.
+    `footprint_m` is one value, or one per row.
+    """
+    lon_cols = np.asarray(lon_cols, dtype=np.float64)
+    lat_rows = np.asarray(lat_rows, dtype=np.float64)
+    if not touches_area(float(lon_cols.min()), float(lon_cols.max()), float(lat_rows.min()), float(lat_rows.max()), boxes):
+        return terrarium
+    lon2, lat2 = np.meshgrid(lon_cols, lat_rows)
+    weight = area_weight(lon2, lat2, boxes)
+    sel = weight > 0.0
+    if not sel.any():
+        return terrarium
+    fp = np.asarray(footprint_m, dtype=np.float64)
+    fp = np.broadcast_to(fp[:, None] if fp.ndim == 1 else fp, lon2.shape)
+    own_all = terrarium.astype(np.float64)
+
+    # The first column and row holding each longitude and latitude, to find a position's own height
+    ucol, col_first = np.unique(lon_cols, return_index=True)
+    urow, row_first = np.unique(lat_rows, return_index=True)
+
+    def sea_reader(lon: np.ndarray, lat: np.ndarray) -> np.ndarray:
+        c = col_first[np.searchsorted(ucol, lon)]
+        r = row_first[np.searchsorted(urow, lat)]
+        return area_sea(lon, lat, own_all[r, c])
+
+    reader = quantised(edl.copernicus_tile if fine else copernicus90_tile)
+    ground = edl.dateline_elevation(lon2[sel], lat2[sel], fp[sel], tile_reader=reader, sea_reader=sea_reader)
+    w = weight[sel]
+    out = terrarium.copy()
+    out[sel] = (w * ground.astype(np.float64) + (1.0 - w) * own_all[sel]).astype(terrarium.dtype)
+    return out
