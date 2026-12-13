@@ -120,10 +120,17 @@ there. South of 60°N it is mostly built from 30 m SRTM, about as sharp as Coper
   −1 m, so fjords and shelves keep today's detail. (Unlike at 180°, Terrarium is placed correctly
   here; only the strip needs zoom 6.)
 - **Fake land under real sea.** Where Copernicus says sea but the caller's Terrarium is −1 m or
-  higher (the defect rectangle, or a real coast a pixel off), the sea floor takes the deepest
-  Terrarium zoom-6 value within `SEA_REACH_PX = 4` zoom-6 pixels, capped at
-  `SEA_CEILING_M = −1`. Without this, the defect would show as a 1 m shallow in the sea. (The
-  designer's call: it is a function of position only.)
+  higher (the defect rectangle, or a real coast a pixel off), the sea floor is the
+  distance-weighted average of the real-sea Terrarium zoom-6 pixels (those at or below
+  `SEA_CEILING_M = −1`) within `SEA_REACH_PX = 8` zoom-6 pixels: weight 1 / (1 + dx² + dy²) for
+  integer offsets, summed dy outer, dx inner in float64 (the same order in Python and the browser,
+  so the bits match), then capped at `SEA_CEILING_M`; `SEA_CEILING_M` if no pixel in reach is real
+  sea. Without this, the defect would show as a 1 m shallow in the sea. (The designer's call: it is
+  a function of position only.) This replaced a first rule, the deepest zoom-6 value within 4
+  pixels: off Kanin (earth_x49_y20) the fake-land rectangle is ~8.5 zoom-6 pixels wide and is in
+  the zoom-6 data too, so along its middle the 9 × 9 window saw only fake land and gave the −1 m
+  cap (a walkable wading strip), and elsewhere the minimum was deeper than the smooth sea outside
+  (a visible frame). Averaging only real sea from twice the reach follows the sea round the block.
 - **BedMachine still wins.** `apply_ice` runs after the elevation read in both bakes and replaces
   the heights wherever BedMachine covers (Greenland's ice, ice-free land and nearby sea floor), as
   today. Greenland defects inside that cover are already hidden; Copernicus fixes the ones outside

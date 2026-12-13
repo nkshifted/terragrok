@@ -19,4 +19,4 @@ export const NORTH_BLEND_DEG = 0.5;
 export const BOX_BLEND_DEG = 0.05;
 export const FINE_BELOW_M = 50.0;
 export const QUANT_M = 0.25;
-export const SEA_REACH_PX = 4;
+export const SEA_REACH_PX = 8;

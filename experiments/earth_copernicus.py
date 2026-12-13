@@ -33,8 +33,8 @@ FINE_BELOW_M = 50.0
 QUANT_M = 0.25
 # Quantised heights beyond this are refused (they would not survive the 16-bit encoding)
 QUANT_MAX_M = 8191.75
-# Under-sea heights come from the lowest zoom-6 pixel within this many pixels (a square window)
-SEA_REACH_PX = 4
+# Under-sea heights average the real-sea zoom-6 pixels within this many pixels (a square window)
+SEA_REACH_PX = 8
 # Under this height the caller's own Terrarium reading is already sea and is kept
 OWN_SEA_M = -1.0
 
@@ -126,8 +126,10 @@ def area_sea(lon_deg: np.ndarray, lat_deg: np.ndarray, own: np.ndarray, det: boo
     """Sea heights for positions Copernicus calls sea (float64, never above SEA_CEILING_M).
 
     Where `own` (the caller's Terrarium height there) is below OWN_SEA_M it is kept. Elsewhere (fake
-    land, or Terrarium's own zoom-10 misplacement) the value is the lowest zoom-6 Terrarium pixel
-    within +-SEA_REACH_PX pixels (a (2R+1)^2 square) of the pixel holding the position, then
+    land, or Terrarium's own zoom-10 misplacement) the value is the distance-weighted average of the
+    real-sea zoom-6 Terrarium pixels (those at or below SEA_CEILING_M) within +-SEA_REACH_PX pixels
+    (a (2R+1)^2 square) of the pixel holding the position, weight 1 / (1 + dx^2 + dy^2), summed dy
+    outer, dx inner in float64; SEA_CEILING_M if none qualifies; then
     min(that, SEA_CEILING_M). The pixel holding a position is floor(world_x), floor(world_y) with
     world = 256 * 2**SEA_Z * (lon + 180) / 360 and the Web Mercator v for y, y clamped to the world
     rows and x (an integer) shifted by whole multiples of the world width to lie within half a world
@@ -151,15 +153,24 @@ def area_sea(lon_deg: np.ndarray, lat_deg: np.ndarray, own: np.ndarray, det: boo
     rows = [np.hstack([edl._terrarium_tile(SEA_Z, tx, ty) for tx in range(tx0, tx1 + 1)]) for ty in range(ty0, ty1 + 1)]
     mosaic = np.vstack(rows).astype(np.float64)
     h, w = mosaic.shape
-    low = np.full(ix.shape, np.inf)
+    # Sums in one fixed order (dy outer, dx inner), one vectorised add per offset, so the browser's
+    # per-position loop (closeupBake/copernicus.js areaSea) gives the same bits
+    num = np.zeros(ix.shape)
+    den = np.zeros(ix.shape)
     for dy in range(-r, r + 1):
         # Rows above or below the world repeat its edge row
         yy = np.minimum(np.maximum(iy + dy, 0), world - 1) - ty0 * 256
         yy = np.minimum(np.maximum(yy, 0), h - 1)
         for dx in range(-r, r + 1):
             xx = ix + dx - tx0 * 256
-            low = np.minimum(low, mosaic[yy, np.minimum(np.maximum(xx, 0), w - 1)])
-    out = np.minimum(low, SEA_CEILING_M)
+            v = mosaic[yy, np.minimum(np.maximum(xx, 0), w - 1)]
+            wt = 1.0 / float(1 + dx * dx + dy * dy)
+            real = v <= SEA_CEILING_M
+            num = num + np.where(real, wt * v, 0.0)
+            den = den + np.where(real, wt, 0.0)
+    has = den > 0.0
+    avg = np.where(has, num / np.where(has, den, 1.0), SEA_CEILING_M)
+    out = np.minimum(avg, SEA_CEILING_M)
     return np.where(own < OWN_SEA_M, own, out)
 
 

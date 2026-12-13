@@ -112,8 +112,9 @@ const pyModInt = (a, b) => ((a % b) + b) % b;
 /**
  * earth_copernicus.area_sea: sea heights for positions Copernicus calls sea (float64, never above
  * SEA_CEILING_M). Where `own` (the caller's Terrarium height there) is below OWN_SEA_M it is kept;
- * elsewhere the lowest zoom-6 Terrarium pixel within +-SEA_REACH_PX pixels of the pixel holding the
- * position, then min(that, SEA_CEILING_M). Nearest pixel: a function of position only.
+ * elsewhere the distance-weighted average (weight 1 / (1 + dx^2 + dy^2)) of the real-sea zoom-6
+ * Terrarium pixels (at or below SEA_CEILING_M) within +-SEA_REACH_PX pixels of the pixel holding the
+ * position, SEA_CEILING_M if none, then min(that, SEA_CEILING_M). A function of position only.
  * @param {Float64Array} lonDeg
  * @param {Float64Array} latDeg
  * @param {ArrayLike<number>} own
@@ -144,17 +145,24 @@ export async function areaSea(lonDeg, latDeg, own, getTile) {
   const h = mosaic.ny, w = mosaic.nx;
   const out = new Float64Array(n);
   for (let p = 0; p < n; p++) {
-    let low = Infinity;
+    // Sums in area_sea's order (dy outer, dx inner) in float64, so the bits match
+    let num = 0.0, den = 0.0;
     for (let dy = -r; dy <= r; dy++) {
       // Rows above or below the world repeat its edge row
       let yy = Math.min(Math.max(iy[p] + dy, 0), world - 1) - ty0 * 256;
       yy = Math.min(Math.max(yy, 0), h - 1);
       for (let dx = -r; dx <= r; dx++) {
         const xx = Math.min(Math.max(ix[p] + dx - tx0 * 256, 0), w - 1);
-        low = Math.min(low, mosaic.data[yy * w + xx]);
+        const v = mosaic.data[yy * w + xx];
+        if (v <= SEA_CEILING_M) {
+          const wt = 1.0 / (1 + dx * dx + dy * dy);
+          num += wt * v;
+          den += wt;
+        }
       }
     }
-    out[p] = own[p] < OWN_SEA_M ? own[p] : Math.min(low, SEA_CEILING_M);
+    const avg = den > 0.0 ? num / den : SEA_CEILING_M;
+    out[p] = own[p] < OWN_SEA_M ? own[p] : Math.min(avg, SEA_CEILING_M);
   }
   return out;
 }

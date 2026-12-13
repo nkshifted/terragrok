@@ -5,6 +5,7 @@ import { gzipSync } from 'node:zlib';
 import {
   areaSea, areaWeight, blendCopernicus, quantise, quantisedSource, roundHalfEven, touchesArea,
 } from '../src/closeupBake/copernicus.js';
+import { SEA_REACH_PX } from '../src/closeupBake/constants.js';
 import { MAX_COPERNICUS_BYTES, SEA_Z, blendDateline, copernicusSource } from '../src/closeupBake/dateline.js';
 import { readElevation } from '../src/closeupBake/elevation.js';
 import { bakeCloseup, checkRequest, copernicusFetchBytes } from '../src/closeupBake/bake.js';
@@ -130,30 +131,88 @@ test('area_sea keeps own depth and replaces fake land', async () => {
   close(out, [-5.0, -40.0], 1e-7);
 });
 
-for (const [dcol, drow, expected] of [[4, 0, -90.0], [-4, 0, -90.0], [0, 4, -90.0], [0, -4, -90.0], [4, 4, -90.0],
-  [5, 0, -40.0], [-5, 0, -40.0], [0, 5, -40.0], [0, -5, -40.0], [5, 5, -40.0]]) {
-  test(`area_sea reach is four pixels (${dcol}, ${drow})`, async () => {
+for (const [dcol, drow, reached] of [[8, 0, true], [-8, 0, true], [0, 8, true], [0, -8, true], [8, 8, true],
+  [9, 0, false], [-9, 0, false], [0, 9, false], [0, -9, false], [9, 9, false]]) {
+  test(`area_sea reach is eight pixels (${dcol}, ${drow})`, async () => {
+    assert.equal(SEA_REACH_PX, 8);
     const getTile = async (z, x, y) => {
       const t = new Float32Array(256 * 256).fill(-40.0);
       if (x === 32 && y === 20) t[(100 + drow) * 256 + 100 + dcol] = -90.0;
       return t;
     };
     const [lon, lat] = pixelPosition(32 * 256 + 100, 20 * 256 + 100);
-    close(await areaSea(lon, lat, Float64Array.of(3.0), getTile), [expected], 0);
+    const out = await areaSea(lon, lat, Float64Array.of(3.0), getTile);
+    if (reached) assert.ok(out[0] < -40.0 - 1e-6, `${out[0]}`);
+    else close(out, [-40.0], 1e-9);
   });
 }
 
-test('area_sea on a pixel edge ignores the other positions', async () => {
-  // 67.5 W is the west edge of zoom-6 column 5120: beside a position to its west, _unwrap put it
-  // an ulp low, in column 5119, whose reach takes in column 5115 (earth_x24_y06 / earth_x25_y06)
+// Zoom-6 tiles all fake land (3 m) but for the real-sea pixels `real` [[col, row, height]] of tile (32, 20)
+const fakeLandWith = (real) => async (z, x, y) => {
+  const t = new Float32Array(256 * 256).fill(3.0);
+  if (x === 32 && y === 20) for (const [c, r, v] of real) t[r * 256 + c] = v;
+  return t;
+};
+
+test('area_sea weights favour nearer pixels', async () => {
+  const [lon, lat] = pixelPosition(32 * 256 + 100, 20 * 256 + 100);
+  const out = await areaSea(lon, lat, Float64Array.of(3.0), fakeLandWith([[101, 100, -10.0], [104, 100, -100.0]]));
+  const w1 = 1.0 / 2.0, w4 = 1.0 / 17.0;
+  assert.equal(out[0], (0.0 + w1 * -10.0 + w4 * -100.0) / (0.0 + w1 + w4));
+  assert.ok(out[0] < -10.0 && out[0] > -55.0);
+});
+
+test('area_sea without real sea in reach is the ceiling', async () => {
+  const [lon, lat] = pixelPosition(32 * 256 + 100, 20 * 256 + 100);
+  close(await areaSea(lon, lat, Float64Array.of(3.0), fakeLandWith([[109, 100, -50.0]])), [-1.0], 0);
+});
+
+test('area_sea wide fake land block takes the real sea round it', async () => {
+  // A fake-land block 25 pixels wide (columns 88..112) in real sea deepening eastward
+  const getTile = async (z, x, y) => {
+    const t = new Float32Array(256 * 256);
+    for (let r = 0; r < 256; r++) for (let c = 0; c < 256; c++) t[r * 256 + c] = -20.0 - c / 8.0;
+    if (x === 32 && y === 20) for (let r = 60; r < 160; r++) for (let c = 88; c < 113; c++) t[r * 256 + c] = 3.0;
+    return t;
+  };
+  const cols = [89, 92, 96, 100, 104, 108, 111];
+  const lon = Float64Array.from(cols, (c) => pixelPosition(32 * 256 + c, 0)[0][0]);
+  const lat = new Float64Array(cols.length).fill(pixelPosition(0, 20 * 256 + 110)[1][0]);
+  const out = await areaSea(lon, lat, new Float64Array(cols.length).fill(3.0), getTile);
+  close(out.subarray(2, 5), [-1.0, -1.0, -1.0], 0);
+  for (const k of [0, 1, 5, 6]) assert.ok(out[k] < -20.0, `${k}: ${out[k]}`);
+  assert.ok(out[6] < out[0] && out[5] < out[1]);
+  assert.ok(out[0] > -20.0 - 87 / 8.0 && out[0] < -20.0 - 81 / 8.0);
+  assert.ok(out[1] > -20.0 - 87 / 8.0 && out[1] < -20.0 - 84 / 8.0);
+});
+
+test('area_sea across 180 matches each position alone', async () => {
   const getTile = async (z, x) => {
     const t = new Float32Array(256 * 256).fill(-40.0);
-    if (x === 19) for (let r = 0; r < 256; r++) t[r * 256 + 5115 - 19 * 256] = -90.0;
+    if (x === 0) for (let r = 0; r < 256; r++) t[r * 256 + 2] = -70.0;
+    return t;
+  };
+  const lon = Float64Array.of(179.99, -179.99, 179.9), lat = Float64Array.of(70.0, 70.0, 70.0);
+  const own = Float64Array.of(3.0, 3.0, 3.0);
+  const together = await areaSea(lon, lat, own, getTile);
+  for (let i = 0; i < 3; i++) {
+    const alone = await areaSea(lon.subarray(i, i + 1), lat.subarray(i, i + 1), own.subarray(i, i + 1), getTile);
+    assert.equal(together[i], alone[0]);
+  }
+  assert.ok(together[0] < -40.0 - 1e-6 && together[1] < -40.0 - 1e-6);
+});
+
+test('area_sea on a pixel edge ignores the other positions', async () => {
+  // 67.5 W is the west edge of zoom-6 column 5120: beside a position to its west, _unwrap put it
+  // an ulp low, in column 5119, whose 8-pixel reach takes in column 5111 (earth_x24_y06 / earth_x25_y06)
+  const getTile = async (z, x) => {
+    const t = new Float32Array(256 * 256).fill(-40.0);
+    if (x === 19) for (let r = 0; r < 256; r++) t[r * 256 + 5111 - 19 * 256] = -90.0;
     return t;
   };
   const alone = await areaSea(Float64Array.of(-67.5), Float64Array.of(81.5), Float64Array.of(3.0), getTile);
   const beside = await areaSea(Float64Array.of(-67.5, -67.74621397166585), Float64Array.of(81.5, 81.5), Float64Array.of(3.0, 3.0), getTile);
-  close(alone, [-40.0], 0);
+  close(alone, [-40.0], 1e-9);
   close(beside.subarray(0, 1), alone, 0);
 });
 

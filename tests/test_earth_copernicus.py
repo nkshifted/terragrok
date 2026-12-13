@@ -165,14 +165,74 @@ def _deep_at(monkeypatch, col, row):
     _fake_terrarium(monkeypatch, tile)
 
 
-@pytest.mark.parametrize("dcol,drow,expected", [(4, 0, -90.0), (-4, 0, -90.0), (0, 4, -90.0), (0, -4, -90.0), (4, 4, -90.0),
-                                                (5, 0, -40.0), (-5, 0, -40.0), (0, 5, -40.0), (0, -5, -40.0), (5, 5, -40.0)])
-def test_area_sea_reach_is_four_pixels(monkeypatch, dcol, drow, expected):
-    assert ecp.SEA_REACH_PX == 4
+@pytest.mark.parametrize("dcol,drow,reached", [(8, 0, True), (-8, 0, True), (0, 8, True), (0, -8, True), (8, 8, True),
+                                               (9, 0, False), (-9, 0, False), (0, 9, False), (0, -9, False), (9, 9, False)])
+def test_area_sea_reach_is_eight_pixels(monkeypatch, dcol, drow, reached):
+    assert ecp.SEA_REACH_PX == 8
     _deep_at(monkeypatch, 100 + dcol, 100 + drow)
     lon, lat = _pixel_position(32 * 256 + 100, 20 * 256 + 100)
     out = ecp.area_sea(lon, lat, np.array([3.0]))
-    np.testing.assert_allclose(out, [expected])
+    if reached:
+        assert out[0] < -40.0 - 1e-6
+    else:
+        np.testing.assert_allclose(out, [-40.0], rtol=0, atol=1e-9)
+
+
+def _fake_land_with(monkeypatch, real):
+    """Zoom-6 tiles all fake land (3 m) but for the real-sea pixels `real` {(col, row): height} of tile (32, 20)."""
+    def tile(z, x, y):
+        t = np.full((256, 256), 3.0, dtype=np.float32)
+        if (x, y) == (32, 20):
+            for (c, r), v in real.items():
+                t[r, c] = v
+        return t
+
+    _fake_terrarium(monkeypatch, tile)
+
+
+def test_area_sea_weights_favour_nearer_pixels(monkeypatch):
+    # Real sea one pixel east (weight 1/2) and four pixels east (weight 1/17); the rest fake land
+    _fake_land_with(monkeypatch, {(101, 100): -10.0, (104, 100): -100.0})
+    lon, lat = _pixel_position(32 * 256 + 100, 20 * 256 + 100)
+    out = ecp.area_sea(lon, lat, np.array([3.0]))
+    w1, w4 = 1.0 / 2.0, 1.0 / 17.0
+    expected = (0.0 + w1 * -10.0 + w4 * -100.0) / (0.0 + w1 + w4)
+    assert out[0] == expected
+    assert -10.0 > out[0] > -55.0  # nearer than the plain mean
+
+
+def test_area_sea_without_real_sea_in_reach_is_the_ceiling(monkeypatch):
+    # Real sea nine pixels away only: out of reach
+    _fake_land_with(monkeypatch, {(109, 100): -50.0})
+    lon, lat = _pixel_position(32 * 256 + 100, 20 * 256 + 100)
+    np.testing.assert_array_equal(ecp.area_sea(lon, lat, np.array([3.0])), [edl.SEA_CEILING_M])
+
+
+def test_area_sea_wide_fake_land_block_takes_the_real_sea_round_it(monkeypatch):
+    # A fake-land block 25 pixels wide (wider than 2R+1 = 17) in real sea that deepens eastward: the
+    # 9 x 9 minimum used to give the -1 m ceiling over the whole middle of such a block (a wading
+    # strip off Kanin); now only the pixels with no real sea within 8 do, and the rest average the
+    # real sea in reach
+    def tile(z, x, y):
+        cols = np.arange(256, dtype=np.float32)
+        t = np.broadcast_to(-20.0 - cols / 8.0, (256, 256)).astype(np.float32)
+        if (x, y) == (32, 20):
+            t[60:160, 88:113] = 3.0  # columns 88..112
+        return t
+
+    _fake_terrarium(monkeypatch, tile)
+    cols = [89, 92, 96, 100, 104, 108, 111]
+    lon = np.concatenate([_pixel_position(32 * 256 + c, 20 * 256 + 110)[0] for c in cols])
+    lat = np.full(len(cols), _pixel_position(0, 20 * 256 + 110)[1][0])
+    out = ecp.area_sea(lon, lat, np.full(len(cols), 3.0))
+    # Columns 96..104 are more than 8 from the real sea on both sides (87 and 113)
+    np.testing.assert_array_equal(out[2:5], [edl.SEA_CEILING_M] * 3)
+    for k in (0, 1, 5, 6):
+        assert out[k] < -20.0
+    # Each side takes its own side's sea: deeper to the east
+    assert out[6] < out[0] and out[5] < out[1]
+    # West of the block the real sea in reach is columns 81..87 (-30.1..-30.9 m): the average lies within
+    assert -20.0 - 87 / 8.0 < out[0] < -20.0 - 81 / 8.0 and -20.0 - 87 / 8.0 < out[1] < -20.0 - 84 / 8.0
 
 
 def test_blend_per_row_footprints_reach_the_ground_reader(monkeypatch):
@@ -259,18 +319,19 @@ def test_area_sea_on_a_pixel_edge_ignores_the_other_positions(monkeypatch):
     # 67.5 W is exactly the west edge of zoom-6 column 5120 (and of map tile column 25). Read
     # beside a position to its west, the longitude came out 1 ulp low through _unwrap, so the
     # pixel was 5119 and the 4-pixel reach took in column 5115: the two tiles sharing that edge
-    # disagreed there (earth_x24_y06 / earth_x25_y06 by 58 m)
+    # disagreed there (earth_x24_y06 / earth_x25_y06 by 58 m). With the 8-pixel reach the column
+    # only 5119 reaches is 5111
     def tile(z, x, y):
         t = np.full((256, 256), -40.0, dtype=np.float32)
         if x == 19:
-            t[:, 5115 - 19 * 256] = -90.0
+            t[:, 5111 - 19 * 256] = -90.0
         return t
 
     _fake_terrarium(monkeypatch, tile)
     lat = 81.5
     alone = ecp.area_sea(np.array([-67.5]), np.array([lat]), np.array([3.0]))
     beside = ecp.area_sea(np.array([-67.5, -67.74621397166585]), np.array([lat, lat]), np.array([3.0, 3.0]))
-    np.testing.assert_array_equal(alone, [-40.0])
+    np.testing.assert_allclose(alone, [-40.0], rtol=0, atol=1e-9)
     np.testing.assert_array_equal(beside[:1], alone)
 
 
@@ -290,4 +351,4 @@ def test_area_sea_across_180_matches_each_position_alone(monkeypatch):
     together = ecp.area_sea(lon, lat, own)
     alone = [ecp.area_sea(lon[i : i + 1], lat[i : i + 1], own[i : i + 1])[0] for i in range(3)]
     np.testing.assert_array_equal(together, alone)
-    assert together[0] == -70.0 and together[1] == -70.0
+    assert together[0] < -40.0 - 1e-6 and together[1] < -40.0 - 1e-6
