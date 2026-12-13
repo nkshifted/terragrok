@@ -85,6 +85,17 @@ test('seaLevelWater matches earth_bake.sea_level_water: exactly in the sea, clos
   assert.ok(worst <= 1e-3, `land differs by ${worst}`);
 });
 
+test('seaLevelWater eases flat sea from the soundings beside it exactly as earth_bake does', () => {
+  const [ny, nx] = [40, 80];
+  const out = seaLevelWater({ data: fx.easeMosaic, ny, nx }, { data: fx.easeCoarse, ny, nx });
+  let eased = 0;
+  for (let i = 0; i < out.data.length; i++) {
+    assert.equal(out.data[i], fx.easeWater[i], `pixel ${i}`);
+    if (i % nx >= 25 && i % nx < 64 && fx.easeWater[i] > -19.9) eased++;
+  }
+  assert.ok(eased > 100, `only ${eased} eased pixels`);
+});
+
 test('readElevation matches earth_closeup.read_elevation within 0.05 m', async () => {
   served.length = 0;
   const g = await readElevation(fx.u, fx.v, fx.realMPerPx, getTile);

@@ -165,6 +165,15 @@ def write_elevation():
     coarse = earth_bake.coarse_on_mosaic(tx_base, ty_base, mosaic.shape, 9)
     water = earth_bake.sea_level_water(mosaic, coarse)
     crop = (slice(270, 450), slice(270, 450))
+    # Off Pag: soundings that stop on a straight line beside flat 0 m sea, with a strip of land
+    # between them for half the way (the easing of SOUNDED_BLEND_PX, which the real crop lacks)
+    rng = np.random.default_rng(9)
+    ease = np.full((40, 80), 40.0, dtype=np.float32)
+    ease[:, 5:25] = (-7.0 + 2.0 * rng.random((40, 20))).astype(np.float32)
+    ease[:, 25:] = 0.0
+    ease[:20, 23:25] = 40.0
+    ease_coarse = np.full(ease.shape, 5.0, dtype=np.float32)
+    ease_coarse[:, 70:] = -63.5  # and a deeper coarse floor further out
 
     write_json("elevation", {
         "u": enc(u), "v": enc(v), "realMPerPx": float(real_m), "step": step,
@@ -173,6 +182,7 @@ def write_elevation():
         "elevation": enc(elev),
         "mosaicCrop": enc(mosaic[crop]), "coarseCrop": enc(coarse[crop]), "waterCrop": enc(water[crop]),
         "cropStart": 270, "cropSize": 180,
+        "easeMosaic": enc(ease), "easeCoarse": enc(ease_coarse), "easeWater": enc(earth_bake.sea_level_water(ease, ease_coarse)),
     })
 
 

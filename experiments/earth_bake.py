@@ -76,7 +76,7 @@ MANIFEST_NAME = "earth_manifest.json"
 # Raised whenever a change here or in the steps a tile goes through alters what is baked. A tile
 # of an older version is baked again by the next run, so a planet is never left half and half.
 BAKE_VERSION = 14  # 11: flat sea from the coarse soundings, rivers stamped segment by segment; 12: those stamps rounded alike in every tile; 13: river slopes, climate and refinement alike in neighbouring tiles; 14: rivers and lakes cut before the desert dunes, which keep away from them; lake strips too thin to draw left to the river
-SOURCE_PAD_PX = 12  # source pixels read beyond a tile's outermost sample, for the filters below
+SOURCE_PAD_PX = 48  # source pixels read beyond a tile's outermost sample, for the filters below (SOUNDED_BLEND_PX the widest)
 # The source has small bad patches: holes a few pixels across and hundreds of metres deep.
 SOURCE_PIT_M = 150.0
 SOURCE_PIT_EDGE_M = 40.0
@@ -272,6 +272,10 @@ SEA_SHELVE_M = 40.0  # ...and by at least this much a pixel, or a softened coast
 # Where the coarse sea is deeper than FLAT_SEA_UNSOUNDED_M, neighbours this close are one sheet (Kane
 # Basin's wavers between 6.2 and 6.3 m); elsewhere only equal ones are: low coast is land
 FLAT_SHEET_TOL_M = 0.25
+# Where flat sea meets sea with soundings, its bed starts at their depth and eases to its own over
+# this many source pixels, through the water only (< SOURCE_PAD_PX). The source's soundings can
+# stop on a straight line (15.0 E off Pag), and a step down to the floor there drew that line.
+SOUNDED_BLEND_PX = 40
 
 
 def _same_as_neighbours(a: np.ndarray, tol: np.ndarray) -> np.ndarray:
@@ -292,7 +296,8 @@ def sea_level_water(mosaic: np.ndarray, coarse: np.ndarray) -> np.ndarray:
     A pixel with at least six of its eight neighbours at its own value (see FLAT_SHEET_TOL_M) is
     water if that value is 0, or is in FLAT_SEA_RANGE_M where the coarse source has sea; so are the
     pixels of that value touching it. The water deepens from the land (not from sea with soundings
-    beside it) over SEA_SHELF_PX to the coarse soundings, at least FLAT_SEA_UNSOUNDED_M deep. The
+    beside it) over SEA_SHELF_PX to the coarse soundings, at least FLAT_SEA_UNSOUNDED_M deep; beside sea with
+    soundings it starts at their depth instead and eases to that over SOUNDED_BLEND_PX. The
     rules look only a few pixels around, and the coarse source is read by position, so tiles agree.
     """
     lo, hi = FLAT_SEA_RANGE_M
@@ -320,6 +325,23 @@ def sea_level_water(mosaic: np.ndarray, coarse: np.ndarray) -> np.ndarray:
         inside = binary_erosion(inside, border_value=1)
     floor = np.minimum(coarse, -FLAT_SEA_UNSOUNDED_M)
     depth = np.minimum(floor * (dist / SEA_SHELF_PX), np.maximum(-dist * SEA_SHELVE_M, floor))
+    # The soundings beside the water spread into it a pixel a step (the four neighbours, as the
+    # erosion above), the shallowest of those reaching a pixel winning: max is exact in any order
+    sounded = (mosaic < 0.0) & ~water
+    if sounded.any():
+        reach = np.where(sounded, mosaic, np.nan).astype(np.float32)
+        steps = np.zeros(mosaic.shape, dtype=np.float32)
+        for k in range(1, SOUNDED_BLEND_PX):
+            r = np.pad(reach, 1, constant_values=np.nan)
+            near = np.fmax(np.fmax(r[:-2, 1:-1], r[2:, 1:-1]), np.fmax(r[1:-1, :-2], r[1:-1, 2:]))
+            new = water & np.isnan(reach) & ~np.isnan(near)
+            if not new.any():
+                break
+            reach = np.where(new, near, reach)
+            steps[new] = k
+        t = (steps / np.float32(SOUNDED_BLEND_PX)).astype(np.float32)
+        eased = reach + (depth - reach) * t
+        depth = np.where(steps > 0, eased, depth)
     return np.where(water, depth, mosaic).astype(mosaic.dtype)
 
 

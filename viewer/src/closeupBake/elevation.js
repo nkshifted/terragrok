@@ -22,6 +22,7 @@ const SEA_SHELVE_M = 40.0; // ...and by at least this much a pixel
 const FLAT_SEA_RANGE_M = [-5.0, 10.0]; // a flat sheet at these heights is sea where the coarse source has sea
 const FLAT_SEA_UNSOUNDED_M = 20.0; // flat sea's floor is the coarse soundings, but at least this deep
 const FLAT_SHEET_TOL_M = 0.25; // where the coarse sea is deeper than that, neighbours this close are one sheet
+const SOUNDED_BLEND_PX = 40; // beside sea with soundings, flat sea eases from their depth to its own over this many pixels
 
 const f32 = Math.fround;
 
@@ -201,6 +202,38 @@ export function seaLevelWater(mosaic, coarse) {
     const a = f32(floor * f32(dist[i] / SEA_SHELF_PX));
     const b = Math.max(f32(-dist[i] * SEA_SHELVE_M), floor);
     out[i] = Math.min(a, b);
+  }
+  // The soundings beside the water spread into it a pixel a step (the four neighbours), the
+  // shallowest reaching a pixel winning; the bed there eases from them to its own
+  let reach = new Float32Array(size).fill(NaN);
+  let anySounded = false;
+  for (let i = 0; i < size; i++) if (m[i] < 0 && !water[i]) { reach[i] = m[i]; anySounded = true; }
+  if (anySounded) {
+    const steps = new Uint8Array(size);
+    for (let k = 1; k < SOUNDED_BLEND_PX; k++) {
+      const next = new Float32Array(reach);
+      let grew = false;
+      for (let y = 0; y < ny; y++) {
+        for (let x = 0; x < nx; x++) {
+          const i = y * nx + x;
+          if (!water[i] || !Number.isNaN(reach[i])) continue;
+          let near = NaN;
+          const take = (j) => { const v = reach[j]; if (!Number.isNaN(v) && !(v <= near)) near = v; };
+          if (y > 0) take(i - nx);
+          if (y < ny - 1) take(i + nx);
+          if (x > 0) take(i - 1);
+          if (x < nx - 1) take(i + 1);
+          if (!Number.isNaN(near)) { next[i] = near; steps[i] = k; grew = true; }
+        }
+      }
+      reach = next;
+      if (!grew) break;
+    }
+    for (let i = 0; i < size; i++) {
+      if (!steps[i]) continue;
+      const t = f32(steps[i] / SOUNDED_BLEND_PX);
+      out[i] = f32(reach[i] + f32(f32(out[i] - reach[i]) * t));
+    }
   }
   return { data: out, ny, nx };
 }

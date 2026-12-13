@@ -302,7 +302,8 @@ def test_flat_sea_takes_its_depth_from_the_coarse_soundings():
     out = sea_level_water(src, coarse)
     assert float(out[:, 41:].max()) < 0.0, "both flat blocks are under water"
     assert float(out[:, 60:].min()) >= -86.0, "never far deeper than the soundings beside them"
-    assert abs(float(out[40, 85]) + 82.0) < 1.0 and abs(float(out[40, 55]) + 82.0) < 1.0
+    assert abs(float(out[40, 55]) + 82.0) < 1.0
+    assert -86.0 < float(out[40, 85]) < -81.0, "near the soundings, between their depth and the coarse floor"
     assert float(out[40, 41]) > float(out[40, 45]), "shelving from the shore"
     assert np.array_equal(out[:, :40], src[:, :40]) and np.array_equal(out[:, 100:], src[:, 100:])
     # The same water seen through another window gets the same bed
@@ -320,6 +321,33 @@ def test_flat_sea_shelves_from_the_land_only_not_from_the_real_sea_beside_it():
     out = sea_level_water(src, np.full(src.shape, -82.0, dtype=np.float32))
     assert float(out[30, 49]) == -82.0 and float(out[30, 48]) == -82.0
     assert float(out[30, 10]) > -82.0, "but it still shelves up to the land"
+
+
+def test_flat_sea_eases_from_the_soundings_beside_it_to_its_own_floor():
+    # Off Pag (15.0 E): the source's soundings (-5 to -7 m) stop on a straight line, with flat 0 m
+    # beyond. Its floor is FLAT_SEA_UNSOUNDED_M; a 15 m step along the line drew a straight edge.
+    from earth_bake import FLAT_SEA_UNSOUNDED_M, SOUNDED_BLEND_PX, sea_level_water
+
+    rng = np.random.default_rng(9)
+    src = np.full((60, 40 + SOUNDED_BLEND_PX + 20), 40.0, dtype=np.float32)
+    src[:, 10:40] = (-7.0 + 2.0 * rng.random((60, 30))).astype(np.float32)  # real soundings
+    src[:, 40:] = 0.0  # the flat sheet beyond the line
+    src[:30, 39] = 40.0  # a strip of land between them in the top half
+    src[:30, 38] = 40.0
+    coarse = np.full(src.shape, 5.0, dtype=np.float32)
+    out = sea_level_water(src, coarse)
+    assert np.array_equal(out[:, :40], src[:, :40]), "the soundings themselves are left alone"
+    row = out[45, 40 : 40 + SOUNDED_BLEND_PX + 2]
+    assert -7.0 - 2.0 < float(row[0]) < -4.0, "beside the soundings the sheet is about as deep as they are"
+    assert all(float(a) >= float(b) for a, b in zip(row[:-1], row[1:])), "it deepens steadily away from them"
+    assert float(out[45, 40 + SOUNDED_BLEND_PX]) == -FLAT_SEA_UNSOUNDED_M and float(out[45, -3]) == -FLAT_SEA_UNSOUNDED_M
+    # Across land there is no line to hide: the sheet keeps its own bed beside the strip...
+    assert float(out[5, 41]) < -10.0
+    # ...but the soundings still reach round the end of the strip, through water only
+    assert float(out[29, 41]) > float(out[5, 41])
+    # The same water seen through another window gets the same bed
+    part = sea_level_water(src[:, 20:], coarse[:, 20:])
+    assert np.array_equal(part[:, 15:-1], out[:, 35:-1])
 
 
 def test_flat_sea_over_a_deep_basin_is_as_deep_as_the_basin():
