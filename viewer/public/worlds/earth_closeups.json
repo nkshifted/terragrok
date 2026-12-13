@@ -24,14 +24,6 @@
   "kept": true
  },
  {
-  "id": "earth_closeup_geirangerfjord",
-  "name": "Geirangerfjord",
-  "lat": 62.1,
-  "lon": 7.0,
-  "km": 45.0,
-  "kept": true
- },
- {
   "id": "earth_closeup_grand_canyon",
   "name": "Grand Canyon",
   "lat": 36.1,
@@ -60,14 +52,6 @@
   "name": "Matterhorn",
   "lat": 45.9766,
   "lon": 7.6585,
-  "km": 45.0,
-  "kept": true
- },
- {
-  "id": "earth_closeup_naeroyfjord",
-  "name": "Sognefjord \u00b7 N\u00e6r\u00f8yfjord",
-  "lat": 60.93,
-  "lon": 6.95,
   "km": 45.0,
   "kept": true
  }
