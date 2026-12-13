@@ -5,15 +5,15 @@
   "south": 54.9805,
   "east": 155.0261,
   "north": 56.0208,
-  "note": "Terrarium land strip along 155.0E (55-56N) over open sea; GLO-90 all sea. Box as sized."
+  "note": "Terrarium land strip along 155.0E (55-56N) over open sea; GLO-90 all sea. Box as sized. Wider window checked: the strip does not continue past 55-56N."
  },
  {
   "id": 10,
   "west": 145.7576,
-  "south": -15.8653,
+  "south": -15.98,
   "east": 145.8305,
-  "north": -15.3699,
-  "note": "Fake land strip at 145.8E on the Great Barrier Reef; GLO-90 sea. Box as sized; thin reef bits further north (-15.1 to -15.35) are separate, not covered."
+  "north": -15.04,
+  "note": "Fake land strip at 145.8E on the Great Barrier Reef; GLO-90 sea. Hand-extended north to -15.04 and south to -15.98: the same straight column carries land bits there too (wider window checked)."
  },
  {
   "id": 11,
@@ -33,27 +33,27 @@
  },
  {
   "id": 13,
-  "west": 113.8313,
+  "west": 113.79,
   "south": 15.4229,
   "east": 114.2668,
   "north": 15.548,
-  "note": "Fake land strip along 15.47N over open sea; GLO-90 tile missing (open ocean, all sea). Box as sized."
+  "note": "Fake land strip along 15.47N over open sea; GLO-90 tile missing (open ocean, all sea). Box as sized. West edge pushed out to 113.79 for disagreement pixels just outside."
  },
  {
   "id": 16,
-  "west": -77.0451,
+  "west": -77.08,
   "south": 23.9256,
   "east": -76.6646,
   "north": 24.0067,
-  "note": "Fake land strip along 23.98N over open sea (Bahamas); GLO-90 sea. Box as sized; the vertical sliver at 77.17W is not on the seam and is left out."
+  "note": "Fake land strip along 23.98N over open sea (Bahamas); GLO-90 sea. Box as sized; the vertical sliver at 77.17W is not on the seam and is left out. West edge pushed out to -77.08 for disagreement pixels just outside."
  },
  {
   "id": 21,
-  "west": 50.1216,
+  "west": 50.07,
   "south": 14.9564,
   "east": 50.4253,
   "north": 15.0074,
-  "note": "Sea line across the land at 14.98N (Yemen coast); box as sized, widened east to the seam end (50.40E)."
+  "note": "Sea line across the land at 14.98N (Yemen coast); widened east to the seam end (50.40E) and west to 50.07 to cover the line's first pixels."
  },
  {
   "id": 41,

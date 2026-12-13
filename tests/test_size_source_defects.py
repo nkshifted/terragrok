@@ -31,3 +31,13 @@ def test_blob_bounds_keeps_only_the_blob_touching_the_seam():
     seam[:, 11] = True
     assert z.blob_bounds(dis, seam) == (5, 14, 10, 11)
     assert z.blob_bounds(dis, np.zeros_like(dis)) is None
+
+
+def test_committed_boxes_are_valid():
+    import earth_copernicus as ec
+
+    boxes = ec.load_boxes(Path(z.__file__).resolve().parent / "source_defects.json")
+    assert len(boxes) == 8
+    for west, south, east, north in boxes:
+        assert west < east and south < north
+        assert north < 60.0

@@ -70,9 +70,9 @@ def seam_mask(shape, origin, bbox) -> np.ndarray:
     return rowin[:, None] & colin[None, :]
 
 
-def size_one(e: dict):
+def size_one(e: dict, half: float = HALF_DEG):
     lat, lon = e["centre"]
-    g = {"bbox": [lon - HALF_DEG + 0.15, lat - HALF_DEG + 0.15, lon + HALF_DEG - 0.15, lat + HALF_DEG - 0.15]}
+    g = {"bbox": [lon - half + 0.15, lat - half + 0.15, lon + half - 0.15, lat + half - 0.15]}
     src, cop, origin, _missing = css.region(g)
     lons = np.array([merc_to_lonlat((x + 0.5) / SIZE, 0.5)[0] for x in range(origin[0], origin[0] + src.shape[1])])
     lats = np.array([merc_to_lonlat(0.5, (y + 0.5) / SIZE)[1] for y in range(origin[1], origin[1] + src.shape[0])])
@@ -99,7 +99,7 @@ def size_one(e: dict):
     return box, (src, cop, lons, lats, dis)
 
 
-def png(path: Path, e: dict, box, data) -> None:
+def png(path: Path, e: dict, box, data, shipped=None) -> None:
     import matplotlib
 
     matplotlib.use("Agg")
@@ -117,8 +117,9 @@ def png(path: Path, e: dict, box, data) -> None:
     w, s, ea, n = e["bbox"]
     for a in ax:
         a.plot([w, ea], [s, n], "c-", lw=0.8)
-        if box:
-            a.plot([box[0], box[2], box[2], box[0], box[0]], [box[1], box[1], box[3], box[3], box[1]], "r-", lw=1.2)
+        for b, colour in ((box, "r-"), (shipped, "lime")):  # candidate in red, the committed box in green
+            if b:
+                a.plot([b[0], b[2], b[2], b[0], b[0]], [b[1], b[1], b[3], b[3], b[1]], colour, lw=1.2)
     fig.tight_layout()
     fig.savefig(path, dpi=70)
     plt.close(fig)
@@ -128,19 +129,22 @@ def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--checked", type=Path, default=OUT_DIR / "source_seams" / "checked.json")
     ap.add_argument("--only", type=int, nargs="*")
+    ap.add_argument("--half", type=float, default=HALF_DEG, help="half the window's size in degrees")
+    ap.add_argument("--shipped", type=Path, default=Path(__file__).resolve().parent / "source_defects.json", help="committed boxes, drawn in green")
     ap.add_argument("--out", type=Path, default=CANDIDATES_PATH)
     args = ap.parse_args()
     boxes_dir = OUT_DIR / "source_seams" / "boxes"
     boxes_dir.mkdir(parents=True, exist_ok=True)
     rows = []
+    shipped = {r["id"]: (r["west"], r["south"], r["east"], r["north"]) for r in json.loads(args.shipped.read_text())} if args.shipped.exists() else {}
     for e in json.loads(args.checked.read_text()):
         if e["verdict"] != "defect" or e["centre"][0] >= 60.0 or not any(r["kind"] == "coast" for r in e["runs"]):
             continue
         if args.only and e["number"] not in args.only:
             continue
-        box, data = size_one(e)
+        box, data = size_one(e, args.half)
         print(f"#{e['number']} {e['centre']}: {box}", flush=True)
-        png(boxes_dir / f"box_{e['number']}.png", e, box, data)
+        png(boxes_dir / f"box_{e['number']}.png", e, box, data, shipped.get(e["number"]))
         if box:
             rows.append({"id": e["number"], "west": box[0], "south": box[1], "east": box[2], "north": box[3], "note": "sized from the Terrarium/GLO-90 disagreement"})
     args.out.write_text(json.dumps(rows, indent=1) + "\n")
