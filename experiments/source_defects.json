@@ -1,0 +1,66 @@
+[
+ {
+  "id": 1,
+  "west": 154.9751,
+  "south": 54.9805,
+  "east": 155.0261,
+  "north": 56.0208,
+  "note": "Terrarium land strip along 155.0E (55-56N) over open sea; GLO-90 all sea. Box as sized."
+ },
+ {
+  "id": 10,
+  "west": 145.7576,
+  "south": -15.8653,
+  "east": 145.8305,
+  "north": -15.3699,
+  "note": "Fake land strip at 145.8E on the Great Barrier Reef; GLO-90 sea. Box as sized; thin reef bits further north (-15.1 to -15.35) are separate, not covered."
+ },
+ {
+  "id": 11,
+  "west": -64.0593,
+  "south": 10.4461,
+  "east": -63.7227,
+  "north": 10.55,
+  "note": "Straight land/sea bars across the coast of Isla Margarita near 10.47N. Box as sized, hand-extended north to 10.55 to cover the bar at 10.52N that the coast tolerance dropped."
+ },
+ {
+  "id": 12,
+  "west": -79.1325,
+  "south": 23.9457,
+  "east": -78.9497,
+  "north": 24.2975,
+  "note": "Fake land L (vertical bar at 78.97W, horizontal bar near 23.97N) over open sea; GLO-90 sea. Box as sized."
+ },
+ {
+  "id": 13,
+  "west": 113.8313,
+  "south": 15.4229,
+  "east": 114.2668,
+  "north": 15.548,
+  "note": "Fake land strip along 15.47N over open sea; GLO-90 tile missing (open ocean, all sea). Box as sized."
+ },
+ {
+  "id": 16,
+  "west": -77.0451,
+  "south": 23.9256,
+  "east": -76.6646,
+  "north": 24.0067,
+  "note": "Fake land strip along 23.98N over open sea (Bahamas); GLO-90 sea. Box as sized; the vertical sliver at 77.17W is not on the seam and is left out."
+ },
+ {
+  "id": 21,
+  "west": 50.1216,
+  "south": 14.9564,
+  "east": 50.4253,
+  "north": 15.0074,
+  "note": "Sea line across the land at 14.98N (Yemen coast); box as sized, widened east to the seam end (50.40E)."
+ },
+ {
+  "id": 41,
+  "west": -74.3645,
+  "south": -51.1945,
+  "east": -74.2805,
+  "north": -50.9315,
+  "note": "Land/sea mismatch in a Patagonian fjord channel at 74.33W; marginal (the source is noisy here). Box as sized."
+ }
+]
