@@ -253,3 +253,22 @@ def test_closeup_read_picks_fine_by_pixel(monkeypatch):
         ec.read_elevation(uc + a, vc + a, m)
         assert [c[0] for c in calls] == ["cop", "dateline"]
         assert calls[0][1] is fine
+
+
+def test_area_sea_on_a_pixel_edge_ignores_the_other_positions(monkeypatch):
+    # 67.5 W is exactly the west edge of zoom-6 column 5120 (and of map tile column 25). Read
+    # beside a position to its west, the longitude came out 1 ulp low through _unwrap, so the
+    # pixel was 5119 and the 4-pixel reach took in column 5115: the two tiles sharing that edge
+    # disagreed there (earth_x24_y06 / earth_x25_y06 by 58 m)
+    def tile(z, x, y):
+        t = np.full((256, 256), -40.0, dtype=np.float32)
+        if x == 19:
+            t[:, 5115 - 19 * 256] = -90.0
+        return t
+
+    _fake_terrarium(monkeypatch, tile)
+    lat = 81.5
+    alone = ecp.area_sea(np.array([-67.5]), np.array([lat]), np.array([3.0]))
+    beside = ecp.area_sea(np.array([-67.5, -67.74621397166585]), np.array([lat, lat]), np.array([3.0, 3.0]))
+    np.testing.assert_array_equal(alone, [-40.0])
+    np.testing.assert_array_equal(beside[:1], alone)

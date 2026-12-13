@@ -143,6 +143,20 @@ for (const [dcol, drow, expected] of [[4, 0, -90.0], [-4, 0, -90.0], [0, 4, -90.
   });
 }
 
+test('area_sea on a pixel edge ignores the other positions', async () => {
+  // 67.5 W is the west edge of zoom-6 column 5120: beside a position to its west, _unwrap put it
+  // an ulp low, in column 5119, whose reach takes in column 5115 (earth_x24_y06 / earth_x25_y06)
+  const getTile = async (z, x) => {
+    const t = new Float32Array(256 * 256).fill(-40.0);
+    if (x === 19) for (let r = 0; r < 256; r++) t[r * 256 + 5115 - 19 * 256] = -90.0;
+    return t;
+  };
+  const alone = await areaSea(Float64Array.of(-67.5), Float64Array.of(81.5), Float64Array.of(3.0), getTile);
+  const beside = await areaSea(Float64Array.of(-67.5, -67.74621397166585), Float64Array.of(81.5, 81.5), Float64Array.of(3.0, 3.0), getTile);
+  close(alone, [-40.0], 0);
+  close(beside.subarray(0, 1), alone, 0);
+});
+
 test('blend reads nothing away from the areas', async () => {
   const calls = [];
   const spy = { tile: (...a) => { calls.push(a); return null; } };

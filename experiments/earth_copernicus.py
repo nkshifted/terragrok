@@ -130,15 +130,20 @@ def area_sea(lon_deg: np.ndarray, lat_deg: np.ndarray, own: np.ndarray, det: boo
     within +-SEA_REACH_PX pixels (a (2R+1)^2 square) of the pixel holding the position, then
     min(that, SEA_CEILING_M). The pixel holding a position is floor(world_x), floor(world_y) with
     world = 256 * 2**SEA_Z * (lon + 180) / 360 and the Web Mercator v for y, y clamped to the world
-    rows and x wrapped across 180 degrees. Nearest pixel (no interpolation), so the value is a
+    rows and x (an integer) shifted by whole multiples of the world width to lie within half a world
+    of the middle position's x, so a window across 180 degrees is contiguous. Nearest pixel (no interpolation), so the value is a
     function of position only whatever else is in the window. `det` as in earth_dateline.sea_v.
     """
-    lon = edl._unwrap(lon_deg)
     own = np.asarray(own, dtype=np.float64)
     world = 256 * 2**SEA_Z
-    wx = (lon + 180.0) / 360.0 * world
+    # The pixel from the position's own longitude, then made continuous across 180 degrees around
+    # the middle position in whole pixels (exact). Unwrapping the longitude first (_unwrap) moved
+    # it by an ulp depending on the other positions, which flips floor() on a pixel edge
+    wx = (np.asarray(lon_deg, dtype=np.float64) + 180.0) / 360.0 * world
     wy = edl.sea_v(lat_deg, det) * world
     ix = np.floor(wx).astype(np.int64)
+    ref = int(ix.flat[ix.size // 2])
+    ix = ref + (ix - ref + world // 2) % world - world // 2
     iy = np.minimum(np.maximum(np.floor(wy).astype(np.int64), 0), world - 1)
     r = SEA_REACH_PX
     tx0, tx1 = (int(ix.min()) - r) // 256, (int(ix.max()) + r) // 256

@@ -8,7 +8,7 @@
 import {
   BOX_BLEND_DEG, NORTH_BLEND_DEG, NORTH_LAT, QUANT_M, SEA_REACH_PX,
 } from './constants.js';
-import { SEA_CEILING_M, SEA_Z, datelineElevation, fetchBytes, seaV, unwrap } from './dateline.js';
+import { SEA_CEILING_M, SEA_Z, datelineElevation, fetchBytes, seaV } from './dateline.js';
 import { mosaicOfTiles } from './elevation.js';
 
 /** @typedef {import('./ndimage.js').Grid} Grid */
@@ -106,6 +106,9 @@ export function touchesArea(lonMin, lonMax, latMin, latMax, boxes) {
   return false;
 }
 
+/** Python's integer a % b for b > 0: the result is in [0, b). */
+const pyModInt = (a, b) => ((a % b) + b) % b;
+
 /**
  * earth_copernicus.area_sea: sea heights for positions Copernicus calls sea (float64, never above
  * SEA_CEILING_M). Where `own` (the caller's Terrarium height there) is below OWN_SEA_M it is kept;
@@ -119,14 +122,17 @@ export function touchesArea(lonMin, lonMax, latMin, latMax, boxes) {
  */
 export async function areaSea(lonDeg, latDeg, own, getTile) {
   const n = latDeg.length;
-  const lon = unwrap(lonDeg);
   const world = 256 * 2 ** SEA_Z;
   const ix = new Float64Array(n), iy = new Float64Array(n);
   let ixMin = Infinity, ixMax = -Infinity, iyMin = Infinity, iyMax = -Infinity;
+  // The pixel from the position's own longitude, then made continuous across 180 degrees around
+  // the middle position in whole pixels (exact), as area_sea: unwrapping the longitude first moved
+  // it by an ulp depending on the other positions, which flips floor() on a pixel edge
+  const ref = Math.floor(((lonDeg[n >> 1] + 180.0) / 360.0) * world);
   for (let p = 0; p < n; p++) {
-    const wx = ((lon[p] + 180.0) / 360.0) * world;
+    const wx = ((lonDeg[p] + 180.0) / 360.0) * world;
     const wy = seaV(latDeg[p]) * world; // the same v as terrarium_sea's (clipped to the map)
-    ix[p] = Math.floor(wx);
+    ix[p] = ref + pyModInt(Math.floor(wx) - ref + world / 2, world) - world / 2;
     iy[p] = Math.min(Math.max(Math.floor(wy), 0), world - 1);
     ixMin = Math.min(ixMin, ix[p]); ixMax = Math.max(ixMax, ix[p]);
     iyMin = Math.min(iyMin, iy[p]); iyMax = Math.max(iyMax, iy[p]);
