@@ -2,7 +2,7 @@
 // timing each, and writes the files to out/compare_closeups/js/<name>/. Elevation comes from the
 // Terrarium PNGs the Python bake cached (out/earth_cache/terrarium), the pieces from
 // out/closeup_pieces. Run compare_closeup_bakes.py first (or let it call this).
-//   node experiments/compare_closeup_bakes.mjs [name ...]
+//   node experiments/compare_closeup_bakes.mjs [--pieces DIR] [name ...]
 import { readFile, writeFile, mkdir } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -22,7 +22,7 @@ const getTile = async (z, x, y) =>
   decodeTerrariumPng(await readFile(path.join(out, 'earth_cache', 'terrarium', String(z), String(x), `${y}.png`)));
 const getPiece = async (p) => {
   try {
-    const b = await readFile(path.join(out, 'closeup_pieces', p));
+    const b = await readFile(path.join(piecesDir, p));
     return b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength);
   } catch (err) {
     if (err.code === 'ENOENT') return null;
@@ -30,7 +30,10 @@ const getPiece = async (p) => {
   }
 };
 
-const names = process.argv.slice(2);
+const argv = process.argv.slice(2);
+const pi = argv.indexOf('--pieces');
+const piecesDir = pi >= 0 ? path.resolve(argv.splice(pi, 2)[1]) : path.join(out, 'closeup_pieces');
+const names = argv;
 const timings = {};
 const keys = names.length ? names : Object.keys(PLACES);
 // A throwaway bake first, so the timed ones are not paying for the JIT warming up

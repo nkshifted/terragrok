@@ -11,5 +11,19 @@
   {"name": "greenland_north", "lat": 83.5, "lon": -35.0, "km": 90.0, "redRock": 0.0},
   {"name": "sea_of_galilee", "lat": 32.7668, "lon": 35.5725, "km": 45.0, "redRock": 0.0},
   {"name": "dead_sea", "lat": 31.5, "lon": 35.5, "km": 45.0, "redRock": 0.0},
-  {"name": "lake_assal", "lat": 11.65, "lon": 42.45, "km": 45.0, "redRock": 0.0}
+  {"name": "lake_assal", "lat": 11.65, "lon": 42.45, "km": 45.0, "redRock": 0.0},
+  {"name": "kanin_strip", "lat": 66.57, "lon": 43.29, "km": 45.0, "redRock": 0.0},
+  {"name": "kanin_wide", "lat": 66.57, "lon": 43.29, "km": 140.0, "redRock": 0.0},
+  {"name": "oslo_60n", "lat": 59.85, "lon": 10.75, "km": 45.0, "redRock": 0.0},
+  {"name": "chukotka_strip", "lat": 66.0, "lon": 179.9, "km": 45.0, "redRock": 0.0},
+  {"name": "svalbard_wide", "lat": 78.2, "lon": 15.6, "km": 140.0, "redRock": 0.0},
+  {"name": "svalbard_90", "lat": 78.2, "lon": 15.6, "km": 90.0, "redRock": 0.0},
+  {"name": "box1", "lat": 55.5007, "lon": 155.0006, "km": 45.0, "redRock": 0.0},
+  {"name": "box10", "lat": -15.51, "lon": 145.794, "km": 45.0, "redRock": 0.0},
+  {"name": "box11", "lat": 10.498, "lon": -63.891, "km": 45.0, "redRock": 0.0},
+  {"name": "box12", "lat": 24.1216, "lon": -79.0411, "km": 45.0, "redRock": 0.0},
+  {"name": "box13", "lat": 15.4855, "lon": 114.0284, "km": 45.0, "redRock": 0.0},
+  {"name": "box16", "lat": 23.9661, "lon": -76.8723, "km": 45.0, "redRock": 0.0},
+  {"name": "box21", "lat": 14.9819, "lon": 50.2477, "km": 45.0, "redRock": 0.0},
+  {"name": "box41", "lat": -51.063, "lon": -74.3225, "km": 45.0, "redRock": 0.0}
 ]

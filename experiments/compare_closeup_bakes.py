@@ -62,6 +62,7 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("names", nargs="*")
     ap.add_argument("--reuse", action="store_true", help="keep existing Python bakes instead of baking again")
+    ap.add_argument("--pieces", type=Path, help="the close-up pieces folder the JS bake reads (default out/closeup_pieces)")
     args = ap.parse_args()
     names = args.names or list(PLACES)
     py_dir = OUT / "python"
@@ -76,7 +77,7 @@ def main() -> None:
         ec.bake_closeup(name, pl["lat"], pl["lon"], pl["km"], pl["redRock"], worlds_dir=d)
         py_seconds[name] = time.perf_counter() - t0
         stamp.write_text(json.dumps(py_seconds[name]))
-    subprocess.run(["node", str(HERE / "compare_closeup_bakes.mjs"), *names], check=True, cwd=REPO)
+    subprocess.run(["node", str(HERE / "compare_closeup_bakes.mjs"), *(["--pieces", str(args.pieces)] if args.pieces else []), *names], check=True, cwd=REPO)
     timings = json.loads((OUT / "js" / "timings.json").read_text())
     rows = []
     for name in names:
