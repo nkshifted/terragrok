@@ -199,7 +199,7 @@ export async function bakeCloseup(req, deps, opts = {}) {
   const index = JSON.parse(new TextDecoder().decode(indexBuf));
   // Version 6 lists the bad boxes: without them the boxes' ground cannot be read as Python reads it
   if (index.version !== INDEX_VERSION || !index.climateGrid || !Array.isArray(index.defects)) {
-    throw new Error('the close-up data index is out of date');
+    throw new Error('the close-up data index is out of date: reload the page (if it persists, try again in a few minutes)');
   }
   // North of 60 N, in the bad boxes and near 180 degrees, the Copernicus ground: only the sets the
   // window reads, refused before any chunk is fetched if it is too much
@@ -221,7 +221,7 @@ export async function bakeCloseup(req, deps, opts = {}) {
   const copernicus = { boxes, cop30: source('30'), cop90: source('90') };
   const sources = await loadPieces(tiles, getPiece, index.tiles);
   // The planet's dry basins: ground below sea level the sea cannot reach (earth_ocean.py)
-  if (!index.dry) throw new Error('the close-up data index is out of date');
+  if (!index.dry) throw new Error('the close-up data index is out of date: reload the page (if it persists, try again in a few minutes)');
   const dryBuf = await getPiece(index.dry.piece ?? `dry.${PIECE_EXT}`);
   if (!dryBuf) throw new Error('the dry-basin data could not be fetched');
   const dryField = parseDry(await gunzip(dryBuf), index.dry.size);

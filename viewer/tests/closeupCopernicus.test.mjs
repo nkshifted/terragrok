@@ -369,14 +369,19 @@ const hills = async (z, x, y) => {
   return out;
 };
 
+test('a sub-index without `asked` is refused as out of date, not a TypeError', () => {
+  assert.throws(() => copernicusSource({ chunk: 4, lonFloors: [178], latFloors: [-86, 85], tiles: {} }, async () => null, '30'),
+    { message: /out of date: reload the page/ });
+});
+
 test('refuses a v5 index', async () => {
   const { getPiece } = bakeServer({ lat: 46, lon: 8, km: 20, version: 5 });
   await assert.rejects(bakeCloseup({ name: 'Old', lat: 46, lon: 8, km: 20 }, { getTile: hills, getPiece }, { tilePx: 128 }),
-    { message: 'the close-up data index is out of date' });
+    { message: 'the close-up data index is out of date: reload the page (if it persists, try again in a few minutes)' });
   // a version 6 index without the bad boxes cannot blend them
   const noBoxes = bakeServer({ lat: 46, lon: 8, km: 20, defects: null });
   await assert.rejects(bakeCloseup({ name: 'Old', lat: 46, lon: 8, km: 20 }, { getTile: hills, getPiece: noBoxes.getPiece }, { tilePx: 128 }),
-    { message: 'the close-up data index is out of date' });
+    { message: 'the close-up data index is out of date: reload the page (if it persists, try again in a few minutes)' });
 });
 
 test('a close-up away from every area fetches no Copernicus data', async () => {

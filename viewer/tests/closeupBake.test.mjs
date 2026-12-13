@@ -166,7 +166,7 @@ test('an index without the dry-basin data is refused', async () => {
   };
   await assert.rejects(
     bakeCloseup({ name: 'Old', lat: LAT, lon: LON, km: KM }, { getTile: terrain(), getPiece: old }, OPTS),
-    { message: 'the close-up data index is out of date' },
+    { message: 'the close-up data index is out of date: reload the page (if it persists, try again in a few minutes)' },
   );
 });
 
@@ -237,7 +237,7 @@ test('an index of another version (no climate grid) is refused', async () => {
   };
   await assert.rejects(
     bakeCloseup({ name: 'Old', lat: LAT, lon: LON, km: KM }, { getTile: terrain(), getPiece: v4 }, OPTS),
-    { message: 'the close-up data index is out of date' },
+    { message: 'the close-up data index is out of date: reload the page (if it persists, try again in a few minutes)' },
   );
 });
 

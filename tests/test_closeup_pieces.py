@@ -385,7 +385,8 @@ def test_cut_dateline_writes_present_tiles_only_and_indexes_them(tmp_path):
 
     name = copernicus_name(-17, 179)
     assert set(sub["tiles"]) == {copernicus_name(*t) for t in present}
-    assert sub["chunk"] == 256 and set(sub) == {"chunk", "asked", "tiles"}
+    assert sub["chunk"] == 256 and set(sub) == {"chunk", "lonFloors", "latFloors", "asked", "tiles"}
+    assert sub["lonFloors"] == [178, 179, -180, -179] and sub["latFloors"] == [-86, 85]  # what v5 wrote
     entry = sub["tiles"][name]
     assert entry["dtype"] == "f32"
     heights, tr = _cop_tile(-17, 179)
@@ -652,6 +653,14 @@ def test_floors_limit_the_cut_and_asked_lists_what_was_cut(tmp_path):
     assert sorted(calls) == [(60, 10), (60, 11), (61, 5)]
     assert _floors(sub["asked"]) == {(60, 10), (60, 11), (61, 5)}
     assert cp.restrict_rects([[59, 61, 179, -180]], [(60, 60, -180, -180)]) == [[60, 60, -180, -180]]
+
+
+def test_index_only_rewrites_the_sub_index_from_the_entries(tmp_path):
+    sub = cp.cut_copernicus(tmp_path, "30", [[60, 60, 100, 101]], lambda la, lo: _cop_tile(la, lo), chunk=256)
+    (tmp_path / "copernicus" / "index.json").unlink()
+    again = cp.cut_copernicus(tmp_path, "30", [], lambda la, lo: pytest.fail("cut nothing"), chunk=256)
+    assert again == sub and again["lonFloors"] == [178, 179, -180, -179] and again["latFloors"] == [-86, 85]
+    assert json.loads((tmp_path / "copernicus" / "index.json").read_text()) == sub
 
 
 def test_stops_when_disk_is_nearly_full(tmp_path, monkeypatch):

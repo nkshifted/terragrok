@@ -64,6 +64,8 @@ export function copernicusName(latFloor, lonFloor, set = '30') {
   return `Copernicus_DSM_COG_${set === '90' ? 30 : 10}_${ns}_00_${ew}_00_DEM`;
 }
 
+const OUT_OF_DATE = 'the close-up data index is out of date: reload the page (if it persists, try again in a few minutes)';
+
 /** Whether (latFloor, lonFloor) is in one of a sub-index's `asked` rectangles (lonFloor0 > lonFloor1 wraps). */
 function isAsked(asked, la, lo) {
   return asked.some(([la0, la1, lo0, lo1]) => la >= la0 && la <= la1 && (lo0 <= lo1 ? lo >= lo0 && lo <= lo1 : lo >= lo0 || lo <= lo1));
@@ -80,6 +82,8 @@ function isAsked(asked, la, lo) {
  * - bytes(tile, r0, r1, c0, c1): the size of the chunk files that read fetches.
  */
 export function copernicusSource(sub, get, set = '30') {
+  // A sub-index cut before version 6 (a cached copy) has no `asked`: refuse it as out of date
+  if (!Array.isArray(sub.asked)) throw new Error(OUT_OF_DATE);
   const { chunk } = sub;
   const chunkRange = (t, r0, r1, c0, c1) => {
     const out = [];

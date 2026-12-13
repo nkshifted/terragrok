@@ -2,6 +2,10 @@
 
 Run `just deploy-tiles` after `tofu apply` in infra/cloudflare. `--dry-run` prints what
 would be uploaded and touches neither the network nor tofu.
+
+Order for a close-up pieces release (--closeup-pieces; v5 and v6 viewers cannot share an index):
+the chunks, then the sub-indexes, then the root index.json (this script does those in that order),
+then deploy the site at once, then purge the cache. Open tabs must be reloaded.
 """
 
 from __future__ import annotations
@@ -97,7 +101,13 @@ def piece_key(rel: str) -> str:
 
 def piece_files(folder: Path) -> list[tuple[str, int]]:
     """(relative path with /, size) of every file under folder, sorted."""
-    found = sorted((p.relative_to(folder).as_posix(), p.stat().st_size) for p in folder.rglob("*") if p.is_file())
+    found = sorted(
+        (rel.as_posix(), p.stat().st_size)
+        for p in folder.rglob("*")
+        if p.is_file()
+        for rel in [p.relative_to(folder)]
+        if not any(part.startswith(".") for part in rel.parts) and p.suffix != ".tmp"  # the cutter's .entries and temp files
+    )
     if not any(rel == "index.json" for rel, _ in found):
         raise SystemExit(f"{folder / 'index.json'} is missing: cut the close-up pieces first")
     return found
@@ -123,8 +133,11 @@ def piece_commands(bucket: str, endpoint: str, folder: Path, files: list[tuple[s
          *[a for suffix in OCTET_SUFFIXES for a in ("--include", f"*{suffix}")],
          "--content-type", "application/octet-stream", "--cache-control", CACHE]
     ]  # fmt: skip
-    jsons = sorted((rel for rel, _ in files if rel.endswith(".json")), key=lambda rel: rel == "index.json")
-    for rel in jsons:  # sub-indexes first, the root index.json last
+    def order(rel: str) -> int:
+        return 2 if rel == "index.json" else 1 if rel.endswith("/index.json") else 0
+
+    jsons = sorted((rel for rel, _ in files if rel.endswith(".json")), key=order)
+    for rel in jsons:  # other json first, then the sub-indexes, the root index.json last
         ctype, cache = piece_headers(rel)
         commands.append(
             ["aws", "s3", "cp", str(folder / rel), f"s3://{bucket}/{piece_key(rel)}", *common,

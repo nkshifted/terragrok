@@ -119,3 +119,22 @@ def test_root_index_is_uploaded_last_even_if_a_sub_index_sorts_after_it(tmp_path
     commands = piece_commands("b", "e", tmp_path, piece_files(tmp_path))
     assert commands[-1][3] == str(tmp_path / "index.json")
     assert commands[-2][3] == str(tmp_path / "zzz/index.json")
+
+
+def test_piece_files_skips_dot_paths_and_tmp(tmp_path):
+    for rel in ("index.json", "copernicus/.entries/a.json", ".hidden", "copernicus/b.json.tmp", "copernicus/T/1_2.binz"):
+        f = tmp_path / rel
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_bytes(b"x")
+    assert [r for r, _ in piece_files(tmp_path)] == ["copernicus/T/1_2.binz", "index.json"]
+
+
+def test_upload_order_chunks_sub_indexes_root(tmp_path):
+    for rel in ("index.json", "copernicus/index.json", "copernicus90/index.json", "a.json", "z.json", "a.binz"):
+        f = tmp_path / rel
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_bytes(b"x")
+    commands = piece_commands("b", "e", tmp_path, piece_files(tmp_path))
+    sources = [c[3] for c in commands[1:]]
+    assert commands[0][:3] == ["aws", "s3", "sync"]
+    assert sources == [str(tmp_path / r) for r in ("a.json", "z.json", "copernicus/index.json", "copernicus90/index.json", "index.json")]

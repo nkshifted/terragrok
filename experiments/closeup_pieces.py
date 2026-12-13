@@ -814,6 +814,8 @@ def cut_copernicus(
         if not entry.get("missing"):
             tiles[path.stem] = entry
     sub = {"chunk": chunk, "asked": floors_to_rects(asked_floors), "tiles": tiles}
+    if which == "30":  # what version 5 wrote and its strip reader needs: old site code keeps working against this index
+        sub = {"chunk": chunk, "lonFloors": list(DATELINE_LON_FLOORS), "latFloors": list(DATELINE_LAT_FLOORS), **sub}
     (folder / "index.json").write_text(json.dumps(sub, separators=(",", ":")))
     index["version"] = INDEX_VERSION  # an older index keeps its pieces, but its layout is now this one
     index.pop("dateline", None)
@@ -865,6 +867,7 @@ def main() -> None:
     ap.add_argument("--copernicus", choices=("30", "90"), help="cut the north's and the bad boxes' Copernicus chunks (and for 30 the strip) into --out")
     ap.add_argument("--drop-source", action="store_true", help="with --copernicus 30: delete each GLO-30 GeoTIFF once cut, except the strip's tiles")
     ap.add_argument("--force", action="store_true", help="with --copernicus: recut tiles already cut")
+    ap.add_argument("--index-only", action="store_true", help="with --copernicus: cut nothing, only rewrite the sub-index from the existing .entries")
     ap.add_argument("--floors", action="append", metavar="LAT0,LAT1,LON0,LON1", help="with --copernicus: only the asked tiles inside these floors (inclusive; repeatable)")
     ap.add_argument("--climate-grid", action="store_true", help="write only the CHELSA grid into an existing index")
     ap.add_argument("--climate-fill", action="store_true", help="write only the climate pieces of tiles without land into an existing index")
@@ -875,7 +878,7 @@ def main() -> None:
         return
     if args.copernicus:
         floors = [tuple(int(x) for x in f.split(",")) for f in args.floors] if args.floors else None
-        cut_copernicus(args.out, args.copernicus, asked_rects(args.copernicus), drop_source=args.drop_source, force=args.force, floors=floors)
+        cut_copernicus(args.out, args.copernicus, [] if args.index_only else asked_rects(args.copernicus), drop_source=args.drop_source, force=args.force, floors=floors)
         return
     if args.dateline:
         cut_dateline(args.out)
