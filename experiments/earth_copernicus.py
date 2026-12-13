@@ -103,7 +103,8 @@ def copernicus90_tile(lat_floor: int, lon_floor: int) -> tuple[np.ndarray, Affin
 @lru_cache(maxsize=8)
 def quantised(reader: TileReader) -> TileReader:
     """`reader` with heights rounded to QUANT_M: float32(round(h / QUANT_M) * QUANT_M), read-only,
-    cached per tile like `earth_dateline._read_tile`. A rounded height beyond +-QUANT_MAX_M raises
+    cached per tile like `earth_dateline._read_tile`. np.round rounds half to even (0.125 -> 0.0,
+    0.375 -> 0.5): a JavaScript port must do the same, as Math.round rounds half up. A rounded height beyond +-QUANT_MAX_M raises
     ValueError. Calling `quantised` twice with the same reader gives the same wrapper (and cache)."""
 
     @lru_cache(maxsize=edl.TILE_CACHE_SIZE)

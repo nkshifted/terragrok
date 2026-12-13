@@ -141,3 +141,66 @@ def test_fine_selects_glo30_else_glo90(monkeypatch):
     n30.clear()
     ecp.blend_copernicus(*args, False, [])
     assert n90 and not n30
+
+
+def test_quantised_rounds_ties_to_even():
+    got, _ = ecp.quantised(_tile_with([[0.125, 0.375, -0.125, 0.625]]))(60, 11)
+    np.testing.assert_array_equal(got, np.array([[0.0, 0.5, 0.0, 0.5]], dtype=np.float32))
+
+
+def _pixel_position(px, py):
+    world = 256 * 2**edl.SEA_Z
+    lon = (px + 0.5) / world * 360.0 - 180.0
+    lat = float(np.degrees(2 * np.arctan(np.exp(np.pi * (1 - 2 * (py + 0.5) / world))) - np.pi / 2))
+    return np.array([lon]), np.array([lat])
+
+
+def _deep_at(monkeypatch, col, row):
+    def tile(z, x, y):
+        t = np.full((256, 256), -40.0, dtype=np.float32)
+        if (x, y) == (32, 20):
+            t[row, col] = -90.0
+        return t
+
+    _fake_terrarium(monkeypatch, tile)
+
+
+@pytest.mark.parametrize("dcol,drow,expected", [(4, 0, -90.0), (-4, 0, -90.0), (0, 4, -90.0), (0, -4, -90.0), (4, 4, -90.0),
+                                                (5, 0, -40.0), (-5, 0, -40.0), (0, 5, -40.0), (0, -5, -40.0), (5, 5, -40.0)])
+def test_area_sea_reach_is_four_pixels(monkeypatch, dcol, drow, expected):
+    assert ecp.SEA_REACH_PX == 4
+    _deep_at(monkeypatch, 100 + dcol, 100 + drow)
+    lon, lat = _pixel_position(32 * 256 + 100, 20 * 256 + 100)
+    out = ecp.area_sea(lon, lat, np.array([3.0]))
+    np.testing.assert_allclose(out, [expected])
+
+
+def test_blend_per_row_footprints_reach_the_ground_reader(monkeypatch):
+    seen = []
+
+    def fake(lon, lat, fp, tile_reader=None, sea_reader=None):
+        seen.append(np.array(fp))
+        return np.full(lon.shape, 100.0, dtype=np.float32)
+
+    monkeypatch.setattr(edl, "dateline_elevation", fake)
+    terr = np.zeros((2, 3), dtype=np.float32)
+    out = ecp.blend_copernicus(terr, np.array([5.0, 5.1, 5.2]), np.array([61.0, 62.0]), np.array([100.0, 200.0]), False, [])
+    np.testing.assert_array_equal(seen[0], [100.0, 100.0, 100.0, 200.0, 200.0, 200.0])
+    np.testing.assert_array_equal(out, np.full((2, 3), 100.0))
+
+
+def test_blend_uses_boxes_south_of_60(monkeypatch):
+    monkeypatch.setattr(ecp, "copernicus90_tile", lambda la, lo: (np.full((3600, 3600), 200.0, dtype=np.float32), _transform(la, lo)))
+    monkeypatch.setattr(edl, "_terrarium_tile", lambda z, x, y: np.full((256, 256), -30.0, dtype=np.float32))
+    box = [(5.0, 40.0, 6.0, 41.0)]
+    terr = np.full((1, 4), 10.0, dtype=np.float32)
+    out = ecp.blend_copernicus(terr, np.array([5.5, 6.025, 6.1, 4.0]), np.array([40.5]), 500.0, False, box)
+    np.testing.assert_allclose(out, [[200.0, 105.0, 10.0, 10.0]], atol=1e-3)
+
+
+def test_blend_mixes_own_sea_and_fake_land_in_one_window(monkeypatch):
+    monkeypatch.setattr(ecp, "copernicus90_tile", lambda la, lo: None)
+    monkeypatch.setattr(edl, "_terrarium_tile", lambda z, x, y: np.full((256, 256), -30.0, dtype=np.float32))
+    terr = np.array([[-7.0, 4.0, -0.5, -12.0]], dtype=np.float32)
+    out = ecp.blend_copernicus(terr, np.array([5.0, 5.2, 5.4, 5.6]), np.array([61.0]), 500.0, False, [])
+    np.testing.assert_allclose(out, [[-7.0, -30.0, -30.0, -12.0]])
