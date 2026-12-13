@@ -913,7 +913,7 @@ def write_dateline():
                 rng2 = np.random.default_rng(5)
                 terrarium = (40.0 * np.sin(np.arange(n)[None, :] / 7.0) + 30.0 * np.cos(np.arange(n)[:, None] / 5.0)
                              + rng2.normal(0, 3, (n, n)) - 20.0).astype(np.float32)
-                win.update(terrarium=enc(terrarium), blended=enc(ed.blend_dateline(terrarium, lons, lats, footprint)),
+                win.update(terrarium=enc(terrarium), blended=enc(ed.blend_dateline(terrarium, lons, lats, footprint, det=True)),
                            weight=enc(ed.dateline_weight(lons)))
             climate = earth_closeup.read_climate(u, v)
             # The climate pieces of every tile the window (and read_climate's 0.1 degrees) can touch
@@ -1025,11 +1025,11 @@ def write_copernicus():
         terr = (25.0 * np.sin(np.arange(n)[None, :] / 4.0) + 20.0 * np.cos(np.arange(n)[:, None] / 3.0)
                 + rng.normal(0, 4, (n, n)) - 8.0).astype(np.float32)
         fine = footprint < ecp.FINE_BELOW_M
-        blended = ecp.blend_copernicus(terr, lons, lats, footprint, fine, boxes)
+        blended = ecp.blend_copernicus(terr, lons, lats, footprint, fine, boxes, det=True)
         win = {"lons": enc(lons), "lats": enc(lats), "footprint": footprint, "fine": bool(fine), "terrarium": enc(terr),
                "weight": enc(ecp.area_weight(*np.meshgrid(lons, lats), boxes)), "blended": enc(blended)}
         if key == "strip":
-            win["final"] = enc(ed.blend_dateline(blended, lons, lats, footprint))
+            win["final"] = enc(ed.blend_dateline(blended, lons, lats, footprint, det=True))
         windows[key] = win
     write_json("copernicus", {
         "boxes": [list(b) for b in boxes], "files": files, "windows": windows,

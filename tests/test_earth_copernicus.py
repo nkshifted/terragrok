@@ -178,7 +178,7 @@ def test_area_sea_reach_is_four_pixels(monkeypatch, dcol, drow, expected):
 def test_blend_per_row_footprints_reach_the_ground_reader(monkeypatch):
     seen = []
 
-    def fake(lon, lat, fp, tile_reader=None, sea_reader=None):
+    def fake(lon, lat, fp, tile_reader=None, sea_reader=None, det=False):
         seen.append(np.array(fp))
         return np.full(lon.shape, 100.0, dtype=np.float32)
 
@@ -209,11 +209,11 @@ def test_blend_mixes_own_sea_and_fake_land_in_one_window(monkeypatch):
 def _spy_blends(monkeypatch):
     calls = []
 
-    def cop(terrarium, lons, lats, footprint, fine, boxes):
+    def cop(terrarium, lons, lats, footprint, fine, boxes, det=False):
         calls.append(("cop", fine, boxes))
         return terrarium + 1.0
 
-    def dateline(elev, lons, lats, footprint):
+    def dateline(elev, lons, lats, footprint, det=False):
         calls.append(("dateline", float(elev.flat[0])))
         return elev
 

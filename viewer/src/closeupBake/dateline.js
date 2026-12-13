@@ -7,7 +7,8 @@
 // the north and the bad boxes. No three.js or DOM here: this runs under node for the tests.
 import { gunzip } from '../tilePack.js';
 import { QUANT_M } from './constants.js';
-import { RADIANS_PER_DEGREE, mercToLonLat } from './geo.js';
+import { mercToLonLat } from './geo.js';
+import { RAD, cos as detCos, mercV } from './detMath.js';
 import { mapCoordinates1 } from './ndimage.js';
 import { mosaicOfTiles } from './elevation.js';
 
@@ -170,7 +171,7 @@ function plan(lonIn, lat, footprintM, source) {
     const fp = fpAt(p);
     if (!(fp > 0)) throw new Error('footprint_m must be positive');
     halfLat[p] = fp / 2.0 / M_PER_DEG;
-    halfLon[p] = halfLat[p] / Math.max(Math.cos(lat[p] * RADIANS_PER_DEGREE), 1e-6);
+    halfLon[p] = halfLat[p] / Math.max(detCos(lat[p] * RAD), 1e-6); // earth_dateline.half_lon_deg, det=True
     lat0[p] = lat[p] - halfLat[p];
     lat1[p] = lat[p] + halfLat[p];
   }
@@ -221,12 +222,12 @@ function satAt(sat, h, w, y, x) {
 }
 
 /**
- * Web Mercator v of a latitude as earth_dateline.terrarium_sea and earth_copernicus.area_sea compute
- * it (clipped to the map, then numpy's expression in the same order), so both readers agree with Python.
+ * Web Mercator v of a latitude as earth_dateline.sea_v computes it for the close-ups (det=True):
+ * clipped to the map, then det_math's merc_v, so terrariumSea and areaSea agree with Python to the
+ * bit. (The map tiles' numpy log and tan are not V8's Math.log and Math.tan.)
  */
 export function seaV(latDeg) {
-  const lat = Math.min(Math.max(latDeg, -85.05112878), 85.05112878);
-  return (1.0 - Math.log(Math.tan(Math.PI / 4 + (lat * RADIANS_PER_DEGREE) / 2)) / Math.PI) / 2.0;
+  return mercV(Math.min(Math.max(latDeg, -85.05112878), 85.05112878));
 }
 
 /** earth_dateline.terrarium_sea: Terrarium zoom-6 heights (bilinear) at each position. */

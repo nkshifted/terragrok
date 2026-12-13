@@ -36,3 +36,40 @@ def test_close_to_the_c_library():
 def test_ceil_log2_is_exact():
     assert [det_math.ceil_log2(x) for x in (1.0, 2.0, 2.0000000000000004, 3.0, 4.0, 0.5, 0.75, 1e-3)] == [0, 1, 2, 2, 2, -1, 0, -9]
     assert det_math.ceil_log2(math.ldexp(1.0, 20)) == 20
+
+
+LATS = [-89.0, -60.5, 0.0, 1e-7, 59.85, 66.57, 78.2, 85.0511287798066]
+
+
+def test_sea_rows_and_box_widths_tiles_keep_numpy_closeups_use_det_math():
+    import earth_dateline as edl
+
+    lat = np.asarray(LATS)
+    clipped = np.clip(lat, -85.05112878, 85.05112878)
+    tiles = (1.0 - np.log(np.tan(np.pi / 4 + np.radians(clipped) / 2)) / np.pi) / 2.0
+    assert np.array_equal(edl.sea_v(lat), tiles)  # the map tiles' rows, bit for bit as before
+    assert np.array_equal(edl.sea_v(lat, det=True), det_math.merc_v(clipped))
+    assert not np.array_equal(edl.sea_v(lat), edl.sea_v(lat, det=True))  # these latitudes tell them apart
+    assert np.array_equal(edl.half_lon_deg(0.01, lat), 0.01 / np.maximum(np.cos(np.radians(lat)), 1e-6))
+    assert np.array_equal(edl.half_lon_deg(0.01, lat, det=True), 0.01 / np.maximum(det_math.cos(lat * det_math.RAD), 1e-6))
+
+
+def test_map_tiles_default_to_platform_maths_and_closeups_ask_for_det():
+    import ast
+    import inspect
+
+    import earth_copernicus
+    import earth_dateline as edl
+
+    for fn in (edl.blend_dateline, edl.dateline_elevation, edl.terrarium_sea, edl.sea_v, edl.half_lon_deg,
+               earth_copernicus.blend_copernicus, earth_copernicus.area_sea):
+        assert inspect.signature(fn).parameters["det"].default is False, fn.__name__
+
+    def det_args(path: str) -> list:
+        tree = ast.parse((Path(__file__).resolve().parent.parent / "experiments" / path).read_text())
+        calls = [n for n in ast.walk(tree) if isinstance(n, ast.Call) and getattr(n.func, "attr", None) in ("blend_copernicus", "blend_dateline")]
+        assert calls, path
+        return [next((ast.literal_eval(k.value) for k in c.keywords if k.arg == "det"), None) for c in calls]
+
+    assert set(det_args("earth_bake.py")) == {None}  # the tiles: numpy's log, tan and cos
+    assert set(det_args("earth_closeup.py")) == {True}

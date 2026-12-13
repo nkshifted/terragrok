@@ -41,8 +41,9 @@ function horner(coef, z) {
 
 const view = new DataView(new ArrayBuffer(8));
 
-/** np.frexp: [m, e] with x = m * 2**e, m in [0.5, 1), for finite x > 0. Exact. */
-function frexp(x) {
+/** np.frexp: [m, e] with x = m * 2**e, 0.5 <= |m| < 1; [x, 0] for 0, NaN and +-Infinity, as numpy. Exact. */
+export function frexp(x) {
+  if (x === 0 || !Number.isFinite(x)) return [x, 0];
   view.setFloat64(0, x);
   const hi = view.getUint32(0);
   const bits = (hi >>> 20) & 0x7ff;
@@ -67,7 +68,7 @@ const sinK = (r) => {
 };
 const cosK = (r) => 1.0 + (r * r) * horner(COS, r * r);
 
-/** [sin x, cos x] for |x| <= pi. */
+/** [sin x, cos x]; accuracy is tuned for |x| <= 3 pi / 4 (a few ulps there), beyond it the reduction loses some. */
 export function sincos(x) {
   const a = Math.abs(x);
   let s, c;

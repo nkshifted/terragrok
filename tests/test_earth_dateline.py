@@ -300,7 +300,7 @@ def _never(*a, **k):
 
 
 def _flat_dateline(seen=None, value=200.0):
-    def reader(lon, lat, footprint_m, tile_reader=None, sea_reader=None):
+    def reader(lon, lat, footprint_m, tile_reader=None, sea_reader=None, det=False):
         if seen is not None:
             seen.append((np.array(lon), np.array(lat), np.broadcast_to(footprint_m, np.shape(lon)).copy()))
         return np.full(np.shape(lon), value, dtype=np.float32)

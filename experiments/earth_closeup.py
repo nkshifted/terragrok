@@ -131,9 +131,9 @@ def read_elevation(u: np.ndarray, v: np.ndarray, real_m_per_px: float) -> np.nda
     # North of 60 N and in the source's bad boxes the ground comes from Copernicus: GLO-30 where a
     # pixel is under FINE_BELOW_M across. Then the 180-degree strip, which wins.
     elev = earth_copernicus.blend_copernicus(
-        elev, lons, lats, real_m_per_px, real_m_per_px < earth_copernicus.FINE_BELOW_M, area_boxes()
+        elev, lons, lats, real_m_per_px, real_m_per_px < earth_copernicus.FINE_BELOW_M, area_boxes(), det=True
     )
-    return earth_dateline.blend_dateline(elev, lons, lats, real_m_per_px)
+    return earth_dateline.blend_dateline(elev, lons, lats, real_m_per_px, det=True)
 
 
 def read_climate(u: np.ndarray, v: np.ndarray) -> dict[str, np.ndarray]:

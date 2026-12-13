@@ -122,7 +122,7 @@ def quantised(reader: TileReader) -> TileReader:
     return read
 
 
-def area_sea(lon_deg: np.ndarray, lat_deg: np.ndarray, own: np.ndarray) -> np.ndarray:
+def area_sea(lon_deg: np.ndarray, lat_deg: np.ndarray, own: np.ndarray, det: bool = False) -> np.ndarray:
     """Sea heights for positions Copernicus calls sea (float64, never above SEA_CEILING_M).
 
     Where `own` (the caller's Terrarium height there) is below OWN_SEA_M it is kept. Elsewhere (fake
@@ -131,15 +131,13 @@ def area_sea(lon_deg: np.ndarray, lat_deg: np.ndarray, own: np.ndarray) -> np.nd
     min(that, SEA_CEILING_M). The pixel holding a position is floor(world_x), floor(world_y) with
     world = 256 * 2**SEA_Z * (lon + 180) / 360 and the Web Mercator v for y, y clamped to the world
     rows and x wrapped across 180 degrees. Nearest pixel (no interpolation), so the value is a
-    function of position only whatever else is in the window.
+    function of position only whatever else is in the window. `det` as in earth_dateline.sea_v.
     """
     lon = edl._unwrap(lon_deg)
-    lat = np.clip(np.asarray(lat_deg, dtype=np.float64), -85.05112878, 85.05112878)
     own = np.asarray(own, dtype=np.float64)
     world = 256 * 2**SEA_Z
     wx = (lon + 180.0) / 360.0 * world
-    v = (1.0 - np.log(np.tan(np.pi / 4 + np.radians(lat) / 2)) / np.pi) / 2.0
-    wy = v * world
+    wy = edl.sea_v(lat_deg, det) * world
     ix = np.floor(wx).astype(np.int64)
     iy = np.minimum(np.maximum(np.floor(wy).astype(np.int64), 0), world - 1)
     r = SEA_REACH_PX
@@ -167,6 +165,7 @@ def blend_copernicus(
     footprint_m: float | np.ndarray,
     fine: bool,
     boxes: list[Box],
+    det: bool = False,
 ) -> np.ndarray:
     """A caller's Terrarium heights (rows at `lat_rows`, columns at `lon_cols`) with Copernicus
     blended in by `area_weight`: the same object, and nothing read, where `touches_area` is False.
@@ -174,7 +173,8 @@ def blend_copernicus(
     Ground comes from `dateline_elevation` over the cells with weight above 0, reading GLO-30
     (`fine`) or GLO-90 through `quantised`, and `area_sea` for sea, given the caller's own heights
     at those positions. The result is w * ground + (1 - w) * terrarium, cast to the input's dtype.
-    `footprint_m` is one value, or one per row.
+    `footprint_m` is one value, or one per row. `det` (the close-ups; the map tiles leave it off):
+    det_math for the positions' transcendentals (earth_dateline.sea_v).
     """
     lon_cols = np.asarray(lon_cols, dtype=np.float64)
     lat_rows = np.asarray(lat_rows, dtype=np.float64)
@@ -196,10 +196,10 @@ def blend_copernicus(
     def sea_reader(lon: np.ndarray, lat: np.ndarray) -> np.ndarray:
         c = col_first[np.searchsorted(ucol, lon)]
         r = row_first[np.searchsorted(urow, lat)]
-        return area_sea(lon, lat, own_all[r, c])
+        return area_sea(lon, lat, own_all[r, c], det)
 
     reader = quantised(edl.copernicus_tile if fine else copernicus90_tile)
-    ground = edl.dateline_elevation(lon2[sel], lat2[sel], fp[sel], tile_reader=reader, sea_reader=sea_reader)
+    ground = edl.dateline_elevation(lon2[sel], lat2[sel], fp[sel], tile_reader=reader, sea_reader=sea_reader, det=det)
     w = weight[sel]
     out = terrarium.copy()
     out[sel] = (w * ground.astype(np.float64) + (1.0 - w) * own_all[sel]).astype(terrarium.dtype)

@@ -74,7 +74,8 @@ def _cos_k(r: np.ndarray) -> np.ndarray:  # |r| <= pi/4
 
 
 def sincos(x) -> tuple[np.ndarray, np.ndarray]:
-    """sin x and cos x for |x| <= pi (beyond pi / 2 + pi / 4 the reduction loses accuracy)."""
+    """sin x and cos x. Accuracy is tuned for |x| <= 3 pi / 4 (a few ulps there); beyond it the
+    reduction loses some."""
     x = _f64(x)
     a = np.abs(x)
     small = a <= PIO4_HI
