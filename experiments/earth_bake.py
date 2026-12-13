@@ -29,6 +29,7 @@ import sys
 import time
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
+from functools import lru_cache
 from pathlib import Path
 
 import numpy as np
@@ -47,6 +48,7 @@ from earth_grid import (  # noqa: E402
     tile_centre_lonlat,
     tile_id,
 )
+import earth_copernicus  # noqa: E402
 import earth_dateline  # noqa: E402
 from earth_hydro import network_reach_px, network_rivers, real_lakes, seeded_lakes  # noqa: E402
 from earth_ice import RELIEF_K_MAX, RELIEF_TARGET, IceSample, apply_ice, base_exaggeration, ice_at, ice_tiles, relief_at, relief_grid  # noqa: E402
@@ -366,6 +368,12 @@ def coarse_on_mosaic(tx0: int, ty0: int, shape: tuple[int, int], z: int = TERRAR
     return map_coordinates(grid, [yy, xx], order=1, mode="nearest").astype(np.float32)
 
 
+@lru_cache(maxsize=1)
+def area_boxes() -> list:
+    """The source's bad boxes (experiments/source_defects.json), read once per process."""
+    return earth_copernicus.load_boxes()
+
+
 def read_elevation(gi: int, gj: int, n: int = TILE_PX, margin: int = MARGIN_PX) -> np.ndarray:
     """Real elevation (metres, sea floor negative) at the tile's samples plus `margin` around."""
     world_px = 256 * 2**TERRARIUM_Z
@@ -388,11 +396,15 @@ def read_elevation(gi: int, gj: int, n: int = TILE_PX, margin: int = MARGIN_PX) 
         mosaic = gaussian_filter(mosaic, sigma=0.42 * step)
     yy, xx = np.meshgrid(sy - ty0 * 256, sx - tx0 * 256, indexing="ij")
     elev = map_coordinates(mosaic, [yy, xx], order=1, mode="nearest").astype(np.float32)
-    # Terrarium is misplaced near 180 degrees: there the ground comes from earth_dateline, read at
-    # each row's own metres per pixel. Blended in last, so the filters above never see the shift.
+    # Terrarium is stitched badly north of 60 N and in the boxes of source_defects.json: there the
+    # ground comes from Copernicus (GLO-90 for a tile), read at each row's own metres per pixel.
+    # Then the same near 180 degrees from earth_dateline, which wins there. Both are blended in
+    # last, so the filters above never see the shift.
     lons = np.array([merc_to_lonlat(node_merc(gi, v, n), 0.5)[0] for v in k])
     lats = np.array([merc_to_lonlat(0.5, node_merc(gj, v, n))[1] for v in k])
-    return earth_dateline.blend_dateline(elev, lons, lats, equator_m_per_px(n) * np.cos(np.radians(lats)))
+    footprint = equator_m_per_px(n) * np.cos(np.radians(lats))
+    elev = earth_copernicus.blend_copernicus(elev, lons, lats, footprint, False, area_boxes())
+    return earth_dateline.blend_dateline(elev, lons, lats, footprint)
 
 
 def read_climate(gi: int, gj: int, n: int = 512, margin: int = 16) -> dict[str, np.ndarray]:

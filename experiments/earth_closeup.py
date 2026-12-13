@@ -41,9 +41,11 @@ from earth_bake import (  # noqa: E402
     SEA_MIN_DEPTH,
     TERRARIUM_URL,
     _fetch,
+    area_boxes,
     coarse_on_mosaic,
     sea_level_water,
 )
+import earth_copernicus  # noqa: E402
 import earth_dateline  # noqa: E402
 from earth_grid import EARTH_CIRCUMFERENCE_M, WORLD_SPAN_M, lonlat_to_merc, merc_to_lonlat  # noqa: E402
 from earth_ice import apply_ice, ice_at  # noqa: E402
@@ -113,6 +115,11 @@ def read_elevation(u: np.ndarray, v: np.ndarray, real_m_per_px: float) -> np.nda
     # Near 180 degrees Terrarium is misplaced: the ground there comes from earth_dateline
     lons = np.asarray(u, dtype=np.float64) * 360.0 - 180.0
     lats = np.array([merc_to_lonlat(0.5, float(b))[1] for b in v])
+    # North of 60 N and in the source's bad boxes the ground comes from Copernicus: GLO-30 where a
+    # pixel is under FINE_BELOW_M across. Then the 180-degree strip, which wins.
+    elev = earth_copernicus.blend_copernicus(
+        elev, lons, lats, real_m_per_px, real_m_per_px < earth_copernicus.FINE_BELOW_M, area_boxes()
+    )
     return earth_dateline.blend_dateline(elev, lons, lats, real_m_per_px)
 
 

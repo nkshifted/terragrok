@@ -322,6 +322,7 @@ def write_constants():
     import chart
     import earth_bake
     import earth_closeup
+    import earth_copernicus
 
     consts = {
         # earth_bake
@@ -340,6 +341,13 @@ def write_constants():
         # earth_closeup
         "HEIGHT_STEP": earth_closeup.HEIGHT_STEP,
         "DRY_REACH_M": earth_closeup.DRY_REACH_M,
+        # earth_copernicus
+        "NORTH_LAT": earth_copernicus.NORTH_LAT,
+        "NORTH_BLEND_DEG": earth_copernicus.NORTH_BLEND_DEG,
+        "BOX_BLEND_DEG": earth_copernicus.BOX_BLEND_DEG,
+        "FINE_BELOW_M": earth_copernicus.FINE_BELOW_M,
+        "QUANT_M": earth_copernicus.QUANT_M,
+        "SEA_REACH_PX": earth_copernicus.SEA_REACH_PX,
     }
     write_json("constants", consts)
     lines = [

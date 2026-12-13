@@ -204,3 +204,52 @@ def test_blend_mixes_own_sea_and_fake_land_in_one_window(monkeypatch):
     terr = np.array([[-7.0, 4.0, -0.5, -12.0]], dtype=np.float32)
     out = ecp.blend_copernicus(terr, np.array([5.0, 5.2, 5.4, 5.6]), np.array([61.0]), 500.0, False, [])
     np.testing.assert_allclose(out, [[-7.0, -30.0, -30.0, -12.0]])
+
+
+def _spy_blends(monkeypatch):
+    calls = []
+
+    def cop(terrarium, lons, lats, footprint, fine, boxes):
+        calls.append(("cop", fine, boxes))
+        return terrarium + 1.0
+
+    def dateline(elev, lons, lats, footprint):
+        calls.append(("dateline", float(elev.flat[0])))
+        return elev
+
+    monkeypatch.setattr(ecp, "blend_copernicus", cop)
+    monkeypatch.setattr(edl, "blend_dateline", dateline)
+    return calls
+
+
+def _flat_source(monkeypatch, eb):
+    monkeypatch.setattr(eb, "_terrarium_tile", lambda tx, ty, z=eb.TERRARIUM_Z: np.full((256, 256), 100.0, dtype=np.float32))
+    monkeypatch.setattr(eb, "coarse_on_mosaic", lambda tx0, ty0, shape, z=eb.TERRARIUM_Z: np.full(shape, 100.0, dtype=np.float32))
+
+
+def test_tile_read_blends_area_before_strip(monkeypatch):
+    import earth_bake as eb
+
+    _flat_source(monkeypatch, eb)
+    calls = _spy_blends(monkeypatch)
+    eb.read_elevation(40, 44, 64, 4)
+    assert [c[0] for c in calls] == ["cop", "dateline"]
+    assert calls[0][1] is False  # map tiles read GLO-90
+    assert calls[0][2] == eb.area_boxes()
+    assert calls[1][1] == 101.0  # the strip is blended on the area's result
+
+
+def test_closeup_read_picks_fine_by_pixel(monkeypatch):
+    import earth_closeup as ec
+    from earth_grid import EARTH_CIRCUMFERENCE_M, lonlat_to_merc
+
+    monkeypatch.setattr(ec, "_source_tile", lambda z, x, y: np.full((256, 256), 100.0, dtype=np.float32))
+    monkeypatch.setattr(ec, "coarse_on_mosaic", lambda tx0, ty0, shape, z: np.full(shape, 100.0, dtype=np.float32))
+    uc, vc = lonlat_to_merc(7.66, 45.98)
+    for m, fine in ((22.0, True), (68.0, False)):
+        calls = _spy_blends(monkeypatch)
+        span = 63 * m / (EARTH_CIRCUMFERENCE_M * np.cos(np.radians(45.98)))
+        a = np.linspace(-0.5, 0.5, 64) * span
+        ec.read_elevation(uc + a, vc + a, m)
+        assert [c[0] for c in calls] == ["cop", "dateline"]
+        assert calls[0][1] is fine
