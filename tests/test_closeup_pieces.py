@@ -10,6 +10,7 @@ from gzip import decompress as gunzip
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "experiments"))
 
 import closeup_pieces as cp  # noqa: E402
+import earth_copernicus  # noqa: E402
 from earth_grid import tile_id  # noqa: E402
 
 FIXTURE_DIR = Path(__file__).resolve().parent.parent / "viewer" / "tests" / "fixtures" / "closeup" / "pieces"
@@ -193,7 +194,7 @@ def test_index_lists_pieces_and_ice(tmp_path):
     index = cut(tmp_path)
     assert index[tile_id(*A)] == {"pieces": ["lakes", "rivers", "climate"], "ice": False}
     assert index[tile_id(*B)]["ice"] is True
-    assert json.loads((tmp_path / "index.json").read_text()) == {"version": cp.INDEX_VERSION, "tiles": index}
+    assert json.loads((tmp_path / "index.json").read_text()) == {"version": cp.INDEX_VERSION, "tiles": index, "defects": [list(b) for b in earth_copernicus.load_boxes()]}
     # the far-away stream's tile has a river piece and, with no climate raster there, nothing else
     far = [t for t in index if t not in (tile_id(*A), tile_id(*B))]
     assert len(far) == 2 and all(index[t]["pieces"] == ["rivers"] for t in far)  # it straddles the equator
@@ -379,12 +380,14 @@ def test_cut_dateline_writes_present_tiles_only_and_indexes_them(tmp_path):
 
     sub = cp.cut_dateline(tmp_path, reader, chunk=256)
     assert sorted(asked) == sorted((la, lo) for la in range(-86, 86) for lo in cp.DATELINE_LON_FLOORS)
+    assert sub["asked"] == [[-86, 85, 178, -179]]
     from earth_dateline import copernicus_name
 
     name = copernicus_name(-17, 179)
     assert set(sub["tiles"]) == {copernicus_name(*t) for t in present}
-    assert sub["chunk"] == 256 and sub["lonFloors"] == [178, 179, -180, -179] and sub["latFloors"] == [-86, 85]
+    assert sub["chunk"] == 256 and set(sub) == {"chunk", "asked", "tiles"}
     entry = sub["tiles"][name]
+    assert entry["dtype"] == "f32"
     heights, tr = _cop_tile(-17, 179)
     assert entry["shape"] == [300, 520] and entry["transform"] == list(tr)[:6]
     # 2 x 3 chunks; land only in chunk 0, the -0.0 pixel in chunk (1, 1); the rest are +0.0 and omitted
@@ -396,13 +399,14 @@ def test_cut_dateline_writes_present_tiles_only_and_indexes_them(tmp_path):
     assert np.array_equal(got.view(np.uint32), heights[256:, 256:512].view(np.uint32))
     assert json.loads((tmp_path / "copernicus" / "index.json").read_text()) == sub
     index = json.loads((tmp_path / "index.json").read_text())
-    assert index["version"] == cp.INDEX_VERSION == 5
-    assert index["dateline"] == {"index": "copernicus/index.json", "tiles": 2}
-    # recutting tiles or ice keeps the dateline
+    assert index["version"] == cp.INDEX_VERSION == 6
+    assert "dateline" not in index and index["copernicus"]["30"] == {"index": "copernicus/index.json"}
+    assert index["defects"] == [list(b) for b in earth_copernicus.load_boxes()]
+    # recutting tiles or ice keeps the Copernicus sets
     cut(tmp_path, only=[B])
-    assert json.loads((tmp_path / "index.json").read_text())["dateline"]["tiles"] == 2
+    assert json.loads((tmp_path / "index.json").read_text())["copernicus"]["30"]["index"] == "copernicus/index.json"
     cp.add_ice(tmp_path, {}, set())
-    assert json.loads((tmp_path / "index.json").read_text())["dateline"]["tiles"] == 2
+    assert json.loads((tmp_path / "index.json").read_text())["copernicus"]["30"]["index"] == "copernicus/index.json"
 
 
 def test_dateline_columns_cover_every_tile_the_blend_can_read():
@@ -434,12 +438,12 @@ def test_climate_grid_is_the_chelsa_rasters_own(tmp_path, monkeypatch):
 def test_the_climate_grid_is_kept_by_every_writer(tmp_path):
     cut(tmp_path)
     index = cp.add_climate_grid(tmp_path, GRID)
-    assert index["version"] == cp.INDEX_VERSION == 5 and index["climateGrid"] == GRID
+    assert index["version"] == cp.INDEX_VERSION == 6 and index["climateGrid"] == GRID
     cut(tmp_path, only=[B])
     cp.add_ice(tmp_path, {}, set())
     cp.cut_dateline(tmp_path, lambda la, lo: None, chunk=256)
     index = json.loads((tmp_path / "index.json").read_text())
-    assert index["climateGrid"] == GRID and index["version"] == 5 and "dateline" in index
+    assert index["climateGrid"] == GRID and index["version"] == 6 and "copernicus" in index
 
 
 def test_cut_dateline_keeps_the_index_version(tmp_path):
@@ -482,3 +486,158 @@ def test_dry_piece_holds_the_field_cells_in_order():
     cols = np.frombuffer(raw, "<u2", 3, 10)
     weight = np.frombuffer(raw, np.uint8, 3, 16)
     assert rows.tolist() == [3, 3, 900] and cols.tolist() == [7, 8, 16000] and weight.tolist() == [255, 128, 1]
+
+
+# Copernicus chunk sets: "30" (GLO-30: strip f32, the rest i16) and "90" (GLO-90, i16 only)
+
+
+def _unchunk16(raw: bytes, h: int, w: int) -> np.ndarray:
+    planes = np.frombuffer(raw, np.uint8).reshape(2, h * w)
+    return np.ascontiguousarray(planes.T).view("<i2").reshape(h, w)
+
+
+def test_i16_chunk_round_trips():
+    q = np.float32(np.round(np.array([[-8191.75, -0.25, 0.0], [0.25, 1234.5, 8191.75]]) / 0.25) * 0.25)
+    raw = gunzip(cp.pack_copernicus_chunk_i16(q))
+    got = _unchunk16(raw, 2, 3)
+    assert np.array_equal(got.astype(np.float64) * 0.25, q.astype(np.float64))
+    assert raw[:6] == bytes(int(v) & 255 for v in got.reshape(-1))  # the low bytes first
+    assert cp.pack_copernicus_chunk_i16(np.zeros((3, 3), np.float32)) is None
+    with pytest.raises(ValueError):
+        cp.pack_copernicus_chunk_i16(np.array([[0.1]], np.float32))  # not a multiple of QUANT_M
+    with pytest.raises(ValueError):
+        cp.pack_copernicus_chunk_i16(np.array([[9000.0]], np.float32))  # beyond int16
+    with pytest.raises(ValueError):
+        cp.pack_copernicus_chunk_i16(np.array([[np.nan]], np.float32))
+
+
+def _floors(rects):
+    out = set()
+    for la0, la1, lo0, lo1 in rects:
+        los = list(range(lo0, lo1 + 1)) if lo0 <= lo1 else list(range(lo0, 180)) + list(range(-180, lo1 + 1))
+        out |= {(la, lo) for la in range(la0, la1 + 1) for lo in los}
+    return out
+
+
+def test_asked_rects_cover_north_boxes_and_strip():
+    boxes = [(154.9751, 54.9805, 155.0261, 56.0208), (179.98, -3.2, 180.0, -3.1), (-70.0, 10.0, -69.0, 11.0)]
+    r30, r90 = cp.asked_rects("30", boxes), cp.asked_rects("90", boxes)
+    f30, f90 = _floors(r30), _floors(r90)
+    north = {(la, lo) for la in range(59, 86) for lo in range(-180, 180)}
+    strip = {(la, lo) for la in range(-86, 86) for lo in (178, 179, -180, -179)}
+    box_floors = ({(la, 154) for la in (54, 55, 56)} | {(la, 155) for la in (54, 55, 56)}
+                  | {(la, lo) for la in (-4,) for lo in (179, -180)}
+                  | {(la, lo) for la in (9, 10, 11) for lo in (-71, -70, -69)})
+    assert f90 == north | box_floors
+    assert f30 == north | box_floors | strip
+    assert [-86, 85, 178, -179] in r30
+    # the blend reaches: 59.5 N ramp starts in floor 59; a box edge at 155.0261 + 0.05 stays in 155
+    assert (59, 0) in f90 and (58, 0) not in f90
+
+
+def _tile30(la, lo):
+    return _cop_tile(la, lo, 300, 520)
+
+
+def _quant_tile(la, lo):
+    heights, tr = _cop_tile(la, lo, 300, 520)
+    return np.float32(np.round(heights / 0.25) * 0.25), tr
+
+
+def test_strip_tiles_stay_float32(tmp_path):
+    from earth_dateline import copernicus_name
+
+    reader = lambda la, lo: _cop_tile(la, lo)  # noqa: E731
+    rects = [[-17, -17, 179, 179], [60, 60, 100, 100]]
+    sub = cp.cut_copernicus(tmp_path, "30", rects, reader, chunk=256)
+    strip, north = copernicus_name(-17, 179), copernicus_name(60, 100)
+    assert sub["tiles"][strip]["dtype"] == "f32" and sub["tiles"][north]["dtype"] == "i16"
+    # the strip tile is today's bytes
+    heights, _ = _cop_tile(-17, 179)
+    got = _unchunk(gunzip((tmp_path / "copernicus" / strip / "0_0.binz").read_bytes()), 256, 256)
+    assert np.array_equal(got.view(np.uint32), heights[:256, :256].view(np.uint32))
+    assert (tmp_path / "copernicus" / strip / "0_0.binz").read_bytes() == cp.pack_copernicus_chunk(heights[:256, :256])
+    # the north tile is quantised (half to even) then i16
+    q, _ = _quant_tile(60, 100)
+    got16 = _unchunk16(gunzip((tmp_path / "copernicus" / north / "0_0.binz").read_bytes()), 256, 256)
+    assert np.array_equal(np.float32(got16 * 0.25), q[:256, :256])
+    assert sub["tiles"][north]["bytes"] == [(tmp_path / "copernicus" / north / f"{k // 3}_{k % 3}.binz").stat().st_size for k in sub["tiles"][north]["chunks"]]
+
+
+def test_the_90_set_holds_only_i16_even_at_strip_longitudes(tmp_path):
+    from earth_dateline import copernicus_name
+
+    sub = cp.cut_copernicus(tmp_path, "90", [[-17, -17, 179, 179]], lambda la, lo: _cop_tile(la, lo), chunk=256)
+    name = copernicus_name(-17, 179).replace("_COG_10_", "_COG_30_")
+    assert {e["dtype"] for e in sub["tiles"].values()} == {"i16"} and name in sub["tiles"]
+    assert (tmp_path / "copernicus90" / name / "0_0.binz").exists()
+    assert json.loads((tmp_path / "index.json").read_text())["copernicus"]["90"] == {"index": "copernicus90/index.json"}
+
+
+def test_drop_source_deletes_geotiff_after_cutting(tmp_path, monkeypatch):
+    import earth_dateline as ed
+
+    src = tmp_path / "src"
+    src.mkdir()
+    monkeypatch.setattr(ed, "COPERNICUS_DIR", src)
+    for la, lo in ((60, 100), (60, 179), (60, 5)):
+        (src / f"{ed.copernicus_name(la, lo)}.tif").write_bytes(b"x")
+    rects = [[60, 60, 100, 100], [60, 60, 179, 179], [60, 60, 5, 5]]
+    out = tmp_path / "out"
+    cp.cut_copernicus(out, "30", rects, lambda la, lo: _cop_tile(la, lo), drop_source=True, chunk=256)
+    assert not (src / f"{ed.copernicus_name(60, 100)}.tif").exists()
+    assert not (src / f"{ed.copernicus_name(60, 5)}.tif").exists()
+    assert (src / f"{ed.copernicus_name(60, 179)}.tif").exists()  # the strip's longitude: kept
+    # never touches the 90m cache
+    cache90 = tmp_path / "c90"
+    cache90.mkdir()
+    monkeypatch.setattr(earth_copernicus, "COP90_DIR", cache90)
+    (cache90 / "x.tif").write_bytes(b"x")
+    cp.cut_copernicus(out, "90", [[60, 60, 100, 100]], lambda la, lo: _cop_tile(la, lo), drop_source=True, chunk=256)
+    assert (cache90 / "x.tif").exists()
+
+
+def test_cut_is_resumable_and_force_recuts(tmp_path):
+    calls = []
+
+    def make():  # a new reader each time: earth_copernicus.quantised caches per reader
+        def reader(la, lo):
+            calls.append((la, lo))
+            return _cop_tile(la, lo)
+
+        return reader
+
+    rects = [[60, 60, 100, 101]]
+    cp.cut_copernicus(tmp_path, "30", rects, make(), chunk=256)
+    assert sorted(calls) == [(60, 100), (60, 101)]
+    # an interrupted run: one tile's entry, no merged index
+    (tmp_path / "copernicus" / "index.json").unlink()
+    from earth_dateline import copernicus_name
+
+    entry = tmp_path / "copernicus" / ".entries" / f"{copernicus_name(60, 101)}.json"
+    entry.unlink()
+    calls.clear()
+    sub = cp.cut_copernicus(tmp_path, "30", rects, make(), chunk=256)
+    assert calls == [(60, 101)] and len(sub["tiles"]) == 2
+    calls.clear()
+    cp.cut_copernicus(tmp_path, "30", rects, make(), chunk=256, force=True)
+    assert sorted(calls) == [(60, 100), (60, 101)]
+
+
+def test_floors_limit_the_cut_and_asked_lists_what_was_cut(tmp_path):
+    calls = []
+
+    def reader(la, lo):
+        calls.append((la, lo))
+        return _cop_tile(la, lo)
+
+    sub = cp.cut_copernicus(tmp_path, "90", [[59, 61, -180, 179]], reader, chunk=256, floors=[(60, 60, 10, 11), (61, 61, 5, 5)])
+    assert sorted(calls) == [(60, 10), (60, 11), (61, 5)]
+    assert _floors(sub["asked"]) == {(60, 10), (60, 11), (61, 5)}
+    assert cp.restrict_rects([[59, 61, 179, -180]], [(60, 60, -180, -180)]) == [[60, 60, -180, -180]]
+
+
+def test_stops_when_disk_is_nearly_full(tmp_path, monkeypatch):
+    monkeypatch.setattr(cp.shutil, "disk_usage", lambda p: type("U", (), {"free": 10 * 10**9})())
+    with pytest.raises(SystemExit, match="15 GB"):
+        cp.cut_copernicus(tmp_path, "90", [[60, 60, 100, 100]], lambda la, lo: _cop_tile(la, lo), chunk=256)
