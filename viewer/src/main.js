@@ -2917,6 +2917,9 @@ function namesAvailable() {
 function syncNamesSection() {
   const section = document.getElementById('section-names');
   if (section) section.hidden = !namesAvailable();
+  // The mini-help's "N Names" too: on a generated world there are no names to turn on
+  const hint = document.getElementById('help-names-hint');
+  if (hint) hint.hidden = !namesAvailable();
   document.querySelectorAll('[data-names]').forEach((b) => b.classList.toggle('active', labelSettings[b.dataset.names] === true));
   for (const layer of LABEL_LAYERS) if (labelSettings[layer] && namesAvailable()) loadLabelFile(layer, LAYER_FILES[layer][0]);
 }
