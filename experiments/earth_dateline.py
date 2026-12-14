@@ -198,29 +198,20 @@ def _sat_at(sat: np.ndarray, y: np.ndarray, x: np.ndarray) -> np.ndarray:
     return top * (1 - fy) + bot * fy
 
 
-def dateline_elevation(
+def box_mean(
     lon_deg: np.ndarray,
     lat_deg: np.ndarray,
     footprint_m: float | np.ndarray,
-    tile_reader: TileReader | None = None,
-    sea_reader: SeaReader | None = None,
+    tile_reader: TileReader,
     det: bool = False,
 ) -> np.ndarray:
-    """Real heights (metres, sea floor negative) for the strip at each position.
-
-    Copernicus is averaged over a box `footprint_m` of ground across centred on each position (one
-    value, or one per position), so islands smaller than a pixel are kept rather than aliased.
-    Where that average is above LAND_MIN_M the position is land and takes it; elsewhere it is sea and takes
-    `sea_reader`'s depth (never above SEA_CEILING_M). A missing tile counts as sea. `det`: the box
-    half-width (and the default sea reader's rows) from det_math, as the close-ups need (sea_v).
+    """For each position, the sum of `tile_reader`'s pixels over the box `footprint_m` of ground
+    across, divided by the whole box's area (float64). A missing tile adds nothing. `footprint_m`
+    is one value, or one per position, and must be positive. `det`: the box half-width from det_math.
     """
     lon_in = np.asarray(lon_deg, dtype=np.float64)
     lat = np.asarray(lat_deg, dtype=np.float64)
     footprint = np.broadcast_to(np.asarray(footprint_m, dtype=np.float64), lat.shape)
-    if not (footprint > 0).all():
-        raise ValueError("footprint_m must be positive")
-    tile_reader = tile_reader or copernicus_tile
-    sea_reader = sea_reader or (lambda lo, la: terrarium_sea(lo, la, det))
     half_lat = footprint / 2.0 / M_PER_DEG
     half_lon = half_lon_deg(half_lat, lat, det)
     lat0, lat1 = lat - half_lat, lat + half_lat
@@ -258,6 +249,33 @@ def dateline_elevation(
             area_px = _sat_at(sat, y1, x1) - _sat_at(sat, y0, x1) - _sat_at(sat, y1, x0) + _sat_at(sat, y0, x0)
             total[hit] += area_px * abs(tr.a * tr.e)
     mean = total / (4.0 * half_lat * half_lon)
+    return mean
+
+
+def dateline_elevation(
+    lon_deg: np.ndarray,
+    lat_deg: np.ndarray,
+    footprint_m: float | np.ndarray,
+    tile_reader: TileReader | None = None,
+    sea_reader: SeaReader | None = None,
+    det: bool = False,
+) -> np.ndarray:
+    """Real heights (metres, sea floor negative) for the strip at each position.
+
+    Copernicus is averaged over a box `footprint_m` of ground across centred on each position (one
+    value, or one per position), so islands smaller than a pixel are kept rather than aliased.
+    Where that average is above LAND_MIN_M the position is land and takes it; elsewhere it is sea and takes
+    `sea_reader`'s depth (never above SEA_CEILING_M). A missing tile counts as sea. `det`: the box
+    half-width (and the default sea reader's rows) from det_math, as the close-ups need (sea_v).
+    """
+    lon_in = np.asarray(lon_deg, dtype=np.float64)
+    lat = np.asarray(lat_deg, dtype=np.float64)
+    footprint = np.broadcast_to(np.asarray(footprint_m, dtype=np.float64), lat.shape)
+    if not (footprint > 0).all():
+        raise ValueError("footprint_m must be positive")
+    tile_reader = tile_reader or copernicus_tile
+    sea_reader = sea_reader or (lambda lo, la: terrarium_sea(lo, la, det))
+    mean = box_mean(lon_in, lat, footprint, tile_reader, det)
 
     out = mean.astype(np.float32)
     sea = ~(mean > LAND_MIN_M)

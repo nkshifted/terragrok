@@ -401,3 +401,13 @@ def test_open_sea_beside_high_land_in_the_same_tile_is_sea():
     away = lat < -17.51  # boxes wholly in the empty south half
     assert (out[lat > -17.49] > 0).all()
     np.testing.assert_array_equal(out[away], np.full(away.sum(), -200.0, dtype=np.float32))
+
+
+def test_box_mean_of_ones_is_the_share_of_the_box_with_a_tile():
+    def reader(la, lo):
+        return (np.ones((3600, 3600), dtype=np.float32), _transform(la, lo)) if (la, lo) == (10, 20) else None
+
+    lon = np.array([20.5, 20.0 - 0.5 / 3600, 25.0])
+    lat = np.array([10.5, 10.5, 10.5])
+    got = edl.box_mean(lon, lat, 900.0, reader)
+    np.testing.assert_allclose(got, [1.0, 0.5, 0.0], atol=1e-6)
