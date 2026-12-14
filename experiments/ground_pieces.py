@@ -256,6 +256,7 @@ def cut_ground(
             free = shutil.disk_usage(out_dir).free
             if free < cp.MIN_FREE_BYTES:
                 raise SystemExit(f"stopping: {free / 1e9:.1f} GB free is under 15 GB; make room and run again (the cut resumes), {done_n + cut_n}/{len(todo)} tiles done")
+            entry_path.unlink(missing_ok=True)  # a recut that stops midway must not leave an entry claiming chunks that are gone
             got = source(which, la, lo) if (la, lo) in known else None
             if got is None:
                 entry = {"missing": True}  # no ground: looked for, not there

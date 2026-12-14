@@ -85,3 +85,14 @@ def test_sea_follows_a_bay_across_the_dateline():
 
     sea = gp.tile_sea("90", 10, 179, source=src)
     assert sea[1, 2:].all() and not sea[3].any() and sea.sum() == 2
+
+
+def test_interrupted_forced_recut_leaves_no_entry(tmp_path):
+    gp.cut_ground(tmp_path, "90", floors=(10, 10, 20, 20), source=_source, known={(10, 20)}, chunk=4)
+
+    def fails(*a):
+        raise RuntimeError("interrupted")
+
+    with pytest.raises(RuntimeError):
+        gp.cut_ground(tmp_path, "90", floors=(10, 10, 20, 20), force=True, source=fails, known={(10, 20)}, chunk=4)
+    assert not list((tmp_path / "ground90" / ".entries").glob("*.json"))
