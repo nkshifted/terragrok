@@ -189,7 +189,13 @@ export function installSuggestionBox({ getPlace = () => '', onSent = toast, fetc
     e.preventDefault();
     submit();
   });
-  ui.cancel.addEventListener('click', shut);
+  // Cancel throws the note away. Esc and a click outside only put it down: what was written is
+  // still there when the box is opened again, so a slip of the hand loses nothing
+  ui.cancel.addEventListener('click', () => {
+    ui.text.value = '';
+    ui.trap.value = '';
+    shut();
+  });
   ui.text.addEventListener('input', () => {
     syncCount();
     if (ui.status.classList.contains('bad')) say(null);

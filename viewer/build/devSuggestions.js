@@ -1,6 +1,7 @@
 // The suggestion box under the dev server: answers POST /api/suggestions itself (ahead of the
 // /api proxy to the terrain server) with the hosted site's own rules (src/suggestionRules.js),
-// and keeps the notes in <repo>/out/suggestions.jsonl, one JSON object a line.
+// and keeps the notes in <repo>/out/suggestions.jsonl, one JSON object a line. One difference:
+// notes sent from this computer itself are not held to the per-sender daily limit.
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -51,6 +52,20 @@ export async function readCappedNode(req, max) {
   return { text: Buffer.concat(chunks).toString('utf8'), tooBig: false };
 }
 
+/** This computer itself: the owner trying the form out. */
+export function isLoopback(ip) {
+  const s = String(ip || '');
+  return s === '::1' || s.startsWith('127.') || s.startsWith('::ffff:127.');
+}
+
+/** `store`, but a sender's own count for the day always reads as none. */
+export function withoutSenderLimit(store) {
+  return {
+    ...store,
+    counts: async (day, sender) => ({ ...(await store.counts(day, sender)), mine: 0 }),
+  };
+}
+
 export function suggestionsMiddleware(file = DEFAULT_FILE) {
   const store = fileStore(file);
   return async (req, res, next) => {
@@ -70,7 +85,9 @@ export function suggestionsMiddleware(file = DEFAULT_FILE) {
           ip: req.socket?.remoteAddress,
           ua: req.headers['user-agent'],
         },
-        store
+        // The per-sender limit is for strangers on the hosted site. Here the sender is the owner
+        // at this computer, trying the form as often as they like; the other limits still hold
+        isLoopback(req.socket?.remoteAddress) ? withoutSenderLimit(store) : store
       );
     } catch (err) {
       console.error('[suggestions]', err);

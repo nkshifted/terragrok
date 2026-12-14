@@ -71,7 +71,7 @@ const EXPLORER_SECTIONS = [
       ['Walk on', 'The land beyond loads as you near it: no edge to the world'],
       ['Go to box', 'Type a latitude and longitude, like 45.98, 7.66 or 33.9S 18.4E'],
       ['Coordinates', 'Where you stand (isometric: under the pointer); click to copy'],
-      ['N / Names on the Map', 'Countries, major cities, lakes and rivers: turn each on with its button, or all with N. Zoom in for more'],
+      ['N / Names on the Map', 'Countries, major cities, lakes and rivers, on the isometric map and the minimap: turn each on with its button, or all with N. Zoom in for more'],
       ['← Earth', 'Back to the globe, to pick somewhere else'],
     ],
   },

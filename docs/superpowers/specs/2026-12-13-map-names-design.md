@@ -47,9 +47,16 @@ Names are HTML over the canvas, under the panels: crisp at any zoom, and cheap (
 remade seven times a second from the few dozen names in the tiles around the view; only the
 shown ones are moved each frame).
 
-**Other views.** The same code runs behind the explorer and through their eyes: names within
-about 400 km float over the place they belong to. It cost nothing extra, so it is on. They are not
-hidden by mountains in front of them.
+**Size follows the zoom.** Close in, countries are 15 px, cities 12 px and waters 12.5 px. As the
+isometric view zooms out the three grow together, up to 1.4 times (21, 17 and 17.5 px) from
+about halfway out: far out the ground's own detail shrinks, and small italic river names were
+lost against it.
+
+**Only on the map.** Names show in the isometric view and in the minimap, never over the
+explorer's own view of the land (behind them or through their eyes). The minimap is 142 px
+across, so it is thinned hard: at most one country, two cities and one water, in smaller type,
+kept inside its circle. They mostly appear at its two widest zooms; closer in there is rarely a
+named thing within the few kilometres it shows.
 
 ## Limits
 

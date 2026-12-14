@@ -53,7 +53,12 @@ another token permission and its own testing against the live zone.
 
 **Local dev.** A Vite plugin (`viewer/build/devSuggestions.js`) answers `POST /api/suggestions`
 itself, ahead of the `/api` proxy, with the same rules, and appends to `out/suggestions.jsonl`.
-So the form works under `just dev` and `just viewer` with no Cloudflare account.
+So the form works under `just dev` and `just viewer` with no Cloudflare account. One difference: notes sent from
+the computer itself (the owner trying it out) are not held to the per-sender daily limit.
+
+**Putting the note down.** Cancel throws the note away. Esc and a click outside close the box but
+keep what was written, so a slip loses nothing; it is there when the box is opened again. A note
+that was sent is cleared.
 
 **The paper.** CSS only: ruled lines and a margin line from gradients, punched holes, a slight
 tilt, a handwriting font from the system (no web font to download). The textarea's line height

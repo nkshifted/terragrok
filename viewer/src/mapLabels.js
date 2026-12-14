@@ -20,7 +20,7 @@ export const CAPITAL_BONUS = 100;
 export const LAYER_STYLE = {
   countries: { size: 15, tracking: 0.16, max: 5, order: 0 },
   cities: { size: 12, tracking: 0, max: 12, order: 1 },
-  water: { size: 11.5, tracking: 0.03, max: 9, order: 2 },
+  water: { size: 12.5, tracking: 0.03, max: 9, order: 2 },
 };
 
 /** A layer's file, unpacked: one entry per point. `main` marks a name's first point. */
@@ -100,14 +100,28 @@ export function labelOrder(label) {
   return style.order * 1000 + label.rank * 10 - (label.capital ? 25 : 0) + (label.main ? 0 : 4);
 }
 
+/**
+ * How much larger than LAYER_STYLE's sizes the isometric view draws its names, by how far out it
+ * is zoomed (`dist` is the camera's distance, 160 nearest to 7400 farthest). Close in, the plain
+ * size; far out the ground's own detail shrinks to nothing, and names 1.4 times the size read
+ * as easily as they did close in. All three layers grow together, so they stay in proportion.
+ */
+export function zoomTextScale(dist) {
+  const t = Math.min(1, Math.max(0, (dist - 700) / (4200 - 700)));
+  return 1 + 0.4 * t * t * (3 - 2 * t);
+}
+
+/** The minimap is small: little type, and only a handful of names. */
+export const MINIMAP_LABELS = { scale: 0.78, limits: { countries: 1, cities: 2, water: 1 }, pad: 3, edge: 2 };
+
 /** Where a city's name may sit round its dot, best first. Other names are centred on their point. */
 export const CITY_SIDES = ['right', 'left', 'below', 'above'];
 
 /** Roughly the box a name is drawn in, relative to its point, in px: good enough to keep labels
- *  off each other. `side` is one of CITY_SIDES (cities only). */
-export function labelBox(label, side = 'right') {
+ *  off each other. `side` is one of CITY_SIDES (cities only); `scale` multiplies the type size. */
+export function labelBox(label, side = 'right', scale = 1) {
   const style = LAYER_STYLE[label.layer];
-  const size = label.layer === 'cities' && (label.capital || label.rank <= 1) ? style.size + 1.5 : style.size;
+  const size = (label.layer === 'cities' && (label.capital || label.rank <= 1) ? style.size + 1.5 : style.size) * scale;
   const w = label.name.length * size * (0.56 + style.tracking) + 8;
   const h = size * 1.35;
   if (label.layer !== 'cities') return { dx: -w / 2, dy: -h / 2, w, h };
@@ -124,10 +138,15 @@ export function labelBox(label, side = 'right') {
  * `kept` (ids on screen now, a Set, or a Map of id -> side) go first among equals and keep their
  * side, so names do not flicker as the map moves. Each result carries its box, its `side`, and
  * `oy` when the name is drawn that many px above or below its point (a country over its capital).
+ * `scale` is the type's size (zoomTextScale); `limits` replaces the per-layer counts; `round`
+ * keeps names inside the circle that fits the box (the minimap).
  */
-export function placeLabels(cands, { width, height, kept = new Set(), pad = 6, edge = 4 }) {
-  const scale = Math.min(1.6, Math.max(0.5, (width * height) / (1280 * 720)));
-  const sameNameGap = Math.max(260, Math.min(width, height) * 0.62);
+export function placeLabels(cands, { width, height, kept = new Set(), pad = 6, edge = 4, scale = 1, limits = null, round = false }) {
+  const area = Math.min(1.6, Math.max(0.5, (width * height) / (1280 * 720)));
+  const limit = (layer) => (limits ? limits[layer] ?? 0 : Math.max(2, Math.round(LAYER_STYLE[layer].max * area)));
+  const sameNameGap = Math.max(260 * Math.min(1, width / 800), Math.min(width, height) * 0.62);
+  const radius = Math.min(width, height) / 2 - edge;
+  const outside = (x, y) => Math.hypot(x - width / 2, y - height / 2) > radius;
   const sorted = cands
     .map((c) => ({ ...c, order: labelOrder(c.label) - (kept.has(c.label.id) ? 6 : 0) }))
     .sort((a, b) => a.order - b.order || (a.label.id < b.label.id ? -1 : 1));
@@ -135,7 +154,7 @@ export function placeLabels(cands, { width, height, kept = new Set(), pad = 6, e
   const count = {};
   for (const c of sorted) {
     const layer = c.label.layer;
-    if ((count[layer] || 0) >= Math.max(2, Math.round(LAYER_STYLE[layer].max * scale))) continue;
+    if ((count[layer] || 0) >= limit(layer)) continue;
     // Another point of the same name close by: one is enough
     if (placed.some((p) => p.label.name === c.label.name && p.label.layer === layer && Math.hypot(p.x - c.x, p.y - c.y) < sameNameGap)) continue;
     // A city's dot must be clear, and its name takes the first side of the dot that is free
@@ -155,12 +174,13 @@ export function placeLabels(cands, { width, height, kept = new Set(), pad = 6, e
     }
     let fit = null;
     for (const side of layer === 'cities' ? CITY_SIDES : ['centre']) {
-      const box = labelBox(c.label, side);
+      const box = labelBox(c.label, side, scale);
       const x0 = c.x + box.dx;
       const y0 = c.y + box.dy;
       const x1 = x0 + box.w;
       const y1 = y0 + box.h;
       if (x0 < edge || y0 < edge || x1 > width - edge || y1 > height - edge) continue;
+      if (round && (outside(x0, y0) || outside(x1, y0) || outside(x0, y1) || outside(x1, y1) || outside(c.x, c.y))) continue;
       if (placed.some((p) => x0 < p.x1 + pad && x1 > p.x0 - pad && y0 < p.y1 + pad && y1 > p.y0 - pad)) continue;
       // A name on screen stays on the side it has, unless that side is no longer free
       if (!fit || kept.get?.(c.label.id) === side) fit = { side, x0, y0, x1, y1 };

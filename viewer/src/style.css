@@ -1352,7 +1352,7 @@ body:not(.earth-view) #controls-help:not([hidden]) ~ .help-fab {
   text-shadow: 0 0 3px rgba(5, 10, 18, 0.95), 0 0 3px rgba(5, 10, 18, 0.95), 0 1px 5px rgba(5, 10, 18, 0.8);
 }
 .map-label.countries span {
-  font-size: 15px;
+  font-size: calc(15px * var(--label-scale, 1));
   font-weight: 700;
   letter-spacing: 0.16em;
   text-transform: uppercase;
@@ -1361,7 +1361,7 @@ body:not(.earth-view) #controls-help:not([hidden]) ~ .help-fab {
 .map-label.cities span {
   left: 7px;
   transform: translate(0, -50%);
-  font-size: 12px;
+  font-size: calc(12px * var(--label-scale, 1));
   font-weight: 600;
 }
 .map-label.cities.side-left span {
@@ -1381,7 +1381,7 @@ body:not(.earth-view) #controls-help:not([hidden]) ~ .help-fab {
 }
 .map-label.cities.big span,
 .map-label.cities.capital span {
-  font-size: 13.5px;
+  font-size: calc(13.5px * var(--label-scale, 1));
 }
 .map-label.cities::before {
   content: "";
@@ -1403,8 +1403,21 @@ body:not(.earth-view) #controls-help:not([hidden]) ~ .help-fab {
   background: #ffd76a;
 }
 .map-label.water span {
-  font-size: 11.5px;
+  font-size: calc(12.5px * var(--label-scale, 1));
   font-style: italic;
+  font-weight: 600;
   letter-spacing: 0.03em;
-  color: #bfe3ff;
+  color: #cdeaff;
+}
+
+/* The same names in the minimap: inside its circle, small (the size is set from mapLabels.js) */
+#minimap-labels {
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  overflow: hidden;
+  pointer-events: none;
+}
+#minimap-labels .map-label.countries span {
+  letter-spacing: 0.08em;
 }

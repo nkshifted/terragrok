@@ -3,6 +3,8 @@ import fs from 'node:fs';
 import { test } from 'node:test';
 import {
   LABEL_LAYERS,
+  LAYER_STYLE,
+  MINIMAP_LABELS,
   buildLabelIndex,
   labelBox,
   labelOrder,
@@ -14,6 +16,7 @@ import {
   showsAt,
   toggleAll,
   unpackLabels,
+  zoomTextScale,
 } from '../src/mapLabels.js';
 
 const file = (layer) => new URL(`../public/labels/${layer}.json`, import.meta.url);
@@ -122,6 +125,46 @@ test('order: countries before cities before water; capitals and main points firs
   assert.ok(labelOrder(L('cities', 'Cap', 3, { capital: true })) < labelOrder(L('cities', 'Big', 2)));
   assert.ok(labelOrder(L('countries', 'X', 2)) < labelOrder(L('countries', 'X', 2, { main: false })));
   assert.ok(labelBox(L('countries', 'Long name here', 2)).w > labelBox(L('countries', 'Short', 2)).w);
+});
+
+test('names grow as the isometric view zooms out, all three layers together', () => {
+  assert.equal(zoomTextScale(160), 1);
+  assert.equal(zoomTextScale(700), 1);
+  assert.ok(zoomTextScale(2400) > 1.1 && zoomTextScale(2400) < 1.35);
+  assert.ok(Math.abs(zoomTextScale(4200) - 1.4) < 1e-9);
+  assert.equal(zoomTextScale(7400), zoomTextScale(4200));
+  for (let d = 200; d < 7400; d += 300) assert.ok(zoomTextScale(d + 300) >= zoomTextScale(d));
+  // Zoomed right out, a river's name is drawn larger than a country's is close in
+  assert.ok(LAYER_STYLE.water.size * zoomTextScale(7400) >= 17);
+  const river = L('water', 'Rhine', 4);
+  const grown = labelBox(river, 'centre', 1.4);
+  const plain = labelBox(river, 'centre', 1);
+  assert.ok(grown.h > plain.h * 1.39 && grown.w > plain.w * 1.2);
+  // Bigger names need more room: two that fit side by side at 1x collide at 1.4x
+  const pair = [{ label: L('water', 'Mississippi', 1), x: 400, y: 300 }, { label: L('water', 'Missouri River', 2), x: 510, y: 300 }];
+  assert.equal(placeLabels(pair, { width: 1280, height: 720 }).length, 2);
+  assert.equal(placeLabels(pair, { width: 1280, height: 720, scale: 1.4 }).length, 1);
+});
+
+test('the minimap: a handful of small names, all inside its circle', () => {
+  const view = { width: 142, height: 142, scale: MINIMAP_LABELS.scale, limits: MINIMAP_LABELS.limits, pad: MINIMAP_LABELS.pad, edge: MINIMAP_LABELS.edge, round: true };
+  const cands = [];
+  for (let i = 0; i < 30; i++) cands.push({ label: L('cities', `C${i}`, 3), x: 12 + (i % 6) * 24, y: 12 + Math.floor(i / 6) * 28 });
+  for (let i = 0; i < 4; i++) cands.push({ label: L('countries', `Land${i}`, 2), x: 40 + i * 20, y: 30 + i * 28 });
+  for (let i = 0; i < 4; i++) cands.push({ label: L('water', `Lake${i}`, 2), x: 100 - i * 18, y: 40 + i * 24 });
+  const placed = placeLabels(cands, view);
+  const per = (layer) => placed.filter((p) => p.label.layer === layer).length;
+  assert.deepEqual([per('countries'), per('cities'), per('water')], [1, 2, 1]);
+  for (const p of placed) {
+    for (const [x, y] of [[p.x0, p.y0], [p.x1, p.y0], [p.x0, p.y1], [p.x1, p.y1]]) {
+      assert.ok(Math.hypot(x - 71, y - 71) <= 71, `${p.label.name} leaves the circle`);
+    }
+  }
+  // A name in the square's corner is outside the round map
+  assert.deepEqual(placeLabels([{ label: L('cities', 'Nook', 1), x: 8, y: 10 }], view), []);
+  // Two points of one name are not both shown, even in so small a map
+  const twice = [0, 1].map((n) => ({ label: L('countries', 'Chad', 2, { n }), x: 50 + n * 40, y: 50 + n * 40 }));
+  assert.equal(placeLabels(twice, { ...view, limits: { countries: 3 } }).length, 1);
 });
 
 test('settings: all off at first, kept between visits, N turns all on or all off', () => {

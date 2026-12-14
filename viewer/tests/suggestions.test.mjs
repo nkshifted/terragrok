@@ -14,7 +14,7 @@ import {
   messageFor,
   senderKey,
 } from '../src/suggestionRules.js';
-import { fileStore, readCappedNode } from '../build/devSuggestions.js';
+import { fileStore, isLoopback, readCappedNode, withoutSenderLimit } from '../build/devSuggestions.js';
 import { d1Store, readCapped } from '../functions/api/suggestions.js';
 
 const NOW = Date.UTC(2026, 11, 13, 10, 0, 0);
@@ -164,6 +164,18 @@ test('the dev store keeps notes in a JSON-lines file and counts from it', async 
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('the dev stand-in does not hold this computer to the per-sender limit, only to the others', async () => {
+  for (const ip of ['127.0.0.1', '::1', '::ffff:127.0.0.1']) assert.equal(isLoopback(ip), true, ip);
+  for (const ip of ['192.168.1.20', '203.0.113.7', '', undefined]) assert.equal(isLoopback(ip), false, String(ip));
+  const store = memoryStore();
+  const lenient = withoutSenderLimit(store);
+  for (let i = 0; i < LIMITS.perSenderPerDay + 3; i++) assert.equal((await handleSuggestion(request(), lenient, NOW)).status, 200);
+  assert.equal(store.notes.length, LIMITS.perSenderPerDay + 3);
+  assert.equal((await handleSuggestion(request(), store, NOW)).status, 429); // the plain store still counts
+  for (let i = store.notes.length; i < LIMITS.perDay; i++) store.notes.push({ day: dayOf(NOW), sender: `s${i}` });
+  assert.equal((await handleSuggestion(request(), lenient, NOW)).body.error, 'busy');
 });
 
 test('bodies are cut off at the limit while reading', async () => {
