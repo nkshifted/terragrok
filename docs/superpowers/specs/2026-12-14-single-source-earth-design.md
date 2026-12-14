@@ -42,8 +42,8 @@ The spike baked 11 map tiles and 6 close-ups both ways. From one consistent set 
 - **A sea-level slider for Earth, and walking a drained sea floor.** The map tiles are made
   ready for it (see The true sea floor), but the slider, a movable sea in the explorer, baking
   the open-sea tiles, and rules for rivers and climate on exposed ground are a later project.
-- **How the sea looks.** The map still draws depth at 5% of real; close-ups still draw half
-  depth and stop at 120 world units. Everything shallower than about 1,100 m is drawn exactly as
+- **How the sea looks.** The map still draws depth at 5% of real and close-ups still draw half
+  depth. Everything shallower than today's stops (about 1,100 m on the map) is drawn exactly as
   today.
 - **Regional depth grids** (EMODnet, IBCAO). GEBCO 2026 everywhere; a finer regional grid could
   be swapped in later behind the same prepared format.
@@ -184,7 +184,13 @@ without another full re-bake.
   tile meets them with a step under water, invisible while the sea is there.
 - The depth readout then shows true depth; its zone label ("Ocean Shallows" at −3,721 m) is
   corrected in stage 1.
-- Close-ups are unchanged.
+- **Close-ups lose their stop too** (stage 2, in both the Python and the browser bake). Today a
+  close-up's floor stops at 120 world units, which is 1,000 m of water in a 30 km close-up,
+  1,500 m in a 45 km one and about 4,700 m in a 140 km one. It becomes the whole depth, still at
+  half scale. **Not tested.** A close-up's height file holds 2,048 world units from its lowest
+  point, and the bake already refuses a window whose relief is greater; the stage-2 checks
+  include a close-up over a steep island flank (Hawaii or Fiji) to see that it bakes, looks the
+  same at the shore, and that both bakes still agree to the byte.
 
 ### After the source
 
@@ -312,6 +318,7 @@ Before the full map re-bake (stage 1):
 
 Before close-ups switch (stage 2):
 
+- A close-up over deep water beside a steep island (the stop removed: see The true sea floor).
 - The same close-ups as the spike, plus a forested one (a surface model includes treetops; the
   Grand Canyon and the Matterhorn have none).
 - `compare_closeup_bakes.py` passes on the regenerated fixtures.
