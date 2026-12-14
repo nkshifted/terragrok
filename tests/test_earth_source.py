@@ -143,3 +143,9 @@ def test_depth_at_decodes_each_chunk_once_even_past_the_cache(tmp_path, monkeypa
     d.at(lon, lat)
     assert len(calls) > 300  # more chunks than the cache holds
     assert len(calls) == len(set(calls))  # the grid is random, so no two chunk files are alike
+
+
+def test_point_is_sea_reads_the_one_pixel(tmp_path):
+    g, _ = _sets(tmp_path, {(10, 20): _tile(100.0, slice(0, 4))}, (10, 10, 19, 20))
+    assert src.point_is_sea(20.1, 10.5, g) and not src.point_is_sea(20.9, 10.5, g)
+    assert src.point_is_sea(19.5, 10.5, g)  # no tile there

@@ -18,6 +18,7 @@ import math
 import re
 import sys
 from collections import OrderedDict
+from functools import cache
 from pathlib import Path
 
 import numpy as np
@@ -263,3 +264,32 @@ def depth() -> DepthSet:
     if not _DEPTH:
         _DEPTH.append(DepthSet(PIECES_DIR / "depth"))
     return _DEPTH[0]
+
+
+def point_is_sea(lon: float, lat: float, ground: GroundSet) -> bool:
+    """The sea flag of the source pixel holding the point, with no averaging; True where there is no tile."""
+    la, lo = math.floor(lat), math.floor((lon + 180.0) % 360.0 - 180.0)
+    got = ground.tile(la, lo)
+    if got is None:
+        return True
+    _, sea, tr = got
+    h, w = sea.shape
+    col = min(max(math.floor((_wrap_near(lon, tr.c) - tr.c) / tr.a), 0), w - 1)
+    row = min(max(math.floor((lat - tr.f) / tr.e), 0), h - 1)
+    return bool(sea[row, col] >= 0.5)
+
+
+def _wrap_near(lon: float, west: float) -> float:
+    """`lon` shifted by whole turns to the one nearest `west`."""
+    return lon - 360.0 * round((lon - west) / 360.0)
+
+
+@cache
+def lake_is_inland(lake: int) -> bool:
+    """A lake at or below sea level is inland (keeps its own level) where its shore's first vertex is not sea in the 90 m ground."""
+    import earth_hydro  # heavy, and needs the lake data: not imported until a lake is asked about
+
+    lakes = earth_hydro.load_lakes()
+    ring = int(np.argmax(lakes["ring_lake"] == lake))  # the first ring of a lake is its shore
+    lon, lat = lakes["xy"][lakes["off"][ring]]
+    return not point_is_sea(float(lon), float(lat), ground("90"))

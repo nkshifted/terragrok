@@ -380,6 +380,8 @@ def real_lakes(
     v_scale: float,
     ice: np.ndarray | None = None,
     relief_at: Callable[[float, float], float] | None = None,
+    *,
+    inland_lake: Callable[[int], bool],
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Cut the real lakes of a padded tile into `elev` (world metres): a basin at each lake's
     real surface height. Returns (elev, lake mask, lake surface level).
@@ -391,10 +393,11 @@ def real_lakes(
 
     `relief_at(u, v)` is the factor the ground's heights were stretched by at a Mercator point
     (earth_ice.relief_at), or None for 1 everywhere. A lake takes it at the first vertex of its
-    shore, whichever tile reads it, so its level and depth are the same in every tile."""
-    from PIL import Image, ImageDraw
+    shore, whichever tile reads it, so its level and depth are the same in every tile.
 
-    from earth_ocean import lake_dry_weight
+    `inland_lake(lake)` says whether a lake at or below sea level is inland (it keeps its own
+    level, as the Dead Sea does) or a coastal lagoon (it takes the sea's)."""
+    from PIL import Image, ImageDraw
 
     pad_n = elev.shape[0]
     bounds = _tile_bounds(gi, gj, n, margin)
@@ -424,8 +427,8 @@ def real_lakes(
             u, v = _to_uv(lakes["xy"][lakes["off"][r] : lakes["off"][r] + 1])
             scale = v_scale * float(relief_at(float(u[0] % 1.0), float(v[0])))
         level = real_level * scale if real_level > 0.0 else max(real_level * 0.05, -55.0)
-        if real_level <= 0.0 and lake_dry_weight(lake) >= 0.5:
-            # A lake in a dry basin (the Dead Sea, Chott Melrhir): its shore keeps its true
+        if real_level <= 0.0 and inland_lake(lake):
+            # An inland lake (the Dead Sea, Chott Melrhir): its shore keeps its true
             # height there, so the lake keeps its own. On the coast it is a lagoon at the sea's.
             level = real_level * scale
         draw_m.polygon(poly, fill=255)

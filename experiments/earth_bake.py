@@ -50,6 +50,7 @@ from earth_grid import (  # noqa: E402
 )
 import earth_copernicus  # noqa: E402
 import earth_dateline  # noqa: E402
+import earth_source  # noqa: E402
 from earth_hydro import network_reach_px, network_rivers, real_lakes, seeded_lakes  # noqa: E402
 from earth_ice import RELIEF_K_MAX, RELIEF_TARGET, IceSample, apply_ice, base_exaggeration, ice_at, ice_tiles, relief_at, relief_grid  # noqa: E402
 from earth_ocean import dry_weight  # noqa: E402
@@ -579,7 +580,8 @@ def bake_tile(gi: int, gj: int, n: int = TILE_PX, worlds_dir: Path = VIEWER_WORL
     world_m_per_px = WORLD_SPAN_M / (n - 1)
     assert margin >= network_reach_px(world_m_per_px), "the margin must cover what a tile's rivers depend on"
     elev, lake_pad, level_pad = real_lakes(
-        elev, gi, gj, n, margin, v_scale=V_SCALE, ice=None if ice is None else ice.ice, relief_at=lambda u, v: relief_at(u, v, V_SCALE)
+        elev, gi, gj, n, margin, v_scale=V_SCALE, ice=None if ice is None else ice.ice, relief_at=lambda u, v: relief_at(u, v, V_SCALE),
+        inland_lake=earth_source.lake_is_inland,
     )
     courses, rivers_data = network_rivers(elev, lake_pad, level_pad, gi, gj, n, margin, world_m_per_px)
     lake_block = binary_dilation(lake_pad, iterations=1) if lake_pad.any() else None
