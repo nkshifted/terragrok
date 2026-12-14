@@ -44,8 +44,15 @@ LAND_FRAC = 0.5  # a pixel is sea when at least this much of it is
 _last_land: dict[object, np.ndarray] = {}
 
 
+def _has30(la: int, lo: int) -> bool:
+    return edl.copernicus_tile(la, lo) is not None
+
+
 def _tile(fine: bool, la: int, lo: int):
-    return edl.copernicus_tile(la, lo) if fine else ecop.copernicus90_tile(la, lo)
+    """GLO-30 when `fine`, falling back to GLO-90 where GLO-30 has no tile (Armenia, Azerbaijan)."""
+    if fine and _has30(la, lo):
+        return edl.copernicus_tile(la, lo)
+    return ecop.copernicus90_tile(la, lo)
 
 
 @lru_cache(maxsize=24)
@@ -53,6 +60,7 @@ def _mask(fine: bool, la: int, lo: int):
     """The water mask on the ground tile's own grid, or None where there is no mask file."""
     import rasterio
 
+    fine = fine and _has30(la, lo)
     dem = edl.copernicus_name(la, lo)
     if not fine:
         dem = dem.replace("_COG_10_", "_COG_30_")
