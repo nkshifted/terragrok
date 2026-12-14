@@ -210,7 +210,7 @@ const CREDITS = [
   {
     what: 'Place names',
     text:
-      'Countries, cities, seas, lakes and rivers: made with Natural Earth, free vector and raster map data (public domain). ' +
+      'Countries, states and provinces, cities, seas, lakes and rivers: made with Natural Earth, free vector and raster map data (public domain). ' +
       'Names of the lakes drawn from HydroLAKES are HydroLAKES\'s own (CC BY 4.0, credited above).',
     url: 'https://www.naturalearthdata.com',
   },

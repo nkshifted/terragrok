@@ -3114,7 +3114,7 @@ function updateMapLabels() {
         viewUnits: MINIMAP_WIDTHS_M[minimapSettings.zoom],
         reach: 1,
         scale: MINIMAP_LABELS.scale,
-        place: { limits: MINIMAP_LABELS.limits, pad: MINIMAP_LABELS.pad, edge: MINIMAP_LABELS.edge, round: true },
+        place: { limits: MINIMAP_LABELS.limits, pad: MINIMAP_LABELS.pad, edge: MINIMAP_LABELS.edge, statesFirst: MINIMAP_LABELS.statesFirst, round: true },
       });
     } else {
       minimapLabelView.clear();

@@ -23,7 +23,8 @@ the explorer shows one of a name's points at a time.
 
 Each file is {"v": 1, "labels": [[name, rank, [lon, lat, lon, lat, ...]], ...]}: rank is
 Natural Earth's (0 the most important), cities carry 100 less when they are a capital, and the
-first point of a country, sea or lake is its main one. A sea's entry has a fourth item, "s".
+first point of a country, sea or lake is its main one. A sea's entry has a fourth item, "s";
+a state's or province's (in countries.json, for the countries in STATE_COUNTRIES) has "a".
 Water is two files: water.json (seas, and lakes and rivers of rank 9 or better) and
 water_fine.json (the small ones, fetched only when the view is close enough to show them).
 """
@@ -48,7 +49,15 @@ SOURCES = {
     "lakes": "ne_10m_lakes",
     "rivers": "ne_10m_rivers_lake_centerlines",
     "marine": "ne_10m_geography_marine_polys",
+    "states": "ne_50m_admin_1_states_provinces",
 }
+# Countries named by their states or provinces inside, and by their own name only near their
+# borders and coasts. Keyed by Natural Earth's ADM0_A3. To add one, add its code: the 1:50m
+# states file also has AUS, BRA, CHN, IND, IDN, RUS and ZAF (any other country needs the 1:10m file).
+STATE_COUNTRIES = ("USA", "CAN")
+STATE_RANK = 3
+STATE_CELL_SHARE = 0.01  # low, so each of a state's islands of any size has the name (Oahu, Kauai)
+EDGE_CELLS = 0.8  # such a country's own name stays within this many cells of its border or coast
 REGIONAL_LAKES = ("ne_10m_lakes_europe", "ne_10m_lakes_north_america", "ne_10m_lakes_australia")
 REGIONAL_RIVERS = ("ne_10m_rivers_europe", "ne_10m_rivers_north_america", "ne_10m_rivers_australia")
 HYDROLAKES_DIR = ROOT / "out" / "hydrolakes_points"
@@ -233,7 +242,34 @@ def line_cell_points(geom_merc, reach: float) -> dict[tuple[int, int], tuple[flo
     return out
 
 
-def build_countries(fine: list[dict], coarse: list[dict]) -> dict:
+def near_edge(points: list[tuple[float, float]], outline_merc, reach_cells: float) -> list[tuple[float, float]]:
+    """The points within `reach_cells` of a shape's edge (its borders and coasts); the nearest
+    one if none is."""
+    from shapely.geometry import Point
+
+    edge = outline_merc.boundary
+    far = [(edge.distance(Point(*lonlat_to_merc(lon, lat))) * CELLS, (lon, lat)) for lon, lat in points]
+    kept = [pt for d, pt in far if d <= reach_cells]
+    return kept or [min(far)[1]]
+
+
+def build_states(states: list[dict]) -> list[tuple]:
+    """The states and provinces of STATE_COUNTRIES, each named in every cell it has land in."""
+    from shapely.geometry import shape
+
+    entries = []
+    for f in states:
+        p = f["properties"]
+        name = (p.get("name_en") or p.get("name") or "").strip()
+        if p.get("adm0_a3") not in STATE_COUNTRIES or not name or f.get("geometry") is None:
+            continue
+        points = shape_points(to_merc(shape(f["geometry"])), STATE_CELL_SHARE)
+        if points:
+            entries.append((name, STATE_RANK, points, "a"))
+    return entries
+
+
+def build_countries(fine: list[dict], coarse: list[dict], states: list[dict] | None = None) -> dict:
     from shapely.geometry import shape
 
     coarse_by_id = {f["properties"]["ADM0_A3"]: f for f in coarse}
@@ -254,8 +290,11 @@ def build_countries(fine: list[dict], coarse: list[dict]) -> dict:
                 # Not right beside the main label
                 if math.hypot(u - mu, v - mv) * CELLS > 0.6:
                     points.append((lon, lat))
+            if p["ADM0_A3"] in STATE_COUNTRIES:
+                # Its states name the inside; its own name is for the edges, the main point too
+                points = near_edge(points, to_merc(shape(outline["geometry"])), EDGE_CELLS)
         entries.append((name, int(p.get("LABELRANK", 6)), points))
-    return pack(entries)
+    return pack(entries + build_states(states or []))
 
 
 def build_cities(features: list[dict]) -> dict:
@@ -504,21 +543,22 @@ def fetch(name: str) -> list[dict]:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("--out", type=Path, default=OUT_DIR)
+    parser.add_argument("--only", nargs="+", default=["countries", "cities", "water"], choices=["countries", "cities", "water"], help="rebuild just these layers")
     parser.add_argument("--lakes-index", type=Path, default=find_lakes_index(), help="the bake's lakes_index.npz")
     args = parser.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
     coarse = fetch(SOURCES["countries_coarse"])
-    seas = build_seas(fetch(SOURCES["marine"]), land_cells(coarse, SEA_NEAR_LAND_CELLS))
-    ne_lakes = [f for name in (SOURCES["lakes"], *REGIONAL_LAKES) for f in fetch(name)]
-    lakes = build_lakes(ne_lakes, hydrolakes_named(args.lakes_index), {e[0].lower() for e in seas})
-    rivers = build_rivers([f for name in (SOURCES["rivers"], *REGIONAL_RIVERS) for f in fetch(name)])
-    water, water_fine = split_fine(seas + lakes + rivers)
-    layers = {
-        "countries": build_countries(fetch(SOURCES["countries"]), coarse),
-        "cities": build_cities(fetch(SOURCES["cities"])),
-        "water": water,
-        "water_fine": water_fine,
-    }
+    layers = {}
+    if "countries" in args.only:
+        layers["countries"] = build_countries(fetch(SOURCES["countries"]), coarse, fetch(SOURCES["states"]))
+    if "cities" in args.only:
+        layers["cities"] = build_cities(fetch(SOURCES["cities"]))
+    if "water" in args.only:
+        seas = build_seas(fetch(SOURCES["marine"]), land_cells(coarse, SEA_NEAR_LAND_CELLS))
+        ne_lakes = [f for name in (SOURCES["lakes"], *REGIONAL_LAKES) for f in fetch(name)]
+        lakes = build_lakes(ne_lakes, hydrolakes_named(args.lakes_index), {e[0].lower() for e in seas})
+        rivers = build_rivers([f for name in (SOURCES["rivers"], *REGIONAL_RIVERS) for f in fetch(name)])
+        layers["water"], layers["water_fine"] = split_fine(seas + lakes + rivers)
     for layer, data in layers.items():
         path = args.out / f"{layer}.json"
         path.write_text(json.dumps(data, ensure_ascii=False, separators=(",", ":")) + "\n", encoding="utf-8")

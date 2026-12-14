@@ -218,6 +218,32 @@ test('seas: drawn bigger than lakes, big ones from far out, gulfs and straits on
   assert.deepEqual(two.map((p) => p.label.name), ['Red Sea']);
 });
 
+test('states and provinces: a level below countries, in the countries layer', () => {
+  const state = (name, n = 0) => L('countries', name, 3, { kind: 'state', n });
+  const usa = L('countries', 'United States of America', 2);
+  assert.equal(styleKey(state('Kansas')), 'state');
+  assert.ok(LAYER_STYLE.state.size < LAYER_STYLE.countries.size && LAYER_STYLE.state.size > LAYER_STYLE.cities.size);
+  assert.equal(showsAt(state('Kansas'), 600), true);
+  assert.ok(labelOrder(usa) < labelOrder(state('Kansas')));
+  assert.ok(labelOrder(L('countries', 'Bermuda', 6)) < labelOrder(state('Kansas')));
+  assert.ok(labelOrder(state('Kansas')) < labelOrder(L('cities', 'Wichita', 0)));
+  assert.ok(labelOrder(state('Kansas')) < labelOrder(L('water', 'Gulf of Mexico', 1, { kind: 'sea' })));
+  const unpacked = unpackLabels('countries', { labels: [['Georgia', 3, [-83.4, 32.7], 'a'], ['Georgia', 5, [43.7, 41.9]]] });
+  assert.deepEqual(unpacked.map((l) => [l.layer, l.kind]), [['countries', 'state'], ['countries', undefined]]);
+  // States have their own count beside the countries'
+  const view = { width: 1280, height: 720 };
+  const cands = Array.from({ length: 12 }, (_, i) => ({ label: state(`State ${i}`), x: 150 + (i % 4) * 300, y: 120 + Math.floor(i / 4) * 200 }));
+  cands.push({ label: usa, x: 640, y: 660 }, { label: L('countries', 'Canada', 2), x: 640, y: 40 });
+  const placed = placeLabels(cands, view);
+  assert.equal(placed.filter((p) => p.label.kind === 'state').length, 6);
+  assert.equal(placed.filter((p) => !p.label.kind).length, 2);
+  // The minimap has one place for a country or a state: the state you are in takes it
+  const mini = { width: 142, height: 142, scale: MINIMAP_LABELS.scale, limits: MINIMAP_LABELS.limits, statesFirst: MINIMAP_LABELS.statesFirst, round: true, edge: 2, pad: 3 };
+  const one = placeLabels([{ label: L('countries', 'Canada', 2), x: 71, y: 40 }, { label: state('Montana'), x: 71, y: 95 }], mini);
+  assert.deepEqual(one.map((p) => p.label.name), ['Montana']);
+  assert.deepEqual(placeLabels([{ label: L('countries', 'Chad', 2), x: 71, y: 60 }], mini).map((p) => p.label.name), ['Chad']);
+});
+
 test('close in: the small waters join, and more of them fit', () => {
   const pond = L('water', 'Thunersee', 11);
   assert.equal(showsAt(pond, FINE_WATER_KM + 1), false);
@@ -244,7 +270,7 @@ test('the shipped files: small, well formed, and Bermuda is on the map', () => {
     }
     assert.equal(new Set(all[layer].map((l) => l.id)).size, all[layer].length, `${layer}: ids repeat`);
   }
-  assert.ok(bytes < 520 * 1024, `${bytes} bytes`);
+  assert.ok(bytes < 540 * 1024, `${bytes} bytes`);
   const index = Object.fromEntries(LABEL_LAYERS.map((l) => [l, buildLabelIndex(all[l])]));
   const near = (layer, lat, lon, reach = 0) => nearbyLabels(index[layer], lat, lon, reach).map((l) => l.name);
   assert.ok(near('countries', 32.3, -64.78).includes('Bermuda'));
@@ -256,6 +282,29 @@ test('the shipped files: small, well formed, and Bermuda is on the map', () => {
   // A country far bigger than the view is named in every part of it
   assert.ok(near('countries', 61.0, 105.0).includes('Russia'));
   assert.ok(near('countries', -25.0, 134.0).includes('Australia'));
+
+  // The United States and Canada: states and provinces inside, the country's name only near its
+  // borders and coasts
+  const names = (lat, lon, reach = 0) => nearbyLabels(index.countries, lat, lon, reach);
+  const kinds = (lat, lon, reach = 0) => names(lat, lon, reach).map((l) => `${l.kind === 'state' ? 'state' : 'country'}:${l.name}`);
+  for (const [lat, lon, state] of [[38.5, -98.5, 'Kansas'], [41.5, -99.8, 'Nebraska'], [43.0, -107.5, 'Wyoming'], [54.5, -105.5, 'Saskatchewan'], [65.0, -150.0, 'Alaska']]) {
+    const here = kinds(lat, lon); // the tile it is in: wider than the widest view
+    assert.ok(here.includes(`state:${state}`), `${state}: ${here}`);
+    assert.ok(!here.some((k) => k === 'country:United States of America' || k === 'country:Canada'), `${state}: a country name this far inside: ${here}`);
+  }
+  // Hawaii's islands each read Hawaii
+  for (const [lat, lon] of [[19.6, -155.5], [21.45, -158.0], [22.05, -159.5]]) assert.ok(kinds(lat, lon).includes('state:Hawaii'), `${lat}, ${lon}`);
+  // Along the 49th parallel: both countries, and the state and the province
+  const border = kinds(49.0, -110.0, 1);
+  for (const want of ['country:United States of America', 'country:Canada', 'state:Montana', 'state:Alberta']) assert.ok(border.includes(want), `${want}: ${border}`);
+  // On a coast and on the Mexican border the country is named
+  assert.ok(kinds(34.0, -118.5, 1).includes('country:United States of America'));
+  assert.ok(kinds(25.8, -80.3, 1).includes('country:United States of America'));
+  assert.ok(kinds(31.5, -106.5, 1).includes('country:Mexico') && kinds(31.5, -106.5, 1).includes('state:Texas'));
+  // Georgia is a state and a country: both, each in its place
+  assert.ok(kinds(32.7, -83.4).includes('state:Georgia') && kinds(42.0, 43.5).includes('country:Georgia'));
+  // Other big countries are still named throughout
+  assert.ok(kinds(-10.0, -52.0).includes('country:Brazil'));
 
   // Seas: the user's three, each a sea, and each named near any of its shores
   const seas = all.water.filter((l) => l.kind === 'sea');

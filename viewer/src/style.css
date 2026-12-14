@@ -1410,6 +1410,15 @@ body:not(.earth-view) #controls-help:not([hidden]) ~ .help-fab {
   color: #cdeaff;
 }
 
+/* A state or province: a level below a country (smaller, lighter, paler), above a city */
+.map-label.state span {
+  font-size: calc(13px * var(--label-scale, 1));
+  font-weight: 600;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: #e6dcc2;
+}
+
 /* A sea: bigger and wider-spaced than a lake, so it reads as the larger water; oceans more so */
 .map-label.sea span {
   font-size: calc(15.5px * var(--label-scale, 1));

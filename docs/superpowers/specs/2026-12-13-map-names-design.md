@@ -23,7 +23,7 @@ need its own gathering and ranking).
 
 | File | Holds | Size | Compressed |
 |---|---|---|---|
-| `countries.json` | 258 countries and territories, 12,100 points | 158 KB | 49 KB |
+| `countries.json` | 258 countries and territories, 64 states and provinces, 13,400 points | 176 KB | 56 KB |
 | `cities.json` | 2,445 cities | 70 KB | 30 KB |
 | `water.json` | 294 seas, and lakes and rivers of rank 9 or better | 166 KB | 67 KB |
 | `water_fine.json` | 2,900 small lakes and rivers; fetched only when the view is under 110 km across | 101 KB | 39 KB |
@@ -64,6 +64,30 @@ explorer's own view of the land (behind them or through their eyes). The minimap
 across, so it is thinned hard: at most one country, two cities and one water, in smaller type,
 kept inside its circle. They mostly appear at its two widest zooms; closer in there is rarely a
 named thing within the few kilometres it shows.
+
+## States and provinces (the United States and Canada)
+
+"UNITED STATES OF AMERICA" repeated across the whole country, Hawaii included, read as clutter.
+For the countries listed in `STATE_COUNTRIES` in `experiments/build_map_labels.py` (now `USA` and
+`CAN`):
+
+- Inside, the repeated name is the state, province or territory (Natural Earth 1:50m admin-1,
+  public domain), named in every map cell it has land in, down to 1% of a cell so that each
+  Hawaiian island reads HAWAII.
+- The country's own name is kept only within 0.8 of a map cell of its border or coast: about
+  140 km at 45° N, 190 km at the Mexican border. Near a border both countries' names show, each on
+  its own side, with the states and provinces.
+- States are in the Countries toggle (kind "a" in `countries.json`): they answer the same
+  question, and a separate button would only ever be switched with it. They are drawn a level
+  below a country (13 px against 15 px, lighter, paler, less widely spaced; still capitals) and
+  above a city, and have their own count (6 a screen).
+- In the minimap the one place for a country goes to a state or province when one is in view.
+
+Adding a country is adding its code to `STATE_COUNTRIES` and running `just map-labels`. The 1:50m
+file also has Australia, Brazil, China, India, Indonesia, Russia and South Africa; any other
+country (Mexico, Argentina, Germany...) needs the 1:10m file, which has every country.
+
+Also: two points of one name are now kept at least 0.9 of the screen's height apart (it was 0.62).
 
 ## Water: seas, and which lakes and rivers have a name
 

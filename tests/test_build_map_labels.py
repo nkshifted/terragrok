@@ -89,6 +89,29 @@ def test_a_lake_in_both_sources_is_named_once_and_a_sea_is_not_a_lake():
     assert "Geneva" not in got and "Caspian Sea" not in got and len(got) == 4
 
 
+def test_a_state_country_keeps_its_own_name_to_its_edges_and_names_its_states():
+    shapely = pytest.importorskip("shapely")
+    side = 1.0 / bml.CELLS
+    # A country six cells square: points down its middle row, from the west edge inwards
+    land = shapely.box(40 * side, 40 * side, 46 * side, 46 * side)
+    points = [bml.merc_to_lonlat((40 + d) * side, 43 * side) for d in (0.3, 0.7, 1.5, 3.0, 5.6)]
+    kept = bml.near_edge(points, land, 0.8)
+    assert kept == [points[0], points[1], points[4]]
+    # Never left with no name at all
+    assert bml.near_edge([points[3]], land, 0.8) == [points[3]]
+
+    def state(name, adm0, ci):
+        west, north = bml.merc_to_lonlat(ci * side, 40 * side)
+        east, south = bml.merc_to_lonlat((ci + 4) * side, 41 * side)
+        ring = [[west, south], [east, south], [east, north], [west, north], [west, south]]
+        return {"properties": {"name": name, "name_en": name, "adm0_a3": adm0}, "geometry": {"type": "Polygon", "coordinates": [ring]}}
+
+    got = bml.build_states([state("Kansas", "USA", 40), state("Alberta", "CAN", 46), state("Bahia", "BRA", 52)])
+    assert [(name, rank, kind) for name, rank, _, kind in got] == [("Kansas", bml.STATE_RANK, "a"), ("Alberta", bml.STATE_RANK, "a")]
+    assert len(got[0][2]) >= 3  # four cells wide: named across it, not once
+    assert bml.STATE_COUNTRIES == ("USA", "CAN")
+
+
 def test_cell_range_covers_the_cells_a_span_touches():
     side = 1.0 / bml.CELLS
     assert list(bml.cell_range(0.0, side)) == [0]

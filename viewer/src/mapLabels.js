@@ -4,7 +4,9 @@
 // public/labels/ that are fetched when a layer is first turned on. Each file is
 //   { v: 1, labels: [[name, rank, [lon, lat, lon, lat, ...], kind?], ...] }
 // rank is Natural Earth's (0 the most important; a capital city carries 100 less); kind "s"
-// marks a sea. A big country, sea, lake or river has many points, one in every map cell it
+// marks a sea and "a" a state or province. The United States and Canada are named by their
+// states and provinces inside, and by their own name only near their borders and coasts (the
+// build script's STATE_COUNTRIES decides which countries; nothing here needs to know). A big country, sea, lake or river has many points, one in every map cell it
 // covers, so that one of them is on screen wherever you look; only one of a name's points is
 // shown at a time. Water is two files: the small lakes and rivers (rank 10 and worse) are in
 // water_fine.json, fetched only once the view is close enough to show them.
@@ -27,6 +29,8 @@ export const CAPITAL_BONUS = 100;
  *  layer but have their own look and their own count: bigger and wider-spaced than a lake. */
 export const LAYER_STYLE = {
   countries: { size: 15, tracking: 0.16, max: 5, order: 0 },
+  // A state or province: part of the countries layer, a level below a country and above a city
+  state: { size: 13, tracking: 0.1, max: 6, order: 0.5 },
   cities: { size: 12, tracking: 0, max: 12, order: 2 },
   sea: { size: 15.5, tracking: 0.14, max: 3, order: 1 },
   water: { size: 12.5, tracking: 0.03, max: 9, order: 4 },
@@ -34,7 +38,7 @@ export const LAYER_STYLE = {
 
 /** Which LAYER_STYLE entry a label is drawn and counted by. */
 export function styleKey(label) {
-  return label.kind === 'sea' ? 'sea' : label.layer;
+  return label.kind === 'sea' || label.kind === 'state' ? label.kind : label.layer;
 }
 
 /** A layer's file, unpacked: one entry per point. `main` marks a name's first point. `file`
@@ -54,6 +58,7 @@ export function unpackLabels(layer, data, file = layer) {
       // The entry's number is in the id: several lakes share a name (six Long Lakes)
       const label = { id: `${file}:${n}:${name}:${i / 2}`, layer, name, rank, capital, main: i === 0, lon, lat };
       if (kind === 's') label.kind = 'sea';
+      if (kind === 'a') label.kind = 'state';
       out.push(label);
     }
   }
@@ -118,8 +123,8 @@ export function waterBoost(viewKm) {
   return viewKm <= 220 ? { water: 1.5 } : null;
 }
 
-/** Lower is placed first: countries, oceans and big seas, cities, lesser seas (gulfs, bays,
- *  straits), then lakes and rivers; within each by rank, with capitals ahead and a name's main
+/** Lower is placed first: countries, states and provinces, oceans and big seas, cities, lesser
+ *  seas (gulfs, bays, straits), then lakes and rivers; within each by rank, with capitals ahead and a name's main
  *  point ahead of its repeats. */
 export function labelOrder(label) {
   const key = styleKey(label);
@@ -139,7 +144,7 @@ export function zoomTextScale(dist) {
 }
 
 /** The minimap is small: little type, and only a handful of names. */
-export const MINIMAP_LABELS = { scale: 0.78, limits: { countries: 1, cities: 2, water: 1 }, pad: 3, edge: 2 };
+export const MINIMAP_LABELS = { scale: 0.78, limits: { countries: 1, cities: 2, water: 1 }, pad: 3, edge: 2, statesFirst: true };
 
 /** Where a city's name may sit round its dot, best first. Other names are centred on their point. */
 export const CITY_SIDES = ['right', 'left', 'below', 'above'];
@@ -168,18 +173,26 @@ export function labelBox(label, side = 'right', scale = 1) {
  * side, so names do not flicker as the map moves. Each result carries its box, its `side`, and
  * `oy` when the name is drawn that many px above or below its point (a country over its capital).
  * `scale` is the type's size (zoomTextScale); `limits` replaces the per-kind counts (seas count
- * as water when it gives none for them); `boost` multiplies them ({ water: 1.5 }); `round` keeps
- * names inside the circle that fits the box (the minimap).
+ * as water, and states as countries, when it gives none for them); `statesFirst` places a state
+ * ahead of a country (the minimap's one place for either goes to the state you are in); `boost`
+ * multiplies the counts ({ water: 1.5 }); `round` keeps names inside the circle that fits the
+ * box (the minimap).
  */
-export function placeLabels(cands, { width, height, kept = new Set(), pad = 6, edge = 4, scale = 1, limits = null, boost = null, round = false }) {
+export function placeLabels(cands, { width, height, kept = new Set(), pad = 6, edge = 4, scale = 1, limits = null, statesFirst = false, boost = null, round = false }) {
   const area = Math.min(1.6, Math.max(0.5, (width * height) / (1280 * 720)));
-  const groupOf = (label) => (limits && limits.sea === undefined && label.kind === 'sea' ? 'water' : styleKey(label));
+  const groupOf = (label) => {
+    const key = styleKey(label);
+    if (limits && limits[key] === undefined) return key === 'sea' ? 'water' : key === 'state' ? 'countries' : key;
+    return key;
+  };
   const limit = (group) => (limits ? limits[group] ?? 0 : Math.max(2, Math.round(LAYER_STYLE[group].max * area * (boost?.[group] ?? 1))));
-  const sameNameGap = Math.max(260 * Math.min(1, width / 800), Math.min(width, height) * 0.62);
+  // Two points of one name are kept nearly a screen's height apart: a name seen twice at a glance
+  // reads as clutter ("UNITED STATES OF AMERICA" all over)
+  const sameNameGap = Math.max(260 * Math.min(1, width / 800), Math.min(width, height) * 0.9);
   const radius = Math.min(width, height) / 2 - edge;
   const outside = (x, y) => Math.hypot(x - width / 2, y - height / 2) > radius;
   const sorted = cands
-    .map((c) => ({ ...c, order: labelOrder(c.label) - (kept.has(c.label.id) ? 6 : 0) }))
+    .map((c) => ({ ...c, order: labelOrder(c.label) - (kept.has(c.label.id) ? 6 : 0) - (statesFirst && c.label.kind === 'state' ? 1000 : 0) }))
     .sort((a, b) => a.order - b.order || (a.label.id < b.label.id ? -1 : 1));
   const placed = [];
   const count = {};
