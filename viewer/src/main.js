@@ -9,6 +9,7 @@ import { buildTerrainClipmapGeometry } from './clipmap.js';
 import { createTileStreamController } from './tileStream.js';
 import { loadTileRasters } from './tilePack.js';
 import { worldsUrl } from './worldsUrl.js';
+import { seaZone } from './zones.js';
 import { deleteLocal, getLocalFile, hasLocal, isLocalId, listLocal, mergeCloseupLists, saveLocal } from './localCloseups.js';
 import { loadAppMode, parseAppMode, revealAllowed } from './appMode.js';
 import { installHelpScreen } from './helpScreen.js';
@@ -2745,7 +2746,7 @@ function updateTelemetry() {
   else if (player.activity.includes('DIORAMA')) elActivity.classList.add('diorama');
 
   let zone = 'Meadow Plains';
-  if (elev <= 0.5 && m.lake <= NOT_SEA_MASK) zone = 'Ocean Shallows';
+  if (elev <= 0.5 && m.lake <= NOT_SEA_MASK) zone = seaZone(elev);
   else if (elev < 0 && m.lake <= 0.4) zone = 'Basin Below Sea Level';
   else if (m.river > 0.35) zone = 'River Valley';
   else if (m.lake > 0.4) zone = 'Highland Lake';
