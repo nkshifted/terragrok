@@ -1029,3 +1029,296 @@ body:not(.earth-view) #controls-help:not([hidden]) ~ .help-fab {
   font-weight: 700;
   cursor: pointer;
 }
+
+/* ---------- Suggestion box (suggestionBox.js): the envelope button opens it ---------- */
+.help-actions {
+  display: flex;
+  gap: 6px;
+  margin-top: 4px;
+}
+.help-actions .help-open-btn {
+  margin-top: 0;
+}
+.suggest-open-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border-color: rgba(253, 230, 138, 0.45);
+  background: rgba(253, 230, 138, 0.12);
+  color: #fdf0c0;
+}
+.suggest-open-btn:hover {
+  background: rgba(253, 230, 138, 0.26);
+}
+.suggest-open-btn:hover svg {
+  transform: translateY(-1px) rotate(-6deg);
+}
+.suggest-open-btn svg {
+  transition: transform 0.15s ease;
+}
+
+.suggest-screen {
+  --rule: 28px; /* the paper's ruling: the textarea's line height too */
+  position: fixed;
+  inset: 0;
+  z-index: 110;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(6, 10, 16, 0.55);
+  user-select: text;
+  perspective: 1200px;
+}
+.suggest-screen[hidden] {
+  display: none;
+}
+.suggest-stage {
+  position: relative;
+  width: min(460px, 92vw);
+  transform-origin: 100% 100%;
+}
+
+/* The envelope: back, flap, and a front that the paper slides out from behind */
+.suggest-envelope,
+.suggest-env-front {
+  position: absolute;
+  left: 50%;
+  bottom: -34px;
+  width: 78%;
+  aspect-ratio: 1.62;
+  transform: translateX(-50%);
+  pointer-events: none;
+}
+.suggest-envelope {
+  z-index: 1;
+}
+.suggest-env-back {
+  position: absolute;
+  inset: 0;
+  border-radius: 6px;
+  background: linear-gradient(#c9a76d, #b8935a);
+  box-shadow: 0 18px 40px rgba(0, 0, 0, 0.45);
+}
+.suggest-env-flap {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 0;
+  height: 58%;
+  background: linear-gradient(#d9b97f, #c8a468);
+  clip-path: polygon(0 0, 100% 0, 50% 100%);
+  transform-origin: 50% 0;
+  transform: rotateX(180deg);
+  filter: drop-shadow(0 2px 2px rgba(0, 0, 0, 0.25));
+}
+.suggest-env-front {
+  z-index: 3;
+  border-radius: 6px;
+  background: linear-gradient(#e2c48d, #d2b176);
+  clip-path: polygon(0 0, 50% 46%, 100% 0, 100% 100%, 0 100%);
+}
+.suggest-env-stamp {
+  position: absolute;
+  right: 7%;
+  bottom: 12%;
+  width: 13%;
+  aspect-ratio: 0.82;
+  border: 2px dashed rgba(255, 255, 255, 0.75);
+  background: linear-gradient(160deg, #5aa7d8, #2f6f4e);
+}
+.suggest-env-address {
+  position: absolute;
+  left: 9%;
+  bottom: 13%;
+  font-family: "Bradley Hand", "Segoe Print", "Chalkboard SE", "Comic Sans MS", cursive;
+  font-size: 19px;
+  color: rgba(60, 40, 15, 0.8);
+  transform: rotate(-3deg);
+}
+
+/* The sheet: cream paper, a red margin line, three punched holes; the ruling is the textarea's */
+.suggest-paper {
+  position: relative;
+  z-index: 4;
+  display: flex;
+  flex-direction: column;
+  padding: 22px 22px 14px 62px;
+  border-radius: 3px;
+  background:
+    linear-gradient(90deg, transparent 47px, rgba(222, 104, 104, 0.75) 47px, rgba(222, 104, 104, 0.75) 48.5px, transparent 48.5px),
+    linear-gradient(175deg, #fffef8, #f8f4e3);
+  box-shadow: 0 1px 0 #fff inset, 0 2px 3px rgba(0, 0, 0, 0.25), 0 22px 50px rgba(0, 0, 0, 0.5);
+  color: #22375f;
+  font-family: "Bradley Hand", "Segoe Print", "Chalkboard SE", "Comic Sans MS", cursive;
+  transform: rotate(-1.2deg);
+}
+.suggest-holes {
+  position: absolute;
+  left: 14px;
+  top: 0;
+  bottom: 0;
+  width: 18px;
+  background: radial-gradient(circle at 50% 50%, rgba(6, 10, 16, 0.72) 0 7px, rgba(0, 0, 0, 0.18) 7px 8px, transparent 8.5px) 0 0 / 18px 33.33%;
+  pointer-events: none;
+}
+.suggest-paper h2 {
+  margin: 0 0 6px;
+  font-size: 23px;
+  font-weight: 600;
+  line-height: var(--rule);
+  color: #1b2d52;
+}
+.suggest-paper textarea {
+  display: block;
+  width: 100%;
+  height: calc(var(--rule) * 9);
+  padding: 0 2px;
+  border: 0;
+  outline: none;
+  resize: none;
+  background: repeating-linear-gradient(transparent 0, transparent calc(var(--rule) - 1px), rgba(108, 152, 208, 0.6) calc(var(--rule) - 1px), rgba(108, 152, 208, 0.6) var(--rule));
+  background-attachment: local;
+  color: #1d3a7a;
+  font: inherit;
+  font-size: 19px;
+  line-height: var(--rule);
+}
+.suggest-paper textarea::placeholder {
+  color: rgba(40, 60, 110, 0.38);
+}
+.suggest-trap {
+  position: absolute;
+  left: -9999px;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+}
+.suggest-foot {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 10px;
+  font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, sans-serif;
+  font-size: 11.5px;
+  color: #6c7892;
+}
+.suggest-count.low {
+  color: #b4472c;
+  font-weight: 600;
+}
+.suggest-status {
+  flex: 1;
+  min-width: 0;
+  color: #3d5a3a;
+}
+.suggest-status.bad {
+  color: #b4472c;
+}
+.suggest-foot button {
+  padding: 5px 14px;
+  border-radius: 7px;
+  border: 1px solid rgba(34, 55, 95, 0.35);
+  background: transparent;
+  color: #22375f;
+  font: inherit;
+  font-size: 12.5px;
+  cursor: pointer;
+}
+.suggest-foot button:hover {
+  background: rgba(34, 55, 95, 0.08);
+}
+.suggest-foot .suggest-send {
+  border-color: #22477f;
+  background: #2b5596;
+  color: #fff;
+  font-weight: 600;
+}
+.suggest-foot .suggest-send:hover {
+  background: #1f447e;
+}
+.suggest-foot .suggest-send:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+/* Opening: the envelope pops up from the button's corner, its flap lifts, and the folded sheet
+   rises out from behind the front, then opens over it. (1150 ms: OPEN_MS in suggestionBox.js) */
+.suggest-screen.opening {
+  animation: suggest-dim 0.3s ease both;
+}
+.suggest-screen.opening .suggest-stage {
+  animation: suggest-pop 0.38s cubic-bezier(0.2, 0.9, 0.3, 1.15) both;
+}
+.suggest-screen.opening .suggest-env-flap {
+  animation: suggest-flap 0.3s ease-in-out 0.3s both;
+}
+.suggest-screen.opening .suggest-paper {
+  animation: suggest-rise 0.62s cubic-bezier(0.3, 0.7, 0.2, 1) 0.52s both;
+}
+/* Sending: the same, backwards, and the envelope flies off (1050 ms: SEND_MS) */
+.suggest-screen.sending .suggest-paper {
+  animation: suggest-rise 0.5s cubic-bezier(0.5, 0, 0.7, 0.4) reverse both;
+  pointer-events: none;
+}
+.suggest-screen.sending .suggest-env-flap {
+  animation: suggest-flap 0.22s ease-in-out 0.48s reverse both;
+}
+.suggest-screen.sending .suggest-stage {
+  animation: suggest-fly 0.42s cubic-bezier(0.5, 0, 0.9, 0.5) 0.66s both;
+}
+.suggest-screen.sending {
+  animation: suggest-dim 0.3s ease 0.8s reverse both;
+}
+@keyframes suggest-dim {
+  from {
+    background-color: rgba(6, 10, 16, 0);
+  }
+}
+@keyframes suggest-pop {
+  from {
+    opacity: 0;
+    transform: translate(34vw, 34vh) scale(0.12) rotate(14deg);
+  }
+}
+@keyframes suggest-flap {
+  from {
+    transform: rotateX(0deg);
+  }
+  to {
+    transform: rotateX(180deg);
+  }
+}
+@keyframes suggest-rise {
+  0% {
+    z-index: 2;
+    opacity: 0;
+    transform: translateY(34%) scale(0.56, 0.3) rotate(0deg);
+  }
+  8% {
+    opacity: 1;
+  }
+  52% {
+    z-index: 2;
+    transform: translateY(-36%) scale(0.56, 0.3) rotate(0deg);
+  }
+  53% {
+    z-index: 4;
+  }
+  100% {
+    z-index: 4;
+    opacity: 1;
+    transform: translateY(0) scale(1) rotate(-1.2deg);
+  }
+}
+@keyframes suggest-fly {
+  to {
+    opacity: 0;
+    transform: translate(40vw, -60vh) scale(0.25) rotate(18deg);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .suggest-screen,
+  .suggest-screen * {
+    animation: none !important;
+  }
+}

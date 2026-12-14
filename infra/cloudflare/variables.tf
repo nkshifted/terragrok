@@ -35,6 +35,11 @@ variable "pages_project" {
   type        = string
 }
 
+variable "suggestions_db" {
+  description = "D1 database holding the suggestion box's notes."
+  type        = string
+}
+
 variable "production_branch" {
   description = "Pages production branch."
   type        = string

@@ -99,3 +99,7 @@ deploy-closeup-pieces *args:
 # Build the Earth explorer and publish it to Cloudflare Pages (after deploy-tiles)
 deploy-site:
     bash scripts/deploy_site.sh
+
+# Download every note from the site's suggestion box to out/suggestions.txt (and .json)
+suggestions:
+    bash scripts/fetch_suggestions.sh

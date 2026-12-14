@@ -1,6 +1,7 @@
 import { resolve } from 'path';
 import { defineConfig } from 'vite';
 import { copyPublicPlugin } from './build/copyPublic.js';
+import { devSuggestionsPlugin } from './build/devSuggestions.js';
 
 export default defineConfig({
   server: {
@@ -12,7 +13,7 @@ export default defineConfig({
       },
     },
   },
-  plugins: [copyPublicPlugin()],
+  plugins: [copyPublicPlugin(), devSuggestionsPlugin()],
   build: {
     copyPublicDir: false,
     rollupOptions: {

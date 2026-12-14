@@ -12,6 +12,7 @@ import { worldsUrl } from './worldsUrl.js';
 import { loadAppMode, revealAllowed } from './appMode.js';
 import { landingView } from './landingMode.js';
 import { installHelpScreen } from './helpScreen.js';
+import { installSuggestionBox } from './suggestionBox.js';
 
 const CUBE_FACES = TEC_FACES.map((f) => ({
   name: f.name,
@@ -2260,6 +2261,7 @@ async function boot() {
   document.body.classList.toggle('earth-view', view === 'earth');
   revealAllowed(document, appMode);
   installHelpScreen(appMode, 'landing');
+  installSuggestionBox({ getPlace: () => 'landing page' });
   // Set up and shown first, so Earth's manifest and globe don't wait for planet generation
   const earthView = setupEarthView({
     onBack: planets ? startAnimating : null, developerHints: planets, serverCloseups: appMode.has('closeups'),

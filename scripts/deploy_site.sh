@@ -49,5 +49,6 @@ pages_project="$(tofu -chdir="$infra" output -raw pages_project)"
 account_id="$(tofu -chdir="$infra" output -raw account_id)"
 deploy_token="$(tofu -chdir="$infra" output -raw deploy_token)"
 
+# Run from viewer/: wrangler uploads ./functions (the suggestion box's endpoint) with the site.
 CLOUDFLARE_API_TOKEN="$deploy_token" CLOUDFLARE_ACCOUNT_ID="$account_id" \
   wrangler pages deploy dist --project-name "$pages_project" --branch main --commit-dirty=true

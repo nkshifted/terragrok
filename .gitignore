@@ -9,6 +9,7 @@ __pycache__/
 # Node / Vite
 viewer/node_modules/
 viewer/dist/
+viewer/.wrangler/
 *.log
 
 # Regeneratable raw terraforming pipeline outputs (run `just all`)

@@ -28,6 +28,10 @@ output "pages_project" {
   value = cloudflare_pages_project.site.name
 }
 
+output "suggestions_db" {
+  value = cloudflare_d1_database.suggestions.name
+}
+
 output "account_id" {
   value     = var.cloudflare_account_id
   sensitive = true

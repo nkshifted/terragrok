@@ -12,6 +12,7 @@ import { worldsUrl } from './worldsUrl.js';
 import { deleteLocal, getLocalFile, hasLocal, isLocalId, listLocal, mergeCloseupLists, saveLocal } from './localCloseups.js';
 import { loadAppMode, parseAppMode, revealAllowed } from './appMode.js';
 import { installHelpScreen } from './helpScreen.js';
+import { installSuggestionBox } from './suggestionBox.js';
 import { EARTH_WORLD_ID, startWorld, worldsForMode } from './explorerMode.js';
 import {
   EARTH_GRID,
@@ -2940,6 +2941,14 @@ async function init() {
 
   revealAllowed(document, appMode);
   installHelpScreen(appMode, 'explorer');
+  installSuggestionBox({
+    // Where the visitor is, kept with the note: it is often what the note is about
+    getPlace: () => {
+      const at = explorerLatLon();
+      return [world?.meta?.id || '', at ? formatLatLonPrecise(at.lat, at.lon) : '', state.camMode].filter(Boolean).join(' · ');
+    },
+    onSent: showToast,
+  });
   // The close-up section also depends on the world (Earth only): keep it hidden until loadWorld decides
   syncCloseupSection();
   if (!appMode.has('planets')) {

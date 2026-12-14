@@ -69,11 +69,28 @@ resource "cloudflare_ruleset" "tiles_cors_header" {
   }]
 }
 
+# The suggestion box's notes (viewer/functions/api/suggestions.js makes the tables itself).
+resource "cloudflare_d1_database" "suggestions" {
+  account_id = var.cloudflare_account_id
+  name       = var.suggestions_db
+}
+
 # Direct upload: no `source`, so no Git connection.
 resource "cloudflare_pages_project" "site" {
   account_id        = var.cloudflare_account_id
   name              = var.pages_project
   production_branch = var.production_branch
+
+  # The site's one Function, POST /api/suggestions, reaches the database as env.SUGGESTIONS.
+  deployment_configs = {
+    production = {
+      d1_databases = {
+        SUGGESTIONS = { id = cloudflare_d1_database.suggestions.id }
+      }
+      # If the Function's daily allowance runs out, keep serving the static site
+      fail_open = true
+    }
+  }
 }
 
 resource "cloudflare_pages_domain" "site" {
@@ -106,6 +123,7 @@ locals {
     for pair in [
       { name = "Workers R2 Storage Write", scope = local.account_scope },
       { name = "Pages Write", scope = local.account_scope },
+      { name = "D1 Write", scope = local.account_scope },
       { name = "Cache Purge", scope = local.zone_scope },
       ] : pair.name => [
       for g in data.cloudflare_account_api_token_permission_groups_list.all.result : g.id
@@ -121,7 +139,7 @@ resource "cloudflare_account_token" "deploy" {
   lifecycle {
     precondition {
       condition     = alltrue([for ids in values(local.permission_group_ids) : length(ids) == 1])
-      error_message = "Workers R2 Storage Write and Pages Write (account scope) and Cache Purge (zone scope) must each match exactly one permission group; got ${jsonencode(local.permission_group_ids)}. List them with tofu console."
+      error_message = "Workers R2 Storage Write, Pages Write and D1 Write (account scope) and Cache Purge (zone scope) must each match exactly one permission group; got ${jsonencode(local.permission_group_ids)}. List them with tofu console."
     }
   }
 
@@ -131,6 +149,8 @@ resource "cloudflare_account_token" "deploy" {
       permission_groups = [
         { id = local.permission_group_ids["Workers R2 Storage Write"][0] },
         { id = local.permission_group_ids["Pages Write"][0] },
+        # To read the suggestions back (scripts/fetch_suggestions.sh)
+        { id = local.permission_group_ids["D1 Write"][0] },
       ]
       resources = jsonencode({
         "com.cloudflare.api.account.${var.cloudflare_account_id}" = "*"
