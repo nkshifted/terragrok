@@ -62,3 +62,9 @@ def test_the_viewer_fixture_is_what_the_packer_writes():
         FIXTURE.parent.mkdir(parents=True, exist_ok=True)
         FIXTURE.write_text(json.dumps(want))
     assert json.loads(FIXTURE.read_text()) == want
+
+
+def test_unpack_with_the_offset_and_step_it_was_packed_with():
+    h = np.array([[-546.75, 0.0], [12.5, 440.0]], dtype=np.float32)
+    back = unpack_heights(pack_heights(h, -576.0, 1.0 / 64.0), 2, -576.0, 1.0 / 64.0)
+    assert np.abs(back - h).max() <= 1.0 / 128.0

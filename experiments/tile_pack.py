@@ -41,12 +41,14 @@ def pack_heights(h: np.ndarray, offset: float = HEIGHT_OFFSET, step: float = HEI
     return _gz((d & 255).astype(np.uint8).tobytes() + (d >> 8).astype(np.uint8).tobytes())
 
 
-def unpack_heights(data: bytes, n: int) -> np.ndarray:
+def unpack_heights(data: bytes, n: int, offset: float = HEIGHT_OFFSET, step: float = HEIGHT_STEP) -> np.ndarray:
+    """Packed bytes -> (n, n) float32 heights; pass the offset and step the tile was packed with
+    (its JSON's `packed`) when they are not the defaults."""
     raw = np.frombuffer(gzip.decompress(data), dtype=np.uint8)
     d = raw[: n * n].astype(np.uint16) | (raw[n * n :].astype(np.uint16) << 8)
     d = np.cumsum(d.reshape(n, n), axis=1, dtype=np.uint16)
     d = np.cumsum(d, axis=0, dtype=np.uint16)
-    return (d.astype(np.float32) * np.float32(HEIGHT_STEP) + np.float32(HEIGHT_OFFSET)).astype(np.float32)
+    return (d.astype(np.float32) * np.float32(step) + np.float32(offset)).astype(np.float32)
 
 
 def pack_planes(a: np.ndarray) -> bytes:
