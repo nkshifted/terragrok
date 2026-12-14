@@ -39,9 +39,12 @@ The spike baked 11 map tiles and 6 close-ups both ways. From one consistent set 
 - **Lakes, rivers, ice and climate.** HydroLAKES, HydroRIVERS, BedMachine and CHELSA stay exactly
   as they are. The water mask cannot replace the lake and river data: on a Greenland tile it holds
   0.74% lake against 4.82% baked, and it only holds wide rivers with no network or flow.
-- **How deep the sea is drawn.** The map still draws depth at 5% and stops at 55 world metres
-  (about 1,100 real metres); close-ups still draw half depth. Only where the depth comes from
-  changes.
+- **A sea-level slider for Earth, and walking a drained sea floor.** The map tiles are made
+  ready for it (see The true sea floor), but the slider, a movable sea in the explorer, baking
+  the open-sea tiles, and rules for rivers and climate on exposed ground are a later project.
+- **How the sea looks.** The map still draws depth at 5% of real; close-ups still draw half
+  depth and stop at 120 world units. Everything shallower than about 1,100 m is drawn exactly as
+  today.
 - **Regional depth grids** (EMODnet, IBCAO). GEBCO 2026 everywhere; a finer regional grid could
   be swapped in later behind the same prepared format.
 - **Keeping only one close-up bake.** The Python and browser bakes both stay. This change shrinks
@@ -160,6 +163,29 @@ mouth is on the check list.
 - Known and accepted: GEBCO shows hard-edged survey patches and a few track lines in places (the
   Adriatic, Fiji). Today's source has its own; these are not worse.
 
+### The true sea floor
+
+Today the map's sea floor stops at 55 world metres (about 1,100 m real), so every deep sea is one
+flat sheet. Since every tile is re-baked anyway, the tiles keep the whole depth, still at 5%: the
+Mariana Trench comes to about −547 world metres. A later sea-level slider can then drain the sea
+without another full re-bake.
+
+- The height file's range moves down to hold it: offset −576 world metres and steps of 1/64
+  (today −64 and 1/128). The top stays at +448, and the worst rounding error goes from 4 mm to
+  8 mm. Each tile already names its own offset and step, and the viewer reads them from there.
+- Tested on Fiji (79,44) and the Adriatic (43,29), baked both ways: land and shallow sea differ
+  by at most 0.008 world metres, depth one pixel from the shore is identical, and in the viewer
+  the shore and the view from above look the same. The water is opaque past a few metres, so the
+  deeper bed does not show.
+- Costs, accepted: sea-heavy tiles' height files grow (Fiji's from 0.39 to 3.15 MB; the total
+  has not been estimated). At 5% the floor is very exaggerated, and a little of it (0.18% of
+  Fiji's sea) is steeper than the bake's 72° limit; that only shows once the sea can be drained.
+- Open-sea tiles are still not baked. The viewer draws them as a flat floor at −55, so a deep
+  tile meets them with a step under water, invisible while the sea is there.
+- The depth readout then shows true depth; its zone label ("Ocean Shallows" at −3,721 m) is
+  corrected in stage 1.
+- Close-ups are unchanged.
+
 ### After the source
 
 Unchanged: BedMachine still replaces the ground wherever it covers (Greenland, Antarctica), then
@@ -270,6 +296,8 @@ Before the full map re-bake (stage 1):
   (49,20: the Mezen estuary is sea and meets its river), the Adriatic (43,29), Sognefjord (41,22),
   the Dutch polders, Qattara, Fiji on both sides of 180°, a Greenland ice edge, Nova Scotia, the
   Grand Canyon, the Larsen coast (26,62).
+- With the true sea floor: sailing and diving over deep water, and the minimap, on the Fiji
+  tile. (Only the shore and the view from above have been looked at.)
 - New places not yet tried: the Caspian shore, the IJsselmeer, the Amazon mouth, a steep coast
   with the ramp off (a fjord), one tile on the equator.
 - Edges: every shared edge in three blocks of tiles agrees exactly. After the full re-bake, the
