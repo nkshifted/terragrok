@@ -13,7 +13,6 @@ Throwaway: nothing here is used by the real bake.
 from __future__ import annotations
 
 import argparse
-import math
 import sys
 import time
 from functools import lru_cache
@@ -24,10 +23,10 @@ from scipy.ndimage import distance_transform_edt, map_coordinates
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-import earth_bake as eb  # noqa: E402
-import earth_copernicus as ecop  # noqa: E402
-import earth_dateline as edl  # noqa: E402
-from earth_grid import TILE_PX, merc_to_lonlat, node_merc  # noqa: E402
+import earth_bake as eb
+import earth_copernicus as ecop
+import earth_dateline as edl
+from earth_grid import TILE_PX, merc_to_lonlat, node_merc
 
 WBM_URL = "https://copernicus-dem-90m.s3.amazonaws.com/{dem}/AUXFILES/{wbm}.tif"
 ETOPO_URL = "https://www.ngdc.noaa.gov/mgg/global/relief/ETOPO2022/data/15s/15s_surface_elev_gtif/ETOPO_2022_v1_15s_{name}_surface.tif"
