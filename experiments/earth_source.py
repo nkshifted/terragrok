@@ -60,10 +60,11 @@ def _in_asked(asked: list, la: int, lo: int) -> bool:
 
 
 class GroundSet:
-    """A ground90 / ground30 folder: whole tiles built from their chunks, the last 16 kept."""
+    """A ground90 / ground30 folder: whole tiles built from their chunks, the last `cache_tiles` kept."""
 
-    def __init__(self, folder: Path):
+    def __init__(self, folder: Path, cache_tiles: int = 16):
         self.folder = Path(folder)
+        self._cache_tiles = cache_tiles
         self._index: dict | None = None
         self._names: dict[tuple[int, int], str] = {}
         self._cache: OrderedDict[tuple[int, int], tuple[np.ndarray, np.ndarray, Affine]] = OrderedDict()
@@ -110,7 +111,7 @@ class GroundSet:
         sea.flags.writeable = False
         got = (heights, sea, Affine(*entry["transform"]))
         self._cache[key] = got
-        while len(self._cache) > 16:
+        while len(self._cache) > self._cache_tiles:
             self._cache.popitem(last=False)
         return got
 
@@ -160,14 +161,20 @@ class DepthSet:
         if bad.any():
             raise MissingGround(f"depth band {int(r[bad][0]) // index['bandRows']} was never cut in {self.folder}")
         out = np.full(r.shape, float(missing), dtype=np.float64)
-        cr, cc = r // chunk, c // chunk
-        pairs = np.unique(np.stack([cr, cc]), axis=1)
-        for a, b in pairs.T:
-            got = self._chunk(int(a), int(b))
+        # Sort the cells by chunk once, then load each chunk once and gather its cells
+        per_row = math.ceil(index["cols"] / chunk)
+        key = (r // chunk) * per_row + c // chunk
+        order = np.argsort(key, kind="stable")
+        sorted_key = key[order]
+        keys, starts = np.unique(sorted_key, return_index=True)
+        ends = np.append(starts[1:], len(order))
+        for k, i0, i1 in zip(keys.tolist(), starts.tolist(), ends.tolist(), strict=True):
+            cr, cc = divmod(k, per_row)
+            got = self._chunk(cr, cc)
             if got is None:
                 continue
-            hit = (cr == a) & (cc == b)
-            out[hit] = got[r[hit] - a * chunk, c[hit] - b * chunk]
+            at = order[i0:i1]
+            out[at] = got[r[at] - cr * chunk, c[at] - cc * chunk]
         return out
 
     def at(self, lon_deg: np.ndarray, lat_deg: np.ndarray) -> np.ndarray:
@@ -181,8 +188,12 @@ class DepthSet:
         xi, yi = x0.astype(np.int64), y0.astype(np.int64)
         ca, cb = xi % cols, (xi + 1) % cols
         ra, rb = np.clip(yi, 0, rows - 1), np.clip(yi + 1, 0, rows - 1)
-        v00, v01 = self._cells(ra, ca), self._cells(ra, cb)
-        v10, v11 = self._cells(rb, ca), self._cells(rb, cb)
+        n = len(ra.ravel())
+        cells = self._cells(
+            np.concatenate([ra.ravel(), ra.ravel(), rb.ravel(), rb.ravel()]),
+            np.concatenate([ca.ravel(), cb.ravel(), ca.ravel(), cb.ravel()]),
+        )
+        v00, v01, v10, v11 = (cells[i * n : (i + 1) * n].reshape(ra.shape) for i in range(4))
         return (v00 * (1 - fx) + v01 * fx) * (1 - fy) + (v10 * (1 - fx) + v11 * fx) * fy
 
 
@@ -243,7 +254,7 @@ _DEPTH: list[DepthSet] = []
 def ground(which: str = "90") -> GroundSet:
     """The ground set under PIECES_DIR, made once."""
     if which not in _GROUND:
-        _GROUND[which] = GroundSet(PIECES_DIR / gp.GROUND_FOLDERS[which])
+        _GROUND[which] = GroundSet(PIECES_DIR / gp.GROUND_FOLDERS[which], cache_tiles=64 if which == "90" else 16)  # a 90 m tile is small
     return _GROUND[which]
 
 

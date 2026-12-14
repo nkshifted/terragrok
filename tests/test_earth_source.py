@@ -101,3 +101,45 @@ def test_a_box_beside_the_cut_edge_raises_only_when_it_reaches_over(tmp_path):
     # A box across the tile's east edge reaches the floor that was never cut.
     with pytest.raises(src.MissingGround):
         src.sample(np.array([20.99]), np.array([10.5]), M_PER_DEG / N, g, d)
+
+
+def _depth_world(tmp_path):
+    rng = np.random.default_rng(3)
+    raw = rng.integers(-2000, -1, size=(180 * 4, 360 * 4)).astype(np.int16)  # all sea, so nothing is filled
+    dp.cut_depth(tmp_path, read=lambda a, b: raw[a:b], rows=180 * 4, cols=360 * 4, chunk=16, band_rows=64, reach=2)
+    return raw, src.DepthSet(tmp_path / "depth")
+
+
+def _reference_depth(raw, lon, lat):
+    step = 0.25
+    out = []
+    for lo, la in zip(lon, lat, strict=True):
+        x, y = (lo + 180) / step - 0.5, (90 - la) / step - 0.5
+        x0, y0 = int(np.floor(x)), int(np.floor(y))
+        fx, fy = x - x0, y - y0
+        r0, r1 = min(max(y0, 0), 719), min(max(y0 + 1, 0), 719)
+        c0, c1 = x0 % 1440, (x0 + 1) % 1440
+        top = float(raw[r0, c0]) * (1 - fx) + float(raw[r0, c1]) * fx
+        bot = float(raw[r1, c0]) * (1 - fx) + float(raw[r1, c1]) * fx
+        out.append(top * (1 - fy) + bot * fy)
+    return np.array(out)
+
+
+def test_depth_at_matches_a_per_position_reference(tmp_path):
+    raw, d = _depth_world(tmp_path)
+    rng = np.random.default_rng(4)
+    lon = np.concatenate([rng.uniform(-180, 180, 3000), [180.0, -180.0, 0.0, 179.99]])
+    lat = np.concatenate([rng.uniform(-90, 90, 3000), [90.0, -90.0, 90.0, -90.0]])
+    assert np.array_equal(d.at(lon, lat), _reference_depth(raw, lon, lat))
+
+
+def test_depth_at_decodes_each_chunk_once_even_past_the_cache(tmp_path, monkeypatch):
+    _raw, d = _depth_world(tmp_path)
+    rng = np.random.default_rng(5)
+    lon, lat = rng.uniform(-180, 180, 6000), rng.uniform(-90, 90, 6000)
+    calls = []
+    real = dp.unpack_depth_chunk
+    monkeypatch.setattr(dp, "unpack_depth_chunk", lambda blob, h, w: calls.append(blob) or real(blob, h, w))
+    d.at(lon, lat)
+    assert len(calls) > 300  # more chunks than the cache holds
+    assert len(calls) == len(set(calls))  # the grid is random, so no two chunk files are alike
