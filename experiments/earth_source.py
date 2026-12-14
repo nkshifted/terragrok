@@ -1,0 +1,254 @@
+"""Read the prepared ground and depth chunks, and sample them the way every Earth bake does.
+
+The cutters (ground_pieces, depth_pieces) write chunk files and a sub-index under PIECES_DIR; this is
+the one reader of them. `sample` gives, at flat arrays of positions, an elevation and a land flag:
+
+  land where under half of the box (footprint_m across) is sea or has no ground; its height is the
+  box's mean over the ground that is there, and never under LAND_MIN_M, so land at 0 m stays clear of
+  the water; sea takes GEBCO's depth, never shallower than SEA_CEILING_M.
+
+Ground that was never cut is not open sea: a floor outside the index's `asked` rectangles, when a box
+reaches it, raises MissingGround. Nothing here touches the disk until a set is first used.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import re
+import sys
+from collections import OrderedDict
+from pathlib import Path
+
+import numpy as np
+from rasterio.transform import Affine
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import depth_pieces as dep
+import earth_dateline as edl
+import ground_pieces as gp
+from paths import OUT_DIR
+
+PIECES_DIR = OUT_DIR / "closeup_pieces"
+LAND_FRAC = 0.5  # a box with at least this fraction of sea (or no ground) is sea
+LAND_MIN_M = 0.01  # land that averages below this (and not below 0) is lifted to it
+SEA_CEILING_M = -1.0  # the sea is never shallower than this
+
+_NAME = re.compile(r"_([NS])(\d+)_00_([EW])(\d+)_00_DEM$")
+
+
+class MissingGround(RuntimeError):
+    """The prepared set does not cover what was asked of it."""
+
+
+def _floors_of(name: str) -> tuple[int, int]:
+    m = _NAME.search(name)
+    if m is None:
+        raise ValueError(f"not a Copernicus tile name: {name}")
+    la, lo = int(m.group(2)), int(m.group(4))
+    return (la if m.group(1) == "N" else -la), (lo if m.group(3) == "E" else -lo)
+
+
+def _in_asked(asked: list, la: int, lo: int) -> bool:
+    for la0, la1, lo0, lo1 in asked:
+        if not la0 <= la <= la1:
+            continue
+        if (lo0 <= lo <= lo1) if lo0 <= lo1 else (lo >= lo0 or lo <= lo1):
+            return True
+    return False
+
+
+class GroundSet:
+    """A ground90 / ground30 folder: whole tiles built from their chunks, the last 16 kept."""
+
+    def __init__(self, folder: Path):
+        self.folder = Path(folder)
+        self._index: dict | None = None
+        self._names: dict[tuple[int, int], str] = {}
+        self._cache: OrderedDict[tuple[int, int], tuple[np.ndarray, np.ndarray, Affine]] = OrderedDict()
+
+    def _load(self) -> dict:
+        if self._index is None:
+            path = self.folder / "index.json"
+            if not path.exists():
+                raise MissingGround(f"no ground index at {path}")
+            self._index = json.loads(path.read_text())
+            self._names = {_floors_of(n): n for n in self._index["tiles"]}
+        return self._index
+
+    @property
+    def tiles(self) -> dict:
+        return self._load()["tiles"]
+
+    def tile(self, la: int, lo: int) -> tuple[np.ndarray, np.ndarray, Affine] | None:
+        """`(heights float32 with sea as 0.0, sea float32 0/1, transform)`, or None where there is no tile."""
+        index = self._load()
+        if not _in_asked(index["asked"], la, lo):
+            raise MissingGround(f"ground floor {la},{lo} was never cut in {self.folder}")
+        name = self._names.get((la, lo))
+        if name is None:
+            return None
+        key = (la, lo)
+        if key in self._cache:
+            self._cache.move_to_end(key)
+            return self._cache[key]
+        entry = index["tiles"][name]
+        h, w = entry["shape"]
+        chunk = index["chunk"]
+        per_row = math.ceil(w / chunk)
+        heights = np.zeros((h, w), dtype=np.float32)
+        sea = np.ones((h, w), dtype=np.float32)  # a chunk that was not written is all sea
+        for k in entry["chunks"]:
+            r0, c0 = (k // per_row) * chunk, (k % per_row) * chunk
+            ch, cw = min(chunk, h - r0), min(chunk, w - c0)
+            blob = (self.folder / name / f"{k // per_row}_{k % per_row}.binz").read_bytes()
+            hh, ss = gp.unpack_ground_chunk(blob, ch, cw)
+            heights[r0 : r0 + ch, c0 : c0 + cw] = hh
+            sea[r0 : r0 + ch, c0 : c0 + cw] = ss
+        heights.flags.writeable = False
+        sea.flags.writeable = False
+        got = (heights, sea, Affine(*entry["transform"]))
+        self._cache[key] = got
+        while len(self._cache) > 16:
+            self._cache.popitem(last=False)
+        return got
+
+
+class DepthSet:
+    """The depth folder: GEBCO depth, bilinear between cell centres."""
+
+    def __init__(self, folder: Path):
+        self.folder = Path(folder)
+        self._index: dict | None = None
+        self._have: set[int] = set()
+        self._bands: set[int] = set()
+        self._cache: OrderedDict[tuple[int, int], np.ndarray] = OrderedDict()
+
+    def _load(self) -> dict:
+        if self._index is None:
+            path = self.folder / "index.json"
+            if not path.exists():
+                raise MissingGround(f"no depth index at {path}")
+            self._index = json.loads(path.read_text())
+            self._have = set(self._index["chunks"])
+            self._bands = set(self._index["bands"])
+        return self._index
+
+    def _chunk(self, cr: int, cc: int) -> np.ndarray | None:
+        index = self._index
+        assert index is not None
+        key = (cr, cc)
+        if key in self._cache:
+            self._cache.move_to_end(key)
+            return self._cache[key]
+        chunk, rows, cols = index["chunk"], index["rows"], index["cols"]
+        k = cr * math.ceil(cols / chunk) + cc
+        if k not in self._have:
+            return None
+        h, w = min(chunk, rows - cr * chunk), min(chunk, cols - cc * chunk)
+        got = dep.unpack_depth_chunk((self.folder / f"{cr}_{cc}.binz").read_bytes(), h, w)
+        self._cache[key] = got
+        while len(self._cache) > 300:
+            self._cache.popitem(last=False)
+        return got
+
+    def _cells(self, r: np.ndarray, c: np.ndarray) -> np.ndarray:
+        index = self._load()
+        chunk, missing = index["chunk"], index["missing"]
+        bad = ~np.isin(r // index["bandRows"], list(self._bands))
+        if bad.any():
+            raise MissingGround(f"depth band {int(r[bad][0]) // index['bandRows']} was never cut in {self.folder}")
+        out = np.full(r.shape, float(missing), dtype=np.float64)
+        cr, cc = r // chunk, c // chunk
+        pairs = np.unique(np.stack([cr, cc]), axis=1)
+        for a, b in pairs.T:
+            got = self._chunk(int(a), int(b))
+            if got is None:
+                continue
+            hit = (cr == a) & (cc == b)
+            out[hit] = got[r[hit] - a * chunk, c[hit] - b * chunk]
+        return out
+
+    def at(self, lon_deg: np.ndarray, lat_deg: np.ndarray) -> np.ndarray:
+        index = self._load()
+        step = index["step"]
+        rows, cols = index["rows"], index["cols"]
+        x = (np.asarray(lon_deg, dtype=np.float64) + 180.0) / step - 0.5
+        y = (90.0 - np.asarray(lat_deg, dtype=np.float64)) / step - 0.5
+        x0, y0 = np.floor(x), np.floor(y)
+        fx, fy = x - x0, y - y0
+        xi, yi = x0.astype(np.int64), y0.astype(np.int64)
+        ca, cb = xi % cols, (xi + 1) % cols
+        ra, rb = np.clip(yi, 0, rows - 1), np.clip(yi + 1, 0, rows - 1)
+        v00, v01 = self._cells(ra, ca), self._cells(ra, cb)
+        v10, v11 = self._cells(rb, ca), self._cells(rb, cb)
+        return (v00 * (1 - fx) + v01 * fx) * (1 - fy) + (v10 * (1 - fx) + v11 * fx) * fy
+
+
+def sample(
+    lon_deg: np.ndarray,
+    lat_deg: np.ndarray,
+    footprint_m: float | np.ndarray,
+    ground: GroundSet,
+    depth: DepthSet,
+    det: bool = False,
+) -> tuple[np.ndarray, np.ndarray]:
+    """`(elev float32, land bool)` at flat arrays of positions."""
+    lon = np.asarray(lon_deg, dtype=np.float64)
+    lat = np.asarray(lat_deg, dtype=np.float64)
+    skipped: set[tuple[int, int]] = set()  # floors box_mean asked for that were never cut
+
+    def reader(pick):
+        def read(la: int, lo: int):
+            if not _in_asked(ground._load()["asked"], la, lo):  # a missing index raises here
+                skipped.add((la, lo))
+                return None
+            got = ground.tile(la, lo)
+            if got is None:
+                return None
+            heights, sea, tr = got
+            return pick(heights, sea), tr
+
+        return read
+
+    cover = edl.box_mean(lon, lat, footprint_m, reader(lambda h, s: np.ones_like(h)), det)
+    hsum = edl.box_mean(lon, lat, footprint_m, reader(lambda h, s: h), det)
+    seaf = edl.box_mean(lon, lat, footprint_m, reader(lambda h, s: s), det)
+
+    if skipped:
+        # A floor that was not cut is only a problem for a box that overlaps it and is not fully covered
+        half_lat = np.broadcast_to(np.asarray(footprint_m, dtype=np.float64), lat.shape) / 2.0 / edl.M_PER_DEG
+        half_lon = edl.half_lon_deg(half_lat, lat, det)
+        short = cover < 1.0 - 1e-9
+        for la, lo in skipped:
+            d = (lon - lo + 180.0) % 360.0 - 180.0  # east of the floor's west edge
+            over = short & (lat + half_lat > la) & (lat - half_lat < la + 1) & (d + half_lon > 0) & (d - half_lon < 1)
+            if over.any():
+                raise MissingGround(f"ground floor {la},{lo} was never cut, and a sample reaches it")
+
+    sea = (seaf + (1.0 - cover)) >= LAND_FRAC
+    height = np.where(cover > 1e-9, hsum / np.where(cover > 1e-9, cover, 1.0), 0.0)
+    height = np.where((height >= 0.0) & (height < LAND_MIN_M), LAND_MIN_M, height)
+    elev = height.copy()
+    if sea.any():
+        elev[sea] = np.minimum(depth.at(lon[sea], lat[sea]), SEA_CEILING_M)
+    return elev.astype(np.float32), ~sea
+
+
+_GROUND: dict[str, GroundSet] = {}
+_DEPTH: list[DepthSet] = []
+
+
+def ground(which: str = "90") -> GroundSet:
+    """The ground set under PIECES_DIR, made once."""
+    if which not in _GROUND:
+        _GROUND[which] = GroundSet(PIECES_DIR / gp.GROUND_FOLDERS[which])
+    return _GROUND[which]
+
+
+def depth() -> DepthSet:
+    """The depth set under PIECES_DIR, made once."""
+    if not _DEPTH:
+        _DEPTH.append(DepthSet(PIECES_DIR / "depth"))
+    return _DEPTH[0]
