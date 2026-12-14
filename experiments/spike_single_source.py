@@ -138,6 +138,7 @@ def etopo_depth(lon2: np.ndarray, lat2: np.ndarray) -> np.ndarray:
 
 SUBSET_DIR = edl.CACHE_DIR / "depth_subsets"  # regional cut-outs of other depth grids, to compare
 DEPTH = "etopo"
+DEPTH_FILL = False  # a depth cell that is land takes its nearest sea cell's depth before the grid is read
 
 
 @lru_cache(maxsize=1)
@@ -151,6 +152,10 @@ def subset_depth(src: str, lon2: np.ndarray, lat2: np.ndarray) -> np.ndarray:
     lonw = (lon2 + 180.0) % 360.0 - 180.0
     for d in _subsets(src):
         z, step = d["z"], float(d["step"])
+        if DEPTH_FILL:
+            dry = z > SEA_CEILING_M
+            near = distance_transform_edt(dry, return_distances=False, return_indices=True)
+            z = z[near[0], near[1]]
         x = (lonw - float(d["lon0"])) / step - 0.5
         y = (float(d["lat1"]) - lat2) / step - 0.5
         sel = (x >= -0.5) & (x <= z.shape[1] - 0.5) & (y >= -0.5) & (y <= z.shape[0] - 0.5) & np.isnan(out)
@@ -235,7 +240,7 @@ def install_closeup():
 
 
 def main() -> None:
-    global LAND_FRAC, DEPTH, SHORE_STEP_M
+    global LAND_FRAC, DEPTH, SHORE_STEP_M, DEPTH_FILL
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--worlds", type=Path, required=True)
     ap.add_argument("--tiles", nargs="*", default=[], help="gi,gj ...")
@@ -244,9 +249,11 @@ def main() -> None:
     ap.add_argument("--depth", default=DEPTH, choices=["etopo", "gebco", "srtm15"], help="sea depth source")
     ap.add_argument("--shore-step", type=float, default=SHORE_STEP_M, help="0: no forced deepening from the shore")
     ap.add_argument("--land-frac", type=float, default=LAND_FRAC)
+    ap.add_argument("--depth-fill", action="store_true", help="depth cells that are land take the nearest sea cell's depth")
     args = ap.parse_args()
     LAND_FRAC = args.land_frac
     DEPTH = args.depth
+    DEPTH_FILL = args.depth_fill
     SHORE_STEP_M = args.shore_step
     if args.worlds.resolve() == eb.VIEWER_WORLDS_DIR.resolve():
         raise SystemExit("not into the real worlds folder")
