@@ -95,8 +95,8 @@ def test_ground_that_was_never_cut_raises(tmp_path):
 
 def test_a_box_beside_the_cut_edge_raises_only_when_it_reaches_over(tmp_path):
     g, d = _sets(tmp_path, {(10, 20): _tile(100.0, slice(0, 0))}, (10, 10, 20, 20))
-    # Inside the tile with a box that stays inside: fine, though box_mean peeks at the next tile over.
-    elev, land = src.sample(np.array([20.5]), np.array([10.5]), M_PER_DEG / N, g, d)
+    # A box that ends just inside the tile: fine, though box_mean's slack asks for the next floor over.
+    _elev, land = src.sample(np.array([20.936]), np.array([10.5]), M_PER_DEG / N, g, d)
     assert land[0]
     # A box across the tile's east edge reaches the floor that was never cut.
     with pytest.raises(src.MissingGround):
