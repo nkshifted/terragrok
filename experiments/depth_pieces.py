@@ -171,6 +171,9 @@ def cut_depth(
         t0 = time.time()
         r0, r1 = b * band_rows, min(rows, (b + 1) * band_rows)
         band = filled_band(read, r0, r1, rows, cols, reach)
+        for cr in range(r0 // chunk, -(-r1 // chunk)):  # a recut must not leave an older cut's chunk where this one has none
+            for old in folder.glob(f"{cr}_*.{cp.PIECE_EXT}"):
+                old.unlink()
         keys, sizes = [], []
         for a in range(0, r1 - r0, chunk):
             for c in range(0, cols, chunk):

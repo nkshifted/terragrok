@@ -63,3 +63,19 @@ def test_cut_writes_only_chunks_with_depth_and_resumes(tmp_path):
         raise AssertionError("read again")
 
     assert dp.cut_depth(tmp_path, read=boom, rows=16, cols=32, chunk=4, band_rows=8, reach=2) == ix
+
+
+def test_a_recut_removes_the_chunks_it_no_longer_has(tmp_path):
+    raw = np.full((16, 32), 500, dtype=np.int16)
+    raw[2, 3] = -80
+
+    def read(a, b):
+        return raw[a:b]
+
+    dp.cut_depth(tmp_path, read=read, rows=16, cols=32, chunk=4, band_rows=8, reach=2)
+    assert (tmp_path / "depth" / "0_1.binz").exists()
+    raw[2, 3] = 500  # the sea is gone, so chunks 0, 1 and 8 empty
+    (tmp_path / "depth" / ".bands" / "0.json").unlink()
+    ix = dp.cut_depth(tmp_path, read=read, rows=16, cols=32, chunk=4, band_rows=8, reach=2)
+    assert ix["chunks"] == []
+    assert not list((tmp_path / "depth").glob("*.binz"))
