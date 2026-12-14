@@ -1,11 +1,20 @@
-"""Build the Earth map's name layers: countries, major cities, lakes and rivers.
+"""Build the Earth map's name layers: countries, major cities, and water (seas, lakes, rivers).
 
-    uv run --with shapely python experiments/build_map_labels.py
+    uv run --with shapely --with pyshp python experiments/build_map_labels.py
 
-Source: Natural Earth 1:10m and 1:50m (naturalearthdata.com), which is in the public domain.
-The files are downloaded once into out/natural_earth/ and three small JSON files are written
-to viewer/public/labels/, which the explorer loads when a layer is first turned on
-(viewer/src/mapLabels.js reads them; the format is described there too).
+Sources:
+- Natural Earth 1:10m and 1:50m (naturalearthdata.com), public domain: countries, cities,
+  seas, and its lakes and rivers with their regional supplements (Europe, North America,
+  Australia). Downloaded once into out/natural_earth/.
+- HydroLAKES v1.0 (hydrosheds.org, CC BY 4.0, credited in the help screen): the names of the
+  lakes the Earth tiles draw. Only about 2,600 of its 185,000 lakes of 1 km2 or more carry a
+  name. The attribute table comes from its "points" download (79 MB, into
+  out/hydrolakes_points/); where each lake is comes from the bake's own outline cache
+  (out/earth_cache/hydro/lakes_index.npz, see earth_hydro.py), or, without it, the lake's outlet.
+  HydroRIVERS, which the tiles' rivers come from, has no names at all.
+
+Small JSON files are written to viewer/public/labels/, which the explorer loads when a layer is
+first turned on (viewer/src/mapLabels.js reads them; the format is described there too).
 
 A name is a point, not an outline. The isometric view shows a few hundred kilometres at most,
 so a large country, lake or river would rarely have its one label on screen. Each is therefore
@@ -14,7 +23,9 @@ the explorer shows one of a name's points at a time.
 
 Each file is {"v": 1, "labels": [[name, rank, [lon, lat, lon, lat, ...]], ...]}: rank is
 Natural Earth's (0 the most important), cities carry 100 less when they are a capital, and the
-first point of a country or lake is its main one.
+first point of a country, sea or lake is its main one. A sea's entry has a fourth item, "s".
+Water is two files: water.json (seas, and lakes and rivers of rank 9 or better) and
+water_fine.json (the small ones, fetched only when the view is close enough to show them).
 """
 
 from __future__ import annotations
@@ -23,6 +34,7 @@ import argparse
 import json
 import math
 import urllib.request
+import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -35,7 +47,14 @@ SOURCES = {
     "cities": "ne_10m_populated_places_simple",
     "lakes": "ne_10m_lakes",
     "rivers": "ne_10m_rivers_lake_centerlines",
+    "marine": "ne_10m_geography_marine_polys",
 }
+REGIONAL_LAKES = ("ne_10m_lakes_europe", "ne_10m_lakes_north_america", "ne_10m_lakes_australia")
+REGIONAL_RIVERS = ("ne_10m_rivers_europe", "ne_10m_rivers_north_america", "ne_10m_rivers_australia")
+HYDROLAKES_DIR = ROOT / "out" / "hydrolakes_points"
+HYDROLAKES_URL = "https://data.hydrosheds.org/file/hydrolakes/HydroLAKES_points_v10_shp.zip"
+LAKES_INDEX = Path("out") / "earth_cache" / "hydro" / "lakes_index.npz"
+LAKE_MIN_KM2 = 1.0  # as earth_hydro.LAKE_MIN_KM2: smaller lakes are not drawn (or indexed)
 
 # The Earth world's map (experiments/earth_grid.py): the Mercator square, 80 tiles a side.
 GRID = 80
@@ -45,9 +64,14 @@ MAX_LAT_DEG = math.degrees(math.atan(math.sinh(math.pi)))
 CAPITAL_BONUS = 100
 CITY_MAX_SCALERANK = 6  # Natural Earth's 0..10; 6 keeps about 2,500 places
 CITY_KINDS = ("Admin-0 capital", "Admin-1 capital", "Admin-1 region capital", "Admin-0 region capital", "Populated place")
-COUNTRY_CELL_SHARE = 0.12  # a country is named again in a cell it fills this much of
+COUNTRY_CELL_SHARE = 0.04  # a country is named again in a cell it fills this much of (low: islands and coasts)
 LAKE_CELL_SHARE = 0.08
 RIVER_CELL_REACH = 0.45  # a river is named in a cell it runs this far through (in cell widths)
+SEA_CELL_SHARE = 0.3
+SEA_NEAR_LAND_CELLS = 2  # a sea is named again only this near land: there are no tiles of open ocean
+LAKE_KINDS = ("Lake", "Reservoir", "Alkaline Lake", "Lake (Intermittent)")
+RIVER_KINDS = ("River", "Intermittent River", "River (Intermittent)", "Canal")
+FINE_RANK = 10  # water of this rank or worse goes in water_fine.json
 
 # Natural Earth's English names, except where they are long-winded or wrong
 COUNTRY_NAMES = {
@@ -94,10 +118,25 @@ def city_entry(props: dict) -> tuple[str, int, float, float] | None:
     return name, rank, float(props["longitude"]), float(props["latitude"])
 
 
-def pack(entries: list[tuple[str, int, list[tuple[float, float]]]]) -> dict:
-    """The file's contents: names sorted by rank then name, points rounded to 0.01 degrees."""
+def lake_rank(area_km2: float) -> int:
+    """A rank on Natural Earth's scale for a lake known only by its area."""
+    for rank, least in ((0, 20000), (1, 8000), (2, 4000), (3, 2000), (4, 1000), (5, 500), (6, 250), (7, 120), (8, 60), (9, 25), (10, 10), (11, 4)):
+        if area_km2 >= least:
+            return rank
+    return 12
+
+
+def sea_name(props: dict) -> str:
+    """A marine area's name: Natural Earth writes two of its oceans in capitals."""
+    name = (props.get("name") or "").strip()
+    return name.title() if name.isupper() else name
+
+
+def pack(entries: list[tuple]) -> dict:
+    """The file's contents: names sorted by rank then name, points rounded to 0.01 degrees.
+    An entry is (name, rank, points) or (name, rank, points, kind)."""
     labels = []
-    for name, rank, points in sorted(entries, key=lambda e: (e[1], e[0])):
+    for name, rank, points, *kind in sorted(entries, key=lambda e: (e[1], e[0])):
         flat: list[float] = []
         seen = set()
         for lon, lat in points:
@@ -107,7 +146,7 @@ def pack(entries: list[tuple[str, int, list[tuple[float, float]]]]) -> dict:
             seen.add(p)
             flat.extend(p)
         if flat:
-            labels.append([name, rank, flat])
+            labels.append([name, rank, flat, *kind])
     return {"v": 1, "labels": labels}
 
 
@@ -232,44 +271,225 @@ def build_cities(features: list[dict]) -> dict:
     return pack(list(best.values()))
 
 
-def build_water(lakes: list[dict], rivers: list[dict]) -> dict:
+def land_cells(coarse: list[dict], grow: int) -> set[tuple[int, int]]:
+    """The label cells any country touches, and those within `grow` cells of one."""
+    import shapely
     from shapely.geometry import shape
 
-    entries = []
-    for f in lakes:
-        p = f["properties"]
-        name = p.get("name")
-        if not name or p.get("featurecla") not in ("Lake", "Reservoir", "Alkaline Lake"):
+    side = 1.0 / CELLS
+    touched = set()
+    for f in coarse:
+        geom = to_merc(shape(f["geometry"]))
+        if geom.is_empty:
             continue
-        merc = to_merc(shape(f["geometry"]))
-        part = largest(merc)
-        if part is None:
-            continue
-        main = inner_point(part)
-        points = [merc_to_lonlat(main.x, main.y)]
-        for lon, lat in area_cell_points(merc, LAKE_CELL_SHARE):
-            u, v = lonlat_to_merc(lon, lat)
-            if math.hypot(u - main.x, v - main.y) * CELLS > 0.6:
-                points.append((lon, lat))
-        entries.append((name, int(p.get("scalerank", 9)), points))
+        if not geom.is_valid:
+            geom = shapely.make_valid(geom)
+        shapely.prepare(geom)
+        minx, miny, maxx, maxy = geom.bounds
+        for cj in cell_range(miny, maxy):
+            for ci in cell_range(minx, maxx):
+                if geom.intersects(shapely.box(ci * side, cj * side, (ci + 1) * side, (cj + 1) * side)):
+                    touched.add((ci, cj))
+    out = set()
+    for ci, cj in touched:
+        for dj in range(-grow, grow + 1):
+            for di in range(-grow, grow + 1):
+                if 0 <= cj + dj < CELLS:
+                    out.add(((ci + di) % CELLS, cj + dj))
+    return out
 
-    # A river is many records; name it once in each cell, where it runs longest
+
+def cell_of(lon: float, lat: float) -> tuple[int, int]:
+    u, v = lonlat_to_merc(lon, lat)
+    return min(CELLS - 1, int(u * CELLS)), min(CELLS - 1, max(0, int(v * CELLS)))
+
+
+def shape_points(merc, share: float) -> list[tuple[float, float]]:
+    """A shape's name points: one well inside its largest part, then one per cell it fills."""
+    part = largest(merc)
+    if part is None or part.geom_type != "Polygon":
+        return []
+    main = inner_point(part)
+    points = [merc_to_lonlat(main.x, main.y)]
+    for lon, lat in area_cell_points(merc, share):
+        u, v = lonlat_to_merc(lon, lat)
+        if math.hypot(u - main.x, v - main.y) * CELLS > 0.6:
+            points.append((lon, lat))
+    return points
+
+
+def build_seas(marine: list[dict], near_land: set[tuple[int, int]]) -> list[tuple]:
+    """Oceans, seas, gulfs, bays and straits. A big one is named again in each cell near land."""
+    from shapely.geometry import shape
+
+    by_name: dict[str, tuple[int, list]] = {}
+    for f in marine:
+        p = f["properties"]
+        name = sea_name(p)
+        if not name or f.get("geometry") is None:
+            continue
+        points = shape_points(to_merc(shape(f["geometry"])), SEA_CELL_SHARE)
+        if not points:
+            continue
+        # Every other cell, chequerboard fashion: any tile-sized view still holds two of them,
+        # for half the data
+        points = points[:1] + [pt for pt in points[1:] if cell_of(*pt) in near_land and sum(cell_of(*pt)) % 2 == 0]
+        rank = int(p.get("scalerank", 9))
+        if name in by_name:  # one name in several pieces (the Great Barrier Reef)
+            rank = min(rank, by_name[name][0])
+            points = by_name[name][1] + points
+        by_name[name] = (rank, points)
+    return [(name, rank, points, "s") for name, (rank, points) in by_name.items()]
+
+
+def hydrolakes_named(index_path: Path | None) -> list[dict]:
+    """HydroLAKES's named lakes of LAKE_MIN_KM2 or more: {name, area, points, bbox}. Each lake's
+    place is read from the bake's outline cache when there is one, else it is the outlet."""
+    import numpy as np
+    import shapefile  # pyshp
+    from shapely.geometry import Polygon
+
+    dbf = next(HYDROLAKES_DIR.glob("**/HydroLAKES_points_v10.dbf"), None)
+    if dbf is None:
+        HYDROLAKES_DIR.mkdir(parents=True, exist_ok=True)
+        archive = HYDROLAKES_DIR / "points.zip"
+        print("downloading HydroLAKES points (79 MB)")
+        urllib.request.urlretrieve(HYDROLAKES_URL, archive)  # noqa: S310 (fixed https URL)
+        with zipfile.ZipFile(archive) as z:
+            z.extractall(HYDROLAKES_DIR)
+        dbf = next(HYDROLAKES_DIR.glob("**/HydroLAKES_points_v10.dbf"))
+    index = np.load(index_path) if index_path else None
+    if index is None:
+        print("no lakes_index.npz: HydroLAKES names sit at each lake's outlet")
+    else:
+        # A lake's rings, without scanning all 380,000 for each lake
+        order = np.argsort(index["ring_lake"], kind="stable")
+        starts = np.searchsorted(index["ring_lake"][order], np.arange(len(index["elev"]) + 1))
+    reader = shapefile.Reader(str(dbf.with_suffix("")), encoding="cp1252", encodingErrors="replace")
+    out = []
+    k = -1  # the lake's place in the index: its rank among the lakes of LAKE_MIN_KM2 or more
+    for rec in reader.iterRecords(fields=["Lake_name", "Lake_area", "Pour_long", "Pour_lat"]):
+        if rec["Lake_area"] < LAKE_MIN_KM2:
+            continue
+        k += 1
+        name = (rec["Lake_name"] or "").strip()
+        if not name or "?" in name or "\ufffd" in name:
+            continue
+        points = [(float(rec["Pour_long"]), float(rec["Pour_lat"]))]
+        bbox = None
+        if index is not None:
+            rings = order[starts[k] : starts[k + 1]]
+            if len(rings):
+                big = max(rings, key=lambda r: index["off"][r + 1] - index["off"][r])
+                ring = index["xy"][index["off"][big] : index["off"][big + 1]].astype(float)
+                boxes = index["bbox"][rings]
+                bbox = (boxes[:, 0].min(), boxes[:, 1].min(), boxes[:, 2].max(), boxes[:, 3].max())
+                poly = Polygon(ring)
+                if not poly.is_valid:
+                    poly = poly.buffer(0)
+                found = shape_points(to_merc(poly), LAKE_CELL_SHARE) if not poly.is_empty else []
+                points = found or points
+        out.append({"name": name, "area": float(rec["Lake_area"]), "points": points, "bbox": bbox})
+    return out
+
+
+def build_lakes(ne_lakes: list[dict], hydro: list[dict], taken: set[str]) -> list[tuple]:
+    """Lakes: HydroLAKES's named ones, placed on the lakes the tiles draw, under Natural Earth's
+    name where it has the same lake; then Natural Earth's lakes HydroLAKES does not name.
+    `taken` are names already used (the Caspian Sea is a sea here, and named once)."""
+    from shapely.geometry import shape
+
+    # Natural Earth's lakes: name, rank, and a point inside
+    ne = []
+    seen = set()
+    for f in ne_lakes:
+        p = f["properties"]
+        name = (p.get("name") or "").strip()
+        if not name or p.get("featurecla") not in LAKE_KINDS or f.get("geometry") is None:
+            continue
+        points = shape_points(to_merc(shape(f["geometry"])), LAKE_CELL_SHARE)
+        if not points:
+            continue
+        key = (name, round(points[0][0], 1), round(points[0][1], 1))
+        if key in seen:  # the regional sets repeat some of the main set's lakes
+            continue
+        seen.add(key)
+        ne.append({"name": name, "rank": int(p.get("scalerank", 9)), "points": points, "used": False})
+
+    by_cell: dict[tuple[int, int], list[dict]] = {}
+    for lake in ne:
+        by_cell.setdefault((math.floor(lake["points"][0][0]), math.floor(lake["points"][0][1])), []).append(lake)
+
+    entries = []
+    for h in hydro:
+        name, rank = h["name"], lake_rank(h["area"])
+        if h["bbox"] is not None:
+            west, south, east, north = h["bbox"]
+            inside = [
+                lake
+                for i in range(math.floor(west), math.floor(east) + 1)
+                for j in range(math.floor(south), math.floor(north) + 1)
+                for lake in by_cell.get((i, j), [])
+                if west <= lake["points"][0][0] <= east and south <= lake["points"][0][1] <= north
+            ]
+            if inside:
+                # The same lake in both: Natural Earth's name and rank, on HydroLAKES's outline
+                match = min(inside, key=lambda lake: lake["rank"])
+                name, rank = match["name"], min(rank, match["rank"])
+                for lake in inside:
+                    lake["used"] = True
+        if name.lower() not in taken:
+            entries.append((name, rank, h["points"]))
+    for lake in ne:
+        if not lake["used"] and lake["name"].lower() not in taken:
+            entries.append((lake["name"], lake["rank"], lake["points"]))
+    return entries
+
+
+def build_rivers(rivers: list[dict]) -> list[tuple]:
+    """A river is many records; name it once in each cell, where it runs longest."""
+    from shapely.geometry import shape
+
     by_name: dict[str, dict] = {}
     for f in rivers:
         p = f["properties"]
-        name = p.get("name")
-        if not name or p.get("featurecla") != "River" or f.get("geometry") is None:
+        name = (p.get("name") or "").strip()
+        if not name or p.get("featurecla") not in RIVER_KINDS or f.get("geometry") is None:
             continue
         river = by_name.setdefault(name, {"rank": 99, "cells": {}})
         river["rank"] = min(river["rank"], int(p.get("scalerank", 9)))
         for cell, found in line_cell_points(to_merc(shape(f["geometry"])), RIVER_CELL_REACH).items():
             if cell not in river["cells"] or found[0] > river["cells"][cell][0]:
                 river["cells"][cell] = found
+    entries = []
     for name, river in by_name.items():
         points = [pt for _, pt in sorted(river["cells"].values(), key=lambda c: -c[0])]
         if points:
             entries.append((name, river["rank"], points))
-    return pack(entries)
+    return entries
+
+
+def split_fine(entries: list[tuple]) -> tuple[dict, dict]:
+    """(water.json, water_fine.json): seas and the bigger lakes and rivers; the small ones."""
+    main = [e for e in entries if len(e) > 3 or e[1] < FINE_RANK]
+    fine = [e for e in entries if not (len(e) > 3 or e[1] < FINE_RANK)]
+    return pack(main), pack(fine)
+
+
+def find_lakes_index() -> Path | None:
+    """The bake's lake outline cache: this checkout's, or the main checkout's from a worktree."""
+    roots = [ROOT]
+    dot_git = ROOT / ".git"
+    if dot_git.is_file():
+        text = dot_git.read_text().strip()
+        if text.startswith("gitdir:"):
+            git_dir = Path(text.split(":", 1)[1].strip())
+            if git_dir.parent.name == "worktrees":
+                roots.append(git_dir.parent.parent.parent)
+    for root in roots:
+        if (root / LAKES_INDEX).exists():
+            return root / LAKES_INDEX
+    return None
 
 
 def fetch(name: str) -> list[dict]:
@@ -284,12 +504,20 @@ def fetch(name: str) -> list[dict]:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("--out", type=Path, default=OUT_DIR)
+    parser.add_argument("--lakes-index", type=Path, default=find_lakes_index(), help="the bake's lakes_index.npz")
     args = parser.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
+    coarse = fetch(SOURCES["countries_coarse"])
+    seas = build_seas(fetch(SOURCES["marine"]), land_cells(coarse, SEA_NEAR_LAND_CELLS))
+    ne_lakes = [f for name in (SOURCES["lakes"], *REGIONAL_LAKES) for f in fetch(name)]
+    lakes = build_lakes(ne_lakes, hydrolakes_named(args.lakes_index), {e[0].lower() for e in seas})
+    rivers = build_rivers([f for name in (SOURCES["rivers"], *REGIONAL_RIVERS) for f in fetch(name)])
+    water, water_fine = split_fine(seas + lakes + rivers)
     layers = {
-        "countries": build_countries(fetch(SOURCES["countries"]), fetch(SOURCES["countries_coarse"])),
+        "countries": build_countries(fetch(SOURCES["countries"]), coarse),
         "cities": build_cities(fetch(SOURCES["cities"])),
-        "water": build_water(fetch(SOURCES["lakes"]), fetch(SOURCES["rivers"])),
+        "water": water,
+        "water_fine": water_fine,
     }
     for layer, data in layers.items():
         path = args.out / f"{layer}.json"

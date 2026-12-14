@@ -2,7 +2,10 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { test } from 'node:test';
 import {
+  FINE_RANK,
+  FINE_WATER_KM,
   LABEL_LAYERS,
+  LAYER_FILES,
   LAYER_STYLE,
   MINIMAP_LABELS,
   buildLabelIndex,
@@ -14,8 +17,10 @@ import {
   rankLimit,
   saveLabelSettings,
   showsAt,
+  styleKey,
   toggleAll,
   unpackLabels,
+  waterBoost,
   zoomTextScale,
 } from '../src/mapLabels.js';
 
@@ -25,11 +30,15 @@ const load = (layer) => unpackLabels(layer, JSON.parse(fs.readFileSync(file(laye
 test('unpackLabels: one entry per point, capitals marked, junk skipped', () => {
   const out = unpackLabels('cities', { v: 1, labels: [['Paris', -100, [2.33, 48.87]], ['Lyon', 3, [4.83, 45.77]], ['bad'], ['NaN', 1, [NaN, 2]]] });
   assert.equal(out.length, 2);
-  assert.deepEqual(out[0], { id: 'cities:Paris:0', layer: 'cities', name: 'Paris', rank: 0, capital: true, main: true, lon: 2.33, lat: 48.87 });
+  assert.deepEqual(out[0], { id: 'cities:0:Paris:0', layer: 'cities', name: 'Paris', rank: 0, capital: true, main: true, lon: 2.33, lat: 48.87 });
   assert.equal(out[1].capital, false);
   const c = unpackLabels('countries', { labels: [['France', 2, [2.5, 46.7, 1.9, 50.6]]] });
-  assert.deepEqual(c.map((l) => [l.id, l.main]), [['countries:France:0', true], ['countries:France:1', false]]);
+  assert.deepEqual(c.map((l) => [l.id, l.main]), [['countries:0:France:0', true], ['countries:0:France:1', false]]);
   assert.deepEqual(unpackLabels('water', null), []);
+  // Two lakes of one name are two labels; a second file of the layer keeps its own ids; "s" is a sea
+  const w = unpackLabels('water', { labels: [['Long Lake', 11, [1, 2]], ['Long Lake', 11, [3, 4]], ['Black Sea', 1, [34, 43], 's']] }, 'water_fine');
+  assert.deepEqual(w.map((l) => l.id), ['water_fine:0:Long Lake:0', 'water_fine:1:Long Lake:0', 'water_fine:2:Black Sea:0']);
+  assert.deepEqual(w.map((l) => [l.layer, l.kind]), [['water', undefined], ['water', undefined], ['water', 'sea']]);
 });
 
 test('nearbyLabels finds what is around a place, across 180 degrees too', () => {
@@ -178,16 +187,66 @@ test('settings: all off at first, kept between visits, N turns all on or all off
   assert.deepEqual(loadLabelSettings({ getItem: () => '{bad' }), { countries: false, cities: false, water: false });
 });
 
+test('seas: drawn bigger than lakes, big ones from far out, gulfs and straits only closer in', () => {
+  const sea = (name, rank) => L('water', name, rank, { kind: 'sea' });
+  const lake = L('water', 'Lake Van', 3);
+  assert.equal(styleKey(sea('Black Sea', 1)), 'sea');
+  assert.equal(styleKey(lake), 'water');
+  assert.ok(LAYER_STYLE.sea.size > LAYER_STYLE.water.size + 2);
+  assert.ok(labelBox(sea('Black Sea', 1), 'centre').h > labelBox(lake, 'centre').h);
+  assert.ok(labelBox(sea('Indian Ocean', 0), 'centre').h > labelBox(sea('Black Sea', 1), 'centre').h);
+  // Far out: oceans and big seas (Black, Caspian, Mediterranean are rank 1), not straits
+  assert.equal(showsAt(sea('Black Sea', 1), 550), true);
+  assert.equal(showsAt(sea('Adriatic Sea', 3), 550), false);
+  assert.equal(showsAt(sea('Adriatic Sea', 3), 300), true);
+  assert.equal(showsAt(sea('Strait of Gibraltar', 4), 300), true);
+  assert.equal(showsAt(sea('Dardanelles', 7), 150), false);
+  assert.equal(showsAt(sea('Dardanelles', 7), 80), true);
+  // A big sea goes before the cities, a strait after them, any sea before a lake
+  assert.ok(labelOrder(sea('Black Sea', 1)) < labelOrder(L('cities', 'Odesa', 2)));
+  assert.ok(labelOrder(L('cities', 'Odesa', 6)) < labelOrder(sea('Dardanelles', 7)));
+  assert.ok(labelOrder(sea('Dardanelles', 7)) < labelOrder(L('water', 'Lake Van', 0)));
+  // Seas have their own count, so a screen of lakes does not crowd the sea's name out
+  const view = { width: 1280, height: 720 };
+  const lakes = Array.from({ length: 30 }, (_, i) => ({ label: L('water', `Lake ${i}`, 2), x: 90 + (i % 10) * 118, y: 80 + Math.floor(i / 10) * 90 }));
+  const placed = placeLabels([...lakes, { label: sea('Black Sea', 1), x: 640, y: 600 }], view);
+  assert.ok(placed.some((p) => p.label.name === 'Black Sea'));
+  assert.equal(placed.filter((p) => !p.label.kind).length, 9);
+  // ...and in the minimap a sea is the one water it has room for
+  const mini = { width: 142, height: 142, scale: MINIMAP_LABELS.scale, limits: MINIMAP_LABELS.limits, round: true, edge: 2, pad: 3 };
+  const two = placeLabels([{ label: sea('Red Sea', 1), x: 71, y: 50 }, { label: L('water', 'Nile', 1), x: 71, y: 100 }], mini);
+  assert.deepEqual(two.map((p) => p.label.name), ['Red Sea']);
+});
+
+test('close in: the small waters join, and more of them fit', () => {
+  const pond = L('water', 'Thunersee', 11);
+  assert.equal(showsAt(pond, FINE_WATER_KM + 1), false);
+  assert.equal(showsAt(pond, FINE_WATER_KM), true);
+  assert.equal(showsAt(L('water', 'Zürichsee', FINE_RANK - 1), 200), true);
+  assert.equal(waterBoost(500), null);
+  const view = { width: 1280, height: 720 };
+  const lakes = Array.from({ length: 30 }, (_, i) => ({ label: L('water', `Lake ${i}`, 11), x: 90 + (i % 10) * 118, y: 80 + Math.floor(i / 10) * 90 }));
+  assert.equal(placeLabels(lakes, view).length, 9);
+  assert.equal(placeLabels(lakes, { ...view, boost: waterBoost(100) }).length, 14);
+});
+
 test('the shipped files: small, well formed, and Bermuda is on the map', () => {
   let bytes = 0;
+  const all = {};
   for (const layer of LABEL_LAYERS) {
-    bytes += fs.statSync(file(layer)).size;
-    const labels = load(layer);
-    assert.ok(labels.length > 1000, layer);
-    for (const l of labels) assert.ok(Math.abs(l.lon) <= 180 && Math.abs(l.lat) <= 90 && l.name, `${layer} ${l.id}`);
+    all[layer] = [];
+    for (const f of LAYER_FILES[layer]) {
+      bytes += fs.statSync(file(f)).size;
+      const labels = unpackLabels(layer, JSON.parse(fs.readFileSync(file(f), 'utf8')), f);
+      assert.ok(labels.length > 1000, f);
+      for (const l of labels) assert.ok(Math.abs(l.lon) <= 180 && Math.abs(l.lat) <= 90 && l.name, `${f} ${l.id}`);
+      all[layer].push(...labels);
+    }
+    assert.equal(new Set(all[layer].map((l) => l.id)).size, all[layer].length, `${layer}: ids repeat`);
   }
-  assert.ok(bytes < 400 * 1024, `${bytes} bytes`);
-  const near = (layer, lat, lon) => nearbyLabels(buildLabelIndex(load(layer)), lat, lon, 0).map((l) => l.name);
+  assert.ok(bytes < 520 * 1024, `${bytes} bytes`);
+  const index = Object.fromEntries(LABEL_LAYERS.map((l) => [l, buildLabelIndex(all[l])]));
+  const near = (layer, lat, lon, reach = 0) => nearbyLabels(index[layer], lat, lon, reach).map((l) => l.name);
   assert.ok(near('countries', 32.3, -64.78).includes('Bermuda'));
   assert.ok(near('cities', 32.3, -64.78).includes('Hamilton'));
   assert.ok(near('countries', 36.13, -5.35).includes('Gibraltar'));
@@ -197,4 +256,21 @@ test('the shipped files: small, well formed, and Bermuda is on the map', () => {
   // A country far bigger than the view is named in every part of it
   assert.ok(near('countries', 61.0, 105.0).includes('Russia'));
   assert.ok(near('countries', -25.0, 134.0).includes('Australia'));
+
+  // Seas: the user's three, each a sea, and each named near any of its shores
+  const seas = all.water.filter((l) => l.kind === 'sea');
+  for (const [name, lat, lon] of [['Black Sea', 41.3, 36.5], ['Black Sea', 45.5, 31.0], ['Caspian Sea', 38.5, 51.0], ['Caspian Sea', 45.0, 50.0],
+    ['Mediterranean Sea', 33.5, 28.0], ['Mediterranean Sea', 38.0, 3.0], ['Mediterranean Sea', 33.0, 34.0]]) {
+    assert.ok(nearbyLabels(buildLabelIndex(seas), lat, lon, 1).some((l) => l.name === name), `${name} at ${lat}, ${lon}`);
+  }
+  // The Caspian is a lake in HydroLAKES and a sea in Natural Earth: here it is a sea, and only that
+  const caspian = new Set(all.water.filter((l) => l.name === 'Caspian Sea').map((l) => l.kind));
+  assert.deepEqual([...caspian], ['sea']);
+  assert.equal(new Set(all.water.filter((l) => l.name === 'Caspian Sea').map((l) => l.id.split(':')[1])).size, 1);
+  assert.ok(seas.some((l) => l.name === 'Southern Ocean' && l.rank === 0), 'oceans are written in ordinary case');
+  // The small waters are in the fine file, the rest are not
+  assert.ok(all.water.filter((l) => l.id.startsWith('water_fine:')).every((l) => l.rank >= FINE_RANK && !l.kind));
+  assert.ok(all.water.filter((l) => l.id.startsWith('water:')).every((l) => l.rank < FINE_RANK || l.kind));
+  // Lakes the tiles draw, named from HydroLAKES where Natural Earth has none
+  assert.ok(near('water', 46.7, 7.72).includes('Thunersee'));
 });

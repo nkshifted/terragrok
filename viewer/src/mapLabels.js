@@ -1,11 +1,13 @@
-// Names on the Earth map: countries, major cities, lakes and rivers, each a layer that can be
-// turned on. The names are Natural Earth's (public domain), cut down by
-// experiments/build_map_labels.py to three small files in public/labels/ that are fetched when
-// a layer is first turned on. Each file is
-//   { v: 1, labels: [[name, rank, [lon, lat, lon, lat, ...]], ...] }
-// rank is Natural Earth's (0 the most important; a capital city carries 100 less). A big
-// country, lake or river has many points, one in every map cell it covers, so that one of them
-// is on screen wherever you look; only one of a name's points is shown at a time.
+// Names on the Earth map: countries, major cities, and water (seas, lakes and rivers), each a
+// layer that can be turned on. The names are Natural Earth's (public domain) and, for lakes,
+// HydroLAKES's (CC BY 4.0), cut down by experiments/build_map_labels.py to small files in
+// public/labels/ that are fetched when a layer is first turned on. Each file is
+//   { v: 1, labels: [[name, rank, [lon, lat, lon, lat, ...], kind?], ...] }
+// rank is Natural Earth's (0 the most important; a capital city carries 100 less); kind "s"
+// marks a sea. A big country, sea, lake or river has many points, one in every map cell it
+// covers, so that one of them is on screen wherever you look; only one of a name's points is
+// shown at a time. Water is two files: the small lakes and rivers (rank 10 and worse) are in
+// water_fine.json, fetched only once the view is close enough to show them.
 //
 // This file is the part without a screen: reading the files, finding the names near a place,
 // and choosing which of them fit. main.js projects and draws them. Pure: runs under node.
@@ -13,30 +15,46 @@
 import { EARTH_GRID, lonLatToMerc } from './earthGrid.js';
 
 export const LABEL_LAYERS = ['countries', 'cities', 'water'];
-export const LAYER_TITLES = { countries: 'Countries', cities: 'Cities', water: 'Lakes & rivers' };
+export const LAYER_TITLES = { countries: 'Countries', cities: 'Cities', water: 'Seas, lakes & rivers' };
+/** The files a layer is made of; a "fine" file is wanted only when viewKm is FINE_WATER_KM or less. */
+export const LAYER_FILES = { countries: ['countries'], cities: ['cities'], water: ['water', 'water_fine'] };
+export const FINE_FILES = new Set(['water_fine']);
+export const FINE_WATER_KM = 110;
+export const FINE_RANK = 10;
 export const CAPITAL_BONUS = 100;
 
-/** Type size (px) and how many of a layer fit on a 1280 x 720 screen. */
+/** Type size (px) and how many of a kind fit on a 1280 x 720 screen. Seas are part of the water
+ *  layer but have their own look and their own count: bigger and wider-spaced than a lake. */
 export const LAYER_STYLE = {
   countries: { size: 15, tracking: 0.16, max: 5, order: 0 },
-  cities: { size: 12, tracking: 0, max: 12, order: 1 },
-  water: { size: 12.5, tracking: 0.03, max: 9, order: 2 },
+  cities: { size: 12, tracking: 0, max: 12, order: 2 },
+  sea: { size: 15.5, tracking: 0.14, max: 3, order: 1 },
+  water: { size: 12.5, tracking: 0.03, max: 9, order: 4 },
 };
 
-/** A layer's file, unpacked: one entry per point. `main` marks a name's first point. */
-export function unpackLabels(layer, data) {
+/** Which LAYER_STYLE entry a label is drawn and counted by. */
+export function styleKey(label) {
+  return label.kind === 'sea' ? 'sea' : label.layer;
+}
+
+/** A layer's file, unpacked: one entry per point. `main` marks a name's first point. `file`
+ *  keeps ids apart when a layer has more than one file. */
+export function unpackLabels(layer, data, file = layer) {
   const out = [];
   if (!data || !Array.isArray(data.labels)) return out;
-  for (const entry of data.labels) {
+  for (const [n, entry] of data.labels.entries()) {
     if (!Array.isArray(entry) || typeof entry[0] !== 'string' || !Array.isArray(entry[2])) continue;
-    const [name, rawRank, pts] = entry;
+    const [name, rawRank, pts, kind] = entry;
     const capital = layer === 'cities' && rawRank < 0;
     const rank = capital ? rawRank + CAPITAL_BONUS : rawRank;
     for (let i = 0; i + 1 < pts.length; i += 2) {
       const lon = pts[i];
       const lat = pts[i + 1];
       if (!Number.isFinite(lon) || !Number.isFinite(lat)) continue;
-      out.push({ id: `${layer}:${name}:${i / 2}`, layer, name, rank, capital, main: i === 0, lon, lat });
+      // The entry's number is in the id: several lakes share a name (six Long Lakes)
+      const label = { id: `${file}:${n}:${name}:${i / 2}`, layer, name, rank, capital, main: i === 0, lon, lat };
+      if (kind === 's') label.kind = 'sea';
+      out.push(label);
     }
   }
   return out;
@@ -84,20 +102,29 @@ export function nearbyLabels(index, lat, lon, reach = 2) {
  */
 export function rankLimit(layer, viewKm) {
   if (layer === 'cities') return viewKm > 420 ? 3 : viewKm > 220 ? 4 : viewKm > 110 ? 5 : 10;
-  if (layer === 'water') return viewKm > 420 ? 4 : viewKm > 220 ? 6 : viewKm > 110 ? 8 : 10;
+  // Oceans and the big seas from far out; gulfs, bays and straits only closer in
+  if (layer === 'sea') return viewKm > 420 ? 2 : viewKm > 220 ? 4 : viewKm > 110 ? 6 : 99;
+  if (layer === 'water') return viewKm > 420 ? 4 : viewKm > 220 ? 6 : viewKm > FINE_WATER_KM ? FINE_RANK - 1 : 99;
   return 99;
 }
 
 /** Whether a label is in the running at this zoom (capitals always are). */
 export function showsAt(label, viewKm) {
-  return label.capital || label.rank <= rankLimit(label.layer, viewKm);
+  return label.capital || label.rank <= rankLimit(styleKey(label), viewKm);
 }
 
-/** Lower is placed first: countries, then cities, then water; within a layer by rank, with
- *  capitals ahead and a name's main point ahead of its repeats. */
+/** Close in there are more small waters to name and more room between them: half as many again. */
+export function waterBoost(viewKm) {
+  return viewKm <= 220 ? { water: 1.5 } : null;
+}
+
+/** Lower is placed first: countries, oceans and big seas, cities, lesser seas (gulfs, bays,
+ *  straits), then lakes and rivers; within each by rank, with capitals ahead and a name's main
+ *  point ahead of its repeats. */
 export function labelOrder(label) {
-  const style = LAYER_STYLE[label.layer];
-  return style.order * 1000 + label.rank * 10 - (label.capital ? 25 : 0) + (label.main ? 0 : 4);
+  const key = styleKey(label);
+  const order = key === 'sea' && label.rank > 2 ? 3 : LAYER_STYLE[key].order;
+  return order * 1000 + label.rank * 10 - (label.capital ? 25 : 0) + (label.main ? 0 : 4);
 }
 
 /**
@@ -120,8 +147,10 @@ export const CITY_SIDES = ['right', 'left', 'below', 'above'];
 /** Roughly the box a name is drawn in, relative to its point, in px: good enough to keep labels
  *  off each other. `side` is one of CITY_SIDES (cities only); `scale` multiplies the type size. */
 export function labelBox(label, side = 'right', scale = 1) {
-  const style = LAYER_STYLE[label.layer];
-  const size = (label.layer === 'cities' && (label.capital || label.rank <= 1) ? style.size + 1.5 : style.size) * scale;
+  const style = LAYER_STYLE[styleKey(label)];
+  // Capitals and the largest cities are drawn a little bigger; so are the oceans
+  const bigger = (label.layer === 'cities' && (label.capital || label.rank <= 1)) || (label.kind === 'sea' && label.rank === 0);
+  const size = (bigger ? style.size + 1.5 : style.size) * scale;
   const w = label.name.length * size * (0.56 + style.tracking) + 8;
   const h = size * 1.35;
   if (label.layer !== 'cities') return { dx: -w / 2, dy: -h / 2, w, h };
@@ -138,12 +167,14 @@ export function labelBox(label, side = 'right', scale = 1) {
  * `kept` (ids on screen now, a Set, or a Map of id -> side) go first among equals and keep their
  * side, so names do not flicker as the map moves. Each result carries its box, its `side`, and
  * `oy` when the name is drawn that many px above or below its point (a country over its capital).
- * `scale` is the type's size (zoomTextScale); `limits` replaces the per-layer counts; `round`
- * keeps names inside the circle that fits the box (the minimap).
+ * `scale` is the type's size (zoomTextScale); `limits` replaces the per-kind counts (seas count
+ * as water when it gives none for them); `boost` multiplies them ({ water: 1.5 }); `round` keeps
+ * names inside the circle that fits the box (the minimap).
  */
-export function placeLabels(cands, { width, height, kept = new Set(), pad = 6, edge = 4, scale = 1, limits = null, round = false }) {
+export function placeLabels(cands, { width, height, kept = new Set(), pad = 6, edge = 4, scale = 1, limits = null, boost = null, round = false }) {
   const area = Math.min(1.6, Math.max(0.5, (width * height) / (1280 * 720)));
-  const limit = (layer) => (limits ? limits[layer] ?? 0 : Math.max(2, Math.round(LAYER_STYLE[layer].max * area)));
+  const groupOf = (label) => (limits && limits.sea === undefined && label.kind === 'sea' ? 'water' : styleKey(label));
+  const limit = (group) => (limits ? limits[group] ?? 0 : Math.max(2, Math.round(LAYER_STYLE[group].max * area * (boost?.[group] ?? 1))));
   const sameNameGap = Math.max(260 * Math.min(1, width / 800), Math.min(width, height) * 0.62);
   const radius = Math.min(width, height) / 2 - edge;
   const outside = (x, y) => Math.hypot(x - width / 2, y - height / 2) > radius;
@@ -154,7 +185,8 @@ export function placeLabels(cands, { width, height, kept = new Set(), pad = 6, e
   const count = {};
   for (const c of sorted) {
     const layer = c.label.layer;
-    if ((count[layer] || 0) >= limit(layer)) continue;
+    const group = groupOf(c.label);
+    if ((count[group] || 0) >= limit(group)) continue;
     // Another point of the same name close by: one is enough
     if (placed.some((p) => p.label.name === c.label.name && p.label.layer === layer && Math.hypot(p.x - c.x, p.y - c.y) < sameNameGap)) continue;
     // A city's dot must be clear, and its name takes the first side of the dot that is free
@@ -188,7 +220,7 @@ export function placeLabels(cands, { width, height, kept = new Set(), pad = 6, e
     }
     if (!fit) continue;
     placed.push({ label: c.label, x: c.x, y: c.y, ...fit });
-    count[layer] = (count[layer] || 0) + 1;
+    count[group] = (count[group] || 0) + 1;
   }
   return placed;
 }

@@ -52,6 +52,43 @@ def test_pack_sorts_by_rank_rounds_and_drops_repeats():
     assert packed == {"v": 1, "labels": [["Ay", 1, [10.0, 20.0, 11.0, 21.0]], ["Zed", 5, [1.23, 2.35]]]}
 
 
+def test_seas_lake_ranks_and_the_fine_split():
+    assert bml.sea_name({"name": "SOUTHERN OCEAN"}) == "Southern Ocean"
+    assert bml.sea_name({"name": "Black Sea"}) == "Black Sea"
+    assert bml.sea_name({"name": None}) == ""
+    assert bml.lake_rank(377000) == 0 and bml.lake_rank(580) == 5 and bml.lake_rank(48) == 9
+    assert bml.lake_rank(12) == bml.FINE_RANK and bml.lake_rank(1.2) == 12
+    assert [bml.lake_rank(a) for a in (30000, 900, 90, 9, 1)] == sorted(bml.lake_rank(a) for a in (30000, 900, 90, 9, 1))
+    main, fine = bml.split_fine(
+        [("Pond", 11, [(1.0, 2.0)]), ("Big Lake", 3, [(3.0, 4.0)]), ("Small Bay", 12, [(5.0, 6.0)], "s")]
+    )
+    assert main == {"v": 1, "labels": [["Big Lake", 3, [3.0, 4.0]], ["Small Bay", 12, [5.0, 6.0], "s"]]}
+    assert fine == {"v": 1, "labels": [["Pond", 11, [1.0, 2.0]]]}
+
+
+def test_a_lake_in_both_sources_is_named_once_and_a_sea_is_not_a_lake():
+    pytest.importorskip("shapely")
+
+    def ne(name, rank, lon, lat, d=0.2):
+        ring = [[lon - d, lat - d], [lon + d, lat - d], [lon + d, lat + d], [lon - d, lat + d], [lon - d, lat - d]]
+        return {"properties": {"name": name, "featurecla": "Lake", "scalerank": rank}, "geometry": {"type": "Polygon", "coordinates": [ring]}}
+
+    hydro = [
+        {"name": "Geneva", "area": 580.0, "points": [(6.5, 46.45)], "bbox": (6.1, 46.2, 6.95, 46.55)},
+        {"name": "Thunersee", "area": 48.0, "points": [(7.72, 46.7)], "bbox": (7.6, 46.6, 7.85, 46.75)},
+        {"name": "Caspian Sea", "area": 377000.0, "points": [(50.0, 42.0)], "bbox": (46.7, 36.5, 54.1, 47.2)},
+        {"name": "Outlet Only", "area": 30.0, "points": [(1.0, 1.0)], "bbox": None},
+    ]
+    lakes = [ne("Lake Geneva", 4, 6.53, 46.42, 0.05), ne("Lake Geneva", 4, 6.53, 46.42, 0.05), ne("Lake Nowhere", 7, 20.0, 20.0)]
+    got = {name: (rank, points[0]) for name, rank, points in bml.build_lakes(lakes, hydro, {"caspian sea"})}
+    # Natural Earth's name and rank, HydroLAKES's place; the others each from their one source
+    assert got["Lake Geneva"] == (4, (6.5, 46.45))
+    assert got["Thunersee"] == (9, (7.72, 46.7))
+    assert got["Outlet Only"][0] == 9
+    assert got["Lake Nowhere"][0] == 7
+    assert "Geneva" not in got and "Caspian Sea" not in got and len(got) == 4
+
+
 def test_cell_range_covers_the_cells_a_span_touches():
     side = 1.0 / bml.CELLS
     assert list(bml.cell_range(0.0, side)) == [0]

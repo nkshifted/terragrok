@@ -104,6 +104,6 @@ deploy-site:
 suggestions:
     bash scripts/fetch_suggestions.sh
 
-# Rebuild the Earth map's name layers (viewer/public/labels) from Natural Earth
+# Rebuild the Earth map's name layers (viewer/public/labels) from Natural Earth and HydroLAKES
 map-labels:
-    uv run --with shapely python experiments/build_map_labels.py
+    uv run --with shapely --with pyshp python experiments/build_map_labels.py

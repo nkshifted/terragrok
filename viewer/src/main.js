@@ -41,7 +41,10 @@ import {
 } from './seamAtlas.js';
 import { readoutReliefFactor, reliefConstants } from './earthRelief.js';
 import {
+  FINE_FILES,
+  FINE_WATER_KM,
   LABEL_LAYERS,
+  LAYER_FILES,
   MINIMAP_LABELS,
   buildLabelIndex,
   loadLabelSettings,
@@ -49,9 +52,11 @@ import {
   placeLabels,
   saveLabelSettings,
   showsAt,
+  styleKey,
   toggleAll,
   zoomTextScale,
   unpackLabels,
+  waterBoost,
 } from './mapLabels.js';
 import { MINIMAP_WIDTHS_M, clampZoom, createMinimap, loadMinimapSettings, saveMinimapSettings, zoomButtons } from './minimap.js';
 
@@ -2896,7 +2901,7 @@ function drawMinimap() {
 
 // ---------- Names on the map (mapLabels.js): countries, cities, lakes and rivers ----------
 const labelSettings = loadLabelSettings();
-const labelData = {}; // layer -> the fetch's promise, then its index
+const labelData = {}; // file (LAYER_FILES) -> the fetch's promise, then its index
 const elMapLabels = document.getElementById('map-labels');
 let labelLoads = 0; // counts layers arriving, so the views choose again at once
 const labelXZ = new Map(); // label id -> where it is in this world, or null
@@ -2913,19 +2918,19 @@ function syncNamesSection() {
   const section = document.getElementById('section-names');
   if (section) section.hidden = !namesAvailable();
   document.querySelectorAll('[data-names]').forEach((b) => b.classList.toggle('active', labelSettings[b.dataset.names] === true));
-  for (const layer of LABEL_LAYERS) if (labelSettings[layer] && namesAvailable()) loadLabelLayer(layer);
+  for (const layer of LABEL_LAYERS) if (labelSettings[layer] && namesAvailable()) loadLabelFile(layer, LAYER_FILES[layer][0]);
 }
 
-/** Fetch a layer's names the first time it is wanted. */
-function loadLabelLayer(layer) {
-  labelData[layer] ??= fetch(`/labels/${layer}.json`)
+/** Fetch one of a layer's files the first time it is wanted. */
+function loadLabelFile(layer, file) {
+  labelData[file] ??= fetch(`/labels/${file}.json`)
     .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`${r.status}`))))
     .then((data) => {
-      labelData[layer] = { index: buildLabelIndex(unpackLabels(layer, data)) };
+      labelData[file] = { index: buildLabelIndex(unpackLabels(layer, data, file)) };
       labelLoads += 1;
     })
     .catch(() => {
-      delete labelData[layer]; // try again next time it is turned on
+      delete labelData[file]; // try again next time it is wanted
       showToast('The names could not be loaded');
     });
 }
@@ -2993,7 +2998,18 @@ function createLabelView(box) {
     clear,
     names: () => [...shown.values()].map(({ label }) => `${label.layer}:${label.name}`),
     update(v) {
-      const on = LABEL_LAYERS.filter((l) => labelSettings[l] && labelData[l]?.index);
+      const where = explorerLatLon(v.focus.x, v.focus.z);
+      const viewKm = where ? v.viewUnits * kmPerUnit(where.lat) : Infinity;
+      // The files in play: each layer that is on, and its small names once the view is close enough
+      const on = [];
+      for (const layer of LABEL_LAYERS) {
+        if (!labelSettings[layer]) continue;
+        for (const file of LAYER_FILES[layer]) {
+          if (FINE_FILES.has(file) && !(viewKm <= FINE_WATER_KM)) continue;
+          if (labelData[file]?.index) on.push(file);
+          else loadLabelFile(layer, file);
+        }
+      }
       if (!on.length) {
         if (shown.size) clear();
         return;
@@ -3005,12 +3021,10 @@ function createLabelView(box) {
       if (now - pickedAt >= LABEL_PICK_MS || key !== pickedFor) {
         pickedAt = now;
         pickedFor = key;
-        const where = explorerLatLon(v.focus.x, v.focus.z);
         const cands = [];
         if (where) {
-          const viewKm = v.viewUnits * kmPerUnit(where.lat);
-          for (const layer of on) {
-            for (const label of nearbyLabels(labelData[layer].index, where.lat, where.lon, v.reach)) {
+          for (const file of on) {
+            for (const label of nearbyLabels(labelData[file].index, where.lat, where.lon, v.reach)) {
               if (!showsAt(label, viewKm)) continue;
               const p = screen(label, v);
               if (p) cands.push({ label, x: p.x, y: p.y });
@@ -3021,6 +3035,7 @@ function createLabelView(box) {
           width: v.w,
           height: v.h,
           scale: v.scale,
+          boost: waterBoost(viewKm),
           kept: new Map([...shown].map(([id, s]) => [id, s.side])),
           ...v.place,
         });
@@ -3041,7 +3056,8 @@ function createLabelView(box) {
             continue;
           }
           const el = document.createElement('div');
-          el.className = `map-label ${label.layer} side-${side}${label.capital ? ' capital' : ''}${label.layer === 'cities' && label.rank <= 1 ? ' big' : ''}`;
+          const big = label.kind === 'sea' ? label.rank === 0 : label.layer === 'cities' && label.rank <= 1;
+          el.className = `map-label ${styleKey(label)} side-${side}${label.capital ? ' capital' : ''}${big ? ' big' : ''}`;
           const text = document.createElement('span');
           text.textContent = label.name;
           el.append(text);

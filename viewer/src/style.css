@@ -1410,6 +1410,19 @@ body:not(.earth-view) #controls-help:not([hidden]) ~ .help-fab {
   color: #cdeaff;
 }
 
+/* A sea: bigger and wider-spaced than a lake, so it reads as the larger water; oceans more so */
+.map-label.sea span {
+  font-size: calc(15.5px * var(--label-scale, 1));
+  font-style: italic;
+  font-weight: 500;
+  letter-spacing: 0.14em;
+  color: #a9d6ff;
+}
+.map-label.sea.big span {
+  font-size: calc(17px * var(--label-scale, 1));
+  text-transform: uppercase;
+}
+
 /* The same names in the minimap: inside its circle, small (the size is set from mapLabels.js) */
 #minimap-labels {
   position: absolute;
