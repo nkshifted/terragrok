@@ -128,6 +128,30 @@ def etopo_depth(lon2: np.ndarray, lat2: np.ndarray) -> np.ndarray:
     return out
 
 
+SUBSET_DIR = edl.CACHE_DIR / "depth_subsets"  # regional cut-outs of other depth grids, to compare
+DEPTH = "etopo"
+
+
+@lru_cache(maxsize=1)
+def _subsets(src: str):
+    return [np.load(f) for f in sorted(SUBSET_DIR.glob(f"{src}_*.npz"))]
+
+
+def subset_depth(src: str, lon2: np.ndarray, lat2: np.ndarray) -> np.ndarray:
+    """Heights from a cut-out grid (GEBCO 2026 or SRTM15+ V2.7), bilinear."""
+    out = np.full(lon2.shape, np.nan, dtype=np.float32)
+    lonw = (lon2 + 180.0) % 360.0 - 180.0
+    for d in _subsets(src):
+        z, step = d["z"], float(d["step"])
+        x = (lonw - float(d["lon0"])) / step - 0.5
+        y = (float(d["lat1"]) - lat2) / step - 0.5
+        sel = (x >= -0.5) & (x <= z.shape[1] - 0.5) & (y >= -0.5) & (y <= z.shape[0] - 0.5) & np.isnan(out)
+        out[sel] = map_coordinates(z.astype(np.float32), [y[sel], x[sel]], order=1, mode="nearest")
+    if np.isnan(out).any():
+        raise SystemExit(f"no {src} cut-out covers part of this tile")
+    return out
+
+
 def sample(lons: np.ndarray, lats: np.ndarray, footprint_m, fine: bool, shore_step_m: float) -> tuple[np.ndarray, np.ndarray]:
     """Real heights (m, sea negative) and the land mask on the grid lats x lons."""
     lon2, lat2 = np.meshgrid(lons, lats)
@@ -146,7 +170,7 @@ def sample(lons: np.ndarray, lats: np.ndarray, footprint_m, fine: bool, shore_st
     sea = np.isin(lbl, np.unique(lbl[sea])) & (lbl > 0)
     land = ~sea
 
-    depth = etopo_depth(lon2, lat2).astype(np.float64)
+    depth = (etopo_depth(lon2, lat2) if DEPTH == "etopo" else subset_depth(DEPTH, lon2, lat2)).astype(np.float64)
     shore = np.minimum(distance_transform_edt(sea), SHORE_PX) * shore_step_m
     floor = np.minimum(np.minimum(depth, SEA_CEILING_M), SEA_CEILING_M - shore + shore_step_m)
     return np.where(land, height, floor).astype(np.float32), land
@@ -203,15 +227,19 @@ def install_closeup():
 
 
 def main() -> None:
-    global LAND_FRAC
+    global LAND_FRAC, DEPTH, SHORE_STEP_M
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--worlds", type=Path, required=True)
     ap.add_argument("--tiles", nargs="*", default=[], help="gi,gj ...")
     ap.add_argument("--closeups", nargs="*", default=[], help="name:lat,lon:km[:red_rock] ...")
     ap.add_argument("--today", action="store_true", help="bake the close-ups with today's sources, to compare")
+    ap.add_argument("--depth", default=DEPTH, choices=["etopo", "gebco", "srtm15"], help="sea depth source")
+    ap.add_argument("--shore-step", type=float, default=SHORE_STEP_M, help="0: no forced deepening from the shore")
     ap.add_argument("--land-frac", type=float, default=LAND_FRAC)
     args = ap.parse_args()
     LAND_FRAC = args.land_frac
+    DEPTH = args.depth
+    SHORE_STEP_M = args.shore_step
     if args.worlds.resolve() == eb.VIEWER_WORLDS_DIR.resolve():
         raise SystemExit("not into the real worlds folder")
     args.worlds.mkdir(parents=True, exist_ok=True)
