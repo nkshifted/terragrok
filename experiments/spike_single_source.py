@@ -217,6 +217,29 @@ def install() -> None:
     eb.bake_tile = bake_tile
 
 
+TRUE_FLOOR_OFFSET = -576.0  # world metres: the Mariana Trench at 5% is -547
+TRUE_FLOOR_STEP = 1.0 / 64.0  # 16 bits then reach +448 m, as today
+
+
+def install_true_floor() -> None:
+    """Keep the sea floor at its whole depth (still drawn at 5%), not stopped at -55 world metres;
+    the height file's range is moved down to hold it, at half today's precision."""
+    import tile_pack
+
+    def to_world_heights(elev_m, dry=None, extra_land=None, relief=None):
+        land = elev_m >= 0.0
+        if dry is not None:
+            land = land | (dry >= 0.5)
+        if extra_land is not None:
+            land = land | extra_land
+        scale = eb.V_SCALE if relief is None else eb.V_SCALE * relief
+        return np.where(land, elev_m * scale, np.minimum(elev_m * 0.05, -eb.SEA_MIN_DEPTH)).astype(np.float32)
+
+    eb.to_world_heights = to_world_heights
+    eb.HEIGHT_OFFSET, eb.HEIGHT_STEP = TRUE_FLOOR_OFFSET, TRUE_FLOOR_STEP
+    eb.pack_heights = lambda h: tile_pack.pack_heights(h, TRUE_FLOOR_OFFSET, TRUE_FLOOR_STEP)
+
+
 def install_closeup():
     """The same for earth_closeup: GLO-30 under FINE_BELOW_M a pixel, as today's Copernicus areas."""
     import det_math
@@ -249,6 +272,7 @@ def main() -> None:
     ap.add_argument("--depth", default=DEPTH, choices=["etopo", "gebco", "srtm15"], help="sea depth source")
     ap.add_argument("--shore-step", type=float, default=SHORE_STEP_M, help="0: no forced deepening from the shore")
     ap.add_argument("--land-frac", type=float, default=LAND_FRAC)
+    ap.add_argument("--true-floor", action="store_true", help="map tiles keep the sea floor's whole depth (no -55 m stop)")
     ap.add_argument("--depth-fill", action="store_true", help="depth cells that are land take the nearest sea cell's depth")
     args = ap.parse_args()
     LAND_FRAC = args.land_frac
@@ -260,6 +284,8 @@ def main() -> None:
     args.worlds.mkdir(parents=True, exist_ok=True)
     if args.tiles:
         install()
+        if args.true_floor:
+            install_true_floor()
     for t in args.tiles:
         gi, gj = (int(v) for v in t.split(","))
         t0 = time.perf_counter()
