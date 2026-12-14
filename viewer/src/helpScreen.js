@@ -71,6 +71,7 @@ const EXPLORER_SECTIONS = [
       ['Walk on', 'The land beyond loads as you near it: no edge to the world'],
       ['Go to box', 'Type a latitude and longitude, like 45.98, 7.66 or 33.9S 18.4E'],
       ['Coordinates', 'Where you stand (isometric: under the pointer); click to copy'],
+      ['N / Names on the Map', 'Countries, major cities, lakes and rivers: turn each on with its button, or all with N. Zoom in for more'],
       ['← Earth', 'Back to the globe, to pick somewhere else'],
     ],
   },
@@ -207,6 +208,11 @@ const CREDITS = [
     url: 'https://nsidc.org/data/idbmg4/versions/7',
   },
   {
+    what: 'Place names',
+    text: 'Countries, cities, lakes and rivers: made with Natural Earth, free vector and raster map data (public domain).',
+    url: 'https://www.naturalearthdata.com',
+  },
+  {
     what: 'Explorers and rides',
     text: 'Models by Quaternius and Kenney (CC0). Drawn with three.js.',
     url: 'https://quaternius.com',
@@ -217,7 +223,7 @@ const CREDITS = [
  *  wording above is folded away (HydroSHEDS asks for its statement "in a reasonably prominent manner"). */
 const CREDITS_SUMMARY =
   'Elevation: USGS, NOAA, Copernicus and national surveys (Terrain Tiles); rivers and lakes: HydroSHEDS © WWF; ' +
-  'climate: CHELSA; ice: BedMachine (NASA NSIDC). Open for the full credits.';
+  'climate: CHELSA; ice: BedMachine (NASA NSIDC); names: Natural Earth. Open for the full credits.';
 
 const MODE_NAMES = {
   earth: 'the real Earth',

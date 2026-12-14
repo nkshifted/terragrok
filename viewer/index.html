@@ -15,6 +15,8 @@
   </head>
   <body>
     <canvas id="scene"></canvas>
+    <!-- Country, city, lake and river names, drawn over the scene and under the panels -->
+    <div id="map-labels" aria-hidden="true"></div>
 
     <!-- Top-left HUD: Style & Camera Presets -->
     <aside id="hud-left" class="panel">
@@ -73,6 +75,16 @@
           <button class="seg active" data-style="0">High-Detail</button>
           <button class="seg" data-style="1">Faceted</button>
           <button class="seg" data-style="2">Topo Map</button>
+        </div>
+      </div>
+
+      <!-- Earth only: names from Natural Earth, each layer on its own (mapLabels.js) -->
+      <div class="section" id="section-names" hidden>
+        <div class="label">Names on the Map <span class="hint">[N]</span></div>
+        <div class="btn-row">
+          <button class="seg" data-names="countries" title="Present-day countries and territories">Countries</button>
+          <button class="seg" data-names="cities" title="Major cities; more appear as you zoom in">Cities</button>
+          <button class="seg" data-names="water" title="Lakes and rivers">Lakes, rivers</button>
         </div>
       </div>
 
@@ -214,7 +226,7 @@
       <div><strong>Space</strong> Horse / Car Jump · Glider: Catch the Wind</div>
       <div><strong>C</strong> Change Explorer · <strong>X</strong> Sit / Stand</div>
       <div><strong>Isometric:</strong> <strong>T</strong> / Dbl-Click Move Pin · <strong>F</strong> Find Pin</div>
-      <div><strong>1 / 2 / 3</strong> Camera · <strong>V</strong> Shader · <strong>H</strong> Hide UI · <strong>M</strong> Minimap</div>
+      <div><strong>1 / 2 / 3</strong> Camera · <strong>V</strong> Shader · <strong>H</strong> Hide UI · <strong>M</strong> Minimap · <strong>N</strong> Names</div>
       <div class="help-actions">
         <button type="button" class="help-open-btn" data-help-open title="All the controls, and what each part of the screen does">
           <strong>?</strong> Full help

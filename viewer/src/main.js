@@ -40,6 +40,17 @@ import {
   tileKey,
 } from './seamAtlas.js';
 import { readoutReliefFactor, reliefConstants } from './earthRelief.js';
+import {
+  LABEL_LAYERS,
+  buildLabelIndex,
+  loadLabelSettings,
+  nearbyLabels,
+  placeLabels,
+  saveLabelSettings,
+  showsAt,
+  toggleAll,
+  unpackLabels,
+} from './mapLabels.js';
 import { MINIMAP_WIDTHS_M, clampZoom, createMinimap, loadMinimapSettings, saveMinimapSettings, zoomButtons } from './minimap.js';
 
 // ---------- Renderer & Scene ----------
@@ -938,6 +949,7 @@ window.addEventListener('keydown', (e) => {
     syncMinimapUi();
     if (state.camMode === 'diorama') showToast(minimapSettings.on ? 'Minimap on: it shows outside the isometric view' : 'Minimap off');
   }
+  if (k === 'n' && !e.repeat && namesAvailable()) setLabelLayers(toggleAll(labelSettings), true);
   if (k === 'c') setCharacter(character.presetIndex + 1);
   if (k === 'e') toggleMount();
   if (k === 'x' && !e.repeat) toggleSit();
@@ -1730,6 +1742,7 @@ async function loadWorld(worldId) {
   syncWorldCacheActions();
   syncCloseupSection();
   syncGeoPanel();
+  syncNamesSection();
 
   const { size, worldSpan, maxElev } = meta;
   const climateSize = meta.climateSize || size;
@@ -2809,6 +2822,7 @@ function animate() {
   skyDome.position.copy(camera.position);
 
   updateTelemetry();
+  updateMapLabels();
   renderer.render(scene, camera);
   if (world && minimapShowing()) drawMinimap();
 }
@@ -2876,6 +2890,153 @@ function drawMinimap() {
       }
     }
   );
+}
+
+// ---------- Names on the map (mapLabels.js): countries, cities, lakes and rivers ----------
+const labelSettings = loadLabelSettings();
+const labelData = {}; // layer -> the fetch's promise, then its index
+const elMapLabels = document.getElementById('map-labels');
+const labelEls = new Map(); // label id -> { el, label }
+const labelXZ = new Map(); // label id -> where it is in this world, or null
+let labelXZWorld = null;
+let labelPickedAt = 0;
+const labelVec = new THREE.Vector3();
+const LABEL_PICK_MS = 140;
+const LABEL_REACH_UNITS = 4000; // on foot: how far away a name still shows (about 400 km at the equator)
+
+/** Names are for the real Earth: its tiles and its close-ups. */
+function namesAvailable() {
+  return Boolean(world?.meta?.earth || world?.meta?.closeup);
+}
+
+function syncNamesSection() {
+  const section = document.getElementById('section-names');
+  if (section) section.hidden = !namesAvailable();
+  document.querySelectorAll('[data-names]').forEach((b) => b.classList.toggle('active', labelSettings[b.dataset.names] === true));
+  for (const layer of LABEL_LAYERS) if (labelSettings[layer] && namesAvailable()) loadLabelLayer(layer);
+  labelPickedAt = 0;
+}
+
+/** Fetch a layer's names the first time it is wanted. */
+function loadLabelLayer(layer) {
+  labelData[layer] ??= fetch(`/labels/${layer}.json`)
+    .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`${r.status}`))))
+    .then((data) => {
+      labelData[layer] = { index: buildLabelIndex(unpackLabels(layer, data)) };
+      labelPickedAt = 0;
+    })
+    .catch(() => {
+      delete labelData[layer]; // try again next time it is turned on
+      showToast('The names could not be loaded');
+    });
+}
+
+function setLabelLayers(next, announce) {
+  Object.assign(labelSettings, next);
+  saveLabelSettings(labelSettings);
+  syncNamesSection();
+  if (announce) showToast(LABEL_LAYERS.some((l) => labelSettings[l]) ? 'Names on' : 'Names off');
+}
+
+document.querySelectorAll('[data-names]').forEach((b) =>
+  b.addEventListener('click', () => {
+    setLabelLayers({ [b.dataset.names]: !labelSettings[b.dataset.names] });
+    b.blur(); // so Space jumps rather than pressing the button again
+  })
+);
+
+/** Kilometres of real ground to one world unit, where the view is looking. */
+function kmPerUnit(lat) {
+  const c = world?.meta?.closeup;
+  if (c) return c.km / EARTH_WORLD_SPAN;
+  return (40075.017 / (EARTH_GRID * EARTH_WORLD_SPAN)) * Math.cos((lat * Math.PI) / 180);
+}
+
+/** Where a name is on screen, or null when it is behind the camera, outside this world or too far. */
+function labelScreen(label, w, h) {
+  if (labelXZWorld !== world) {
+    labelXZ.clear();
+    labelXZWorld = world;
+  }
+  let at = labelXZ.get(label.id);
+  if (at === undefined) {
+    at = worldXZAt(label.lat, label.lon);
+    labelXZ.set(label.id, at);
+  }
+  if (!at) return null;
+  // On the ground (the sea's surface over water), so the name stays put as the map turns
+  labelVec.set(at.x, Math.max(sampleHeight(at.x, at.z), 0), at.z);
+  if (state.camMode !== 'diorama' && labelVec.distanceTo(camera.position) > LABEL_REACH_UNITS) return null;
+  labelVec.project(camera);
+  if (labelVec.z > 1 || labelVec.z < -1) return null;
+  return { x: (labelVec.x * 0.5 + 0.5) * w, y: (-labelVec.y * 0.5 + 0.5) * h };
+}
+
+/** Choose the names to show (a few times a second) and move the shown ones with the view (every frame). */
+function updateMapLabels() {
+  if (!elMapLabels) return;
+  const on = namesAvailable() ? LABEL_LAYERS.filter((l) => labelSettings[l] && labelData[l]?.index) : [];
+  if (!on.length) {
+    if (labelEls.size) {
+      for (const { el } of labelEls.values()) el.remove();
+      labelEls.clear();
+    }
+    return;
+  }
+  const w = window.innerWidth;
+  const h = window.innerHeight;
+  const now = performance.now();
+  if (now - labelPickedAt >= LABEL_PICK_MS) {
+    labelPickedAt = now;
+    const iso = state.camMode === 'diorama';
+    const focus = iso ? camRig.dioramaCenter : player.pos;
+    const where = explorerLatLon(focus.x, focus.z);
+    const cands = [];
+    if (where) {
+      // The isometric view's width at its centre; on foot, treat it as a close view: every name near you
+      const viewUnits = iso ? 2 * camRig.dioramaDist * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)) * camera.aspect : 0;
+      const viewKm = iso ? viewUnits * kmPerUnit(where.lat) : 60;
+      // In a close-up one world is a few dozen kilometres: its names are all in the tiles next door
+      const reach = world.meta.closeup ? 1 : iso ? Math.min(3, Math.ceil(viewUnits / EARTH_WORLD_SPAN) + 1) : 2;
+      for (const layer of on) {
+        for (const label of nearbyLabels(labelData[layer].index, where.lat, where.lon, reach)) {
+          if (!showsAt(label, viewKm)) continue;
+          const p = labelScreen(label, w, h);
+          if (p) cands.push({ label, x: p.x, y: p.y });
+        }
+      }
+    }
+    const placed = placeLabels(cands, { width: w, height: h, kept: new Map([...labelEls].map(([id, shown]) => [id, shown.side])) });
+    const keep = new Set(placed.map((p) => p.label.id));
+    for (const [id, shown] of labelEls) {
+      if (keep.has(id)) continue;
+      shown.el.remove();
+      labelEls.delete(id);
+    }
+    for (const { label, side, oy = 0 } of placed) {
+      const shown = labelEls.get(label.id);
+      if (shown) {
+        shown.oy = oy;
+        if (shown.side !== side) {
+          shown.el.classList.replace(`side-${shown.side}`, `side-${side}`);
+          shown.side = side;
+        }
+        continue;
+      }
+      const el = document.createElement('div');
+      el.className = `map-label ${label.layer} side-${side}${label.capital ? ' capital' : ''}${label.layer === 'cities' && label.rank <= 1 ? ' big' : ''}`;
+      const text = document.createElement('span');
+      text.textContent = label.name;
+      el.append(text);
+      elMapLabels.append(el);
+      labelEls.set(label.id, { el, label, side, oy });
+    }
+  }
+  for (const { el, label, oy } of labelEls.values()) {
+    const p = labelScreen(label, w, h);
+    el.style.visibility = p ? '' : 'hidden';
+    if (p) el.style.transform = `translate(${p.x.toFixed(1)}px, ${(p.y + oy).toFixed(1)}px)`;
+  }
 }
 
 // ---------- Boot ----------
@@ -3090,6 +3251,9 @@ window.__terragrok = {
   setStyleMode,
   relocateExplorer: relocateExplorerTo,
   getPlayerPos: () => ({ x: player.pos.x, y: player.pos.y, z: player.pos.z }),
+  // Names on the map: turn layers on or off, and read back what is drawn
+  setLabelLayers: (next) => setLabelLayers(next),
+  getShownLabels: () => [...labelEls.values()].map(({ label }) => `${label.layer}:${label.name}`),
   getDioramaCenter: () => ({ x: camRig.dioramaCenter.x, y: camRig.dioramaCenter.y, z: camRig.dioramaCenter.z }),
   getCameraY: () => camera.position.y,
   isPinVisible: () => explorerPin.visible,

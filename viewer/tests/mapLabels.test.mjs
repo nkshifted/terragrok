@@ -1,0 +1,157 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import { test } from 'node:test';
+import {
+  LABEL_LAYERS,
+  buildLabelIndex,
+  labelBox,
+  labelOrder,
+  loadLabelSettings,
+  nearbyLabels,
+  placeLabels,
+  rankLimit,
+  saveLabelSettings,
+  showsAt,
+  toggleAll,
+  unpackLabels,
+} from '../src/mapLabels.js';
+
+const file = (layer) => new URL(`../public/labels/${layer}.json`, import.meta.url);
+const load = (layer) => unpackLabels(layer, JSON.parse(fs.readFileSync(file(layer), 'utf8')));
+
+test('unpackLabels: one entry per point, capitals marked, junk skipped', () => {
+  const out = unpackLabels('cities', { v: 1, labels: [['Paris', -100, [2.33, 48.87]], ['Lyon', 3, [4.83, 45.77]], ['bad'], ['NaN', 1, [NaN, 2]]] });
+  assert.equal(out.length, 2);
+  assert.deepEqual(out[0], { id: 'cities:Paris:0', layer: 'cities', name: 'Paris', rank: 0, capital: true, main: true, lon: 2.33, lat: 48.87 });
+  assert.equal(out[1].capital, false);
+  const c = unpackLabels('countries', { labels: [['France', 2, [2.5, 46.7, 1.9, 50.6]]] });
+  assert.deepEqual(c.map((l) => [l.id, l.main]), [['countries:France:0', true], ['countries:France:1', false]]);
+  assert.deepEqual(unpackLabels('water', null), []);
+});
+
+test('nearbyLabels finds what is around a place, across 180 degrees too', () => {
+  const labels = unpackLabels('cities', {
+    labels: [['Paris', -100, [2.33, 48.87]], ['Tokyo', -100, [139.75, 35.69]], ['Suva', -100, [178.44, -18.13]], ['Apia', -100, [-171.74, -13.84]]],
+  });
+  const index = buildLabelIndex(labels);
+  assert.deepEqual(nearbyLabels(index, 48.5, 3, 1).map((l) => l.name), ['Paris']);
+  assert.deepEqual(nearbyLabels(index, -16, 179.9, 2).map((l) => l.name).sort(), ['Apia', 'Suva']);
+  assert.deepEqual(nearbyLabels(index, 0, 0, 2), []);
+});
+
+test('far out only the big names are in the running; capitals always are', () => {
+  assert.ok(rankLimit('cities', 500) < rankLimit('cities', 300));
+  assert.ok(rankLimit('cities', 300) < rankLimit('cities', 50));
+  assert.ok(rankLimit('water', 500) < rankLimit('water', 50));
+  assert.equal(rankLimit('countries', 500), 99);
+  const town = { layer: 'cities', rank: 6, capital: false };
+  assert.equal(showsAt(town, 500), false);
+  assert.equal(showsAt(town, 60), true);
+  assert.equal(showsAt({ layer: 'cities', rank: 6, capital: true }, 500), true);
+});
+
+const L = (layer, name, rank, extra = {}) => ({ id: `${layer}:${name}:${extra.n || 0}`, layer, name, rank, capital: false, main: true, ...extra });
+
+test('placeLabels: no overlaps, the more important name wins the spot', () => {
+  const a = L('cities', 'Bigtown', 1);
+  const b = L('cities', 'Smallville', 5);
+  const c = L('cities', 'Faraway', 6);
+  const placed = placeLabels(
+    [
+      { label: b, x: 404, y: 302 },
+      { label: a, x: 400, y: 300 },
+      { label: c, x: 700, y: 500 },
+    ],
+    { width: 1280, height: 720 }
+  );
+  assert.deepEqual(placed.map((p) => p.label.name), ['Bigtown', 'Faraway']);
+  for (let i = 0; i < placed.length; i++) {
+    for (let j = i + 1; j < placed.length; j++) {
+      const p = placed[i];
+      const q = placed[j];
+      assert.ok(p.x1 < q.x0 || q.x1 < p.x0 || p.y1 < q.y0 || q.y1 < p.y0);
+    }
+  }
+});
+
+test('placeLabels: nothing off the screen, one point of a name at a time, a cap per layer', () => {
+  const view = { width: 1280, height: 720 };
+  assert.deepEqual(placeLabels([{ label: L('countries', 'Edgeland', 2), x: 10, y: 300 }], view), []);
+  const repeats = [0, 1, 2].map((n) => ({ label: L('countries', 'France', 2, { n, main: n === 0 }), x: 300 + n * 120, y: 200 + n * 60 }));
+  const one = placeLabels(repeats, view);
+  assert.deepEqual(one.map((p) => p.label.id), ['countries:France:0']);
+  const far = placeLabels([repeats[0], { label: L('countries', 'France', 2, { n: 5, main: false }), x: 1100, y: 600 }], view);
+  assert.equal(far.length, 2);
+  const many = Array.from({ length: 60 }, (_, i) => ({ label: L('cities', `City${i}`, 3), x: 80 + (i % 10) * 115, y: 60 + Math.floor(i / 10) * 110 }));
+  assert.equal(placeLabels(many, view).length, 12);
+  assert.ok(placeLabels(many, { width: 800, height: 600 }).length < 12);
+});
+
+test('placeLabels: a city whose usual side is taken moves its name round the dot', () => {
+  const view = { width: 1280, height: 720 };
+  const country = L('countries', 'Bermuda', 6);
+  const city = L('cities', 'Hamilton', 3);
+  // The country's name is centred just right of the city's dot: the city's name goes left
+  const placed = placeLabels([{ label: country, x: 470, y: 300 }, { label: city, x: 400, y: 300 }], view);
+  assert.deepEqual(placed.map((p) => [p.label.name, p.side]), [['Bermuda', 'centre'], ['Hamilton', 'left']]);
+  // The capital's dot right under its country's name: the country's name steps up, clear of both
+  const both = placeLabels([{ label: country, x: 400, y: 300 }, { label: city, x: 402, y: 301 }], view);
+  assert.deepEqual(both.map((p) => p.label.name), ['Bermuda', 'Hamilton']);
+  assert.ok(both[0].oy < 0 && both[0].y1 < 301 - 4, JSON.stringify(both[0]));
+  assert.ok(both[0].y1 < both[1].y0 || both[0].x1 < both[1].x0 || both[1].x1 < both[0].x0);
+  // A dot under another city's name is not drawn at all
+  const other = L('cities', 'Wide City Name', 1);
+  assert.deepEqual(placeLabels([{ label: other, x: 380, y: 300 }, { label: city, x: 420, y: 301 }], view).map((p) => p.label.name), ['Wide City Name']);
+  // On its own it sits to the right, and stays on a side it already has
+  assert.equal(placeLabels([{ label: city, x: 400, y: 300 }], view)[0].side, 'right');
+  assert.equal(placeLabels([{ label: city, x: 400, y: 300 }], { ...view, kept: new Map([[city.id, 'below']]) })[0].side, 'below');
+});
+
+test('placeLabels: a name already on screen keeps its place over an equal newcomer', () => {
+  const a = L('cities', 'Aaa', 4);
+  const b = L('cities', 'Bbb', 4);
+  const cands = [{ label: a, x: 400, y: 300 }, { label: b, x: 404, y: 302 }];
+  const view = { width: 1280, height: 720 };
+  assert.equal(placeLabels(cands, view)[0].label.name, 'Aaa');
+  assert.equal(placeLabels(cands, { ...view, kept: new Set([b.id]) })[0].label.name, 'Bbb');
+});
+
+test('order: countries before cities before water; capitals and main points first', () => {
+  assert.ok(labelOrder(L('countries', 'X', 6)) < labelOrder(L('cities', 'Y', 0)));
+  assert.ok(labelOrder(L('cities', 'Y', 9)) < labelOrder(L('water', 'Z', 0)));
+  assert.ok(labelOrder(L('cities', 'Cap', 3, { capital: true })) < labelOrder(L('cities', 'Big', 2)));
+  assert.ok(labelOrder(L('countries', 'X', 2)) < labelOrder(L('countries', 'X', 2, { main: false })));
+  assert.ok(labelBox(L('countries', 'Long name here', 2)).w > labelBox(L('countries', 'Short', 2)).w);
+});
+
+test('settings: all off at first, kept between visits, N turns all on or all off', () => {
+  const store = new Map();
+  const storage = { getItem: (k) => store.get(k) ?? null, setItem: (k, v) => store.set(k, v) };
+  assert.deepEqual(loadLabelSettings(storage), { countries: false, cities: false, water: false });
+  saveLabelSettings({ countries: true, cities: false, water: true }, storage);
+  assert.deepEqual(loadLabelSettings(storage), { countries: true, cities: false, water: true });
+  assert.deepEqual(toggleAll({ countries: false, cities: false, water: false }), { countries: true, cities: true, water: true });
+  assert.deepEqual(toggleAll({ countries: false, cities: true, water: false }), { countries: false, cities: false, water: false });
+  assert.deepEqual(loadLabelSettings({ getItem: () => '{bad' }), { countries: false, cities: false, water: false });
+});
+
+test('the shipped files: small, well formed, and Bermuda is on the map', () => {
+  let bytes = 0;
+  for (const layer of LABEL_LAYERS) {
+    bytes += fs.statSync(file(layer)).size;
+    const labels = load(layer);
+    assert.ok(labels.length > 1000, layer);
+    for (const l of labels) assert.ok(Math.abs(l.lon) <= 180 && Math.abs(l.lat) <= 90 && l.name, `${layer} ${l.id}`);
+  }
+  assert.ok(bytes < 400 * 1024, `${bytes} bytes`);
+  const near = (layer, lat, lon) => nearbyLabels(buildLabelIndex(load(layer)), lat, lon, 0).map((l) => l.name);
+  assert.ok(near('countries', 32.3, -64.78).includes('Bermuda'));
+  assert.ok(near('cities', 32.3, -64.78).includes('Hamilton'));
+  assert.ok(near('countries', 36.13, -5.35).includes('Gibraltar'));
+  assert.ok(near('countries', -8.5, 179.2).includes('Tuvalu'));
+  assert.ok(near('water', 46.4, 6.5).includes('Lake Geneva'));
+  assert.ok(near('water', 30.0, 31.2).includes('Nile'));
+  // A country far bigger than the view is named in every part of it
+  assert.ok(near('countries', 61.0, 105.0).includes('Russia'));
+  assert.ok(near('countries', -25.0, 134.0).includes('Australia'));
+});

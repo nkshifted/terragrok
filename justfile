@@ -103,3 +103,7 @@ deploy-site:
 # Download every note from the site's suggestion box to out/suggestions.txt (and .json)
 suggestions:
     bash scripts/fetch_suggestions.sh
+
+# Rebuild the Earth map's name layers (viewer/public/labels) from Natural Earth
+map-labels:
+    uv run --with shapely python experiments/build_map_labels.py
