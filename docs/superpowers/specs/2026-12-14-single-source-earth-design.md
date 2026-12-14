@@ -206,9 +206,12 @@ world heights, lakes, rivers, climate, refinement and packing run as today. What
 
 One more reader of the dry-basin table has to move. `earth_hydro` asks it whether a lake at or
 below sea level is a true inland lake (the Dead Sea keeps its own level) or a coastal lagoon (at
-the sea's). That answer is per lake, so tiles agree. It becomes a small table built once from
-`ground90/`: a lake at or below sea level is inland when the first point of its shore is not sea.
-The table ships to the browser in the index, in place of the dry-basin piece.
+the sea's). That answer is per lake, so tiles agree. It becomes a question to `ground90/`: a lake at or below
+sea level is inland when the first point of its shore is not sea. Only the map bake asks it;
+close-ups cut their lakes with their own code and never used it.
+
+The globe's overview map (`write_overview`) is drawn from Terrarium and the dry-basin table too;
+in stage 1 it is drawn from the same prepared ground, so the globe and the tiles show one coast.
 
 The scripts that found the old defects (`find_source_seams.py`, `review_source_seams.py`,
 `check_source_seams.py`, `size_source_defects.py`) are not on the bake path; they go in stage 3
