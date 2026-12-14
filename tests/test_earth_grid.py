@@ -402,20 +402,17 @@ def test_flat_zero_water_the_coarse_source_calls_land_is_still_water():
     assert float(out[15:45].max()) < 0.0 and float(out[30, 30]) == -FLAT_SEA_UNSOUNDED_M
 
 
-def test_a_dry_basin_keeps_its_true_height():
+def test_land_is_scaled_by_v_scale_also_below_zero_and_sea_by_a_twentieth():
     from earth_bake import V_SCALE, to_world_heights
 
-    elev = np.array([-430.0, -133.0, -40.0, -1.0, 0.0, 30.0, 2000.0], dtype=np.float32)
-    # Not in a basin: below zero is sea bed, squeezed and clear of the surface
-    sea = to_world_heights(elev)
-    assert (sea[:4] <= -0.2).all() and sea[4] == 0.0 and sea[0] > -55.5
+    elev = np.array([-430.0, -133.0, -40.0, -1.0, 30.0, 2000.0], dtype=np.float32)
+    # Sea: a twentieth of the depth, clear of the surface
+    sea = to_world_heights(elev, np.zeros(elev.shape, dtype=bool))
+    assert np.allclose(sea, np.minimum(elev * 0.05, -0.2)) and (sea <= -0.2).all()
 
-    # In one: the same ground is land at its real height, below zero or not
-    inside = to_world_heights(elev, np.ones_like(elev))
+    # Land: the same ground at its real height times V_SCALE, below zero or not
+    inside = to_world_heights(elev, np.ones(elev.shape, dtype=bool))
     assert np.allclose(inside, elev * V_SCALE)
-    # The basin's fringe is one or the other, decided at the half-way mark
-    assert np.array_equal(to_world_heights(elev, np.full_like(elev, 0.3)), sea)
-    assert np.array_equal(to_world_heights(elev, np.full_like(elev, 0.6)), inside)
 
 
 def test_a_river_just_across_the_180_degree_join_is_placed_beside_the_tile():

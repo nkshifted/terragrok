@@ -396,9 +396,9 @@ def test_relief_factor_values():
 
 
 def test_relief_keeps_heights_under_the_ceiling():
-    from tile_pack import HEIGHT_OFFSET, HEIGHT_STEP
+    import earth_bake as eb
 
-    ceiling = HEIGHT_OFFSET + 65535 * HEIGHT_STEP
+    ceiling = eb.MAP_HEIGHT_OFFSET + 65535 * eb.MAP_HEIGHT_STEP
     assert 4528 * 0.03 * float(ei.relief_factor(84.3, 1.0, 0.03)) < ceiling  # Mt Kirkpatrick
     assert 4892 * 0.03 * float(ei.relief_factor(-78.5, 1.0, 0.03)) < ceiling  # Vinson
 

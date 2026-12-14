@@ -15,9 +15,9 @@ import earth_ice as ei  # noqa: E402
 
 def test_relief_doubles_land_and_leaves_sea():
     elev_m = np.array([[1000.0, 10.0, 0.0, -5.0, -800.0]], dtype=np.float32)
-    plain = eb.to_world_heights(elev_m)
-    got = eb.to_world_heights(elev_m, relief=np.full(elev_m.shape, 2.0))
     land = elev_m >= 0.0
+    plain = eb.to_world_heights(elev_m, land)
+    got = eb.to_world_heights(elev_m, land, relief=np.full(elev_m.shape, 2.0))
     assert np.allclose(got[land], 2.0 * plain[land])
     assert np.array_equal(got[~land], plain[~land])
 
@@ -25,14 +25,15 @@ def test_relief_doubles_land_and_leaves_sea():
 def test_relief_applies_to_extra_land_below_zero():
     elev_m = np.array([[-50.0, -50.0]], dtype=np.float32)
     extra = np.array([[True, False]])
-    got = eb.to_world_heights(elev_m, extra_land=extra, relief=np.full(elev_m.shape, 2.0))
+    got = eb.to_world_heights(elev_m, land=extra, relief=np.full(elev_m.shape, 2.0))
     assert np.isclose(got[0, 0], -50.0 * eb.V_SCALE * 2.0)
-    assert got[0, 1] == eb.to_world_heights(elev_m, extra_land=extra)[0, 1]
+    assert got[0, 1] == eb.to_world_heights(elev_m, land=extra)[0, 1]
 
 
 def test_relief_none_is_the_plain_scale():
     elev_m = np.array([[1234.0, -40.0]], dtype=np.float32)
-    assert np.array_equal(eb.to_world_heights(elev_m, relief=None), eb.to_world_heights(elev_m))
+    land = elev_m >= 0.0
+    assert np.array_equal(eb.to_world_heights(elev_m, land, relief=None), eb.to_world_heights(elev_m, land))
 
 
 def _fractional_grid() -> ei.IceGrid:
@@ -85,12 +86,12 @@ def test_relief_constants_match_the_explorer_defaults():
 
 def test_upgrade_action():
     act = eb.upgrade_action
-    assert eb.BAKE_VERSION == 14
-    # 11 to 14 changed every tile with a river or flat sea: nothing older is upgraded, `bake_all` bakes it
-    for bake in (4, 8, 9, 10, 11, 12, 13):
+    assert eb.BAKE_VERSION == 15
+    # 11 to 15 changed every tile with a river or flat sea: nothing older is upgraded, `bake_all` bakes it
+    for bake in (4, 8, 9, 10, 11, 12, 13, 14):
         assert act(bake, in_ice=False, in_old=False, may_exist=True) == "skip"
         assert act(bake, in_ice=True, in_old=True, in_join=True, may_exist=True) == "skip"
-    assert act(14, in_ice=True, in_old=True, in_join=True, may_exist=True) == "skip"
+    assert act(15, in_ice=True, in_old=True, in_join=True, may_exist=True) == "skip"
     assert act(None, in_ice=True, in_old=False, may_exist=True) == "bake"  # a shelf the source called sea
     assert act(None, in_ice=True, in_old=False, may_exist=False) == "skip"  # open sea
 
