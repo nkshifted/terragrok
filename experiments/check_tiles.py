@@ -20,7 +20,8 @@ import tile_pack
 from earth_grid import GRID, tile_id
 
 TOLERANCE = 1.0 / 64.0  # world metres: one height step
-LAND_LAKE = 32  # plane 1 of the masks: inland ground, not sea
+NOT_SEA_HEIGHT = -0.1  # the viewer's SEA_DEPTH: below this, with no lake mask, a point is sea
+NOT_SEA_LAKE = 12  # plane 1 of the masks (u8): above this (the viewer's 0.05) the ground is not sea
 _TILE = re.compile(r"earth_x(\d+)_y(\d+)")
 
 
@@ -36,7 +37,17 @@ def load(worlds: Path, tile_id: str) -> tuple[np.ndarray, np.ndarray, dict]:
 
 
 def is_land(heights: np.ndarray, masks: np.ndarray) -> np.ndarray:
-    return (heights > 0) | (masks[..., 1] >= LAND_LAKE)
+    """Not sea, by the viewer's own test (vehiclePhysics.js: SEA_DEPTH, NOT_SEA_MASK, underSea).
+
+    The viewer calls a point sea only where the height is below -0.1 m and the lake mask is at or
+    below 0.05 (u8 12), so land is the opposite: height above -0.1, or a lake mask above 12.
+    """
+    return (heights > NOT_SEA_HEIGHT) | not_sea_flag(masks)
+
+
+def not_sea_flag(masks: np.ndarray) -> np.ndarray:
+    """Where the lake mask alone says the ground is not sea."""
+    return masks[..., 1] > NOT_SEA_LAKE
 
 
 def land_share(worlds: Path, tile_id: str) -> float:
@@ -44,9 +55,27 @@ def land_share(worlds: Path, tile_id: str) -> float:
     return float(is_land(heights, masks).mean())
 
 
-def edge_diff(a_h: np.ndarray, a_land: np.ndarray, b_h: np.ndarray, b_land: np.ndarray) -> tuple[float, int]:
-    """Largest height difference and number of land/sea disagreements between two 1-D edges."""
-    return float(np.abs(np.asarray(a_h, dtype=np.float64) - np.asarray(b_h, dtype=np.float64)).max()), int(np.count_nonzero(a_land != b_land))
+def edge_diff(
+    a_h: np.ndarray,
+    a_land: np.ndarray,
+    b_h: np.ndarray,
+    b_land: np.ndarray,
+    a_not_sea: np.ndarray | None = None,
+    b_not_sea: np.ndarray | None = None,
+    *,
+    tolerance: float = TOLERANCE,
+) -> tuple[float, int]:
+    """Largest height difference and number of flips between two 1-D edges.
+
+    A flip is a sample where the two land answers differ and either the heights differ by more than
+    `tolerance` or the two tiles' lake-mask not-sea flags differ (`a_not_sea`, `b_not_sea`; absent
+    means no flag). Heights a step apart on either side of the sea threshold are not a flip.
+    """
+    diff = np.abs(np.asarray(a_h, dtype=np.float64) - np.asarray(b_h, dtype=np.float64))
+    a_flag = np.zeros(diff.shape, dtype=bool) if a_not_sea is None else np.asarray(a_not_sea)
+    b_flag = np.zeros(diff.shape, dtype=bool) if b_not_sea is None else np.asarray(b_not_sea)
+    flips = (np.asarray(a_land) != np.asarray(b_land)) & ((diff > tolerance) | (a_flag != b_flag))
+    return float(diff.max()), int(np.count_nonzero(flips))
 
 
 def _baked(worlds: Path) -> set[tuple[int, int]]:
@@ -62,26 +91,28 @@ def _baked(worlds: Path) -> set[tuple[int, int]]:
     return found
 
 
+def _edge_vectors(worlds: Path, key: tuple[int, int]) -> dict[str, tuple[np.ndarray, np.ndarray, np.ndarray]]:
+    """A tile's four edges as (heights, land, not-sea flag): west and east are its first and last column, north and south its first and last row."""
+    h, m, _ = load(worlds, tile_id(*key))
+    land, flag = is_land(h, m), not_sea_flag(m)
+    sides = {"west": (slice(None), 0), "east": (slice(None), -1), "north": (0, slice(None)), "south": (-1, slice(None))}
+    return {name: (h[at].copy(), land[at].copy(), flag[at].copy()) for name, at in sides.items()}
+
+
 def edges(worlds: Path) -> list[dict]:
-    """Every pair of baked tiles that share an edge: east neighbours (wrapping at GRID) and south ones."""
-    baked = _baked(worlds)
-    cache: dict[tuple[int, int], tuple[np.ndarray, np.ndarray]] = {}
+    """Every pair of baked tiles that share an edge: east neighbours (wrapping at GRID) and south ones.
 
-    def get(key: tuple[int, int]) -> tuple[np.ndarray, np.ndarray]:
-        if key not in cache:
-            h, m, _ = load(worlds, tile_id(*key))
-            cache[key] = (h, is_land(h, m))
-        return cache[key]
-
+    Each tile is read once and only its four edge vectors are kept.
+    """
+    baked = sorted(_baked(worlds))
+    kept = {key: _edge_vectors(worlds, key) for key in baked}
     out = []
-    for gi, gj in sorted(baked):
-        a_h, a_land = get((gi, gj))
-        east, south = ((gi + 1) % GRID, gj), (gi, gj + 1)
-        for nb, ia, ib in ((east, (slice(None), -1), (slice(None), 0)), (south, (-1, slice(None)), (0, slice(None)))):
-            if nb not in baked:
+    for gi, gj in baked:
+        for nb, side_a, side_b in ((((gi + 1) % GRID, gj), "east", "west"), ((gi, gj + 1), "south", "north")):
+            if nb not in kept:
                 continue
-            b_h, b_land = get(nb)
-            max_diff, flips = edge_diff(a_h[ia], a_land[ia], b_h[ib], b_land[ib])
+            (a_h, a_land, a_flag), (b_h, b_land, b_flag) = kept[(gi, gj)][side_a], kept[nb][side_b]
+            max_diff, flips = edge_diff(a_h, a_land, b_h, b_land, a_flag, b_flag)
             out.append({"a": tile_id(gi, gj), "b": tile_id(*nb), "maxDiff": max_diff, "flips": flips})
     return out
 
