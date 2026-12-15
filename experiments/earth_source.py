@@ -83,6 +83,11 @@ class GroundSet:
     def tiles(self) -> dict:
         return self._load()["tiles"]
 
+    @property
+    def asked(self) -> list:
+        """The inclusive floor rectangles `[la0, la1, lo0, lo1]` that were cut (lo0 > lo1: wraps the 180 line)."""
+        return self._load()["asked"]
+
     def tile(self, la: int, lo: int) -> tuple[np.ndarray, np.ndarray, Affine] | None:
         """`(heights float32 with sea as 0.0, sea float32 0/1, transform)`, or None where there is no tile."""
         index = self._load()
@@ -136,6 +141,11 @@ class DepthSet:
             self._have = set(self._index["chunks"])
             self._bands = set(self._index["bands"])
         return self._index
+
+    @property
+    def index(self) -> dict:
+        """The depth index: `rows`, `bandRows`, `bands` (the band numbers cut) and the rest of what the cutter wrote."""
+        return self._load()
 
     def _chunk(self, cr: int, cc: int) -> np.ndarray | None:
         index = self._index
@@ -246,6 +256,38 @@ def sample(
     if sea.any():
         elev[sea] = np.minimum(depth.at(lon[sea], lat[sea]), SEA_CEILING_M)
     return elev.astype(np.float32), ~sea
+
+
+def floors_covered(asked: list) -> int:
+    """How many of the 180 x 360 one-degree floors the `asked` rectangles cover, however they overlap or wrap."""
+    seen = np.zeros((180, 360), dtype=bool)  # [la + 90, lo + 180]
+    for la0, la1, lo0, lo1 in asked:
+        cols = np.arange(lo0, lo1 + 1) if lo0 <= lo1 else np.concatenate([np.arange(lo0, 180), np.arange(-180, lo1 + 1)])
+        seen[max(la0, -90) + 90 : min(la1, 89) + 91, cols + 180] = True
+    return int(seen.sum())
+
+
+def prepared_sets_complete(ground: GroundSet, depth: DepthSet) -> list[str]:
+    """What is missing from the planet-wide prepared sets, one sentence each; empty when both are whole.
+
+    Ground must have been cut for every floor (a floor with no tile is open sea, but it must have been
+    asked); depth must hold every band."""
+    problems = []
+    try:
+        got = floors_covered(ground.asked)
+        if got < 180 * 360:
+            problems.append(f"ground set {ground.folder}: only {got} of {180 * 360} one-degree floors were cut")
+    except MissingGround as exc:
+        problems.append(f"ground set: {exc}")
+    try:
+        index = depth.index
+        want = set(range(math.ceil(index["rows"] / index["bandRows"])))
+        lacking = sorted(want - set(index["bands"]))
+        if lacking:
+            problems.append(f"depth set {depth.folder}: bands {lacking} were not cut (first {lacking[0]})")
+    except MissingGround as exc:
+        problems.append(f"depth set: {exc}")
+    return problems
 
 
 _GROUND: dict[str, GroundSet] = {}

@@ -29,7 +29,7 @@ import os
 import sys
 import time
 import urllib.request
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from concurrent.futures import ThreadPoolExecutor
 from functools import lru_cache
 from pathlib import Path
@@ -519,10 +519,11 @@ def read_climate(gi: int, gj: int, n: int = 512, margin: int = 16) -> dict[str, 
     return out
 
 
-# Dry ground below sea level (earth_ocean.py) keeps its true height. What tells the explorer it
-# is not sea is the lake mask: a lake's own water is 255 there, and dry basin ground is this
-# low value, which is enough to keep the sea's surface, boats and beach colours off it
-# (NOT_SEA_MASK in viewer/src/vehiclePhysics.js is the reader; LAKE_MASK_MIN in basins.py).
+# Land below sea level (the source's own ground, any of it, not only the dry basins of the old
+# earth_ocean table) keeps its true height. What tells the explorer it is not sea is the lake mask:
+# a lake's own water is 255 there, and inland ground is this low value, which is enough to keep the
+# sea's surface, boats and beach colours off it (NOT_SEA_MASK in viewer/src/vehiclePhysics.js is the
+# reader; LAKE_MASK_MIN in basins.py).
 INLAND_MASK = 32
 
 
@@ -750,6 +751,32 @@ def write_manifest(worlds_dir: Path = VIEWER_WORLDS_DIR) -> dict:
     return manifest
 
 
+def _sample_grid(
+    lons: np.ndarray,
+    lats: np.ndarray,
+    footprint_per_row: np.ndarray,
+    sample_fn: Callable[[np.ndarray, np.ndarray, np.ndarray], tuple[np.ndarray, np.ndarray]],
+    rows_per_block: int,
+    cols_per_block: int,
+) -> tuple[np.ndarray, np.ndarray]:
+    """`(elev float32, land bool)` over the grid of `lons` by `lats`, sampled a block of rows and columns at a time.
+
+    The sampler holds several arrays per position, so rows come in bands; and it reads every
+    degree between a call's west and east ends (earth_dateline.box_mean), which at the 180 degree line
+    counts a floor twice if one call spans the whole globe. Columns come in blocks too, so none does."""
+    elev = np.empty((len(lats), len(lons)), dtype=np.float32)
+    land = np.empty((len(lats), len(lons)), dtype=bool)
+    for r0 in range(0, len(lats), rows_per_block):
+        r1 = min(r0 + rows_per_block, len(lats))
+        for c0 in range(0, len(lons), cols_per_block):
+            c1 = min(c0 + cols_per_block, len(lons))
+            lon2, lat2 = np.meshgrid(lons[c0:c1], lats[r0:r1])
+            foot2 = np.broadcast_to(np.asarray(footprint_per_row)[r0:r1, None], lon2.shape)
+            e, lnd = sample_fn(lon2.ravel(), lat2.ravel(), foot2.ravel())
+            elev[r0:r1, c0:c1], land[r0:r1, c0:c1] = e.reshape(lon2.shape), lnd.reshape(lon2.shape)
+    return elev, land
+
+
 def write_overview(worlds_dir: Path = VIEWER_WORLDS_DIR, size: int = 4096) -> Path:
     """The map the globe page's Earth picker shows, flat and wrapped on its globe: the whole
     Mercator square as shaded relief."""
@@ -760,22 +787,16 @@ def write_overview(worlds_dir: Path = VIEWER_WORLDS_DIR, size: int = 4096) -> Pa
     lats = np.array([merc_to_lonlat(0.5, v)[1] for v in centres])
     # Each cell averages the ground under its own width, as a tile's samples do
     footprint = EARTH_CIRCUMFERENCE_M / size * np.cos(np.radians(lats))
-    elev = np.empty((size, size), dtype=np.float32)
-    src_land = np.empty((size, size), dtype=bool)
     ground, depth = earth_source.ground("90"), earth_source.depth()
-    for r0 in range(0, size, 256):  # a band of rows at a time: the sampler holds several arrays per position
-        r1 = min(r0 + 256, size)
-        lon2, lat2 = np.meshgrid(lons, lats[r0:r1])
-        foot2 = np.broadcast_to(footprint[r0:r1, None], lon2.shape)
-        e, lnd = earth_source.sample(lon2.ravel(), lat2.ravel(), foot2.ravel(), ground, depth)
-        elev[r0:r1], src_land[r0:r1] = e.reshape(lon2.shape), lnd.reshape(lon2.shape)
+    elev, src_land = _sample_grid(lons, lats, footprint, lambda lo, la, fp: earth_source.sample(lo, la, fp, ground, depth), 256, 512)
     # On the ice sheets BedMachine decides the heights and land against sea, as in the tiles: the
     # ice surface's relief, and sea where the source has slabs of sea ice (82.14N 58.86W)
     ice = ice_at(centres, centres)
     elev, ice_land = apply_ice(elev, ice)
 
-    # Land below sea level (a dry basin) is land, not the sea its height suggests
-    elev = np.where(final_land(src_land, ice, ice_land) & (elev <= 0.0), 1.0, elev)
+    # Land below sea level (a dry basin) is land, not the sea its height suggests; and land under a
+    # metre sits at the tint's green stop, not between it and the sea's blue
+    elev = np.where(final_land(src_land, ice, ice_land) & (elev < 1.0), 1.0, elev)
     # Lakes are drawn from the lake data below; under one, the source may give its bed, which
     # for the Caspian is below sea level and would be tinted as sea
     lake = _lake_coverage(size)
@@ -877,6 +898,10 @@ def bake_all(rows: range, min_free_gb: float, force: bool, drop_cache: bool = Fa
     tiles are skipped, and a tile that fails is reported and left for the next run."""
     import shutil
 
+    # A partly cut set would bake only part of the planet, and a clean-up after it would drop the rest
+    problems = earth_source.prepared_sets_complete(earth_source.ground("90"), earth_source.depth())
+    if problems:
+        raise SystemExit("the prepared sets are not complete, nothing baked:\n  " + "\n  ".join(problems))
     # Every tile over a ground tile is tried. An ice shelf stands on what the ground calls sea, so
     # BedMachine's land is added
     land = candidate_tiles(earth_source.ground("90").tiles) | ice_tiles(margin_px=0, land_only=True)
@@ -924,15 +949,17 @@ def main() -> None:
     ap.add_argument("--all", action="store_true", help="bake every land tile (see --rows)")
     ap.add_argument("--rows", default=f"0,{GRID - 1}", help="with --all: first,last grid row (gj) to bake, inclusive")
     ap.add_argument("--min-free-gb", type=float, default=15.0, help="with --all: stop when the disk has less free than this")
-    ap.add_argument("--drop-cache", action="store_true", help="accepted and ignored: nothing is cached per row now")
+    ap.add_argument("--drop-cache", action="store_true", help="accepted for old scripts and does nothing: nothing is cached per row now")
     ap.add_argument("--place", help="lat,lon of the tile to bake, e.g. 45.98,7.66")
     ap.add_argument("--tile", help="gi,gj of the tile to bake")
     ap.add_argument("--ring", type=int, default=0, help="also bake this many rings of tiles around it")
     ap.add_argument("--force", action="store_true", help="re-bake tiles that already exist")
-    ap.add_argument("--upgrade", action="store_true", help="bake 4-9 -> 10: re-bake only the tiles the newer versions changed")
+    ap.add_argument("--upgrade", action="store_true", help="re-bake only the tiles a recent bake version changed (ice sheets, dry basins, the 180 degree join) and mark the unchanged ones as current; tiles from before bake 15 are left for --all; works on the default tiles folder only")
     ap.add_argument("--worlds", type=Path, default=VIEWER_WORLDS_DIR, help="the folder the tiles are baked into and read from")
     ap.add_argument("--overview", action="store_true", help="write the map the globe page's Earth picker shows")
     args = ap.parse_args()
+    if args.upgrade and args.worlds != VIEWER_WORLDS_DIR:
+        ap.error("--upgrade works on the default tiles folder only: do not give --worlds with it")
     if args.overview:
         print(f"wrote {write_overview(args.worlds)}")
         return

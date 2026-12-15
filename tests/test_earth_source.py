@@ -149,3 +149,40 @@ def test_point_is_sea_reads_the_one_pixel(tmp_path):
     g, _ = _sets(tmp_path, {(10, 20): _tile(100.0, slice(0, 4))}, (10, 10, 19, 20))
     assert src.point_is_sea(20.1, 10.5, g) and not src.point_is_sea(20.9, 10.5, g)
     assert src.point_is_sea(19.5, 10.5, g)  # no tile there
+
+
+def test_floor_counting_minds_wrapping_rectangles():
+    whole = 180 * 360
+    assert src.floors_covered([[-90, 89, -180, 179]]) == whole
+    assert src.floors_covered([[36, 72, -2, 52]]) == 37 * 55
+    # two rectangles that together cover everything, one of them wrapping the 180 line
+    assert src.floors_covered([[-90, 89, 0, 179], [-90, 89, -180, -1]]) == whole
+    assert src.floors_covered([[-90, 0, 100, -100], [1, 89, -180, 179], [-90, 0, -99, 99]]) == whole
+    assert src.floors_covered([[-90, 89, 170, -171]]) == 180 * 20  # a wrap alone: 170..179 and -180..-171
+    assert src.floors_covered([]) == 0
+
+
+def test_a_partly_cut_ground_set_is_reported(tmp_path):
+    g, d = _sets(tmp_path, {(10, 20): _tile(100.0, slice(0, 0))}, (10, 10, 20, 20))
+    problems = src.prepared_sets_complete(g, d)
+    assert len(problems) == 1 and "ground" in problems[0]
+
+
+def test_a_partly_cut_depth_set_is_reported(tmp_path):
+    raw = np.full((180 * 4, 360 * 4), -50, dtype=np.int16)
+    dp.cut_depth(tmp_path, read=lambda a, b: raw[a:b], rows=180 * 4, cols=360 * 4, chunk=16, band_rows=64, reach=2, bands=range(3))
+    d = src.DepthSet(tmp_path / "depth")
+    full = src.GroundSet(tmp_path / "nowhere")
+    problems = src.prepared_sets_complete(full, d)
+    assert any(p.startswith("depth set") and "first 3" in p for p in problems)  # the first missing band is named
+
+
+def test_a_complete_depth_set_reports_no_depth_problem(tmp_path):
+    _g, d = _sets(tmp_path, {(10, 20): _tile(100.0, slice(0, 0))}, (10, 10, 20, 20))
+    assert d.index["bands"] == list(range(12))
+    assert not [p for p in src.prepared_sets_complete(_g, d) if p.startswith("depth set")]
+
+
+def test_sets_that_were_never_cut_are_reported_not_raised(tmp_path):
+    problems = src.prepared_sets_complete(src.GroundSet(tmp_path / "g"), src.DepthSet(tmp_path / "d"))
+    assert len(problems) == 2

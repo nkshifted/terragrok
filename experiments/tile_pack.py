@@ -9,9 +9,11 @@ quarter of that:
   bytes    (masks, climate) one plane per channel, each differenced across, gzipped.
                                                              <id>.masks.u8z, <id>.climate.u8z
 
-The offset and step are fixed for every tile, so two tiles that share an edge sample still
-share it exactly after packing. viewer/src/tilePack.js is the reader; the two must agree, and
-tests/test_tile_pack.py pins a small tile's bytes for both.
+Every tile of one world packs with the same offset and step, so two tiles that share an edge
+sample still share it exactly after packing. The defaults below are the generated worlds' and the
+older tiles'; Earth's map tiles pass their own (offset -576 m, step 1/64 m, to hold the sea floor's
+whole depth), and so do close-ups, and each tile's JSON names them (`packed`).
+viewer/src/tilePack.js is the reader; the two must agree, and tests/test_tile_pack.py pins a small tile's bytes for both.
 """
 
 from __future__ import annotations
@@ -20,7 +22,7 @@ import gzip
 
 import numpy as np
 
-HEIGHT_OFFSET = -64.0  # world metres; the sea floor stops at -55
+HEIGHT_OFFSET = -64.0  # world metres; the default's sea floor stops at -55 (Earth's map tiles pass -576)
 HEIGHT_STEP = 1.0 / 128.0  # world metres; 16 bits reach +448 m, Everest is 265
 
 
@@ -34,7 +36,8 @@ def quantise_heights(h: np.ndarray, offset: float = HEIGHT_OFFSET, step: float =
 
 def pack_heights(h: np.ndarray, offset: float = HEIGHT_OFFSET, step: float = HEIGHT_STEP) -> bytes:
     """(n, n) float heights -> packed bytes. A world with no neighbours (a close-up) may use
-    its own offset and step, recorded in its JSON; Earth's tiles must all use the defaults."""
+    its own offset and step, recorded in its JSON, and so may Earth's map tiles (-576, 1/64); the
+    defaults are for generated worlds and older tiles, and one world's tiles must all use the same."""
     d = quantise_heights(h, offset, step)
     d[1:, :] = d[1:, :] - d[:-1, :].copy()  # uint16 arithmetic wraps, and the reader's does too
     d[:, 1:] = d[:, 1:] - d[:, :-1].copy()
