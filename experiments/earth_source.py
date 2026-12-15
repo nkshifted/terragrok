@@ -39,6 +39,15 @@ SEA_CEILING_M = -1.0  # the sea is never shallower than this
 _NAME = re.compile(r"_([NS])(\d+)_00_([EW])(\d+)_00_DEM$")
 
 
+ZERO_NOISE_M = 1e-4  # a box mean of ground at 0 m can come out a rounding error under 0; real ground below the sea is far past this
+
+
+def lifted(height: np.ndarray) -> np.ndarray:
+    """Land heights with ground at sea level lifted to LAND_MIN_M. Ground a rounding error under 0
+    counts as 0: left alone it would read as land below the sea (the inland mark, scattered)."""
+    return np.where((height > -ZERO_NOISE_M) & (height < LAND_MIN_M), LAND_MIN_M, height)
+
+
 class MissingGround(RuntimeError):
     """The prepared set does not cover what was asked of it."""
 
@@ -251,7 +260,7 @@ def sample(
 
     sea = (seaf + (1.0 - cover)) >= LAND_FRAC
     height = np.where(cover > 1e-9, hsum / np.where(cover > 1e-9, cover, 1.0), 0.0)
-    height = np.where((height >= 0.0) & (height < LAND_MIN_M), LAND_MIN_M, height)
+    height = lifted(height)
     elev = height.copy()
     if sea.any():
         elev[sea] = np.minimum(depth.at(lon[sea], lat[sea]), SEA_CEILING_M)

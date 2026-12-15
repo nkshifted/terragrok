@@ -553,6 +553,19 @@ def to_world_heights(elev_m: np.ndarray, land: np.ndarray, relief: np.ndarray | 
     return np.where(land, elev_m * scale, np.minimum(elev_m * 0.05, -SEA_MIN_DEPTH)).astype(np.float32)
 
 
+def tile_lakes(
+    carved: np.ndarray, lake_mask: np.ndarray, lake_level: np.ndarray, land: np.ndarray, elev_m: np.ndarray
+) -> tuple[np.ndarray, list[dict], int]:
+    """The tile's lake mask, lakes and lake grid (seeded_lakes), with the inland mark on land below
+    sea level. What is ocean is the source's sea (`land` False), never the height: a lake at sea
+    level whose bed is cut below 0 and meets a river bed running to the tile's edge is still a lake
+    (Caxiuana Bay, 1.7S 51.4W, was thrown away but for scattered pixels), and a lake outline that
+    lies over the source's sea is not. `elev_m` is the real ground, before any cutting."""
+    lak_u8, lakes_data, lake_grid = seeded_lakes(carved, lake_mask, lake_level, WORLD_SPAN_M, inland=land)
+    below = land & (elev_m < 0.0)
+    return np.maximum(lak_u8, np.where(below, INLAND_MASK, 0).astype(np.uint8)), lakes_data, lake_grid
+
+
 def climate_on_tile(grid: np.ndarray, n: int, margin: int, clim_margin: int) -> np.ndarray:
     """A climate raster from read_climate (a tile of c samples a side plus `clim_margin`)
     at the tile's own pixels plus `margin`. Pixel k of the tile lies at coarse sample
@@ -656,13 +669,9 @@ def bake_tile(gi: int, gj: int, n: int = TILE_PX, worlds_dir: Path = VIEWER_WORL
         ice_frac = np.nan_to_num(np.ascontiguousarray(ice.ice[crop, crop]), nan=0.0)
 
     hydro_prof = compute_biome_hydrology_profile(carved, temp_c, precip_mm, (n / 512.0) ** 2)
-    # Land below sea level (a dry basin, a lake's bed) is told from sea by this mask
-    inland = np.ascontiguousarray((land & (elev_m < 0.0))[crop, crop])
-    if not inland.any():
-        inland = None
-    lak_u8, lakes_data, lake_grid = seeded_lakes(carved, lake_mask, lake_level, WORLD_SPAN_M, inland=inland)
-    if inland is not None:
-        lak_u8 = np.maximum(lak_u8, np.where(inland, INLAND_MASK, 0).astype(np.uint8))
+    lak_u8, lakes_data, lake_grid = tile_lakes(
+        carved, lake_mask, lake_level, np.ascontiguousarray(land[crop, crop]), np.ascontiguousarray(elev_m[crop, crop])
+    )
     carved, _salt = dry_landlocked_basins(carved, lak_u8)
 
     elev_ao = zoom(carved, 1024.0 / n, order=1).astype(np.float32) if n > 1024 else carved

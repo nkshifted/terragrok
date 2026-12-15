@@ -81,3 +81,43 @@ def test_upgrade_with_another_worlds_folder_is_refused(monkeypatch, tmp_path):
     with pytest.raises(SystemExit) as stopped:
         eb.main()
     assert stopped.value.code == 2
+
+
+def _bay(n=64):
+    """All land at sea level; a lake whose bed (cut below 0) runs out to the tile's edge along a river bed."""
+    carved = np.full((n, n), 0.01 * eb.V_SCALE, dtype=np.float32)
+    lake = np.zeros((n, n), dtype=bool)
+    lake[20:40, 20:40] = True
+    carved[lake] = -1.44
+    carved[30, 40:] = -0.5  # the river bed, below 0 all the way to the edge
+    level = np.where(lake, 0.0, 0.0).astype(np.float32)
+    return carved, lake, level
+
+
+def test_a_lake_at_sea_level_on_land_is_kept_whole_though_its_bed_reaches_the_edge():
+    carved, lake, level = _bay()
+    land = np.ones(carved.shape, dtype=bool)
+    elev_m = np.full(carved.shape, 0.01, dtype=np.float32)
+    lak_u8, lakes, _ = eb.tile_lakes(carved, lake, level, land, elev_m)
+    assert len(lakes) == 1 and lakes[0]["areaCells"] == 400
+    assert (lak_u8[lake] == 255).all() and (lak_u8[~lake] == 0).all()
+
+
+def test_a_lake_outline_over_the_sources_sea_is_not_a_lake():
+    carved, lake, level = _bay()
+    land = np.ones(carved.shape, dtype=bool)
+    land[:, 30:] = False  # the east half is sea, by the source
+    carved[:, 30:] = -2.0
+    elev_m = np.where(land, 0.01, -40.0).astype(np.float32)
+    lak_u8, lakes, _ = eb.tile_lakes(carved, lake, level, land, elev_m)
+    assert len(lakes) == 1 and lakes[0]["areaCells"] == 200
+    assert (lak_u8[:, 30:] == 0).all()
+
+
+def test_only_land_truly_below_sea_level_carries_the_inland_mark():
+    carved, lake, level = _bay()
+    land = np.ones(carved.shape, dtype=bool)
+    elev_m = np.full(carved.shape, 0.01, dtype=np.float32)
+    elev_m[0:4, 0:4] = -3.0
+    lak_u8, _, _ = eb.tile_lakes(carved, np.zeros_like(lake), level, land, elev_m)
+    assert (lak_u8[0:4, 0:4] == eb.INLAND_MASK).all() and lak_u8[4:, 4:].max() == 0

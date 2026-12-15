@@ -186,3 +186,8 @@ def test_a_complete_depth_set_reports_no_depth_problem(tmp_path):
 def test_sets_that_were_never_cut_are_reported_not_raised(tmp_path):
     problems = src.prepared_sets_complete(src.GroundSet(tmp_path / "g"), src.DepthSet(tmp_path / "d"))
     assert len(problems) == 2
+
+
+def test_rounding_noise_under_zero_is_land_at_zero_not_land_below_the_sea():
+    got = src.lifted(np.array([-1.6e-9, 0.0, 0.004, -0.25, 3.0]))
+    np.testing.assert_allclose(got, [src.LAND_MIN_M, src.LAND_MIN_M, src.LAND_MIN_M, -0.25, 3.0])
