@@ -9,7 +9,7 @@ import { buildTerrainClipmapGeometry } from './clipmap.js';
 import { createTileStreamController } from './tileStream.js';
 import { loadTileRasters } from './tilePack.js';
 import { worldsUrl } from './worldsUrl.js';
-import { heightOverLake, isSeaCell, seaMetresPerUnit, seaZone, wadingInSea } from './zones.js';
+import { coastBelow, coastSearchPoints, heightOverLake, isCoast, isSeaCell, seaMetresPerUnit, seaZone, wadingInSea } from './zones.js';
 import { deleteLocal, getLocalFile, hasLocal, isLocalId, listLocal, mergeCloseupLists, saveLocal } from './localCloseups.js';
 import { loadAppMode, parseAppMode, revealAllowed } from './appMode.js';
 import { installHelpScreen } from './helpScreen.js';
@@ -2747,6 +2747,17 @@ function updateTelemetry() {
   else if (player.activity.includes('RIVER') || player.activity === 'WADING') elActivity.classList.add('wading');
   else if (player.activity.includes('DIORAMA')) elActivity.classList.add('diorama');
 
+  // Low ground is a coast only with the sea close by: a lowland far inland is not a beach
+  const onCoast = isCoast(
+    elev,
+    coastBelow(world.meta),
+    coastSearchPoints(pt.x, pt.z).some(([x, z]) => {
+      // A river's bed is cut below the sea's level far inland, out to the faint edge of its
+      // mark: it is not the sea
+      const near = sampleMasks(x, z);
+      return near.river < 1 / 255 && isSeaCell(sampleHeight(x, z), near.lake);
+    })
+  );
   let zone = 'Meadow Plains';
   if (isSeaCell(elev, m.lake)) zone = seaZone(elev);
   else if (elev < 0 && m.lake <= 0.4) zone = 'Basin Below Sea Level';
@@ -2755,7 +2766,7 @@ function updateTelemetry() {
   else if (clim) {
     if (clim.tempC < 1.2) zone = 'Glacial Alpine';
     else if (slope > 28) zone = 'Mountain Cliff';
-    else if (elev < 8) zone = 'Sandy Coast';
+    else if (onCoast) zone = 'Sandy Coast';
     else if (clim.tempC < 6.5) zone = 'Boreal Highlands';
     else if (clim.tempC > 11 && clim.precipMm < 260) zone = 'Warm Dry Steppe';
     else if (clim.precipMm > 340) zone = 'Temperate Forest';
@@ -2763,7 +2774,7 @@ function updateTelemetry() {
   } else {
     if (hNorm > 0.65) zone = 'Alpine Summit';
     else if (slope > 28) zone = 'Mountain Cliff';
-    else if (elev < 8) zone = 'Sandy Coast';
+    else if (onCoast) zone = 'Sandy Coast';
     else if (m.moisture < 0.38) zone = 'Arid Steppe';
     else if (m.moisture > 0.64) zone = 'Woodland Valley';
   }

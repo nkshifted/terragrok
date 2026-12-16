@@ -39,3 +39,30 @@ export function seaMetresPerUnit(meta) {
 export function heightOverLake(height, lakeTop) {
   return lakeTop === null || lakeTop === undefined ? height : Math.max(height, lakeTop);
 }
+
+// A coast is low ground with the sea close by. Low is 8 world metres on a generated world; an
+// Earth tile is drawn to a scale, where that would be 267 m, so there it is 30 real metres.
+const COAST_BELOW_WORLD = 8;
+const COAST_BELOW_REAL_M = 30;
+/** How far, in world metres, the sea may be from a coast (about 5 km on an Earth tile). */
+export const COAST_REACH = 60;
+
+/** The height, in world metres, under which ground beside the sea is a coast. */
+export function coastBelow(meta) {
+  const vScale = meta?.earth?.vScale;
+  return vScale ? COAST_BELOW_REAL_M * vScale : COAST_BELOW_WORLD;
+}
+
+/** The points around (x, z) to look for sea at: eight directions, three distances. */
+export function coastSearchPoints(x, z) {
+  const pts = [];
+  for (let ring = 1; ring <= 3; ring++) {
+    const r = (COAST_REACH * ring) / 3;
+    for (let k = 0; k < 8; k++) pts.push([x + Math.cos((k * Math.PI) / 4) * r, z + Math.sin((k * Math.PI) / 4) * r]);
+  }
+  return pts;
+}
+
+export function isCoast(elevWorld, below, seaNear) {
+  return elevWorld < below && seaNear;
+}

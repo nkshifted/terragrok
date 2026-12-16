@@ -1,6 +1,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { heightOverLake, isSeaCell, seaMetresPerUnit, seaZone, wadingInSea } from '../src/zones.js';
+import {
+  COAST_REACH,
+  coastBelow,
+  coastSearchPoints,
+  heightOverLake,
+  isCoast,
+  isSeaCell,
+  seaMetresPerUnit,
+  seaZone,
+  wadingInSea,
+} from '../src/zones.js';
 
 test('the sea is shallows down to the shelf edge and deep ocean below', () => {
   assert.equal(seaZone(0.3), 'Ocean Shallows');
@@ -34,4 +44,20 @@ test('on a lake the height shown is the water surface, not the bed cut under it'
   assert.equal(heightOverLake(-1.3, -0.87), -0.87); // wading the Caspian's bed
   assert.equal(heightOverLake(-0.5, -0.87), -0.5); // in a boat, or gliding, above the surface
   assert.equal(heightOverLake(-1.3, null), -1.3); // no lake here, or its level is not known
+});
+
+test('a coast is low ground with the sea close by, and low is judged in real metres on Earth', () => {
+  assert.ok(Math.abs(coastBelow({ earth: { vScale: 0.03 } }) - 0.9) < 1e-9); // 30 m
+  assert.equal(coastBelow({}), 8); // a generated world, in its own metres
+  assert.equal(isCoast(0.72, 0.9, false), false); // Marajo's interior: low, but far from the sea
+  assert.equal(isCoast(0.72, 0.9, true), true);
+  assert.equal(isCoast(3, 0.9, true), false); // 100 m up beside the sea is a hill, not a beach
+  assert.equal(isCoast(3, 8, true), true);
+});
+
+test('the points searched for sea ring the place out to the coast reach', () => {
+  const pts = coastSearchPoints(100, -50);
+  assert.equal(pts.length, 24);
+  assert.ok(pts.every(([x, z]) => Math.hypot(x - 100, z + 50) <= COAST_REACH + 1e-9));
+  assert.ok(pts.some(([x, z]) => Math.abs(Math.hypot(x - 100, z + 50) - COAST_REACH) < 1e-9));
 });
