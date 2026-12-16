@@ -247,6 +247,179 @@ def _subset(net: dict[str, np.ndarray], keep: np.ndarray) -> dict[str, np.ndarra
     return out
 
 
+# A river's line runs through a lake as long straight strokes (it was traced over the lake's flat
+# surface), and only the pixels marked lake hide it. So wherever a stroke crossed an island, or cut
+# a corner of the shore, a channel was cut and drawn there (Lake Inari, 68.96N 28.04E).
+LAKE_GAP_STEP_DEG = 0.0005  # the lines are sampled this finely to find where they leave the water
+LAKE_GAP_MAX_KM = 60.0  # ...and are followed this far downstream of a lake for its water to come back
+_GAP_RULES = np.array([1.0, LAKE_GAP_STEP_DEG, LAKE_GAP_MAX_KM], dtype=np.float64)
+
+
+def lake_gaps(net: dict[str, np.ndarray], lakes: dict[str, np.ndarray]) -> tuple[np.ndarray, np.ndarray]:
+    """The stretches of the network that lie between two visits to the same lake's water: water
+    does not leave a lake and come back to it, so they are the line's strokes over an island or a
+    headland, not rivers. Decided here, once, for the whole planet, so every tile skips the same
+    stretches. A stream that rises on an island and runs to the lake is not one.
+
+    Returns (gap_off, gap): reach r's stretches are gap[gap_off[r] : gap_off[r + 1]], each a
+    (from, to) along the reach counted in vertices (1.5 is halfway from vertex 1 to vertex 2)."""
+    from matplotlib.path import Path as MplPath
+
+    off, down = net["off"], net["down"]
+    n_reach = len(off) - 1
+    xy = net["xy"].astype(np.float64)
+    ring_lake, bbox, l_off = lakes["ring_lake"], lakes["bbox"], lakes["off"]
+    empty = np.zeros(n_reach + 1, dtype=np.int64), np.zeros((0, 2), dtype=np.float32)
+    if n_reach == 0 or len(bbox) == 0:
+        return empty
+
+    # Only reaches with a vertex near a lake are sampled
+    cell = 0.1
+    near = np.zeros((3602, 1802), dtype=bool)
+    is_shore = np.ones(len(bbox), dtype=bool)
+    is_shore[1:] = ring_lake[1:] != ring_lake[:-1]
+    for x0, y0, x1, y1 in bbox[is_shore].astype(np.float64):
+        cx0, cx1 = int(math.floor((x0 + 180.0) / cell)), int(math.floor((x1 + 180.0) / cell))
+        cy0, cy1 = int(math.floor((y0 + 90.0) / cell)), int(math.floor((y1 + 90.0) / cell))
+        near[max(cx0, 0) : cx1 + 3, max(cy0, 0) : cy1 + 3] = True  # (the grid is offset by one cell)
+    owner = np.repeat(np.arange(n_reach), np.diff(off))
+    vx = np.clip(np.floor((xy[:, 0] + 180.0) / cell).astype(np.int64) + 1, 0, 3601)
+    vy = np.clip(np.floor((xy[:, 1] + 90.0) / cell).astype(np.int64) + 1, 0, 1801)
+    cand = np.zeros(n_reach, dtype=bool)
+    cand[owner[near[vx, vy]]] = True
+
+    seg = np.diff(xy, axis=0)
+    seg_km = np.hypot(seg[:, 0] * np.cos(np.radians(xy[:-1, 1])), seg[:, 1]) * 111.2
+    cum = np.concatenate([[0.0], np.cumsum(seg_km)])
+    reach_km = cum[np.maximum(off[1:] - 1, off[:-1])] - cum[off[:-1]]
+
+    # ---- Sample the candidates: position, place along the reach in vertices, and in km
+    s_off = np.zeros(n_reach + 1, dtype=np.int64)
+    par_l, pts_l, km_l = [], [], []
+    for r in np.nonzero(cand)[0]:
+        v = xy[off[r] : off[r + 1]]
+        if len(v) < 2:
+            par = np.zeros(len(v))
+        else:
+            d = np.abs(np.diff(v, axis=0)).max(axis=1)
+            k = np.maximum(1, np.ceil(d / LAKE_GAP_STEP_DEG)).astype(np.int64)
+            frac = (np.arange(int(k.sum())) - np.repeat(np.cumsum(k) - k, k)) / np.repeat(k, k)
+            par = np.append(np.repeat(np.arange(len(d)), k) + frac, float(len(d)))
+        at = np.arange(len(v), dtype=np.float64)
+        par_l.append(par)
+        pts_l.append(np.stack([np.interp(par, at, v[:, 0]), np.interp(par, at, v[:, 1])], axis=1) if len(v) else np.zeros((0, 2)))
+        km_l.append(np.interp(par, at, cum[off[r] : off[r + 1]] - cum[off[r]]) if len(v) else np.zeros(0))
+        s_off[r + 1] = len(par)
+    s_off = np.cumsum(s_off)
+    if s_off[-1] == 0:
+        return empty
+    par, pts, km = np.concatenate(par_l), np.concatenate(pts_l), np.concatenate(km_l)
+    del par_l, pts_l, km_l
+
+    # ---- Which lake's water each sample is in (-1: none; an island is not water)
+    key = (np.floor(pts[:, 0] / cell).astype(np.int64) + 4000) * 10000 + np.floor(pts[:, 1] / cell).astype(np.int64) + 2000
+    order = np.argsort(key, kind="stable")
+    uniq, start = np.unique(key[order], return_index=True)
+    bins = {int(k): order[a:b] for k, a, b in zip(uniq, start, np.append(start[1:], len(order)))}
+    lab = np.full(len(pts), -1, dtype=np.int64)
+    for ring in range(len(bbox)):
+        x0, y0, x1, y1 = (float(v) for v in bbox[ring])
+        hit = [
+            bins[k]
+            for cx in range(int(math.floor(x0 / cell)), int(math.floor(x1 / cell)) + 1)
+            for cy in range(int(math.floor(y0 / cell)), int(math.floor(y1 / cell)) + 1)
+            if (k := (cx + 4000) * 10000 + cy + 2000) in bins
+        ]
+        if not hit:
+            continue
+        idx = np.concatenate(hit)
+        lake = int(ring_lake[ring])
+        if not is_shore[ring]:
+            idx = idx[lab[idx] == lake]
+        idx = idx[(pts[idx, 0] >= x0) & (pts[idx, 0] <= x1) & (pts[idx, 1] >= y0) & (pts[idx, 1] <= y1)]
+        if len(idx):
+            inside = MplPath(lakes["xy"][l_off[ring] : l_off[ring + 1]].astype(np.float64)).contains_points(pts[idx])
+            lab[idx[inside]] = lake if is_shore[ring] else -1
+
+    # ---- From each visit to a lake's water, down the river until that water comes back
+    hide = np.zeros(len(pts), dtype=bool)
+    whole = np.zeros(n_reach, dtype=bool)
+    wet = np.zeros(n_reach, dtype=bool)
+    wet[np.unique(np.repeat(np.arange(n_reach), np.diff(s_off))[lab >= 0])] = True
+    for w in np.nonzero(wet)[0]:
+        a, b = int(s_off[w]), int(s_off[w + 1])
+        own = lab[a:b]
+        for lake in np.unique(own[own >= 0]):
+            at_lake = np.nonzero(own == lake)[0]
+            first, last = int(at_lake[0]), int(at_lake[-1])
+            hide[a + first : a + last + 1] |= own[first : last + 1] < 0
+            gone = float(km[b - 1] - km[a + last])
+            path: list[int] = []
+            d = int(down[w])
+            while d >= 0 and gone <= LAKE_GAP_MAX_KM and d not in path and d != w:
+                da, db = int(s_off[d]), int(s_off[d + 1])
+                back = np.nonzero(lab[da:db] == lake)[0]
+                if len(back):
+                    hide[a + last + 1 : b] |= own[last + 1 :] < 0
+                    for mid in path:
+                        ma, mb = int(s_off[mid]), int(s_off[mid + 1])
+                        if mb > ma:
+                            hide[ma:mb] |= lab[ma:mb] < 0
+                        else:
+                            whole[mid] = True
+                    hide[da : da + int(back[0])] |= lab[da : da + int(back[0])] < 0
+                    break
+                path.append(d)
+                gone += float(reach_km[d])
+                d = int(down[d])
+
+    # ---- As stretches of each reach
+    gap_off = np.zeros(n_reach + 1, dtype=np.int64)
+    gaps: list[tuple[float, float]] = []
+    for r in np.nonzero(whole | cand)[0]:
+        a, b = int(s_off[r]), int(s_off[r + 1])
+        if whole[r]:
+            gaps.append((0.0, float(max(off[r + 1] - off[r] - 1, 0))))
+            gap_off[r + 1] = 1
+            continue
+        h = hide[a:b]
+        if not h.any():
+            continue
+        edges = np.flatnonzero(np.diff(np.concatenate([[0], h.astype(np.int8), [0]])))
+        p = par[a:b]
+        for i0, i1 in zip(edges[0::2], edges[1::2] - 1):  # h[i0 : i1 + 1] is one stretch
+            lo = 0.5 * (p[i0 - 1] + p[i0]) if i0 > 0 else float(p[0])
+            hi = 0.5 * (p[i1] + p[i1 + 1]) if i1 + 1 < len(p) else float(p[-1])
+            gaps.append((float(lo), float(hi)))
+        gap_off[r + 1] = len(edges) // 2
+    return np.cumsum(gap_off), np.asarray(gaps, dtype=np.float32).reshape(-1, 2)
+
+
+def lake_gap_tiles(n: int, margin: int) -> np.ndarray:
+    """GRID x GRID booleans [gj, gi]: may a stretch of lake_gaps lie on the tile's padded ground?"""
+    net = load_rivers()
+    bbox = net["bbox"][np.diff(net["gap_off"]) > 0]
+    out = np.zeros((GRID, GRID), dtype=bool)
+    for gj in range(GRID):
+        for gi in range(GRID):
+            out[gj, gi] = len(_hits(bbox, _tile_bounds(gi, gj, n, margin))) > 0
+    return out
+
+
+def _with_lake_gaps(net: dict[str, np.ndarray]) -> dict[str, np.ndarray]:
+    """`net` with `gap_off` and `gap` (see lake_gaps), from a cache beside the network's."""
+    cache = HYDRO_DIR / "rivers_lake_gaps.npz"
+    mark = np.array([len(net["q"]), int(net["id"].sum())], dtype=np.int64)
+    if cache.exists():
+        with np.load(cache) as z:
+            if np.array_equal(z["rules"], _GAP_RULES) and np.array_equal(z["network"], mark):
+                return {**net, "gap_off": z["gap_off"], "gap": z["gap"]}
+    gap_off, gap = lake_gaps(net, load_lakes())
+    print(f"  river network: {len(gap)} stretches between two visits to a lake are not drawn", flush=True)
+    np.savez(cache, rules=_GAP_RULES, network=mark, gap_off=gap_off, gap=gap)
+    return {**net, "gap_off": gap_off, "gap": gap}
+
+
 def load_rivers() -> dict[str, np.ndarray]:
     """The rivers that are drawn, as a network: vertices running downstream, `down` the index
     of the reach each one flows into (-1 at a mouth), `up_off` / `up_idx` the reaches flowing
@@ -259,7 +432,7 @@ def load_rivers() -> dict[str, np.ndarray]:
     if cache.exists():
         with np.load(cache) as z:
             if np.array_equal(z["drawn_rules"], _DRAWN_RULES):
-                _RIVERS = {k: z[k] for k in z.files}
+                _RIVERS = _with_lake_gaps({k: z[k] for k in z.files})
                 return _RIVERS
     import shapefile
 
@@ -283,8 +456,8 @@ def load_rivers() -> dict[str, np.ndarray]:
     out["drawn_rules"] = _DRAWN_RULES
     print(f"  river network: {int(keep.sum())} of {len(keep)} reaches are drawn", flush=True)
     np.savez(cache, **out)
-    _RIVERS = out
-    return out
+    _RIVERS = _with_lake_gaps(out)
+    return _RIVERS
 
 
 def load_lakes() -> dict[str, np.ndarray]:
@@ -566,10 +739,31 @@ def network_rivers(
         start = sum(len(p) for p in before)
         return np.concatenate(before + [own] + after), start, len(own)
 
-    def _snapped(r: int) -> np.ndarray:
+    def _line(r: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """The reach's vertices in pixels, the distance along them, and where its points sit along it."""
         px = _to_px(xy[off[r] : off[r + 1]], gi, gj, n, margin)
         s = np.concatenate([[0.0], np.cumsum(np.hypot(np.diff(px[:, 0]), np.diff(px[:, 1])))])
-        t = np.linspace(0.0, s[-1], max(2, int(math.ceil(s[-1])) + 1))
+        return px, s, np.linspace(0.0, s[-1], max(2, int(math.ceil(s[-1])) + 1))
+
+    gap_off, gap = net.get("gap_off"), net.get("gap")
+
+    def _skipped(r: int) -> np.ndarray:
+        """The reach's points that lie between two visits to one lake's water (lake_gaps), and
+        two more either side: the tile's lake pixels and the lake's outline differ by about one."""
+        _, s, t = _line(r)
+        out = np.zeros(len(t), dtype=bool)
+        if gap_off is None or gap_off[r] == gap_off[r + 1]:
+            return out
+        along = np.interp(t, s, np.arange(len(s), dtype=np.float64)) if s[-1] > 0.0 else np.zeros(len(t))
+        for a, b in gap[gap_off[r] : gap_off[r + 1]]:
+            out |= (along >= a) & (along <= b) if s[-1] > 0.0 else True
+        return binary_dilation(out, iterations=2)
+
+    def shown_water(r: int) -> np.ndarray:
+        return cached("shown", r, lambda r: np.where(_skipped(r), np.inf, water(r)))
+
+    def _snapped(r: int) -> np.ndarray:
+        px, s, t = _line(r)
         if s[-1] <= 0.0:
             rc = np.repeat(px[:1, ::-1], 2, axis=0).astype(np.float64)
         else:
@@ -706,7 +900,7 @@ def network_rivers(
         return cached("width", r, _width)
 
     order = hits[np.lexsort((net["id"][hits], q[hits]))]  # the biggest stamped last, on top
-    courses = [(course(int(r)), water(int(r)), width(int(r))) for r in order]
+    courses = [(course(int(r)), shown_water(int(r)), width(int(r))) for r in order]
 
     # ---- The water the explorer draws: reaches joined into long runs, cut to this tile
     in_tile = set(int(r) for r in hits)
@@ -725,7 +919,7 @@ def network_rivers(
             chain.append(r)
             r = carries_on(r)
         rc = np.concatenate([course(r)[(1 if k else 0) :] for k, r in enumerate(chain)])
-        wy = np.concatenate([water(r)[(1 if k else 0) :] for k, r in enumerate(chain)])
+        wy = np.concatenate([shown_water(r)[(1 if k else 0) :] for k, r in enumerate(chain)])
         wd = np.concatenate([width(r)[(1 if k else 0) :] for k, r in enumerate(chain)])
         sl = np.concatenate([cached("slope", r, _slope)[(1 if k else 0) :] for k, r in enumerate(chain)])
         ir = np.clip(np.rint(rc[:, 0]).astype(np.int64), 0, pad_n - 1)

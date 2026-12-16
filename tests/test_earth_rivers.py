@@ -138,3 +138,73 @@ def test_a_lake_below_sea_level_keeps_its_own_level_only_if_inland(monkeypatch):
     assert mask.any() and set(asked) == {0}
     assert np.allclose(own[mask], -400.0 * v_scale)  # the lake's own level
     assert np.allclose(sea[mask], -400.0 * 0.05)  # a lagoon: the sea's rule
+
+
+def _island_lake() -> dict[str, np.ndarray]:
+    """A square lake, 10..11 E and 50..51 N, with a square island in it (10.4..10.6, 50.4..50.6)."""
+
+    def box(x0, y0, x1, y1):
+        return np.array([(x0, y0), (x1, y0), (x1, y1), (x0, y1), (x0, y0)], dtype=np.float64)
+
+    rings = [box(10.0, 50.0, 11.0, 51.0), box(10.4, 50.4, 10.6, 50.6)]
+    return {
+        "off": np.array([0, 5, 10], dtype=np.int64),
+        "xy": np.concatenate(rings),
+        "bbox": np.array([[r[:, 0].min(), r[:, 1].min(), r[:, 0].max(), r[:, 1].max()] for r in rings]),
+        "ring_lake": np.array([0, 0], dtype=np.int32),
+        "elev": np.array([100.0], dtype=np.float32),
+        "depth": np.array([20.0], dtype=np.float32),
+    }
+
+
+def test_a_river_line_crossing_a_lakes_island_is_marked_from_water_to_water():
+    from earth_hydro import build_network, lake_gaps
+
+    net = build_network(
+        [
+            np.array([(9.5, 50.5), (10.2, 50.5)]),  # 1: into the lake
+            np.array([(10.2, 50.5), (10.5, 50.5)]),  # 2: through the water and onto the island
+            np.array([(10.5, 50.5), (11.5, 50.5)]),  # 3: off the island, through the water, out of the lake
+            np.array([(10.5, 50.45), (10.5, 50.8)]),  # 4: a stream that rises on the island
+        ],
+        [50.0, 50.0, 50.0, 9.0],
+        [1, 2, 3, 4],
+        [2, 3, 0, 0],
+    )
+    gap_off, gap = lake_gaps(net, _island_lake())
+    per = [gap[gap_off[r] : gap_off[r + 1]] for r in range(4)]
+    assert len(per[0]) == 0, "the river above the lake is not between two visits to it"
+    assert len(per[1]) == 1 and len(per[2]) == 1
+    # Reach 2 runs 10.2..10.5: the island starts two thirds along. Reach 3 runs 10.5..11.5: it ends a tenth along
+    assert abs(per[1][0][0] - 2 / 3) < 0.01 and per[1][0][1] == 1.0
+    assert per[2][0][0] == 0.0 and abs(per[2][0][1] - 0.1) < 0.01
+    assert len(per[3]) == 0, "a stream that rises on an island and runs to the lake is a real one"
+
+
+def test_a_marked_stretch_of_a_river_is_neither_cut_nor_drawn(monkeypatch):
+    import earth_hydro
+    from earth_grid import GRID, merc_to_lonlat
+    from river_carve import carve_channels
+
+    n, margin = 257, 96
+    x0 = y0 = 40 * (n - 1)
+    line = np.array([merc_to_lonlat(x / (n - 1) / GRID, (y0 + 128) / (n - 1) / GRID) for x in (x0 + 20, x0 + 240)])
+    net = earth_hydro.build_network([line], [80.0], [1], [0])
+    net["gap_off"] = np.array([0, 1], dtype=np.int64)
+    net["gap"] = np.array([[0.4, 0.6]], dtype=np.float32)  # pixels 108..152 of the tile's row 128
+    monkeypatch.setattr(earth_hydro, "_RIVERS", net)
+    k = np.arange(-margin, n + margin, dtype=np.float64)
+    _, xx = np.meshgrid(k, k, indexing="ij")
+    ground = (60.0 - 0.02 * xx).astype(np.float32)
+    no_lake = np.zeros(ground.shape, dtype=bool)
+    courses, rivers = earth_hydro.network_rivers(ground, no_lake, np.zeros(ground.shape, np.float32), 40, 40, n, margin, 2.34)
+    carved, wet = carve_channels(ground, courses, 2.34)
+    crop = slice(margin, margin + n)
+    cut = (ground - carved)[crop, crop]
+    assert cut[128, 60] > 0.3 and cut[128, 200] > 0.3, "the river is cut either side of the stretch"
+    assert cut[120:137, 114:147].max() == 0.0, "nothing is cut along the marked stretch"
+    assert wet[crop, crop][120:137, 114:147].max() == 0.0
+    span = 2.34 * (n - 1)
+    xs = np.array([(p[0] / span + 0.5) * (n - 1) for r in rivers for p in r["points"]])
+    assert len(rivers) == 2, "the drawn water is two runs, one either side"
+    assert not ((xs > 112) & (xs < 148)).any()

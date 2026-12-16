@@ -78,7 +78,7 @@ MAX_SLOPE_DEG = 72.0
 MANIFEST_NAME = "earth_manifest.json"
 # Raised whenever a change here or in the steps a tile goes through alters what is baked. A tile
 # of an older version is baked again by the next run, so a planet is never left half and half.
-BAKE_VERSION = 15  # 11: flat sea from the coarse soundings, rivers stamped segment by segment; 12: those stamps rounded alike in every tile; 13: river slopes, climate and refinement alike in neighbouring tiles; 14: rivers and lakes cut before the desert dunes, which keep away from them; lake strips too thin to draw left to the river; 15: ground, sea and land from the Copernicus and GEBCO chunk sets, the sea floor's whole depth, heights packed over a wider range
+BAKE_VERSION = 16  # 11: flat sea from the coarse soundings, rivers stamped segment by segment; 12: those stamps rounded alike in every tile; 13: river slopes, climate and refinement alike in neighbouring tiles; 14: rivers and lakes cut before the desert dunes, which keep away from them; lake strips too thin to draw left to the river; 15: ground, sea and land from the Copernicus and GEBCO chunk sets, the sea floor's whole depth, heights packed over a wider range; 16: no river where its line runs between two visits to one lake (over an island or a headland)
 # The map tile's height file spans the deepest trench (-10935 m is -547 here) to above the highest
 # ice (448): 1/64 m a step. Close-ups pack with tile_pack's own, narrower range.
 MAP_HEIGHT_OFFSET = -576.0
@@ -161,80 +161,52 @@ def dry_basin_tiles(margin_px: int = MARGIN_PX) -> np.ndarray:
     return out
 
 
-def upgrade_action(bake: int | None, in_ice: bool, in_old: bool, may_exist: bool, in_join: bool = False) -> str:
+def upgrade_action(bake: int | None, in_gap: bool) -> str:
     """What `upgrade_touched` does with one tile: "bake", "mark" (as this BAKE_VERSION) or "skip".
-    `bake` is the tile's bake, None when there is no tile; `in_ice` that its padded ground touches
-    BedMachine (`ice_tiles`); `in_old` that it is a dry basin or beside the 180 degree join (what
-    versions 5 to 7 changed); `in_join` that it is in a column that meets at the join (what version
-    10 changed: its ground there comes from Copernicus DEM); `may_exist` that land may stand there that the source calls sea (a
-    dry basin, or ice and BedMachine land: `ice_tiles(land_only=True)`)."""
-    if bake is None:
-        return "bake" if may_exist else "skip"  # open sea: never a tile, and no version makes it one
-    if bake == BAKE_VERSION:
+    `bake` is the tile's bake, None when there is no tile; `in_gap` that a river stretch between two
+    visits to a lake (earth_hydro.lake_gaps) lies on its padded ground, which is all bake 16 changed.
+    Bake 15 changed every tile (a new source): anything older is left for `bake_all`."""
+    if bake is None or bake == BAKE_VERSION or bake < 15:
         return "skip"
-    if bake < 15:
-        return "skip"  # 11 to 15 changed every tile with a river or flat sea (13: every tile; 14: every desert or snow tile with water; 15: every tile, a new source): `bake_all` bakes it in full
-    if (in_ice and bake < 9) or (in_old and bake < 7) or in_join:
-        return "bake"  # 8 and 9 changed the ground BedMachine covers, 5 to 7 the basins and the join, 10 the join's ground
-    return "skip" if bake < 4 else "mark"  # older than 4: `bake_all` bakes it in full
+    return "bake" if in_gap else "mark"
 
 
-def upgrade_touched(min_free_gb: float = 15.0) -> None:
-    """Bring a planet from bake 4-9 to this BAKE_VERSION without baking all of it again. Versions
-    5 to 10 each changed only some tiles: 5 and 6 the ground in dry basins below sea level (land,
-    then at its true height), 7 the rivers and lakes beside the 180 degree join, 8 and 9 the ground
-    BedMachine covers (Greenland, Antarctica and their seas: `ice_tiles`; 8 its surface and classes,
-    9 the relief factor, its smooth read and its surface on ice-free land), 10 the ground within
-    1.40625 degrees of 180 (the two join columns; Copernicus DEM, terragrok-0cv). A tile is baked if
-    a version newer than its own touched it: one at bake 7 or 8 only if it touches the ice, one at
-    9 only if it is in a join column. A tile
-    that does not exist yet is baked where ice or BedMachine land may stand on the source's sea (an
-    ice shelf) or where a dry basin is. Every other tile is the same under all these versions and is
-    just marked (`upgrade_action` decides)."""
-    basin = dry_basin_tiles()
-    old = basin.copy()  # what versions 5 to 7 changed
-    join = np.zeros_like(basin)
-    join[:, 0] = join[:, GRID - 1] = True  # the two columns that meet at the join
-    old |= join
-    ice = ice_tiles(margin_px=MARGIN_PX)
-    ice_land = ice_tiles(margin_px=MARGIN_PX, land_only=True)
-    sea_log = CACHE_DIR / "sea_tiles.json"
-    sea = set(json.loads(sea_log.read_text())) if sea_log.exists() else set()
+def upgrade_touched(min_free_gb: float = 15.0, worlds_dir: Path = VIEWER_WORLDS_DIR) -> None:
+    """Bring a planet at bake 15 to this BAKE_VERSION without baking all of it again: the tiles a
+    lake gap touches are baked, every other one is the same under both and is just marked. Safe to
+    stop and run again."""
+    import shutil
 
-    def bake_of(wid: str) -> int | None:
-        p = VIEWER_WORLDS_DIR / f"{wid}.json"
-        return (json.loads(p.read_text()).get("earth") or {}).get("bake") if p.exists() else None
+    from earth_hydro import lake_gap_tiles
 
-    def action(gi: int, gj: int, bake: int | None) -> str:
-        return upgrade_action(bake, bool(ice[gj, gi]), bool(old[gj, gi]), bool(basin[gj, gi] or ice_land[gj, gi]), bool(join[gj, gi]))
-
-    todo = [(gi, gj) for gj in range(GRID) for gi in range(GRID) if ice[gj, gi] or old[gj, gi]]
-    print(f"{len(todo)} tiles touch BedMachine's ice, a dry basin or the 180 degree join ({int(ice.sum())} the ice)", flush=True)
-    done = 0
-    for gi, gj in todo:
-        wid = tile_id(gi, gj)
-        if _is_baked(wid) or action(gi, gj, bake_of(wid)) != "bake":
-            continue
+    gap = lake_gap_tiles(TILE_PX, MARGIN_PX)
+    metas = {}
+    for path in sorted(worlds_dir.glob("earth_x*_y*.json")):
+        if not path.name.endswith((".rivers.json", ".lakes.json")):
+            metas[path] = json.loads(path.read_text())
+    acts = {path: upgrade_action((m.get("earth") or {}).get("bake"), bool(gap[m["earth"]["gj"], m["earth"]["gi"]])) for path, m in metas.items() if m.get("earth")}
+    todo = [path for path, act in acts.items() if act == "bake"]
+    print(f"{len(todo)} of {len(metas)} tiles hold a river stretch between two visits to a lake", flush=True)
+    done = failed = 0
+    for path in todo:
+        e = metas[path]["earth"]
+        free_gb = shutil.disk_usage(worlds_dir).free / 1e9
+        if free_gb < min_free_gb:
+            raise SystemExit(f"stopped before {path.stem}: {free_gb:.1f} GB free is under --min-free-gb {min_free_gb}")
         try:
-            meta = bake_tile(gi, gj)
+            bake_tile(e["gi"], e["gj"], worlds_dir=worlds_dir)
+            done += 1
         except Exception as exc:
-            print(f"  FAILED {wid}: {type(exc).__name__}: {exc}", flush=True)
-            continue
-        sea.discard(wid) if not meta.get("ocean") else sea.add(wid)
-        done += 1
-    sea_log.write_text(json.dumps(sorted(sea)))
+            failed += 1
+            print(f"  FAILED {path.stem}: {type(exc).__name__}: {exc}", flush=True)
     marked = 0
-    for path in VIEWER_WORLDS_DIR.glob("earth_x*_y*.json"):
-        if path.name.endswith((".rivers.json", ".lakes.json")):
-            continue
-        meta = json.loads(path.read_text())
-        e = meta.get("earth") or {}
-        if e.get("bake") is not None and action(e["gi"], e["gj"], e["bake"]) == "mark":
-            e["bake"] = BAKE_VERSION
-            path.write_text(json.dumps(meta, indent=2))
+    for path, act in acts.items():
+        if act == "mark":
+            metas[path]["earth"]["bake"] = BAKE_VERSION
+            path.write_text(json.dumps(metas[path], indent=2))
             marked += 1
-    m = write_manifest()
-    print(f"baked {done} tiles, marked {marked} unchanged ones as bake {BAKE_VERSION}; manifest lists {len(m['tiles'])} tiles", flush=True)
+    m = write_manifest(worlds_dir)
+    print(f"baked {done} tiles ({failed} failed), marked {marked} unchanged ones as bake {BAKE_VERSION}; manifest lists {len(m['tiles'])} tiles", flush=True)
 
 
 def land_tiles() -> np.ndarray:
@@ -963,17 +935,15 @@ def main() -> None:
     ap.add_argument("--tile", help="gi,gj of the tile to bake")
     ap.add_argument("--ring", type=int, default=0, help="also bake this many rings of tiles around it")
     ap.add_argument("--force", action="store_true", help="re-bake tiles that already exist")
-    ap.add_argument("--upgrade", action="store_true", help="re-bake only the tiles a recent bake version changed (ice sheets, dry basins, the 180 degree join) and mark the unchanged ones as current; tiles from before bake 15 are left for --all; works on the default tiles folder only")
+    ap.add_argument("--upgrade", action="store_true", help="bring bake 15 tiles to this bake: re-bake only those the newer bake changed (rivers between two visits to a lake) and mark the rest as current; older tiles are left for --all")
     ap.add_argument("--worlds", type=Path, default=VIEWER_WORLDS_DIR, help="the folder the tiles are baked into and read from")
     ap.add_argument("--overview", action="store_true", help="write the map the globe page's Earth picker shows")
     args = ap.parse_args()
-    if args.upgrade and args.worlds != VIEWER_WORLDS_DIR:
-        ap.error("--upgrade works on the default tiles folder only: do not give --worlds with it")
     if args.overview:
         print(f"wrote {write_overview(args.worlds)}")
         return
     if args.upgrade:
-        upgrade_touched(args.min_free_gb)
+        upgrade_touched(args.min_free_gb, args.worlds)
         return
     if args.all:
         a, b = (int(v) for v in args.rows.split(","))

@@ -75,12 +75,12 @@ def test_sample_grid_never_hands_the_sampler_a_span_of_half_the_globe_and_assemb
     np.testing.assert_array_equal(land, want_l.reshape(lon2.shape))
 
 
-def test_upgrade_with_another_worlds_folder_is_refused(monkeypatch, tmp_path):
+def test_upgrade_works_on_the_worlds_folder_it_is_given(monkeypatch, tmp_path):
+    seen = []
     monkeypatch.setattr(sys, "argv", ["earth_bake.py", "--upgrade", "--worlds", str(tmp_path)])
-    monkeypatch.setattr(eb, "upgrade_touched", lambda *a: (_ for _ in ()).throw(AssertionError("must not run")))
-    with pytest.raises(SystemExit) as stopped:
-        eb.main()
-    assert stopped.value.code == 2
+    monkeypatch.setattr(eb, "upgrade_touched", lambda free, worlds: seen.append(worlds))
+    eb.main()
+    assert seen == [tmp_path]
 
 
 def _bay(n=64):

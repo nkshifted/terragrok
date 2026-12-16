@@ -86,14 +86,14 @@ def test_relief_constants_match_the_explorer_defaults():
 
 def test_upgrade_action():
     act = eb.upgrade_action
-    assert eb.BAKE_VERSION == 15
-    # 11 to 15 changed every tile with a river or flat sea: nothing older is upgraded, `bake_all` bakes it
-    for bake in (4, 8, 9, 10, 11, 12, 13, 14):
-        assert act(bake, in_ice=False, in_old=False, may_exist=True) == "skip"
-        assert act(bake, in_ice=True, in_old=True, in_join=True, may_exist=True) == "skip"
-    assert act(15, in_ice=True, in_old=True, in_join=True, may_exist=True) == "skip"
-    assert act(None, in_ice=True, in_old=False, may_exist=True) == "bake"  # a shelf the source called sea
-    assert act(None, in_ice=True, in_old=False, may_exist=False) == "skip"  # open sea
+    assert eb.BAKE_VERSION == 16
+    # 15 changed every tile (a new source): nothing older is upgraded, `bake_all` bakes it
+    for bake in (4, 10, 14):
+        assert act(bake, in_gap=True) == "skip"
+    assert act(15, in_gap=True) == "bake"  # a river line over a lake's island
+    assert act(15, in_gap=False) == "mark"
+    assert act(16, in_gap=True) == "skip"
+    assert act(None, in_gap=True) == "skip"  # open sea: no version makes it a tile
 
 
 def test_neighbours_read_the_same_climate_on_their_shared_edge():
