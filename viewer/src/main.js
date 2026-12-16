@@ -9,7 +9,7 @@ import { buildTerrainClipmapGeometry } from './clipmap.js';
 import { createTileStreamController } from './tileStream.js';
 import { loadTileRasters } from './tilePack.js';
 import { worldsUrl } from './worldsUrl.js';
-import { seaZone } from './zones.js';
+import { heightOverLake, isSeaCell, seaMetresPerUnit, seaZone, wadingInSea } from './zones.js';
 import { deleteLocal, getLocalFile, hasLocal, isLocalId, listLocal, mergeCloseupLists, saveLocal } from './localCloseups.js';
 import { loadAppMode, parseAppMode, revealAllowed } from './appMode.js';
 import { installHelpScreen } from './helpScreen.js';
@@ -2441,7 +2441,7 @@ function updateOnFoot(dt, forwardInput, rightInput, sprint) {
   const slopeDeg = sampleSlopeDeg(player.pos.x, player.pos.z);
   const m = sampleMasks(player.pos.x, player.pos.z);
   const groundY = sampleHeight(player.pos.x, player.pos.z);
-  const inWater = (groundY < 0.8 && m.lake <= NOT_SEA_MASK) || m.river > 0.42 || m.lake > 0.4;
+  const inWater = wadingInSea(groundY, m.lake) || m.river > 0.42 || m.lake > 0.4;
   const climbing = slopeDeg > 28 && !inWater && groundY > 2.0;
 
   // Any walking key gets a sitter up, as X does; Space does nothing until they are up
@@ -2707,14 +2707,16 @@ function updateTelemetry() {
 
   // The explorer's own height, not the ground's below: in a glider that is the altitude, and in
   // a boat the water's surface rather than the sea bed. The map view reads the ground it points at.
-  const shown = state.camMode === 'diorama' ? elev : player.pos.y;
-  // Real places are drawn to a scale: show the real height, not world units (the sea floor is
-  // squeezed separately, so only land is converted)
+  // On a lake both read its surface: the bed under it is cut to a drawn depth, not a real one
+  const lakeTop = m.lake > 0.4 ? lakeLevelAt(pt.x, pt.z) : null;
+  const shown = heightOverLake(state.camMode === 'diorama' ? elev : player.pos.y, lakeTop);
+  // Real places are drawn to a scale: show the real height, not world units. The sea floor has a
+  // scale of its own, and only where it is the true floor (seaMetresPerUnit)
   const scaleMeta = world?.meta;
   const metresPerUnit = scaleMeta?.closeup?.realMetresPerUnit ?? (scaleMeta?.earth?.vScale ? 1 / scaleMeta.earth.vScale : 1);
   // Dry land below sea level reads in real metres too (-130 m in the Qattara Depression)
-  const onLand = shown > 0 || notSea(player.pos.x, player.pos.z);
-  let shownM = onLand ? (shown / (state.vScale || 1)) * metresPerUnit : shown;
+  const onLand = shown > 0 || notSea(pt.x, pt.z);
+  let shownM = onLand ? (shown / (state.vScale || 1)) * metresPerUnit : (shown / (state.vScale || 1)) * seaMetresPerUnit(scaleMeta);
   // Ice-sheet land was stretched by the bake (earth.relief): read it back as true metres. The
   // constants are planet-wide, and world.meta is the starting tile's (it stays as tiles stream,
   // and a tile marked rather than re-baked has no record), so any Earth tile takes the defaults
@@ -2746,7 +2748,7 @@ function updateTelemetry() {
   else if (player.activity.includes('DIORAMA')) elActivity.classList.add('diorama');
 
   let zone = 'Meadow Plains';
-  if (elev <= 0.5 && m.lake <= NOT_SEA_MASK) zone = seaZone(elev);
+  if (isSeaCell(elev, m.lake)) zone = seaZone(elev);
   else if (elev < 0 && m.lake <= 0.4) zone = 'Basin Below Sea Level';
   else if (m.river > 0.35) zone = 'River Valley';
   else if (m.lake > 0.4) zone = 'Highland Lake';
