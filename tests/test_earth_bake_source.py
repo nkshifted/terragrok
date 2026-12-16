@@ -121,3 +121,19 @@ def test_only_land_truly_below_sea_level_carries_the_inland_mark():
     elev_m[0:4, 0:4] = -3.0
     lak_u8, _, _ = eb.tile_lakes(carved, np.zeros_like(lake), level, land, elev_m)
     assert (lak_u8[0:4, 0:4] == eb.INLAND_MASK).all() and lak_u8[4:, 4:].max() == 0
+
+
+def test_a_sliver_of_a_lake_that_crosses_the_tiles_edge_keeps_its_lake_mark():
+    """The neighbour holds the rest of the lake and marks the shared edge row; so must this tile."""
+    n = 64
+    carved = np.full((n, n), 1.0, dtype=np.float32)
+    lake = np.zeros((n, n), dtype=bool)
+    lake[-1, 30:33] = True  # three cells on the south edge row: the lake's body is next door
+    lake[10, 10:13] = True  # three cells in the open: too small to be a lake
+    carved[lake] = -0.3
+    level = np.zeros((n, n), dtype=np.float32)
+    land = np.ones((n, n), dtype=bool)
+    lak_u8, lakes, _ = eb.tile_lakes(carved, lake, level, land, np.full((n, n), 30.0, dtype=np.float32))
+    assert (lak_u8[-1, 30:33] == 255).all()
+    assert lak_u8[10, 10:13].max() == 0
+    assert len(lakes) == 1 and lakes[0]["areaCells"] == 3

@@ -796,7 +796,10 @@ def seeded_lakes(
     lakes: list[dict] = []
     for cid in range(1, count + 1):
         comp = lbl == cid
-        if int(comp.sum()) < 4:
+        # A piece on the tile's edge is the end of a lake whose body is next door, and the two tiles
+        # must agree on the row they share: it is kept however small
+        on_edge = comp[0].any() or comp[-1].any() or comp[:, 0].any() or comp[:, -1].any()
+        if int(comp.sum()) < 4 and not on_edge:
             continue
         lid = len(lakes) + 1
         lake_id[comp] = lid
