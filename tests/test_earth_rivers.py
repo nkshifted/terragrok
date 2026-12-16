@@ -208,3 +208,30 @@ def test_a_marked_stretch_of_a_river_is_neither_cut_nor_drawn(monkeypatch):
     xs = np.array([(p[0] / span + 0.5) * (n - 1) for r in rivers for p in r["points"]])
     assert len(rivers) == 2, "the drawn water is two runs, one either side"
     assert not ((xs > 112) & (xs < 148)).any()
+
+
+def test_a_point_on_the_end_of_a_marked_stretch_is_hidden_whatever_the_rounding(monkeypatch):
+    """Two tiles work out where a reach's points sit from their own pixel coordinates, so a point
+    exactly on a stretch's end comes out a rounding error to either side. Both must hide it."""
+    import earth_hydro
+    from earth_grid import GRID, merc_to_lonlat
+
+    n, margin = 257, 96
+    x0 = y0 = 40 * (n - 1)
+    line = np.array([merc_to_lonlat(x / (n - 1) / GRID, (y0 + 128) / (n - 1) / GRID) for x in (x0 + 20, x0 + 240)])
+    k = np.arange(-margin, n + margin, dtype=np.float64)
+    _, xx = np.meshgrid(k, k, indexing="ij")
+    ground = (60.0 - 0.02 * xx).astype(np.float32)
+    no_lake = np.zeros(ground.shape, dtype=bool)
+
+    def hidden(start: float) -> np.ndarray:
+        net = earth_hydro.build_network([line], [80.0], [1], [0])
+        net["gap_off"] = np.array([0, 1], dtype=np.int64)
+        net["gap"] = np.array([[start, 0.6]], dtype=np.float32)
+        monkeypatch.setattr(earth_hydro, "_RIVERS", net)
+        courses, _ = earth_hydro.network_rivers(ground, no_lake, np.zeros(ground.shape, np.float32), 40, 40, n, margin, 2.34)
+        return ~np.isfinite(courses[0][1])
+
+    exact = hidden(0.5)  # the reach's middle point sits at 0.5
+    assert exact.any()
+    assert np.array_equal(hidden(0.5 + 2e-7), exact) and np.array_equal(hidden(0.5 - 2e-7), exact)

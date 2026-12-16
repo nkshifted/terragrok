@@ -252,6 +252,7 @@ def _subset(net: dict[str, np.ndarray], keep: np.ndarray) -> dict[str, np.ndarra
 # a corner of the shore, a channel was cut and drawn there (Lake Inari, 68.96N 28.04E).
 LAKE_GAP_STEP_DEG = 0.0005  # the lines are sampled this finely to find where they leave the water
 LAKE_GAP_MAX_KM = 60.0  # ...and are followed this far downstream of a lake for its water to come back
+LAKE_GAP_END_SLACK = 1e-6  # in vertices: far more than the rounding, far less than a point
 _GAP_RULES = np.array([1.0, LAKE_GAP_STEP_DEG, LAKE_GAP_MAX_KM], dtype=np.float64)
 
 
@@ -755,8 +756,10 @@ def network_rivers(
         if gap_off is None or gap_off[r] == gap_off[r + 1]:
             return out
         along = np.interp(t, s, np.arange(len(s), dtype=np.float64)) if s[-1] > 0.0 else np.zeros(len(t))
+        # A point on a stretch's end is in it: each tile places the points from its own pixel
+        # coordinates, a rounding error apart, and neighbours must hide the same ones
         for a, b in gap[gap_off[r] : gap_off[r + 1]]:
-            out |= (along >= a) & (along <= b) if s[-1] > 0.0 else True
+            out |= (along >= a - LAKE_GAP_END_SLACK) & (along <= b + LAKE_GAP_END_SLACK) if s[-1] > 0.0 else True
         return binary_dilation(out, iterations=2)
 
     def shown_water(r: int) -> np.ndarray:
