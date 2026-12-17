@@ -19,16 +19,14 @@ tiles: there are few of them, and the Earth map links to them.
 from __future__ import annotations
 
 import argparse
-import io
 import json
 import math
 import sys
 import time
-from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import numpy as np
-from scipy.ndimage import binary_dilation, distance_transform_edt, gaussian_filter, label, map_coordinates, zoom
+from scipy.ndimage import distance_transform_edt, gaussian_filter, map_coordinates, zoom
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -39,18 +37,13 @@ from earth_bake import (  # noqa: E402
     MAX_SLOPE_DEG,
     INLAND_MASK,
     SEA_MIN_DEPTH,
-    TERRARIUM_URL,
-    _fetch,
-    area_boxes,
-    coarse_on_mosaic,
-    sea_level_water,
+    final_land,
 )
 import det_math  # noqa: E402
 import earth_copernicus  # noqa: E402
-import earth_dateline  # noqa: E402
 from earth_grid import EARTH_CIRCUMFERENCE_M, MAX_LAT_DEG, WORLD_SPAN_M  # noqa: E402
 from earth_ice import apply_ice, ice_at  # noqa: E402
-from earth_ocean import dry_weight  # noqa: E402
+import earth_source  # noqa: E402
 from earth_hydro import RIVER_MIN_CMS, _hits, load_lakes, load_rivers  # noqa: E402
 from paths import VIEWER_WORLDS_DIR  # noqa: E402
 from tile_pack import pack_heights, pack_planes  # noqa: E402
@@ -79,16 +72,6 @@ CLOSEUPS: dict[str, dict] = {
 }
 
 
-def _source_tile(z: int, x: int, y: int) -> np.ndarray:
-    from PIL import Image
-
-    n = 2**z
-    dest = CACHE_DIR / "terrarium" / str(z) / str(x % n) / f"{y}.png"
-    _fetch(TERRARIUM_URL.format(z=z, x=x % n, y=y), dest)
-    rgb = np.asarray(Image.open(io.BytesIO(dest.read_bytes())).convert("RGB")).astype(np.float32)
-    return rgb[..., 0] * 256.0 + rgb[..., 1] + rgb[..., 2] / 256.0 - 32768.0
-
-
 def window_centre(lon: float, lat: float) -> tuple[float, float]:
     """earth_grid.lonlat_to_merc, with det_math's log and sin / cos so the browser bake gets the same
     bits (the map tiles keep earth_grid's)."""
@@ -101,37 +84,35 @@ def _lonlat(u: float, v: float) -> tuple[float, float]:
     return float(u) * 360.0 - 180.0, float(det_math.merc_lat(float(v)))
 
 
-def read_elevation(u: np.ndarray, v: np.ndarray, real_m_per_px: float) -> np.ndarray:
-    """Real elevation (m) at Mercator positions u (columns) x v (rows)."""
-    lat = float(det_math.merc_lat(float(v[len(v) // 2])))
-    # The coarsest zoom whose pixels are no bigger than ours
-    z = det_math.ceil_log2(EARTH_CIRCUMFERENCE_M * float(det_math.cos(lat * det_math.RAD)) / (256.0 * real_m_per_px))
-    z = min(max(z, 0), 15)
-    world_px = 256 * 2**z
-    sx, sy = u * world_px - 0.5, v * world_px - 0.5
-    tx0, tx1 = int(math.floor(sx[0] / 256)) - 1, int(math.floor(sx[-1] / 256)) + 1
-    ty0, ty1 = int(math.floor(sy[0] / 256)) - 1, int(math.floor(sy[-1] / 256)) + 1
-    jobs = [(z, tx, ty) for ty in range(ty0, ty1 + 1) for tx in range(tx0, tx1 + 1)]
-    with ThreadPoolExecutor(max_workers=16) as pool:
-        tiles = list(pool.map(lambda j: _source_tile(*j), jobs))
-    w = tx1 - tx0 + 1
-    mosaic = np.vstack([np.hstack(tiles[r * w : (r + 1) * w]) for r in range(ty1 - ty0 + 1)])
-    mosaic = sea_level_water(mosaic, coarse_on_mosaic(tx0, ty0, mosaic.shape, z))  # flat sea in the source
-    step = float(sx[1] - sx[0])
-    if step > 1.0:
-        mosaic = gaussian_filter(mosaic, sigma=0.42 * step)
-    yy, xx = np.meshgrid(sy - ty0 * 256, sx - tx0 * 256, indexing="ij")
-    print(f"  elevation: zoom {z}, {len(jobs)} source tiles, {step:.2f} source px per pixel", flush=True)
-    elev = map_coordinates(mosaic, [yy, xx], order=1, mode="nearest").astype(np.float32)
-    # Near 180 degrees Terrarium is misplaced: the ground there comes from earth_dateline
+def read_ground(u: np.ndarray, v: np.ndarray, real_m_per_px: float) -> tuple[np.ndarray, np.ndarray]:
+    """`(elev_m float32, land bool)` at Mercator positions u (columns) x v (rows), from the prepared ground
+    (GLO-30 where a pixel is under FINE_BELOW_M across, else GLO-90) and depth, as the map tiles read them."""
+    which = "30" if real_m_per_px < earth_copernicus.FINE_BELOW_M else "90"
     lons = np.asarray(u, dtype=np.float64) * 360.0 - 180.0
-    lats = det_math.merc_lat(v)
-    # North of 60 N and in the source's bad boxes the ground comes from Copernicus: GLO-30 where a
-    # pixel is under FINE_BELOW_M across. Then the 180-degree strip, which wins.
-    elev = earth_copernicus.blend_copernicus(
-        elev, lons, lats, real_m_per_px, real_m_per_px < earth_copernicus.FINE_BELOW_M, area_boxes(), det=True
-    )
-    return earth_dateline.blend_dateline(elev, lons, lats, real_m_per_px, det=True)
+    lats = det_math.merc_lat(np.asarray(v, dtype=np.float64))
+    lon, lat = np.meshgrid(lons, lats)
+    earth_source.ensure_cut(which, lon, lat, real_m_per_px)
+    elev, land = earth_source.sample(lon.ravel(), lat.ravel(), real_m_per_px, earth_source.ground(which), earth_source.depth(), det=True)
+    print(f"  ground: the {which} m set, {real_m_per_px:.1f} m per pixel", flush=True)
+    return elev.reshape(lat.shape), land.reshape(lat.shape)
+
+
+def closeup_heights(elev_m: np.ndarray, land: np.ndarray, units_per_m: float) -> np.ndarray:
+    """World heights: land to scale; the sea bed at half its real depth, always clear of the surface."""
+    scaled = elev_m * units_per_m
+    return np.where(land, scaled, np.minimum(scaled * 0.5, -SEA_MIN_DEPTH)).astype(np.float32)
+
+
+class ReliefTooGreat(ValueError):
+    """The window's heights do not fit the 16-bit height file."""
+
+
+def check_relief(carved: np.ndarray) -> float:
+    """The height offset the file starts from (just under the lowest ground), or ReliefTooGreat."""
+    height_offset = float(math.floor(float(carved.min())) - 8.0)
+    if float(carved.max()) - height_offset >= 65535 * HEIGHT_STEP:
+        raise ReliefTooGreat("relief too great for the packed heights")
+    return height_offset
 
 
 def read_climate(u: np.ndarray, v: np.ndarray) -> dict[str, np.ndarray]:
@@ -152,37 +133,6 @@ def read_climate(u: np.ndarray, v: np.ndarray) -> dict[str, np.ndarray]:
             rr, cc = np.meshgrid((lats - tr.f) / tr.e - 0.5, (lons - tr.c) / tr.a - 0.5, indexing="ij")
             out[key] = map_coordinates(val, [rr, cc], order=1, mode="nearest").astype(np.float32)
     return out
-
-
-DRY_REACH_M = 3000.0  # dry basin ground spreads this far over low ground the coarse field misses
-
-
-def dry_ground(elev_m: np.ndarray, dry: np.ndarray | None, real_m_per_px: float) -> np.ndarray | None:
-    """Where the close-up's ground below sea level is dry land (or a lake of its own), not sea:
-    earth_ocean's dry basins (`dry`, its dry_weight here, or None), spread up to DRY_REACH_M over
-    neighbouring ground below sea level. The basins are found on cells of about 2 km, so a shore
-    strip of a low lake (the Sea of Galilee's east shore) can fall outside them; the reach stops
-    a nearby real coast from being taken in. Low ground walled off from the window's edge by dry
-    ground joins it. None when no ground here is in a dry basin."""
-    if dry is None:
-        return None
-    seed = dry >= 0.5
-    if not seed.any():
-        return None
-    below = elev_m < 0.0
-    conn8 = np.ones((3, 3), dtype=bool)
-    steps = int(math.ceil(DRY_REACH_M / real_m_per_px))
-    inland = binary_dilation(seed, structure=conn8, iterations=steps, mask=below)
-    # Low ground the sea could reach only across dry ground (a gully into the Dead Sea's shore)
-    # is dry ground too; low ground that reaches the window's edge by itself stays sea
-    lbl, count = label(below & ~inland, structure=conn8)
-    if count:
-        edge = np.unique(np.concatenate([lbl[0], lbl[-1], lbl[:, 0], lbl[:, -1]]))
-        touching = np.unique(lbl[binary_dilation(inland, structure=conn8) & (lbl > 0)])
-        enclosed = np.setdiff1d(touching, edge)
-        if enclosed.size:
-            inland |= np.isin(lbl, enclosed)
-    return inland
 
 
 def real_lakes(elev: np.ndarray, u: np.ndarray, v: np.ndarray, units_per_m: float) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
@@ -315,16 +265,16 @@ def bake_closeup(
     k = (np.arange(-margin, n + margin, dtype=np.float64) / (n - 1) - 0.5) * 2.0 * half
     u, v = cu + k, cv + k
 
-    elev_m = read_elevation(u, v, real_m_per_px)
+    src_elev_m, src_land = read_ground(u, v, real_m_per_px)
     ice = ice_at(u, v)
-    elev_m, _ice_land = apply_ice(elev_m, ice)
-    # Ground below sea level that the sea cannot reach (the Jordan valley, the Dead Sea, Death
-    # Valley: earth_ocean.py) is land at its true height, as in the planet's tiles
-    inland_pad = dry_ground(elev_m, dry_weight(u, v), real_m_per_px)
-    land = elev_m >= 0.0 if inland_pad is None else (elev_m >= 0.0) | inland_pad
-    # Land to scale; the sea bed at half its real depth (a fjord is a kilometre deep), always
-    # clear of the surface
-    elev = np.where(land, elev_m * units_per_m, np.clip(elev_m * units_per_m * 0.5, -120.0, -SEA_MIN_DEPTH)).astype(np.float32)
+    elev_m, ice_land = apply_ice(src_elev_m, ice)
+    # Ground below sea level that is land (the Jordan valley, the Dead Sea, Death Valley: the prepared
+    # ground says which) is land at its true height, as in the planet's tiles
+    land = final_land(src_land, ice, ice_land)
+    inland_pad = land & (elev_m < 0.0)
+    if not inland_pad.any():
+        inland_pad = None
+    elev = closeup_heights(elev_m, land, units_per_m)
     elev = _relax_angle_of_repose(elev, cell_size_m=WORLD_SPAN_M / n, max_slope_deg=MAX_SLOPE_DEG, iterations=6)
 
     clim = read_climate(u, v)
@@ -371,8 +321,7 @@ def bake_closeup(
 
     worlds_dir.mkdir(parents=True, exist_ok=True)
     climate_n = 512
-    height_offset = float(math.floor(float(carved.min())) - 8.0)
-    assert float(carved.max()) - height_offset < 65535 * HEIGHT_STEP, "relief too great for the packed heights"
+    height_offset = check_relief(carved)
     ice_frac = ice_cover = None
     if ice is not None:  # finite only: a NaN would pack as full ice
         ice_cover = np.nan_to_num(np.ascontiguousarray(ice.cover[crop, crop]), nan=0.0)
@@ -415,6 +364,7 @@ def bake_closeup(
             "lonDeg": lon,
             "km": km,
             "realMetresPerUnit": round(1.0 / units_per_m, 3),
+            "seaMetresPerUnit": round(2.0 / units_per_m, 3),  # the sea floor is at half scale
             "redRock": red_rock,
         },
         "landmarks": find_landmarks(carved, riv_u8, lak_u8, lakes_data, rivers_data, WORLD_SPAN_M),

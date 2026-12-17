@@ -303,11 +303,41 @@ _GROUND: dict[str, GroundSet] = {}
 _DEPTH: list[DepthSet] = []
 
 
-def ground(which: str = "90") -> GroundSet:
-    """The ground set under PIECES_DIR, made once."""
+def _ground_set(which: str) -> GroundSet:
     if which not in _GROUND:
         _GROUND[which] = GroundSet(PIECES_DIR / gp.GROUND_FOLDERS[which], cache_tiles=64 if which == "90" else 16)  # a 90 m tile is small
     return _GROUND[which]
+
+
+def ground(which: str = "90") -> GroundSet:
+    """The ground set under PIECES_DIR, made once."""
+    return _ground_set(which)
+
+
+def ensure_cut(which: str, lon: np.ndarray, lat: np.ndarray, footprint_m: float) -> None:
+    """Cuts the ground a sample at these positions (boxes `footprint_m` across) would read, when the set `which`
+    was not cut there yet. The cut is the smallest inclusive floor rectangle holding every box (lon0 > lon1 when
+    it crosses 180 degrees); the set is forgotten afterwards so the next `ground(which)` reads the new index."""
+    lon = (np.asarray(lon, dtype=np.float64).ravel() + 180.0) % 360.0 - 180.0
+    lat = np.asarray(lat, dtype=np.float64).ravel()
+    half_lat = footprint_m / 2.0 / edl.M_PER_DEG
+    half_lon = float(edl.half_lon_deg(np.float64(half_lat), np.float64(np.abs(lat).max()), det=True))
+    la0, la1 = math.floor(lat.min() - half_lat), math.floor(lat.max() + half_lat)
+    la0, la1 = max(la0, -90), min(la1, 89)
+    if float(lon.max() - lon.min()) > 180.0:  # the positions are on both sides of the 180 line
+        lo0, lo1 = math.floor(lon[lon >= 0].min() - half_lon), math.floor(lon[lon < 0].max() + half_lon)
+    else:
+        lo0, lo1 = math.floor(lon.min() - half_lon), math.floor(lon.max() + half_lon)
+    lo0, lo1 = (lo0 + 180) % 360 - 180, (lo1 + 180) % 360 - 180
+    try:
+        asked = _ground_set(which).asked
+    except MissingGround:
+        asked = []
+    lons = range(lo0, lo1 + 1) if lo0 <= lo1 else [*range(lo0, 180), *range(-180, lo1 + 1)]
+    if all(_in_asked(asked, la, lo) for la in range(la0, la1 + 1) for lo in lons):
+        return
+    gp.cut_ground(PIECES_DIR, which, (la0, la1, lo0, lo1))
+    _GROUND.pop(which, None)
 
 
 def depth() -> DepthSet:

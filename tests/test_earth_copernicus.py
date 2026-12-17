@@ -300,22 +300,6 @@ def test_tile_read_blends_area_before_strip(monkeypatch):
     assert calls[1][1] == 101.0  # the strip is blended on the area's result
 
 
-def test_closeup_read_picks_fine_by_pixel(monkeypatch):
-    import earth_closeup as ec
-    from earth_grid import EARTH_CIRCUMFERENCE_M, lonlat_to_merc
-
-    monkeypatch.setattr(ec, "_source_tile", lambda z, x, y: np.full((256, 256), 100.0, dtype=np.float32))
-    monkeypatch.setattr(ec, "coarse_on_mosaic", lambda tx0, ty0, shape, z: np.full(shape, 100.0, dtype=np.float32))
-    uc, vc = lonlat_to_merc(7.66, 45.98)
-    for m, fine in ((22.0, True), (68.0, False)):
-        calls = _spy_blends(monkeypatch)
-        span = 63 * m / (EARTH_CIRCUMFERENCE_M * np.cos(np.radians(45.98)))
-        a = np.linspace(-0.5, 0.5, 64) * span
-        ec.read_elevation(uc + a, vc + a, m)
-        assert [c[0] for c in calls] == ["cop", "dateline"]
-        assert calls[0][1] is fine
-
-
 def test_area_sea_on_a_pixel_edge_ignores_the_other_positions(monkeypatch):
     # 67.5 W is exactly the west edge of zoom-6 column 5120 (and of map tile column 25). Read
     # beside a position to its west, the longitude came out 1 ulp low through _unwrap, so the

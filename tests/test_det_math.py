@@ -54,7 +54,7 @@ def test_sea_rows_and_box_widths_tiles_keep_numpy_closeups_use_det_math():
     assert np.array_equal(edl.half_lon_deg(0.01, lat, det=True), 0.01 / np.maximum(det_math.cos(lat * det_math.RAD), 1e-6))
 
 
-def test_map_tiles_default_to_platform_maths_and_closeups_ask_for_det():
+def test_map_tiles_default_to_platform_maths():
     import ast
     import inspect
 
@@ -72,4 +72,3 @@ def test_map_tiles_default_to_platform_maths_and_closeups_ask_for_det():
         return [next((ast.literal_eval(k.value) for k in c.keywords if k.arg == "det"), None) for c in calls]
 
     assert set(det_args("earth_bake.py")) == {None}  # the tiles: numpy's log, tan and cos
-    assert set(det_args("earth_closeup.py")) == {True}
