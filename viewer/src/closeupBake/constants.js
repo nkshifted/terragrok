@@ -24,3 +24,7 @@ export const OWN_SEA_M = -1.0;
 export const FAKE_LAND_MAX_M = 10.0;
 export const FAKE_BLOCK_PX = 5;
 export const FAKE_RIM_PX = 1;
+export const LAND_FRAC = 0.5;
+export const ZERO_NOISE_M = 0.0001;
+export const SEA_VALUE = -32768;
+export const OFFSET_Q = 12000;

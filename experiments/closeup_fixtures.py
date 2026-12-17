@@ -333,6 +333,8 @@ def write_constants():
     import earth_bake
     import earth_closeup
     import earth_copernicus
+    import earth_source
+    import ground_pieces
 
     consts = {
         # earth_bake
@@ -350,7 +352,8 @@ def write_constants():
         "LAKE_MASK_MIN": basins.LAKE_MASK_MIN,
         # earth_closeup
         "HEIGHT_STEP": earth_closeup.HEIGHT_STEP,
-        "DRY_REACH_M": earth_closeup.DRY_REACH_M,
+        # dry.js still reads this until it goes (earth_closeup no longer has it)
+        "DRY_REACH_M": 3000.0,
         # earth_copernicus
         "NORTH_LAT": earth_copernicus.NORTH_LAT,
         "NORTH_BLEND_DEG": earth_copernicus.NORTH_BLEND_DEG,
@@ -362,6 +365,12 @@ def write_constants():
         "FAKE_LAND_MAX_M": earth_copernicus.FAKE_LAND_MAX_M,
         "FAKE_BLOCK_PX": earth_copernicus.FAKE_BLOCK_PX,
         "FAKE_RIM_PX": earth_copernicus.FAKE_RIM_PX,
+        # earth_source
+        "LAND_FRAC": earth_source.LAND_FRAC,
+        "ZERO_NOISE_M": earth_source.ZERO_NOISE_M,
+        # ground_pieces
+        "SEA_VALUE": ground_pieces.SEA_VALUE,
+        "OFFSET_Q": ground_pieces.OFFSET_Q,
     }
     write_json("constants", consts)
     lines = [
@@ -954,10 +963,15 @@ def write_dateline():
     write_json("dateline", out)
 
 
-def _served_files(folder):
-    """The files a bake can fetch under a Copernicus set's folder (not the cutter's .entries)."""
+def _served_files(folder, entries=False):
+    """The files a bake can fetch under a Copernicus set's folder (not the cutter's .entries, unless
+    `entries`: a ground set's tile entries are fetched; depth's .bands never are)."""
+    def served(rel):
+        hidden = [p for p in rel.parts if p.startswith(".")]
+        return not hidden or (entries and hidden == [".entries"] and rel.suffix == ".json")
+
     return {str(f.relative_to(folder)): enc(np.frombuffer(f.read_bytes(), np.uint8))
-            for f in sorted(folder.rglob("*")) if f.is_file() and ".entries" not in f.relative_to(folder).parts}
+            for f in sorted(folder.rglob("*")) if f.is_file() and served(f.relative_to(folder))}
 
 
 @section
@@ -1062,6 +1076,164 @@ def write_copernicus():
         "seaTiles": {k: enc(np.round(t * 8.0).astype(np.int16)) for k, t in sea_tiles.items()},
     })
 
+
+@section
+def write_ground():
+    """earth_source.sample (det=True) on prepared ground and depth, for the browser's reader (ground.js).
+
+    The ground: a "30" set cut by ground_pieces.cut_ground (64 px chunks) from synthetic tiles with
+    GLO-30's half-pixel offset and synthetic water masks. Floors 9..11 N, 19..24 E are asked; of them
+    N10 E020 and N10 E021 (3600 x 3600, sharing an edge at 21 E) and N10 E023 (1200 x 1200 under its
+    30 m name, the gap case) have ground and every other floor is recorded as missing (N10 E022 among
+    them). Floors 18..16 S, 178 E..179 W are asked, with S17 E179 and S17 W180 (1200 x 1200) either
+    side of 180 degrees. Each tile is sea but for a patch of land where a window samples it: heights in
+    quarter metres with some ocean pixels (a coast), a block at 0 m (lifted) and one below 0 m.
+
+    The depth: a synthetic 0.25 degree grid (720 x 1440 cells) cut by depth_pieces.cut_depth (64 cell
+    chunks, 128 row bands), "missing" (-1) but near the windows.
+
+    `files` holds every file the browser can fetch (path -> bytes): the ground set's entries and chunks
+    under ground30/, the depth chunks and index under depth/. Each window holds positions (flat, C
+    order), the footprint, Python's `elev` and `land`, `means` (the three float64 box means sample
+    takes: cover, height, sea), and `bytes`: the chunks of ground the box sums
+    read (the rows and columns box_mean's summed-area tables cover) and the depth chunks holding the
+    four cells of every position."""
+    import math
+    import tempfile
+
+    from rasterio.transform import Affine
+
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import depth_pieces as dep
+    import earth_dateline as edl
+    import earth_source as es
+    import ground_pieces as gp
+
+    chunk = 64
+    sides = {(10, 20): 3600, (10, 21): 3600, (10, 23): 1200, (-17, 179): 1200, (-17, -180): 1200}
+    # The land patch of each tile: (row0, row1, col0, col1)
+    patches = {(10, 20): (1730, 1870, 3480, 3600), (10, 21): (1730, 1870, 0, 120), (10, 23): (790, 890, 680, 760),
+               (-17, 179): (560, 640, 1140, 1200), (-17, -180): (560, 640, 0, 60)}
+
+    def source(which, la, lo):
+        side = sides.get((la, lo))
+        if side is None:
+            return None
+        tr = Affine(1.0 / side, 0.0, lo - 0.5 / side, 0.0, -1.0 / side, la + 1 + 0.5 / side)
+        rng = np.random.default_rng(1000 + 7 * la + lo)
+        r0, r1, c0, c1 = patches[(la, lo)]
+        rr, cc = np.mgrid[r0:r1, c0:c1]
+        k = np.round(4.0 * (60.0 + 50.0 * np.sin(rr / 9.0) * np.cos(cc / 7.0))) + rng.integers(0, 4, rr.shape)
+        heights = np.zeros((side, side), np.float32)
+        mask = np.ones((side, side), np.uint8)  # ocean
+        heights[r0:r1, c0:c1] = (k * 0.25).astype(np.float32)
+        mask[r0:r1, c0:c1] = np.where(((rr // 5 + cc // 7) % 5 == 0) | (k < 60), 1, 0)  # a ragged coast
+        heights[mask == 1] = 0.0
+        # Land at exactly 0 m (lifted to LAND_MIN_M) and below sea level, kept by the mask
+        mid_r = (r0 + r1) // 2
+        heights[mid_r - 6 : mid_r, c0 : c1] = 0.0
+        mask[mid_r - 6 : mid_r, c0 : c1] = 0
+        heights[mid_r + 4 : mid_r + 8, c0 : c1] = -3.25
+        mask[mid_r + 4 : mid_r + 8, c0 : c1] = 0
+        return heights, mask, tr
+
+    def depth_read(a, b):
+        rows, cols = 720, 1440
+        rr, cc = np.mgrid[0:rows, 0:cols]
+        z = np.full((rows, cols), -1, np.int16)
+        near = ((rr >= 308) & (rr < 330) & (cc >= 790) & (cc < 826)) | ((rr >= 416) & (rr < 436) & ((cc >= 1428) | (cc < 12)))
+        deep = np.round(-300.0 - 250.0 * np.sin(rr / 2.3) * np.cos(cc / 1.7) - 3.0 * ((rr * 7 + cc * 3) % 11)).astype(np.int16)
+        z[near] = deep[near]
+        z[(rr == 318) & (cc == 810)] = 12  # a land cell: takes its nearest sea's depth
+        return z[a:b]
+
+    known = set(sides)
+    with tempfile.TemporaryDirectory() as tmp:
+        out = Path(tmp)
+        gp.cut_ground(out, "30", (9, 11, 19, 24), source=source, known=known, chunk=chunk)
+        gp.cut_ground(out, "30", (-18, -16, 178, -179), source=source, known=known, chunk=chunk)
+        dep.cut_depth(out, read=depth_read, rows=720, cols=1440, chunk=chunk, band_rows=128)
+        ground = es.GroundSet(out / "ground30")
+        depth = es.DepthSet(out / "depth")
+        index = json.loads((out / "ground30" / "index.json").read_text())
+        depth_index = json.loads((out / "depth" / "index.json").read_text())
+        files = {f"ground30/{k}": v for k, v in _served_files(out / "ground30", entries=True).items() if k != "index.json"}
+        files.update({f"depth/{k}": v for k, v in _served_files(out / "depth").items()})
+
+        def ground_bytes(lons, lats, footprint):
+            """The ground chunks box_mean's summed-area tables cover: its own reads, recorded by the slices it takes."""
+            seen = set()
+
+            def reader(la, lo):
+                got = ground.tile(la, lo) if es._in_asked(index["asked"], la, lo) else None
+                if got is None:
+                    return None
+                name = gp._dem_name("30", la, lo)
+
+                class Rec(np.ndarray):
+                    def __getitem__(self, key):
+                        if isinstance(key, tuple) and len(key) == 2 and all(isinstance(s, slice) for s in key):
+                            (rs, cs), w = key, self.shape[1]
+                            per_row = math.ceil(w / chunk)
+                            for cr in range(rs.start // chunk, (rs.stop - 1) // chunk + 1):
+                                for ccol in range(cs.start // chunk, (cs.stop - 1) // chunk + 1):
+                                    seen.add((name, cr * per_row + ccol))
+                        return np.asarray(self)[key]
+
+                return got[0].view(Rec), got[2]
+
+            edl.box_mean(lons, lats, footprint, reader, det=True)
+            total = 0
+            for name, k in seen:
+                entry = index["tiles"][name]
+                if k in entry["chunks"]:
+                    total += entry["bytes"][entry["chunks"].index(k)]
+            return total
+
+        def depth_bytes(lons, lats):
+            """The depth chunks holding the four cells DepthSet.at reads at every position."""
+            step, rows, cols, ch = depth_index["step"], depth_index["rows"], depth_index["cols"], depth_index["chunk"]
+            x = (lons + 180.0) / step - 0.5
+            y = (90.0 - lats) / step - 0.5
+            xi, yi = np.floor(x).astype(np.int64), np.floor(y).astype(np.int64)
+            per_row = math.ceil(cols / ch)
+            keys = set()
+            for r in (np.clip(yi, 0, rows - 1), np.clip(yi + 1, 0, rows - 1)):
+                for c in (xi % cols, (xi + 1) % cols):
+                    keys.update(((r // ch) * per_row + c // ch).tolist())
+            listed = dict(zip(depth_index["chunks"], depth_index["bytes"], strict=True))
+            return sum(listed.get(k, 0) for k in keys)
+
+        def box_reader(pick):
+            """earth_source.sample's reader of one plane (every floor here was asked)."""
+            def read(la, lo):
+                got = ground.tile(la, lo)
+                return None if got is None else (pick(got[0], got[1]), got[2])
+
+            return read
+
+        windows = []
+        for key, lat, lon, span, n, footprint in (
+            ("edge", 10.5, 21.0, 0.0048, 40, 22.0),  # across the shared edge of N10 E020 and N10 E021
+            ("gap", 10.3, 23.6, 0.012, 40, 22.0),  # over the 1200-wide N10 E023
+            ("dateline", -16.5, 180.0, 0.03, 40, 70.0),  # across 180 degrees, longitudes past 180 as a close-up's columns run
+            ("missing", 10.5, 22.5, 0.01, 8, 22.0),  # over N10 E022, recorded as missing
+        ):
+            lon2, lat2 = np.meshgrid(np.linspace(lon - span / 2, lon + span / 2, n), np.linspace(lat + span / 2, lat - span / 2, n))
+            lons, lats = lon2.ravel(), lat2.ravel()
+            elev, land = es.sample(lons, lats, footprint, ground, depth, det=True)
+            # The three box means sample takes (float64, before the float32 the elevation is rounded to)
+            means = {k: enc(edl.box_mean(lons, lats, footprint, box_reader(pick), det=True))
+                     for k, pick in (("cover", lambda h, s: np.ones_like(h)), ("height", lambda h, s: h), ("sea", lambda h, s: s))}
+            windows.append({"name": key, "lons": enc(lons), "lats": enc(lats), "footprint": footprint, "elev": enc(elev),
+                            "land": enc(land.astype(np.uint8)), "means": means,
+                            "bytes": ground_bytes(lons, lats, footprint) + depth_bytes(lons, lats)})
+            print(f"  {key}: {int(land.sum())} of {land.size} land, {windows[-1]['bytes']} bytes")
+
+    write_json("ground", {
+        "set": {"folder": "ground30/", "chunk": index["chunk"], "quant": index["quant"], "offsetQ": index["offsetQ"], "sea": index["sea"]},
+        "depthIndex": depth_index, "files": files, "windows": windows,
+    })
 
 def main(argv):
     names = argv or list(SECTIONS)
