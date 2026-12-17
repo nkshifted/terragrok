@@ -114,6 +114,44 @@ def test_ensure_cut_passes_a_window_across_180_as_a_wrapping_rectangle(sets, mon
     assert calls == [("30", (-17, -17, 179, -180))]
 
 
+def test_ensure_cut_takes_the_slack_box_mean_reads_past_a_box(sets, monkeypatch):
+    calls = []
+    monkeypatch.setattr(gp, "cut_ground", lambda out, which, floors, **kw: calls.append((which, floors)))
+    # The box ends 0.0009 degrees short of 51 N and 11 E: box_mean (and the browser) still read floors 51 and 11
+    earth_source.ensure_cut("30", np.array([10.999]), np.array([50.999]), 30.0)
+    assert calls == [("30", (50, 51, 10, 11))]
+
+
+def _floors_read(lon, lat, footprint):
+    """The floors earth_dateline.box_mean asks its reader for (det=True), as (la, lo) pairs."""
+    import earth_dateline as edl
+
+    seen = set()
+    edl.box_mean(lon, lat, footprint, lambda la, lo: seen.add((la, lo)), det=True)
+    return seen
+
+
+@pytest.mark.parametrize(
+    "lon, lat, footprint",
+    [
+        ([10.999, 10.2], [0.5, 50.999], 30.0),  # the slack, at two latitudes
+        ([10.5, 10.95], [80.0, 1.0], 3000.0),  # each box as wide as its own latitude makes it, not the highest one's
+        ([179.9995, -179.9995], [-16.5, -16.4], 70.0),  # across 180 degrees
+        ([45.35, 45.0, 45.7], [40.35, 40.0, 40.7], 22.0),
+    ],
+)
+def test_ensure_cut_cuts_every_floor_box_mean_reads_and_no_more(lon, lat, footprint, tmp_path, monkeypatch):
+    calls = []
+    monkeypatch.setattr(earth_source, "PIECES_DIR", tmp_path)
+    monkeypatch.setattr(earth_source, "_GROUND", {})
+    monkeypatch.setattr(gp, "cut_ground", lambda out, which, floors, **kw: calls.append(floors))
+    lon, lat = np.array(lon), np.array(lat)
+    earth_source.ensure_cut("30", lon, lat, footprint)
+    (la0, la1, lo0, lo1), = calls
+    lons = range(lo0, lo1 + 1) if lo0 <= lo1 else [*range(lo0, 180), *range(-180, lo1 + 1)]
+    assert {(la, lo) for la in range(la0, la1 + 1) for lo in lons} == _floors_read(lon, lat, footprint)
+
+
 def test_relief_past_the_height_file_is_refused():
     with pytest.raises(ec.ReliefTooGreat, match="relief too great for the packed heights"):
         ec.check_relief(np.array([-1500.0, 600.0], dtype=np.float32))

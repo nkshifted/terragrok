@@ -2,9 +2,10 @@
 
     uv run --extra diffusion python experiments/compare_closeup_bakes.py [--reuse] [name ...]
 
-Bakes each place with Python (timed) into out/compare_closeups/python/, runs
-compare_closeup_bakes.mjs for the JS bake (timed, after one warm-up bake) into
-out/compare_closeups/js/, then prints the metrics and writes out/compare_closeups/metrics.json.
+Bakes each place with Python (timed) into out/compare_closeups/python/ (cutting the 30 m ground it
+needs on demand), runs compare_closeup_bakes.mjs for the JS bake (timed, after one warm-up bake, served
+from the local pieces folder) into out/compare_closeups/js/, then prints the metrics and writes
+out/compare_closeups/metrics.json. A place either bake refuses is reported with the reason.
 The places are in compare_closeup_places.json. Python bakes are always redone, so a changed
 earth_closeup.py cannot be compared against a stale bake; --reuse keeps an existing one (and the
 time it was baked in). Nothing under out/ is committed.
@@ -67,6 +68,7 @@ def main() -> None:
     names = args.names or list(PLACES)
     py_dir = OUT / "python"
     py_seconds = {}
+    py_errors = {}
     for name in names:
         pl, d = PLACES[name], py_dir / name
         stamp = d / "python_seconds.json"
@@ -74,13 +76,24 @@ def main() -> None:
             py_seconds[name] = json.loads(stamp.read_text())
             continue
         t0 = time.perf_counter()
-        ec.bake_closeup(name, pl["lat"], pl["lon"], pl["km"], pl["redRock"], worlds_dir=d)
+        try:
+            ec.bake_closeup(name, pl["lat"], pl["lon"], pl["km"], pl["redRock"], worlds_dir=d)
+        except Exception as exc:  # noqa: BLE001 - reported with the place, the others still compared
+            py_errors[name] = f"{type(exc).__name__}: {exc}"
+            print(f"{name}: the Python bake stopped: {py_errors[name]}", flush=True)
+            continue
         py_seconds[name] = time.perf_counter() - t0
         stamp.write_text(json.dumps(py_seconds[name]))
-    subprocess.run(["node", str(HERE / "compare_closeup_bakes.mjs"), *(["--pieces", str(args.pieces)] if args.pieces else []), *names], check=True, cwd=REPO)
+    js_names = [n for n in names if n not in py_errors]  # the JS bake reads the ground the Python one cut
+    if js_names:
+        subprocess.run(["node", str(HERE / "compare_closeup_bakes.mjs"), *(["--pieces", str(args.pieces)] if args.pieces else []), *js_names], check=True, cwd=REPO)
     timings = json.loads((OUT / "js" / "timings.json").read_text())
     rows = []
     for name in names:
+        if name in py_errors or name in timings.get("errors", {}):
+            rows.append({"place": name, "python_error": py_errors.get(name), "js_error": timings.get("errors", {}).get(name),
+                         "py_seconds": py_seconds.get(name)})
+            continue
         pm, ph, pk, pc, pr, pl_ = load(py_dir / name, f"earth_closeup_{name}.")
         jm, jh, jk, jc, jr, jl = load(OUT / "js" / name, "")  # the JS bake's files are not prefixed with the id
         d = np.abs(ph - jh)
@@ -99,7 +112,13 @@ def main() -> None:
             "rivers_json": same_items(pr, jr), "lakes_json": same_items(pl_, jl),
             "clim": [float(np.abs(pc[..., c].astype(np.int16) - jc[..., c].astype(np.int16)).mean()) for c in range(4)],
             "biome": pm["biome"] == jm["biome"],
+            "identical": {"heights": bool(np.array_equal(ph, jh)), "masks": bool(np.array_equal(pk, jk)),
+                          "climate": bool(np.array_equal(pc, jc)), "rivers": pr == jr, "lakes": pl_ == jl},
+            # Below 0 is the sea bed (and any land below sea level, as at the Dead Sea): its share and lowest point
+            "below_0_share": float(np.count_nonzero(ph < 0) / ph.size), "lowest": float(ph.min()),
+            "lake_px": int(np.count_nonzero(pk[..., 1] > 0)),
             "py_seconds": py_seconds[name], "js_seconds": timings[name],
+            "js_download_mb": {k: v / 1e6 for k, v in timings.get("downloads", {}).get(name, {}).items()},
         })
     result = {"machine": timings["machine"], "places": rows}
     (OUT / "metrics.json").write_text(json.dumps(result, indent=1))

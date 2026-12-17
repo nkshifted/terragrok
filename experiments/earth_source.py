@@ -315,20 +315,18 @@ def ground(which: str = "90") -> GroundSet:
 
 
 def ensure_cut(which: str, lon: np.ndarray, lat: np.ndarray, footprint_m: float) -> None:
-    """Cuts the ground a sample at these positions (boxes `footprint_m` across) would read, when the set `which`
-    was not cut there yet. The cut is the smallest inclusive floor rectangle holding every box (lon0 > lon1 when
+    """Cuts the ground a sample at these positions (boxes `footprint_m` across, det=True) would read, when the
+    set `which` was not cut there yet: every floor box_mean asks for (earth_dateline.box_floors, slack
+    included), which is also every floor whose entry the browser's reader (ground.js) fetches, so its bake
+    never stops on a floor this one did not cut. The cut is that inclusive floor rectangle (lon0 > lon1 when
     it crosses 180 degrees); the set is forgotten afterwards so the next `ground(which)` reads the new index."""
-    lon = (np.asarray(lon, dtype=np.float64).ravel() + 180.0) % 360.0 - 180.0
+    lon = np.asarray(lon, dtype=np.float64).ravel()
     lat = np.asarray(lat, dtype=np.float64).ravel()
-    half_lat = footprint_m / 2.0 / edl.M_PER_DEG
-    half_lon = float(edl.half_lon_deg(np.float64(half_lat), np.float64(np.abs(lat).max()), det=True))
-    la0, la1 = math.floor(lat.min() - half_lat), math.floor(lat.max() + half_lat)
-    la0, la1 = max(la0, -90), min(la1, 89)
-    if float(lon.max() - lon.min()) > 180.0:  # the positions are on both sides of the 180 line
-        lo0, lo1 = math.floor(lon[lon >= 0].min() - half_lon), math.floor(lon[lon < 0].max() + half_lon)
+    la0, la1, lo_lo, lo_hi = edl.box_floors(lon, lat, footprint_m, det=True)
+    if lo_hi - lo_lo >= 359:
+        lo0, lo1 = -180, 179
     else:
-        lo0, lo1 = math.floor(lon.min() - half_lon), math.floor(lon.max() + half_lon)
-    lo0, lo1 = (lo0 + 180) % 360 - 180, (lo1 + 180) % 360 - 180
+        lo0, lo1 = (lo_lo + 180) % 360 - 180, (lo_hi + 180) % 360 - 180
     try:
         asked = _ground_set(which).asked
     except MissingGround:

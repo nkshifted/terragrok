@@ -198,6 +198,23 @@ def _sat_at(sat: np.ndarray, y: np.ndarray, x: np.ndarray) -> np.ndarray:
     return top * (1 - fy) + bot * fy
 
 
+def box_floors(lon_deg: np.ndarray, lat_deg: np.ndarray, footprint_m: float | np.ndarray, det: bool = False) -> tuple[int, int, int, int]:
+    """The inclusive floor ranges `(la_lo, la_hi, lo_lo, lo_hi)` box_mean asks its tile reader for: every
+    box widened by TILE_SLACK_DEG, latitudes clipped to -90..89. The longitudes are continuous around
+    the middle position's (lo_lo may be under -180 or lo_hi over 179 near 180 degrees); a floor is
+    `(lo + 180) % 360 - 180`."""
+    lat = np.asarray(lat_deg, dtype=np.float64)
+    footprint = np.broadcast_to(np.asarray(footprint_m, dtype=np.float64), lat.shape)
+    half_lat = footprint / 2.0 / M_PER_DEG
+    half_lon = half_lon_deg(half_lat, lat, det)
+    lon = _unwrap(lon_deg)  # only to choose the tiles: positions within them come from the caller's longitudes
+    la_lo = max(int(math.floor((lat - half_lat).min() - TILE_SLACK_DEG)), -90)
+    la_hi = min(int(math.floor((lat + half_lat).max() + TILE_SLACK_DEG)), 89)
+    lo_lo = int(math.floor((lon - half_lon).min() - TILE_SLACK_DEG))
+    lo_hi = int(math.floor((lon + half_lon).max() + TILE_SLACK_DEG))
+    return la_lo, la_hi, lo_lo, lo_hi
+
+
 def box_mean(
     lon_deg: np.ndarray,
     lat_deg: np.ndarray,
@@ -215,13 +232,9 @@ def box_mean(
     half_lat = footprint / 2.0 / M_PER_DEG
     half_lon = half_lon_deg(half_lat, lat, det)
     lat0, lat1 = lat - half_lat, lat + half_lat
-    lon = _unwrap(lon_in)  # only to choose the tiles: positions within them come from lon_in
 
-    total = np.zeros(lon.shape, dtype=np.float64)
-    la_lo = max(int(math.floor(lat0.min() - TILE_SLACK_DEG)), -90)
-    la_hi = min(int(math.floor(lat1.max() + TILE_SLACK_DEG)), 89)
-    lo_lo = int(math.floor((lon - half_lon).min() - TILE_SLACK_DEG))
-    lo_hi = int(math.floor((lon + half_lon).max() + TILE_SLACK_DEG))
+    total = np.zeros(lon_in.shape, dtype=np.float64)
+    la_lo, la_hi, lo_lo, lo_hi = box_floors(lon_in, lat, footprint_m, det)
     for la in range(la_lo, la_hi + 1):
         for lo in range(lo_lo, lo_hi + 1):
             got = tile_reader(la, (lo + 180) % 360 - 180)
