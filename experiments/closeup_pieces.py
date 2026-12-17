@@ -28,6 +28,17 @@ planet in one piece (cut_dry; --dry alone): uint32 count, then count uint16 rows
 columns and count uint8 weights (0..255) of the cells of its SIZE x SIZE Mercator grid that lie in
 or beside a dry basin, little-endian, sorted by row. A reader without it bakes as before the key.
 
+index7.json (write_index7; --index7 alone) is the root index of the next site version, written beside
+index.json (which stays version 6 for the live site) from it:
+
+    {"version": 7, "tiles": ..., "ice": ..., "climateGrid": ...,        (copied from index.json)
+     "ground": {"30": {"folder": "ground30/", "chunk", "quant", "offsetQ", "sea"}, "90": {"folder": "ground90/", ...}},
+     "depth": {"index": "depth/index.json"}}
+
+No defects, copernicus or dry. The four ground numbers are ground_pieces' CHUNK, QUANT_M, OFFSET_Q and
+SEA_VALUE. The browser never fetches a ground set's index.json (8 MB and more); it fetches one tile's
+<folder>.entries/<tile name>.json ({"shape", "transform", "chunks", "bytes"}, or {"missing": true}).
+
 `pieces` lists the files that exist. Climate pieces are also written for tiles with no land, lake
 or river wherever CHELSA has cells (fill_climate; --climate-fill alone): read_climate reads CHELSA
 over sea as over land, and a close-up's window reaches tiles with no land in them. `ice` is true where the tile's ground may read BedMachine
@@ -859,6 +870,24 @@ def cut_dry(out_dir: Path) -> dict:
     return index["dry"]
 
 
+def write_index7(out_dir: Path) -> dict:
+    """Write out_dir/index7.json from index.json (see the docstring) and return it."""
+    import ground_pieces as gp  # imports this module, so not at the top
+
+    old = json.loads((out_dir / "index.json").read_text())
+    numbers = {"chunk": gp.CHUNK, "quant": gp.QUANT_M, "offsetQ": gp.OFFSET_Q, "sea": gp.SEA_VALUE}
+    index = {
+        "version": 7,
+        "tiles": old["tiles"],
+        "ice": old["ice"],
+        "climateGrid": old["climateGrid"],
+        "ground": {k: {"folder": f"{folder}/", **numbers} for k, folder in sorted(gp.GROUND_FOLDERS.items())},
+        "depth": {"index": "depth/index.json"},
+    }
+    (out_dir / "index7.json").write_text(json.dumps(index, separators=(",", ":")))
+    return index
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--out", type=Path, default=REPO / "out" / "closeup_pieces")
@@ -875,7 +904,11 @@ def main() -> None:
     ap.add_argument("--climate-grid", action="store_true", help="write only the CHELSA grid into an existing index")
     ap.add_argument("--climate-fill", action="store_true", help="write only the climate pieces of tiles without land into an existing index")
     ap.add_argument("--dry", action="store_true", help="write only the dry-basin piece into an existing index")
+    ap.add_argument("--index7", action="store_true", help="write only index7.json (the next site version's root index) from the existing index.json")
     args = ap.parse_args()
+    if args.index7:
+        write_index7(args.out)
+        return
     if args.dry:
         cut_dry(args.out)
         return

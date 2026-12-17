@@ -6,6 +6,14 @@ would be uploaded and touches neither the network nor tofu.
 Order for a close-up pieces release (--closeup-pieces; v5 and v6 viewers cannot share an index):
 the chunks, then the sub-indexes, then the root index.json (this script does those in that order),
 then deploy the site at once, then purge the cache. Open tabs must be reloaded.
+
+--only PREFIX (repeatable, with --closeup-pieces) uploads just the files whose path under the pieces
+folder starts with a prefix: ground90/, ground30/, depth/ or index7.json. The browser of the next site
+version reads index7.json and, per ground tile, ground<N>/.entries/<tile name>.json (the dot folder is
+included only with --only; the cutter writes it beside the chunks). Order: the chunks (aws s3 sync,
+one --include per prefix, so nothing else is sent), then the entries, then each set's index.json,
+then index7.json last with the five-minute cache. The root index.json (version 6, which the live
+site reads) is neither required nor uploaded, and no purge is needed for new keys.
 """
 
 from __future__ import annotations
@@ -89,7 +97,7 @@ def piece_headers(rel: str) -> tuple[str, str]:
     """(Content-Type, Cache-Control) for a file under out/closeup_pieces. Never a Content-Encoding:
     the .binz/.icez/chunk files are gzip inside, and the browser unzips them itself."""
     if rel.endswith(".json"):
-        return "application/json", INDEX_CACHE if rel.rsplit("/", 1)[-1] == "index.json" else CACHE
+        return "application/json", INDEX_CACHE if rel == "index7.json" or rel.rsplit("/", 1)[-1] == "index.json" else CACHE
     if rel.endswith(OCTET_SUFFIXES):
         return "application/octet-stream", CACHE
     raise SystemExit(f"unexpected file in the close-up pieces: {rel}")
@@ -99,16 +107,22 @@ def piece_key(rel: str) -> str:
     return PIECES_PREFIX + rel
 
 
-def piece_files(folder: Path) -> list[tuple[str, int]]:
-    """(relative path with /, size) of every file under folder, sorted."""
-    found = sorted(
-        (rel.as_posix(), p.stat().st_size)
-        for p in folder.rglob("*")
-        if p.is_file()
-        for rel in [p.relative_to(folder)]
-        if not any(part.startswith(".") for part in rel.parts) and p.suffix != ".tmp"  # the cutter's .entries and temp files
-    )
-    if not any(rel == "index.json" for rel, _ in found):
+def piece_files(folder: Path, only: list[str] | None = None) -> list[tuple[str, int]]:
+    """(relative path with /, size) of every file under folder, sorted. With `only`, just the files whose
+    path starts with one of those prefixes, the cutter's .entries folders included, and no root
+    index.json is needed."""
+    def wanted(rel: Path) -> bool:
+        if rel.suffix == ".tmp":
+            return False
+        if only is None:
+            return not any(part.startswith(".") for part in rel.parts)  # the cutter's .entries and temp files
+        return rel.as_posix().startswith(tuple(only)) and all(not part.startswith(".") or part == ".entries" for part in rel.parts)
+
+    found = sorted((rel.as_posix(), p.stat().st_size) for p in folder.rglob("*") if p.is_file() for rel in [p.relative_to(folder)] if wanted(rel))
+    if only is not None:
+        if not found:
+            raise SystemExit(f"nothing under {folder} starts with {', '.join(only)}")
+    elif not any(rel == "index.json" for rel, _ in found):
         raise SystemExit(f"{folder / 'index.json'} is missing: cut the close-up pieces first")
     return found
 
@@ -123,21 +137,25 @@ def piece_summary(files: list[tuple[str, int]]) -> dict[str, tuple[int, int]]:
     return out
 
 
-def piece_commands(bucket: str, endpoint: str, folder: Path, files: list[tuple[str, int]]) -> list[list[str]]:
+def piece_commands(bucket: str, endpoint: str, folder: Path, files: list[tuple[str, int]], only: list[str] | None = None) -> list[list[str]]:
     """The aws calls: the unchanged-skipping sync of the pieces, then the index.json files last, so an
-    index never names a piece that is not there yet."""
+    index never names a piece that is not there yet. With `only`, the sync includes just those prefixes'
+    chunks (a prefix that is a file contributes none) and index7.json is the very last."""
+    includes = [f"*{suffix}" for suffix in OCTET_SUFFIXES] if only is None else [
+        f"{prefix}*{suffix}" for prefix in only if prefix.endswith("/") for suffix in OCTET_SUFFIXES
+    ]
     dest = f"s3://{bucket}/{PIECES_PREFIX}"
     common = ["--endpoint-url", endpoint, "--only-show-errors"]
     commands = [
         ["aws", "s3", "sync", str(folder), dest, *common, "--exclude", "*",
-         *[a for suffix in OCTET_SUFFIXES for a in ("--include", f"*{suffix}")],
+         *[a for pattern in includes for a in ("--include", pattern)],
          "--content-type", "application/octet-stream", "--cache-control", CACHE]
     ]  # fmt: skip
     def order(rel: str) -> int:
-        return 2 if rel == "index.json" else 1 if rel.endswith("/index.json") else 0
+        return 3 if rel == "index7.json" else 2 if rel == "index.json" else 1 if rel.endswith("/index.json") else 0
 
     jsons = sorted((rel for rel, _ in files if rel.endswith(".json")), key=order)
-    for rel in jsons:  # other json first, then the sub-indexes, the root index.json last
+    for rel in jsons:  # other json (the entries) first, then the sub-indexes, the root index.json, index7.json last
         ctype, cache = piece_headers(rel)
         commands.append(
             ["aws", "s3", "cp", str(folder / rel), f"s3://{bucket}/{piece_key(rel)}", *common,
@@ -146,21 +164,24 @@ def piece_commands(bucket: str, endpoint: str, folder: Path, files: list[tuple[s
     return commands
 
 
-def deploy_pieces(folder: Path, dry_run: bool) -> None:
-    files = piece_files(folder)
+def deploy_pieces(folder: Path, dry_run: bool, only: list[str] | None = None) -> None:
+    files = piece_files(folder, only)
     total = sum(size for _, size in files)
     if dry_run:
         print(f"close-up pieces under {PIECES_PREFIX}: {len(files)} files, {total} bytes ({total / 1e9:.2f} GB)")
         for kind, (n, b) in piece_summary(files).items():
             print(f"  {kind}: {n} files, {b} bytes")
-        for command in piece_commands("<bucket>", "<r2_endpoint>", folder, files):
+        for prefix in only or []:
+            n = [size for rel, size in files if rel.startswith(prefix)]
+            print(f"  {prefix}: {len(n)} files, {sum(n)} bytes ({sum(n) / 1e9:.2f} GB)")
+        for command in piece_commands("<bucket>", "<r2_endpoint>", folder, files, only):
             print(shlex.join(command))
         return
     print(f"uploading {len(files)} files, {total} bytes ({total / 1e9:.2f} GB) to {PIECES_PREFIX}")
     bucket = tofu_output("bucket_name")
     endpoint = tofu_output("r2_endpoint")
     env = child_env(os.environ, tofu_output("r2_access_key_id"), tofu_output("r2_secret_access_key"))
-    for command in piece_commands(bucket, endpoint, folder, files):
+    for command in piece_commands(bucket, endpoint, folder, files, only):
         subprocess.run(command, env=env, check=True)
     print(f"uploaded the close-up pieces to {bucket}/{PIECES_PREFIX}")
 
@@ -206,9 +227,12 @@ def main() -> None:
     parser.add_argument("--worlds", type=Path, default=ROOT / "viewer/public/worlds")
     parser.add_argument("--dry-run", action="store_true", help="print the plan; no tofu, no network")
     parser.add_argument("--closeup-pieces", type=Path, help="upload this folder (out/closeup_pieces) under closeup_pieces/ instead of the tiles")
+    parser.add_argument("--only", action="append", metavar="PREFIX", help="with --closeup-pieces: upload only the files under this prefix (ground90/, depth/, ground30/, index7.json); repeatable")
     args = parser.parse_args()
+    if args.only and not args.closeup_pieces:
+        parser.error("--only needs --closeup-pieces")
     if args.closeup_pieces:
-        deploy_pieces(args.closeup_pieces, args.dry_run)
+        deploy_pieces(args.closeup_pieces, args.dry_run, args.only)
         return
     worlds: Path = args.worlds
 

@@ -138,3 +138,33 @@ def test_upload_order_chunks_sub_indexes_root(tmp_path):
     sources = [c[3] for c in commands[1:]]
     assert commands[0][:3] == ["aws", "s3", "sync"]
     assert sources == [str(tmp_path / r) for r in ("a.json", "z.json", "copernicus/index.json", "copernicus90/index.json", "index.json")]
+
+
+def test_only_uploads_a_ground_set_with_its_entries_and_not_the_root_index(tmp_path):
+    for rel in ("index.json", "index7.json", "dry.binz", "ground90/NAME/0_0.binz", "ground90/.entries/NAME.json", "ground90/index.json",
+                "ground30/NAME/0_0.binz", "ground90/.entries/NAME.json.tmp"):
+        f = tmp_path / rel
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_bytes(b"x")
+    only = ["ground90/", "index7.json"]
+    files = piece_files(tmp_path, only=only)
+    assert [rel for rel, _ in files] == ["ground90/.entries/NAME.json", "ground90/NAME/0_0.binz", "ground90/index.json", "index7.json"]
+    assert piece_headers("ground90/.entries/NAME.json") == ("application/json", CACHE)
+    assert piece_headers("index7.json") == ("application/json", INDEX_CACHE)
+    cmds = piece_commands("b", "e", tmp_path, files, only=only)
+    flat = [" ".join(c) for c in cmds]
+    assert cmds[0][:3] == ["aws", "s3", "sync"]
+    assert flat[0].count("--include ground90/*.binz") == 1 and "dry" not in flat[0] and "ground30" not in flat[0]
+    assert "--include *.binz" not in flat[0]
+    assert [c[3] for c in cmds[1:]] == [str(tmp_path / r) for r in ("ground90/.entries/NAME.json", "ground90/index.json", "index7.json")]
+    assert not any("dry.binz" in f or "closeup_pieces/index.json" in f for f in flat)
+    assert cmds[-1][cmds[-1].index("--cache-control") + 1] == INDEX_CACHE
+    assert cmds[1][cmds[1].index("--cache-control") + 1] == CACHE
+
+
+def test_only_needs_no_root_index_and_finds_nothing_to_upload_loudly(tmp_path):
+    (tmp_path / "ground90").mkdir()
+    (tmp_path / "ground90" / "index.json").write_bytes(b"x")
+    assert [r for r, _ in piece_files(tmp_path, only=["ground90/"])] == ["ground90/index.json"]
+    with pytest.raises(SystemExit):
+        piece_files(tmp_path, only=["depth/"])

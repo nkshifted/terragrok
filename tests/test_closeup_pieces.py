@@ -715,3 +715,16 @@ def test_box_rects_include_the_widest_footprint_and_slack():
     # a box edge 0.0005 degrees short of the floor once blended (0.05): the half footprint and slack reach it
     r = cp.asked_rects("90", [(10.5, 20.5, 11.9495, 21.9495)])[-1]
     assert r == [20, 22, 10, 12]
+
+
+def test_index7_names_the_ground_and_depth_sets_and_drops_the_old_keys(tmp_path):
+    (tmp_path / "index.json").write_text(json.dumps({"version": 6, "tiles": {"earth_x01_y02": {"lakes": 1}}, "ice": {}, "climateGrid": {"cols": 4},
+                                                     "defects": [[0, 0, 1, 1]], "copernicus": {"30": {}}, "dry": {"piece": "dry.binz"}}))
+    got = cp.write_index7(tmp_path)
+    assert got == json.loads((tmp_path / "index7.json").read_text())
+    assert got["version"] == 7 and got["tiles"] == {"earth_x01_y02": {"lakes": 1}} and got["climateGrid"] == {"cols": 4}
+    assert got["ground"]["30"] == {"folder": "ground30/", "chunk": 256, "quant": 0.25, "offsetQ": 12000, "sea": -32768}
+    assert got["ground"]["90"] == {**got["ground"]["30"], "folder": "ground90/"}
+    assert got["depth"] == {"index": "depth/index.json"}
+    assert not {"defects", "copernicus", "dry"} & set(got)
+    assert json.loads((tmp_path / "index.json").read_text())["version"] == 6  # untouched
