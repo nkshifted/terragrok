@@ -5,7 +5,9 @@ water mask and its neighbours, so the cutter decides land or sea once per source
 answer with the height. Two sets, each its own folder and sub-index under --out:
 
   "90"  ground90/index.json   GLO-90 (earth_copernicus.copernicus90_tile, its water masks)
-  "30"  ground30/index.json   GLO-30 (earth_dateline.copernicus_tile, its water masks)
+  "30"  ground30/index.json   GLO-30 (earth_dateline.copernicus_tile, its water masks); where GLO-30 has no
+                              tile and GLO-90 has (Armenia and Azerbaijan, 25 floors), the GLO-90 tile and its
+                              mask stand in under the 30 m name, with their own shape and transform
 
     uv run --extra diffusion python experiments/ground_pieces.py --out out/closeup_pieces --set 90 \
         [--floors LA0,LA1,LO0,LO1] [--drop-source] [--force]
@@ -106,12 +108,13 @@ def source_tile(which: str, la: int, lo: int):
     """`(heights, mask, transform)` of one tile, or None where there is no ground. Heights are rounded
     to 0.25 m (half to even, as earth_copernicus.quantised, but with no height limit: Everest is
     inside GLO-30). `mask` is the water mask on the ground's own grid, None when the bucket has no mask
-    file for the tile; a mask of another shape raises."""
+    file for the tile; a mask of another shape raises. For "30", a tile GLO-30 does not have is the GLO-90
+    tile (its heights, its mask, its transform), or None where neither bucket has it."""
     import rasterio
 
     got = (edl.copernicus_tile if which == "30" else ec.copernicus90_tile)(la, lo)
     if got is None:
-        return None
+        return source_tile("90", la, lo) if which == "30" else None
     heights, tr = got
     q = np.float32(np.round(heights.astype(np.float64) / QUANT_M) * QUANT_M)
     dem = _dem_name(which, la, lo)
@@ -128,7 +131,13 @@ def source_tile(which: str, la: int, lo: int):
 
 def known_tiles(which: str) -> set[tuple[int, int]]:
     """The (latFloor, lonFloor) of every tile the bucket lists (its tileList.txt, cached in the ground's
-    cache folder), so a tile that is not there is never requested."""
+    cache folder), so a tile that is not there is never requested. For "30" it is also the floors of the
+    GLO-90 bucket, whose tile stands in where GLO-30 has none (see source_tile)."""
+    floors = _listed_floors(which)
+    return floors | _listed_floors("90") if which == "30" else floors
+
+
+def _listed_floors(which: str) -> set[tuple[int, int]]:
     dest = _cache_dir(which) / "tileList.txt"
     if not edl._fetch(BUCKET_URL.format(res=which, path="tileList.txt"), dest):
         raise FileNotFoundError("the bucket has no tileList.txt")

@@ -8,6 +8,7 @@ from rasterio.transform import Affine
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "experiments"))
 
+import earth_source
 import ground_pieces as gp
 
 
@@ -96,3 +97,121 @@ def test_interrupted_forced_recut_leaves_no_entry(tmp_path):
     with pytest.raises(RuntimeError):
         gp.cut_ground(tmp_path, "90", floors=(10, 10, 20, 20), force=True, source=fails, known={(10, 20)}, chunk=4)
     assert not list((tmp_path / "ground90" / ".entries").glob("*.json"))
+
+
+# The 30 m gap: where GLO-30 has no tile and GLO-90 has, the 30 m set holds the 90 m tile.
+
+ROW_30 = "Copernicus_DSM_COG_10_N10_00_E020_00_DEM"
+ROW_90 = "Copernicus_DSM_COG_30_N10_00_E020_00_DEM"
+
+
+def _write_mask(dest, mask):
+    import rasterio
+
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    with rasterio.open(dest, "w", driver="GTiff", height=mask.shape[0], width=mask.shape[1], count=1, dtype="uint8") as dst:
+        dst.write(mask, 1)
+
+
+class _Fakes:
+    """The two readers, the bucket fetches and the cache folders, with no network. `have30` / `have90` are the
+    floors each bucket has; `requests` lists what was asked for."""
+
+    def __init__(self, monkeypatch, tmp_path, have30, have90):
+        self.requests, self.have30, self.have90 = [], set(have30), set(have90)
+        monkeypatch.setattr(gp.edl, "copernicus_tile", lambda la, lo: self._tile("30", 8, la, lo))
+        monkeypatch.setattr(gp.ec, "copernicus90_tile", lambda la, lo: self._tile("90", 4, la, lo))
+        monkeypatch.setattr(gp.edl, "_fetch", self._fetch)
+        monkeypatch.setattr(gp, "_cache_dir", lambda which: tmp_path / ("cache" + which))
+
+    def _tile(self, which, n, la, lo):
+        self.requests.append(("dem", which, la, lo))
+        if (la, lo) not in (self.have30 if which == "30" else self.have90):
+            return None
+        h = np.full((n, n), 100.0 + (0 if which == "30" else 1.0), dtype=np.float32)
+        h[:, 0] = 0.0
+        return h, Affine(1 / n, 0.0, float(lo), 0.0, -1 / n, la + 1.0)
+
+    def _fetch(self, url, dest, tries=4):
+        self.requests.append(("fetch", url))
+        if url.endswith("tileList.txt"):
+            floors = self.have30 if "-30m." in url else self.have90
+            name = (lambda la, lo: ROW_30 if "-30m." in url else ROW_90)
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_text("\n".join(name(la, lo).replace("N10", f"N{la:02d}").replace("E020", f"E{lo:03d}") for la, lo in floors) + "\n")
+            return True
+        n = 8 if "-30m." in url else 4
+        mask = np.zeros((n, n), dtype=np.uint8)
+        mask[:, 0] = 1
+        _write_mask(dest, mask)
+        return True
+
+
+def test_known_tiles_30_is_the_union_and_90_is_unchanged(monkeypatch, tmp_path):
+    _Fakes(monkeypatch, tmp_path, have30={(10, 20)}, have90={(10, 20), (11, 21)})
+    assert gp.known_tiles("30") == {(10, 20), (11, 21)}
+    assert gp.known_tiles("90") == {(10, 20), (11, 21)}
+    _Fakes(monkeypatch, tmp_path, have30={(10, 20), (12, 22)}, have90={(10, 20)})
+    assert gp.known_tiles("90") == {(10, 20)}
+
+
+def test_30_tile_missing_from_glo30_is_the_90_tile_with_its_mask(monkeypatch, tmp_path):
+    fakes = _Fakes(monkeypatch, tmp_path, have30=set(), have90={(10, 20)})
+    heights, mask, tr = gp.source_tile("30", 10, 20)
+    assert heights.shape == (4, 4) and mask.shape == (4, 4) and heights[0, 1] == 101.0 and (mask[:, 0] == 1).all()
+    assert tr == Affine(0.25, 0.0, 20.0, 0.0, -0.25, 11.0)
+    wbm = [r[1] for r in fakes.requests if r[0] == "fetch"]
+    assert wbm and all("copernicus-dem-90m" in u for u in wbm)
+    assert gp.source_tile("30", 40, 40) is None
+
+
+def test_30_tile_in_both_buckets_reads_only_the_30_tile(monkeypatch, tmp_path):
+    fakes = _Fakes(monkeypatch, tmp_path, have30={(10, 20)}, have90={(10, 20)})
+    heights, mask, _ = gp.source_tile("30", 10, 20)
+    assert heights.shape == (8, 8) and mask.shape == (8, 8) and heights[0, 1] == 100.0
+    assert not [r for r in fakes.requests if r[0] == "dem" and r[1] == "90"]
+    assert not [r for r in fakes.requests if r[0] == "fetch" and "copernicus-dem-90m" in r[1]]
+
+
+def test_cut_30_holds_the_90_tile_under_the_30_name(monkeypatch, tmp_path):
+    _Fakes(monkeypatch, tmp_path, have30=set(), have90={(10, 20)})
+    out = tmp_path / "out"
+    sub = gp.cut_ground(out, "30", floors=(10, 10, 20, 21), chunk=4)
+    assert set(sub["tiles"]) == {ROW_30}
+    entry = sub["tiles"][ROW_30]
+    assert entry["shape"] == [4, 4] and entry["transform"] == [0.25, 0.0, 20.0, 0.0, -0.25, 11.0]
+    assert (out / "ground30" / ROW_30 / "0_0.binz").exists()
+    heights, sea, _ = earth_source.GroundSet(out / "ground30").tile(10, 20)
+    assert heights.shape == (4, 4) and sea[:, 0].all() and not sea[:, 1:].any() and (heights[:, 1:] == 101.0).all()
+    assert earth_source.GroundSet(out / "ground30").tile(10, 21) is None  # in neither bucket: missing, as today
+
+
+def test_a_missing_30_marker_does_not_stop_the_fallback(monkeypatch, tmp_path):
+    """A GLO-30 miss leaves a .missing marker beside the 30 m file; the 90 m tile is still read."""
+    _Fakes(monkeypatch, tmp_path, have30=set(), have90={(10, 20)})
+    (tmp_path / "cache30").mkdir()
+    (tmp_path / "cache30" / f"{ROW_30}.tif.missing").touch()
+    assert gp.source_tile("30", 10, 20)[0].shape == (4, 4)
+
+
+def test_sea_crosses_from_a_3600_wide_tile_into_a_1200_wide_one():
+    """The gap's edge is 3 columns of one tile to 1 of the other: a low river that leaves a wide tile at its east edge
+    and reaches ocean in the narrow neighbour is sea in both, and low water the ocean cannot reach is not."""
+
+    def src(which, la, lo):
+        n = 12 if lo == 20 else 4  # 3 : 1
+        h = np.full((n, n), 50.0, dtype=np.float32)
+        mask = np.zeros((n, n), dtype=np.uint8)
+        r = n // 2
+        if lo == 20:
+            h[r, n - 6 :], mask[r, n - 6 :] = 0.0, 3
+            h[1, :4], mask[1, :4] = 0.0, 3  # low water the ocean cannot reach
+        else:
+            h[2, 3], mask[2, 3] = 0.0, 1
+            h[2, :3], mask[2, :3] = 0.0, 3
+        return h, mask, Affine(1.0 / n, 0.0, float(lo), 0.0, -1.0 / n, la + 1.0)
+
+    wide = gp.tile_sea("30", 10, 20, source=src)
+    narrow = gp.tile_sea("30", 10, 21, source=src)
+    assert wide[6, 6:].all() and not wide[1].any()
+    assert narrow[2, :3].all() and not narrow[1].any()
