@@ -111,6 +111,12 @@ def piece_files(folder: Path, only: list[str] | None = None) -> list[tuple[str, 
     """(relative path with /, size) of every file under folder, sorted. With `only`, just the files whose
     path starts with one of those prefixes, the cutter's .entries folders included, and no root
     index.json is needed."""
+    if only is not None:
+        for prefix in only:
+            target = folder / prefix
+            if not (target.is_dir() if prefix.endswith("/") else target.is_file()):
+                raise SystemExit(f"--only {prefix}: not a folder (end it with /) or a file under {folder}")
+
     def wanted(rel: Path) -> bool:
         if rel.suffix == ".tmp":
             return False
@@ -154,8 +160,14 @@ def piece_commands(bucket: str, endpoint: str, folder: Path, files: list[tuple[s
     def order(rel: str) -> int:
         return 3 if rel == "index7.json" else 2 if rel == "index.json" else 1 if rel.endswith("/index.json") else 0
 
-    jsons = sorted((rel for rel, _ in files if rel.endswith(".json")), key=order)
-    for rel in jsons:  # other json (the entries) first, then the sub-indexes, the root index.json, index7.json last
+    if only is not None:  # the per-tile entries in one more sync (it also skips the unchanged ones), after the chunks
+        commands.append(
+            ["aws", "s3", "sync", str(folder), dest, *common, "--exclude", "*",
+             *[a for prefix in only if prefix.endswith("/") for a in ("--include", f"{prefix}.entries/*.json")],
+             "--content-type", "application/json", "--cache-control", CACHE]
+        )  # fmt: skip
+    jsons = sorted((rel for rel, _ in files if rel.endswith(".json") and not (only is not None and "/.entries/" in rel)), key=order)
+    for rel in jsons:  # other json first, then the sub-indexes, the root index.json, index7.json last
         ctype, cache = piece_headers(rel)
         commands.append(
             ["aws", "s3", "cp", str(folder / rel), f"s3://{bucket}/{piece_key(rel)}", *common,
@@ -168,7 +180,7 @@ def deploy_pieces(folder: Path, dry_run: bool, only: list[str] | None = None) ->
     files = piece_files(folder, only)
     total = sum(size for _, size in files)
     if dry_run:
-        print(f"close-up pieces under {PIECES_PREFIX}: {len(files)} files, {total} bytes ({total / 1e9:.2f} GB)")
+        print(f"close-up pieces under {PIECES_PREFIX}{' (selection: ' + ', '.join(only) + ')' if only else ''}: {len(files)} files, {total} bytes ({total / 1e9:.2f} GB)")
         for kind, (n, b) in piece_summary(files).items():
             print(f"  {kind}: {n} files, {b} bytes")
         for prefix in only or []:

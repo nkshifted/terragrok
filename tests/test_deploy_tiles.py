@@ -156,10 +156,12 @@ def test_only_uploads_a_ground_set_with_its_entries_and_not_the_root_index(tmp_p
     assert cmds[0][:3] == ["aws", "s3", "sync"]
     assert flat[0].count("--include ground90/*.binz") == 1 and "dry" not in flat[0] and "ground30" not in flat[0]
     assert "--include *.binz" not in flat[0]
-    assert [c[3] for c in cmds[1:]] == [str(tmp_path / r) for r in ("ground90/.entries/NAME.json", "ground90/index.json", "index7.json")]
+    assert cmds[1][:3] == ["aws", "s3", "sync"] and flat[1].count("--include ground90/.entries/*.json") == 1  # entries: one sync, after the chunks
+    assert "--content-type application/json" in flat[1] and f"--cache-control {CACHE}" in flat[1] and "*.binz" not in flat[1]
+    assert [c[3] for c in cmds[2:]] == [str(tmp_path / r) for r in ("ground90/index.json", "index7.json")]
+    assert len(cmds) == 4
     assert not any("dry.binz" in f or "closeup_pieces/index.json" in f for f in flat)
     assert cmds[-1][cmds[-1].index("--cache-control") + 1] == INDEX_CACHE
-    assert cmds[1][cmds[1].index("--cache-control") + 1] == CACHE
 
 
 def test_only_needs_no_root_index_and_finds_nothing_to_upload_loudly(tmp_path):
@@ -168,3 +170,14 @@ def test_only_needs_no_root_index_and_finds_nothing_to_upload_loudly(tmp_path):
     assert [r for r, _ in piece_files(tmp_path, only=["ground90/"])] == ["ground90/index.json"]
     with pytest.raises(SystemExit):
         piece_files(tmp_path, only=["depth/"])
+
+
+def test_only_refuses_a_prefix_that_is_not_a_folder_with_slash_or_an_existing_file(tmp_path):
+    for rel in ("ground90/index.json", "index7.json"):
+        f = tmp_path / rel
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_bytes(b"x")
+    for bad in ("ground90", "ground", "index7", "ground30/", "depth/", "nothing.json"):
+        with pytest.raises(SystemExit):
+            piece_files(tmp_path, only=[bad])
+    assert piece_files(tmp_path, only=["ground90/", "index7.json"])
