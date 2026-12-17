@@ -148,11 +148,11 @@ function placePoints(u, v, region) {
 }
 
 /**
- * The chunks (keys as in index.json: chunkRow * chunkCols + chunkCol) holding a cell some point of
+ * The chunks (keys as in index7.json: chunkRow * chunkCols + chunkCol) holding a cell some point of
  * the window weights, of those the region has. Sorted.
  * @param {Float64Array} u
  * @param {Float64Array} v
- * @param {object} region index.json's ice[<region>]
+ * @param {object} region index7.json's ice[<region>]
  * @returns {number[]}
  */
 export function iceChunksFor(u, v, region) {
@@ -177,7 +177,7 @@ export function iceChunksFor(u, v, region) {
 /**
  * Fetches and parses a region's chunks. `get(path)` resolves a path under closeup_pieces/ to an
  * ArrayBuffer (gzip) or null; a chunk the index lists must be there.
- * @param {object} region index.json's ice[<region>]
+ * @param {object} region index7.json's ice[<region>]
  * @param {number[]} keys from iceChunksFor
  * @param {(path: string) => Promise<ArrayBuffer | null>} get
  * @returns {Promise<{region: object, chunks: Map<number, object>}>}

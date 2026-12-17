@@ -1,4 +1,4 @@
-// Mercator and bounding-box helpers the close-up sources share (lakes, rivers, climate). They are
+// Mercator and bounding-box helpers the close-up sources share (ground, lakes, rivers, climate). They are
 // earth_grid.merc_to_lonlat and earth_hydro._hits, and the lon/lat -> window pixel step both
 // earth_closeup.real_lakes and entering_rivers repeat. Latitudes and Mercator rows come from
 // detMath.js (earth_closeup uses det_math.py): the C library's atan, sinh, log and tan are not V8's.
@@ -18,6 +18,20 @@ export function pyMod1(x) {
 /** Mercator square position -> [lon, lat] in degrees: earth_closeup's _lonlat, det_math's latitude. */
 export function mercToLonLat(u, v) {
   return [u * 360 - 180, mercLat(v)];
+}
+
+/**
+ * The window's longitude of each column and latitude of each row, from its Mercator columns `u` and
+ * rows `v`: earth_closeup.read_ground's `lons` and `lats` (det_math's latitude).
+ * @param {Float64Array} u
+ * @param {Float64Array} v
+ * @returns {{lonCols: Float64Array, latRows: Float64Array}}
+ */
+export function windowLonLat(u, v) {
+  return {
+    lonCols: Float64Array.from(u, (a) => a * 360.0 - 180.0),
+    latRows: Float64Array.from(v, (b) => mercLat(b)),
+  };
 }
 
 /**

@@ -4,15 +4,14 @@
 // stopped because it was cancelled (an AbortError), false when it failed.
 import { worldsUrl } from '../worldsUrl.js';
 import { bakeCloseup } from './bake.js';
-import { fetchTerrariumTile } from './elevation.js';
 
 const PIECE_BACKOFF_MS = [250, 1000];
 
 /**
- * A piece under closeup_pieces/ (index.json, a tile's lakes, an ice or Copernicus chunk). Three
- * attempts in all, as with Terrarium tiles; a 404, an html page (a dev server's fallback or a CDN
+ * A piece under closeup_pieces/ (index7.json, a tile's lakes, an ice, ground or depth chunk). Three
+ * attempts in all; a 404, an html page (a dev server's fallback or a CDN
  * error page) or any other bad response counts as a failed attempt. After the last one it throws:
- * a caller asks only for what index.json lists, so a piece that cannot be had is an error, never
+ * a caller asks only for what index7.json lists, so a piece that cannot be had is an error, never
  * a gap. The retry holds the caller's slot in limitConcurrency, so the 16 in flight stay 16.
  * @returns {Promise<ArrayBuffer>}
  */
@@ -36,7 +35,7 @@ export async function fetchPiece(path) {
 }
 
 /** The message handler, with its way of posting and its data sources open to replacement (tests). */
-export function createHandler(post, { getTile = fetchTerrariumTile, getPiece = fetchPiece, opts } = {}) {
+export function createHandler(post, { getPiece = fetchPiece, opts } = {}) {
   let controller = null;
   return async (message) => {
     if (message?.type === 'cancel') {
@@ -49,7 +48,6 @@ export function createHandler(post, { getTile = fetchTerrariumTile, getPiece = f
     controller = mine;
     try {
       const { id, meta, files } = await bakeCloseup(message.req, {
-        getTile,
         getPiece,
         signal: mine.signal,
         onProgress: (step, fraction) => post({ type: 'progress', step, fraction }),

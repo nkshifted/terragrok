@@ -11,7 +11,8 @@ import { decodeHeights, decodePlanes, gunzip } from '../src/tilePack.js';
 import { loadFixture } from './closeupFixtures.mjs';
 
 // The Task 2 fixture pieces (lakes, rivers and CHELSA climate around 46 N, 8 E), served under the
-// tile ids a close-up there asks for, and synthetic Terrarium tiles
+// tile ids a close-up there asks for, and a ground set and depth set cut in memory in the format
+// ground_pieces.cut_ground and depth_pieces.cut_depth write
 const fx = loadFixture('sources');
 const [LAT, LON, KM] = [46.0, 8.0, 20];
 const OPTS = { tilePx: 128 };
@@ -19,29 +20,38 @@ const OPTS = { tilePx: 128 };
 const SOURCES_GRID = { west: 7.5, north: 46.5, dLon: 0.02, dLat: 0.02, cols: 50, rows: 50 };
 const bytes = (a) => a.buffer.slice(a.byteOffset, a.byteOffset + a.byteLength);
 const gz = (a) => bytes(gzipSync(a));
+const OUT_OF_DATE = 'the close-up data index is out of date: reload the page (if it persists, try again in a few minutes)';
 
-// earth_ocean's dry-basin field (closeup_pieces.pack_dry): its cells over a lat/lon box at full
-// weight, or none
-const DRY_SIZE = 16384;
-function dryPiece(box = null) {
-  const cells = [];
-  if (box) {
-    const merc = (lat, lon) => [((lon + 180) / 360) * DRY_SIZE, (0.5 - Math.log(Math.tan(Math.PI / 4 + (lat * Math.PI) / 360)) / (2 * Math.PI)) * DRY_SIZE];
-    const [c0, r1] = merc(box.south, box.west), [c1, r0] = merc(box.north, box.east);
-    for (let r = Math.floor(r0); r <= Math.ceil(r1); r++) for (let c = Math.floor(c0); c <= Math.ceil(c1); c++) cells.push([r, c]);
+// The numbers of index7.json's ground sets (ground_pieces: CHUNK is larger here, to keep the tests quick)
+const SET = { chunk: 256, quant: 0.25, offsetQ: 12000, sea: -32768 };
+const TILE_SIDE = 1200; // a GLO-90 tile, with GLO-30's half-pixel offset
+// The depth set: a 0.25 degree grid of 64-cell chunks, every chunk cut
+const DEPTH = { chunk: 64, rows: 720, cols: 1440, west: -180.0, north: 90.0, step: 0.25, missing: -1, bandRows: 128 };
+const DEPTH_PER_ROW = Math.ceil(DEPTH.cols / DEPTH.chunk);
+const DEPTH_KEYS = Array.from({ length: Math.ceil(DEPTH.rows / DEPTH.chunk) * DEPTH_PER_ROW }, (_, k) => k);
+
+// Two byte planes (low bytes, then high bytes) of int16 values, gzipped (ground_pieces.pack_ground_chunk)
+function planes(values) {
+  const n = values.length, raw = new Uint8Array(2 * n);
+  for (let i = 0; i < n; i++) {
+    raw[i] = values[i] & 0xff;
+    raw[n + i] = (values[i] >> 8) & 0xff;
   }
-  const raw = new Uint8Array(4 + 5 * cells.length);
-  const view = new DataView(raw.buffer);
-  view.setUint32(0, cells.length, true);
-  cells.forEach(([r, c], i) => {
-    view.setUint16(4 + 2 * i, r, true);
-    view.setUint16(4 + 2 * cells.length + 2 * i, c, true);
-    raw[4 + 4 * cells.length + i] = 255;
-  });
   return gz(raw);
 }
 
-function piecesServer({ ice = false, hydro = true, km = KM, dry = null } = {}) {
+// Hills (200 to 1300 m)
+const hills = (lon, lat) => 750 + 550 * Math.sin(lon * 40) * Math.cos(lat * 50);
+
+/**
+ * The whole fake world a bake reads: index7.json, the sources' pieces, the "90" ground set and the
+ * depth set. The ground is land everywhere (hills), or none of it (`sea`), or land 200 m below sea
+ * level (`basin`), or land only west of LON (`west`); `landM` gives the land one height. The sea is
+ * `depth` metres deep everywhere. Each ground chunk's entry claims `bytesPerChunk` bytes.
+ */
+function groundServer({
+  sea = false, basin = false, west = false, landM = null, depth = -200, bytesPerChunk = 1000, ice = false, hydro = true, km = KM,
+} = {}) {
   const ids = piecesFor(LAT, LON, km);
   const served = new Map();
   ids.climate.forEach((id, i) => served.set(`${id}.climate.binz`, gz(i % 2 ? fx.pieces.climate1 : fx.pieces.climate0)));
@@ -53,23 +63,76 @@ function piecesServer({ ice = false, hydro = true, km = KM, dry = null } = {}) {
       tiles[id] = { pieces: [...(tiles[id]?.pieces ?? []), 'lakes', 'rivers'], ice: tiles[id]?.ice ?? false };
     }
   }
-  served.set('dry.binz', dryPiece(dry));
-  const index = { version: 6, tiles, climateGrid: SOURCES_GRID, defects: [], dry: { piece: 'dry.binz', size: DRY_SIZE, version: 6 } };
-  served.set('index.json', new TextEncoder().encode(JSON.stringify(index)).buffer);
-  return async (path) => served.get(path) ?? null;
+  const index = {
+    version: 7, tiles, ice: {}, climateGrid: SOURCES_GRID,
+    ground: { 30: { folder: 'ground30/', ...SET }, 90: { folder: 'ground90/', ...SET } },
+    depth: { index: 'depth/index.json' },
+  };
+  served.set('index7.json', new TextEncoder().encode(JSON.stringify(index)).buffer);
+  const depthIndex = { ...DEPTH, bands: [0, 1, 2, 3, 4, 5], chunks: DEPTH_KEYS, bytes: DEPTH_KEYS.map(() => 1000) };
+  served.set('depth/index.json', new TextEncoder().encode(JSON.stringify(depthIndex)).buffer);
+
+  const isLand = (lon) => !sea && (!west || lon < LON);
+  const heightAt = (lon, lat) => (basin ? -200 : landM ?? hills(lon, lat));
+  const perRow = Math.ceil(TILE_SIDE / SET.chunk);
+  const geometry = (name) => {
+    const m = /_([NS])(\d+)_00_([EW])(\d+)_00_/.exec(name);
+    const la = (m[1] === 'N' ? 1 : -1) * Number(m[2]), lo = (m[3] === 'E' ? 1 : -1) * Number(m[4]);
+    return [1 / TILE_SIDE, 0, lo - 0.5 / TILE_SIDE, 0, -1 / TILE_SIDE, la + 1 + 0.5 / TILE_SIDE];
+  };
+  const entry = (name) => {
+    const [a, , c] = geometry(name);
+    const chunks = [];
+    for (let cr = 0; cr < perRow; cr++) {
+      for (let cc = 0; cc < perRow; cc++) if (isLand(c + (cc * SET.chunk + 0.5) * a)) chunks.push(cr * perRow + cc);
+    }
+    return { shape: [TILE_SIDE, TILE_SIDE], transform: geometry(name), chunks, bytes: chunks.map(() => bytesPerChunk) };
+  };
+  const chunkOf = (name, cr, cc) => {
+    const [a, , c, , e, f] = geometry(name);
+    const h = Math.min(SET.chunk, TILE_SIDE - cr * SET.chunk), w = Math.min(SET.chunk, TILE_SIDE - cc * SET.chunk);
+    const values = new Int16Array(h * w);
+    for (let y = 0; y < h; y++) {
+      const lat = f + (cr * SET.chunk + y + 0.5) * e;
+      for (let x = 0; x < w; x++) {
+        const lon = c + (cc * SET.chunk + x + 0.5) * a;
+        values[y * w + x] = isLand(lon) ? Math.round(heightAt(lon, lat) / SET.quant) - SET.offsetQ : SET.sea;
+      }
+    }
+    return planes(values);
+  };
+  const depthChunk = (cr, cc) => {
+    const h = Math.min(DEPTH.chunk, DEPTH.rows - cr * DEPTH.chunk), w = Math.min(DEPTH.chunk, DEPTH.cols - cc * DEPTH.chunk);
+    return planes(new Int16Array(h * w).fill(depth));
+  };
+  return async (path) => {
+    if (served.has(path)) return served.get(path);
+    let m = /^ground(30|90)\/\.entries\/(.+)\.json$/.exec(path);
+    if (m) {
+      served.set(path, new TextEncoder().encode(JSON.stringify(entry(m[2]))).buffer);
+      return served.get(path);
+    }
+    m = /^ground(30|90)\/(.+)\/(\d+)_(\d+)\.binz$/.exec(path);
+    if (m) {
+      served.set(path, chunkOf(m[2], Number(m[3]), Number(m[4])));
+      return served.get(path);
+    }
+    m = /^depth\/(\d+)_(\d+)\.binz$/.exec(path);
+    if (m) return depthChunk(Number(m[1]), Number(m[2]));
+    return null;
+  };
 }
 
-// Hills (200 to 1300 m) at zoom 7 and over; a sheet of sea when `sea`
-const TILE = 256;
-const terrain = ({ sea = false } = {}) => async (z, x, y) => {
-  const out = new Float32Array(TILE * TILE);
-  for (let j = 0; j < TILE; j++) {
-    for (let i = 0; i < TILE; i++) {
-      const gx = (x * TILE + i) / 2 ** (z - 7), gy = (y * TILE + j) / 2 ** (z - 7);
-      out[j * TILE + i] = sea ? -200 : 750 + 550 * Math.sin(gx / 9) * Math.cos(gy / 7);
-    }
-  }
-  return out;
+/** A getPiece serving `plain`, with index7.json changed by `change`. */
+const withIndex = (plain, change) => async (path) => {
+  if (path !== 'index7.json') return plain(path);
+  const index = JSON.parse(new TextDecoder().decode(await plain(path)));
+  return new TextEncoder().encode(JSON.stringify(change(index))).buffer;
+};
+
+const heightsOf = async (out) => {
+  const { heightOffset, heightStep } = out.meta.packed;
+  return decodeHeights(await gunzip(out.files['height.u16z']), out.meta.size, heightOffset, heightStep);
 };
 
 test('slug: NFKD, ASCII only, underscores, 40 characters', () => {
@@ -90,7 +153,7 @@ test('checkRequest gives the id and title, and refuses with Python\'s messages',
   assert.throws(() => checkRequest({ name: 'x', lat: 0, lon: 0, km: 401 }), /between 8 and 400 km/);
 });
 
-test('checkRequest refuses the edge of the map, and takes the dateline strip (its size is checked against the index)', () => {
+test('checkRequest refuses the edge of the map, and takes the 180 degree line', () => {
   assert.throws(() => checkRequest({ name: 'x', lat: 84.9, lon: 0, km: 45 }), /this close to the edge of the map can't be made yet/);
   assert.throws(() => checkRequest({ name: 'x', lat: -84.9, lon: 0, km: 45 }), /edge of the map/);
   for (const lon of [179.5, -180, 178.3]) assert.doesNotThrow(() => checkRequest({ name: 'x', lat: 0, lon, km: 45 }));
@@ -100,7 +163,7 @@ test('checkRequest refuses the edge of the map, and takes the dateline strip (it
 test('bakeCloseup bakes the six files, and the heights decode', async () => {
   const steps = [];
   const out = await bakeCloseup({ name: 'Test Hills', lat: LAT, lon: LON, km: KM, redRock: 0.5 }, {
-    getTile: terrain(), getPiece: piecesServer(), onProgress: (step, fraction) => steps.push([step, fraction]),
+    getPiece: groundServer(), onProgress: (step, fraction) => steps.push([step, fraction]),
   }, OPTS);
   assert.equal(out.id, 'earth_closeup_local_test_hills');
   assert.deepEqual(Object.keys(out.files).sort(), ['climate.u8z', 'height.u16z', 'json', 'lakes.json', 'masks.u8z', 'rivers.json'].sort());
@@ -117,13 +180,13 @@ test('bakeCloseup bakes the six files, and the heights decode', async () => {
   assert.equal(meta.title, 'Earth close-up · Test Hills');
   assert.equal(meta.subtitle, '46.00°N 8.00°E · 20 km across, 157 m/px, heights x1.5');
   assert.deepEqual([meta.size, meta.climateSize, meta.worldSpan, meta.seaLevel], [128, 512, 4800, 0]);
-  assert.deepEqual(Object.keys(meta.closeup), ['name', 'latDeg', 'lonDeg', 'km', 'realMetresPerUnit', 'redRock']);
+  assert.deepEqual(Object.keys(meta.closeup), ['name', 'latDeg', 'lonDeg', 'km', 'realMetresPerUnit', 'seaMetresPerUnit', 'redRock']);
   assert.deepEqual([meta.closeup.name, meta.closeup.latDeg, meta.closeup.km, meta.closeup.redRock], ['Test Hills', LAT, KM, 0.5]);
   assert.equal(meta.closeup.realMetresPerUnit, Math.round((KM * 1000 / 4800 / 1.5) * 1000) / 1000);
   assert.equal(meta.riverCount, JSON.parse(new TextDecoder().decode(out.files['rivers.json'])).length);
   assert.equal(meta.lakeCount, JSON.parse(new TextDecoder().decode(out.files['lakes.json'])).length);
 
-  const heights = decodeHeights(await gunzip(out.files['height.u16z']), 128, meta.packed.heightOffset, meta.packed.heightStep);
+  const heights = await heightsOf(out);
   const [lo, hi] = [Math.min(...heights), Math.max(...heights)];
   assert.ok(Math.abs(lo - meta.minElev) <= 0.05 && Math.abs(hi - meta.maxElev) <= 0.05, `${lo}..${hi} vs ${meta.minElev}..${meta.maxElev}`);
   assert.ok(hi - lo > 50, 'hills, not a plain');
@@ -135,39 +198,71 @@ test('bakeCloseup bakes the six files, and the heights decode', async () => {
 });
 
 test('open sea: no rivers, no lakes, a flat sea', async () => {
-  const out = await bakeCloseup({ name: 'Open Sea', lat: LAT, lon: LON, km: KM }, { getTile: terrain({ sea: true }), getPiece: piecesServer({ hydro: false }) }, OPTS);
+  const out = await bakeCloseup({ name: 'Open Sea', lat: LAT, lon: LON, km: KM }, { getPiece: groundServer({ sea: true, hydro: false }) }, OPTS);
   assert.equal(out.meta.riverCount, 0);
   assert.equal(out.meta.lakeCount, 0);
-  const { heightOffset, heightStep } = out.meta.packed;
-  const heights = decodeHeights(await gunzip(out.files['height.u16z']), 128, heightOffset, heightStep);
+  const heights = await heightsOf(out);
+  const { heightStep } = out.meta.packed;
   assert.ok(Math.max(...heights) - Math.min(...heights) <= 2 * heightStep + 1e-9, `sea spans ${Math.min(...heights)}..${Math.max(...heights)}`);
   assert.ok(Math.max(...heights) < 0);
 });
 
-test('ground below sea level in a dry basin is land at its true height, not sea', async () => {
-  const box = { south: LAT - 1, north: LAT + 1, west: LON - 1, east: LON + 1 };
+test('ground below sea level that the ground set calls land is land at its true height, not sea', async () => {
   const out = await bakeCloseup(
-    { name: 'Dry Basin', lat: LAT, lon: LON, km: KM }, { getTile: terrain({ sea: true }), getPiece: piecesServer({ hydro: false, dry: box }) }, OPTS,
+    { name: 'Dry Basin', lat: LAT, lon: LON, km: KM }, { getPiece: groundServer({ basin: true, hydro: false }) }, OPTS,
   );
-  const { heightOffset, heightStep } = out.meta.packed;
-  const heights = decodeHeights(await gunzip(out.files['height.u16z']), 128, heightOffset, heightStep);
+  const heights = await heightsOf(out);
   const want = (-200 * 1.5) / ((KM * 1000) / 4800); // -200 m to scale, not a sea bed at half depth
   assert.ok(heights.every((h) => Math.abs(h - want) < 0.5), `ground at ${Math.min(...heights)}..${Math.max(...heights)}, want ${want}`);
   const masks = decodePlanes(await gunzip(out.files['masks.u8z']), 128, 4);
   for (let i = 1; i < masks.length; i += 4) assert.equal(masks[i], 32, 'the lake mask marks it not sea (INLAND_MASK)');
 });
 
-test('an index without the dry-basin data is refused', async () => {
-  const plain = piecesServer();
-  const old = async (path) => {
-    if (path !== 'index.json') return plain(path);
-    const index = JSON.parse(new TextDecoder().decode(await plain(path)));
-    return new TextEncoder().encode(JSON.stringify({ ...index, dry: undefined })).buffer;
-  };
+test('the sea keeps its whole depth at half scale', async () => {
+  // The ground set: land on the west half, sea on the east; the depth set: -2000 m everywhere
+  const out = await bakeCloseup({ name: 'Deep', lat: LAT, lon: LON, km: KM }, { getPiece: groundServer({ west: true, depth: -2000 }) }, OPTS);
+  const h = await heightsOf(out);
+  const unitsPerM = 1.5 / ((KM * 1000) / 4800);
+  assert.ok(Math.abs(Math.min(...h) - -2000 * unitsPerM * 0.5) < 2.0, `the sea floor at ${Math.min(...h)}`); // refinement and relaxation move it a little
+  assert.ok(Math.max(...h) > 0, 'and land on the west');
+  assert.equal(out.meta.closeup.seaMetresPerUnit, Math.round((2 / unitsPerM) * 1000) / 1000);
+});
+
+test('relief past the height file is refused before any file is made', async () => {
+  // Depth -11000 m beside land at 6000 m in an 8 km window
+  const steps = [];
   await assert.rejects(
-    bakeCloseup({ name: 'Old', lat: LAT, lon: LON, km: KM }, { getTile: terrain(), getPiece: old }, OPTS),
-    { message: 'the close-up data index is out of date: reload the page (if it persists, try again in a few minutes)' },
+    bakeCloseup({ name: 'Cliff', lat: LAT, lon: LON, km: 8 }, {
+      getPiece: groundServer({ west: true, landM: 6000, depth: -11000, km: 8 }), onProgress: (step) => steps.push(step),
+    }, OPTS),
+    /relief too great for the packed heights/,
   );
+  assert.ok(!steps.includes('packing'), steps.join(', '));
+});
+
+test('a window over the download limit is refused before any chunk is fetched', async () => {
+  const asked = [];
+  const big = groundServer({ bytesPerChunk: 2e6, km: 100 }); // entries claim 2 MB a chunk
+  const getPiece = async (p) => { asked.push(p); return big(p); };
+  await assert.rejects(
+    bakeCloseup({ name: 'Big', lat: LAT, lon: LON, km: 100 }, { getPiece }, OPTS),
+    /^Error: there is too much ground data to fetch for a close-up this big \(\d+\.\d MB, over 25 MB\): try a smaller one$/,
+  );
+  assert.ok(asked.some((p) => p.startsWith('ground90/.entries/')), 'the entries are read');
+  const chunks = asked.filter((p) => /^ground(30|90)\/[^.][^/]*\/\d+_\d+\.binz$/.test(p) || /^depth\/\d+_\d+\.binz$/.test(p));
+  assert.deepEqual(chunks, []);
+});
+
+test('an index of version 6 is refused', async () => {
+  const v6 = withIndex(groundServer(), (index) => ({ ...index, version: 6 }));
+  await assert.rejects(bakeCloseup({ name: 'Old', lat: LAT, lon: LON, km: KM }, { getPiece: v6 }, OPTS), { message: OUT_OF_DATE });
+});
+
+test('an index without the ground or the depth is refused', async () => {
+  for (const drop of ['ground', 'depth']) {
+    const old = withIndex(groundServer(), (index) => ({ ...index, [drop]: undefined }));
+    await assert.rejects(bakeCloseup({ name: 'Old', lat: LAT, lon: LON, km: KM }, { getPiece: old }, OPTS), { message: OUT_OF_DATE }, drop);
+  }
 });
 
 /** A synthetic BedMachine region over the test window: north polar stereographic, 2 km cells, one
@@ -190,20 +285,15 @@ async function iceRegion() {
 
 test('a window on the ice reads its chunks: the ground is the ice surface, and the climate says ice', async () => {
   const { region, gz } = await iceRegion();
-  const plain = piecesServer({ ice: true });
+  const plain = withIndex(groundServer({ ice: true }), (index) => ({ ...index, ice: { test: region } }));
   const fetched = [];
   const getPiece = async (path) => {
-    if (path === 'index.json') {
-      const index = JSON.parse(new TextDecoder().decode(await plain(path)));
-      return new TextEncoder().encode(JSON.stringify({ ...index, ice: { test: region } })).buffer;
-    }
     if (path.startsWith('ice/')) fetched.push(path);
     return path === 'ice/test/0_0.icez' ? gz : plain(path);
   };
-  const out = await bakeCloseup({ name: 'Ice', lat: LAT, lon: LON, km: KM }, { getTile: terrain(), getPiece }, OPTS);
+  const out = await bakeCloseup({ name: 'Ice', lat: LAT, lon: LON, km: KM }, { getPiece }, OPTS);
   assert.deepEqual(fetched, ['ice/test/0_0.icez']);
-  const { heightOffset, heightStep } = out.meta.packed;
-  const heights = decodeHeights(await gunzip(out.files['height.u16z']), 128, heightOffset, heightStep);
+  const heights = await heightsOf(out);
   const want = 3000 * 1.5 / ((KM * 1000) / 4800); // the ice surface in world units
   const onIce = heights.filter((h) => Math.abs(h - want) < 1).length / heights.length;
   assert.ok(onIce > 0.75 && Math.max(...heights) < want + 1, `${onIce} of the ground at the ice surface ${want}`); // the rest carved by rivers
@@ -211,45 +301,53 @@ test('a window on the ice reads its chunks: the ground is the ice surface, and t
   for (let i = 3; i < clim.length; i += 4) assert.equal(clim[i], 0, 'alpha 0: all ice'); // 254 - 254 * 1
 });
 
+test('ice land over sea in the ground set is land; BedMachine ocean over land in it is sea', async () => {
+  const { region, gz } = await iceRegion();
+  // Grounded ice over a ground set that is all sea: land, at the ice surface
+  const onSea = withIndex(groundServer({ sea: true, ice: true, hydro: false }), (index) => ({ ...index, ice: { test: region } }));
+  const iced = await bakeCloseup({ name: 'Ice', lat: LAT, lon: LON, km: KM }, { getPiece: async (p) => (p === 'ice/test/0_0.icez' ? gz : onSea(p)) }, OPTS);
+  assert.ok(Math.min(...(await heightsOf(iced))) > 0, 'all land');
+  // BedMachine ocean (mask 0) over the ground set's land: sea at the bed's depth (at most -OCEAN_MIN_DEPTH_M), not land
+  const raw = await gunzip(gz);
+  const n = raw.length / 5;
+  raw.fill(0, 0, n);
+  const ocean = bytes(gzipSync(raw));
+  const onLand = withIndex(groundServer({ basin: true, ice: true, hydro: false }), (index) => ({ ...index, ice: { test: region } }));
+  const sunk = await bakeCloseup({ name: 'Ice', lat: LAT, lon: LON, km: KM }, { getPiece: async (p) => (p === 'ice/test/0_0.icez' ? ocean : onLand(p)) }, OPTS);
+  const masks = decodePlanes(await gunzip(sunk.files['masks.u8z']), 128, 4);
+  for (let i = 1; i < masks.length; i += 4) assert.equal(masks[i], 0, 'not marked inland: the ocean overrules the ground set');
+});
+
 test('tiles marked for ice that no grid reaches bake as without ice, fetching no chunk', async () => {
   const { region } = await iceRegion();
   const far = { ...region, x0: region.x0 + 5e6 };
-  const plain = piecesServer({ ice: true });
+  const plain = withIndex(groundServer({ ice: true }), (index) => ({ ...index, ice: { test: far } }));
   const asked = [];
   const getPiece = async (path) => {
     asked.push(path);
-    if (path !== 'index.json') return plain(path);
-    const index = JSON.parse(new TextDecoder().decode(await plain(path)));
-    return new TextEncoder().encode(JSON.stringify({ ...index, ice: { test: far } })).buffer;
+    return plain(path);
   };
-  const withIce = await bakeCloseup({ name: 'Ice', lat: LAT, lon: LON, km: KM }, { getTile: terrain(), getPiece }, OPTS);
-  const without = await bakeCloseup({ name: 'Ice', lat: LAT, lon: LON, km: KM }, { getTile: terrain(), getPiece: piecesServer() }, OPTS);
+  const withIce = await bakeCloseup({ name: 'Ice', lat: LAT, lon: LON, km: KM }, { getPiece }, OPTS);
+  const without = await bakeCloseup({ name: 'Ice', lat: LAT, lon: LON, km: KM }, { getPiece: groundServer() }, OPTS);
   assert.ok(!asked.some((p) => p.startsWith('ice/')));
   for (const k of Object.keys(without.files)) assert.deepEqual(withIce.files[k], without.files[k], k);
 });
 
 test('an index of another version (no climate grid) is refused', async () => {
-  const v6 = piecesServer();
-  const v4 = async (path) => {
-    if (path !== 'index.json') return v6(path);
-    const index = JSON.parse(new TextDecoder().decode(await v6(path)));
-    return new TextEncoder().encode(JSON.stringify({ ...index, version: 4 })).buffer;
-  };
-  await assert.rejects(
-    bakeCloseup({ name: 'Old', lat: LAT, lon: LON, km: KM }, { getTile: terrain(), getPiece: v4 }, OPTS),
-    { message: 'the close-up data index is out of date: reload the page (if it persists, try again in a few minutes)' },
-  );
+  const v4 = withIndex(groundServer(), (index) => ({ ...index, version: 4, climateGrid: undefined }));
+  await assert.rejects(bakeCloseup({ name: 'Old', lat: LAT, lon: LON, km: KM }, { getPiece: v4 }, OPTS), { message: OUT_OF_DATE });
 });
 
 test('an index that marks ice but holds no ice data is refused', async () => {
+  const noIce = withIndex(groundServer({ ice: true }), (index) => ({ ...index, ice: undefined }));
   await assert.rejects(
-    bakeCloseup({ name: 'Ice', lat: LAT, lon: LON, km: KM }, { getTile: terrain(), getPiece: piecesServer({ ice: true }) }, OPTS),
+    bakeCloseup({ name: 'Ice', lat: LAT, lon: LON, km: KM }, { getPiece: noIce }, OPTS),
     { message: 'the close-up data index has no ice sheet data' },
   );
 });
 
 test('the bake keeps at most 16 piece fetches in flight', async () => {
-  const plain = piecesServer({ km: 300 });
+  const plain = groundServer({ km: 100 });
   let inFlight = 0, most = 0, calls = 0;
   const getPiece = async (path) => {
     calls++;
@@ -259,7 +357,7 @@ test('the bake keeps at most 16 piece fetches in flight', async () => {
     inFlight--;
     return plain(path);
   };
-  await bakeCloseup({ name: 'Busy', lat: LAT, lon: LON, km: 300 }, { getTile: terrain(), getPiece }, OPTS);
+  await bakeCloseup({ name: 'Busy', lat: LAT, lon: LON, km: 100 }, { getPiece }, OPTS);
   assert.ok(calls > 16, `${calls} fetches: too few to test the cap`);
   assert.equal(most, 16);
 });
@@ -269,7 +367,7 @@ test('cancelling mid-bake rejects with an AbortError and goes quiet', async () =
   const steps = [];
   await assert.rejects(
     bakeCloseup({ name: 'Cancel', lat: LAT, lon: LON, km: KM }, {
-      getTile: terrain(), getPiece: piecesServer(), signal: ctl.signal,
+      getPiece: groundServer(), signal: ctl.signal,
       onProgress: (step) => { steps.push(step); if (step === 'lakes') ctl.abort(); },
     }, OPTS),
     (err) => err.name === 'AbortError',
@@ -277,16 +375,18 @@ test('cancelling mid-bake rejects with an AbortError and goes quiet', async () =
   assert.deepEqual(steps, ['pieces', 'elevation', 'climate', 'lakes']);
 });
 
-test('a getTile that always throws is a fetch failure', async () => {
+test('a ground chunk that cannot be fetched is a fetch failure', async () => {
+  const plain = groundServer();
+  const down = async (path) => (/^ground90\/[^.].*\.binz$/.test(path) ? null : plain(path));
   await assert.rejects(
-    bakeCloseup({ name: 'Down', lat: LAT, lon: LON, km: KM }, { getTile: async () => { throw new Error('offline'); }, getPiece: piecesServer() }, OPTS),
-    /elevation tile \d+\/\d+\/\d+ could not be fetched/,
+    bakeCloseup({ name: 'Down', lat: LAT, lon: LON, km: KM }, { getPiece: down }, OPTS),
+    /the ground data for this place could not be fetched/,
   );
 });
 
 test('the worker handler posts progress, then done with transferable buffers; cancel and errors', async () => {
   const posted = [];
-  const handle = createHandler((m, transfer) => posted.push([m, transfer]), { getTile: terrain(), getPiece: piecesServer(), opts: OPTS });
+  const handle = createHandler((m, transfer) => posted.push([m, transfer]), { getPiece: groundServer(), opts: OPTS });
   await handle({ type: 'bake', req: { name: 'Worker', lat: LAT, lon: LON, km: KM } });
   assert.ok(posted.slice(0, -1).every(([m]) => m.type === 'progress' && typeof m.step === 'string'));
   const [done, transfer] = posted.at(-1);

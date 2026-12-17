@@ -58,7 +58,7 @@ function assemble(pieces, origin, win, key) {
  * @param {ArrayLike<number>} v
  * @param {Array<object>} climate pieces from loadPieces: {west, north, dLon, dLat, w, h, temp, precip, season}
  * @param {{west: number, north: number, cols: number, rows: number} | null} [grid] the CHELSA raster's
- *   grid (index.json climateGrid). A bake must pass it: without it the window is not clipped to the raster.
+ *   grid (index7.json climateGrid). A bake must pass it: without it the window is not clipped to the raster.
  * @returns {{temp: Grid, precip: Grid, season: Grid}} Float32
  */
 export function readClimate(u, v, climate, grid = null) {

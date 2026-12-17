@@ -28,9 +28,9 @@ const status = (code, type = 'text/plain') => () => new Response('x', { status: 
 
 test('fetchPiece returns the bytes of a good response', async () => {
   await withFetch([ok()], async (urls) => {
-    assert.deepEqual([...new Uint8Array(await fetchPiece('index.json'))], [1, 2, 3]);
+    assert.deepEqual([...new Uint8Array(await fetchPiece('index7.json'))], [1, 2, 3]);
     assert.equal(urls.length, 1);
-    assert.match(urls[0], /closeup_pieces\/index\.json$/);
+    assert.match(urls[0], /closeup_pieces\/index7\.json$/);
   });
 });
 
