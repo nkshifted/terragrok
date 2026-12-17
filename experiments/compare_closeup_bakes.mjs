@@ -5,7 +5,7 @@
 // 404 is to the browser. Run compare_closeup_bakes.py first (or let it call this): its Python bakes cut
 // the 30 m ground a place needs. A bake that stops (the 25 MB limit, say) is recorded, not fatal.
 //   node experiments/compare_closeup_bakes.mjs [--pieces DIR] [name ...]
-import { readFile, writeFile, mkdir } from 'node:fs/promises';
+import { readFile, writeFile, mkdir, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import os from 'node:os';
@@ -54,6 +54,7 @@ for (const key of keys) {
     got = await bakeCloseup(req, { getPiece });
   } catch (err) {
     errors[key] = err.message;
+    await rm(path.join(dest, key), { recursive: true, force: true }); // no older bake of it is left to be compared
     console.log(`${key}: refused: ${err.message}`);
     continue;
   }

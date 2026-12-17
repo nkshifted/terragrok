@@ -233,11 +233,15 @@ export function depthSource(index, folder, getPiece) {
 }
 
 /**
- * The tiles earth_dateline.box_mean reads for these positions (fetching their entries), and per tile
- * the boxes it sums: the clipped column and row bounds (x0, x1, y0, y1) of each position it hits, and
- * the rows r0:r1 and columns c0:c1 of the tile its summed-area table covers. No chunk is fetched.
+ * earth_dateline.box_floors (det=True): the inclusive floor ranges box_mean asks for, every box
+ * `footprintM` across widened by TILE_SLACK_DEG, latitudes clipped to -90..89. The longitudes are
+ * continuous around the middle position's (loLo may be under -180, loHi over 179 near 180 degrees); a
+ * floor is pyMod(lo + 180, 360) - 180. Also each position's box half sizes and its south and north edges.
+ * @param {ArrayLike<number>} lonIn
+ * @param {ArrayLike<number>} lat
+ * @param {number | ArrayLike<number>} footprintM one value, or one per position
  */
-async function plan(lonIn, lat, footprintM, ground) {
+export function boxFloors(lonIn, lat, footprintM) {
   const n = lat.length;
   const fpAt = typeof footprintM === 'number' ? () => footprintM : (p) => footprintM[p];
   const halfLat = new Float64Array(n), halfLon = new Float64Array(n), lat0 = new Float64Array(n), lat1 = new Float64Array(n);
@@ -257,6 +261,17 @@ async function plan(lonIn, lat, footprintM, ground) {
   }
   const laLo = Math.max(Math.floor(minLat0 - TILE_SLACK_DEG), -90), laHi = Math.min(Math.floor(maxLat1 + TILE_SLACK_DEG), 89);
   const loLo = Math.floor(minW - TILE_SLACK_DEG), loHi = Math.floor(maxE + TILE_SLACK_DEG);
+  return { laLo, laHi, loLo, loHi, halfLat, halfLon, lat0, lat1 };
+}
+
+/**
+ * The tiles earth_dateline.box_mean reads for these positions (fetching their entries), and per tile
+ * the boxes it sums: the clipped column and row bounds (x0, x1, y0, y1) of each position it hits, and
+ * the rows r0:r1 and columns c0:c1 of the tile its summed-area table covers. No chunk is fetched.
+ */
+async function plan(lonIn, lat, footprintM, ground) {
+  const n = lat.length;
+  const { laLo, laHi, loLo, loHi, halfLat, halfLon, lat0, lat1 } = boxFloors(lonIn, lat, footprintM);
   // box_mean's loop order: south to north, then west to east (the entries fetched side by side)
   const floors = [];
   for (let la = laLo; la <= laHi; la++) for (let lo = loLo; lo <= loHi; lo++) floors.push([la, pyMod(lo + 180, 360) - 180]);

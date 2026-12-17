@@ -152,6 +152,36 @@ def test_ensure_cut_cuts_every_floor_box_mean_reads_and_no_more(lon, lat, footpr
     assert {(la, lo) for la in range(la0, la1 + 1) for lo in lons} == _floors_read(lon, lat, footprint)
 
 
+# The same cases and literal values as viewer/tests/closeupGround.test.mjs's boxFloors tests, so the
+# floor range is checked against fixed numbers on both sides, not only against itself
+FLOOR_CASES = [
+    ([10.999], [50.999], 30.0, (50, 51, 10, 11)),  # the slack past a box
+    ([10.5, 10.95], [80.0, 1.0], 3000.0, (0, 80, 10, 10)),  # each box as wide as its own latitude makes it
+    ([179.9995, -179.9995], [-16.5, -16.4], 70.0, (-17, -17, -181, -180)),  # across 180, continuous around the middle position
+    ([-180.0, -90.0, 0.0, 90.0, 179.9], [89.9] * 5, 22.0, (89, 89, -181, 179)),  # near the pole, longitudes all round: the full circle
+]
+FLOOR_CUTS = [(50, 51, 10, 11), (0, 80, 10, 10), (-17, -17, 179, -180), (89, 89, -180, 179)]
+
+
+@pytest.mark.parametrize("case", range(len(FLOOR_CASES)))
+def test_box_floors_literal(case):
+    import earth_dateline as edl
+
+    lon, lat, footprint, want = FLOOR_CASES[case]
+    assert edl.box_floors(np.array(lon), np.array(lat), footprint, det=True) == want
+
+
+@pytest.mark.parametrize("case", range(len(FLOOR_CASES)))
+def test_ensure_cut_literal(case, tmp_path, monkeypatch):
+    calls = []
+    monkeypatch.setattr(earth_source, "PIECES_DIR", tmp_path)
+    monkeypatch.setattr(earth_source, "_GROUND", {})
+    monkeypatch.setattr(gp, "cut_ground", lambda out, which, floors, **kw: calls.append(floors))
+    lon, lat, footprint, _ = FLOOR_CASES[case]
+    earth_source.ensure_cut("30", np.array(lon), np.array(lat), footprint)
+    assert calls == [FLOOR_CUTS[case]]
+
+
 def test_relief_past_the_height_file_is_refused():
     with pytest.raises(ec.ReliefTooGreat, match="relief too great for the packed heights"):
         ec.check_relief(np.array([-1500.0, 600.0], dtype=np.float32))

@@ -5,7 +5,18 @@
 Bakes each place with Python (timed) into out/compare_closeups/python/ (cutting the 30 m ground it
 needs on demand), runs compare_closeup_bakes.mjs for the JS bake (timed, after one warm-up bake, served
 from the local pieces folder) into out/compare_closeups/js/, then prints the metrics and writes
-out/compare_closeups/metrics.json. A place either bake refuses is reported with the reason.
+out/compare_closeups/metrics.json.
+
+The verdict is strict. A compared place is identical only when each of its six written files
+(height.u16z, masks.u8z, climate.u8z, rivers.json, lakes.json and the metadata .json) is equal byte for
+byte in both bakes, and the decoded heights, masks, climate, rivers and lakes are equal too. For a file
+that differs in bytes, `files` says whether its content still agrees: the gunzipped payload of a packed
+file, the parsed JSON of the others, and the metadata keys that differ. A place either bake refuses
+or fails on is listed by name with the reason. The last line printed counts the places identical,
+differing and refused, and the exit code is 1 when any place differs, or is refused or fails without
+being allowed to. A browser refusal is allowed only when the place carries a "browserRefuses" field in
+compare_closeup_places.json saying why (e.g. canadian_shield: over the 25 MB limit). A Python failure
+is never allowed.
 The places are in compare_closeup_places.json. Python bakes are always redone, so a changed
 earth_closeup.py cannot be compared against a stale bake; --reuse keeps an existing one (and the
 time it was baked in). Nothing under out/ is committed.
@@ -39,6 +50,47 @@ def load(dirpath: Path, stem: str):
     rivers = json.loads((dirpath / f"{stem}rivers.json").read_text())
     lakes = json.loads((dirpath / f"{stem}lakes.json").read_text())
     return meta, h, masks, clim, rivers, lakes
+
+
+# The files both bakes write: (Python's suffix after earth_closeup_<name>., the JS bake's file name)
+FILES = [("height.u16z", "height.u16z"), ("masks.u8z", "masks.u8z"), ("climate.u8z", "climate.u8z"),
+         ("rivers.json", "rivers.json"), ("lakes.json", "lakes.json"), ("json", "json")]
+
+
+def _flat(value, prefix: str = "") -> dict:
+    """A JSON value as {dotted key: leaf}, lists of scalars kept whole."""
+    if isinstance(value, dict):
+        out = {}
+        for k, v in value.items():
+            out.update(_flat(v, f"{prefix}.{k}" if prefix else k))
+        return out
+    if isinstance(value, list) and value and isinstance(value[0], (dict, list)):
+        out = {}
+        for i, v in enumerate(value):
+            out.update(_flat(v, f"{prefix}[{i}]"))
+        return out
+    return {prefix: value}
+
+
+def compare_files(py_dir: Path, py_stem: str, js_dir: Path) -> dict:
+    """Per written file: byte equality, sizes, and (when the bytes differ) whether the content agrees."""
+    import gzip
+
+    out = {}
+    for suffix, js_name in FILES:
+        a, b = (py_dir / f"{py_stem}{suffix}").read_bytes(), (js_dir / js_name).read_bytes()
+        got = {"bytes_equal": a == b, "sizes": [len(a), len(b)]}
+        if a != b:
+            if suffix.endswith("z"):
+                got["payload_equal"] = gzip.decompress(a) == gzip.decompress(b)
+            else:
+                ja, jb = json.loads(a), json.loads(b)
+                got["parsed_equal"] = ja == jb
+                if suffix == "json":
+                    fa, fb = _flat(ja), _flat(jb)
+                    got["differing_keys"] = {k: [fa.get(k), fb.get(k)] for k in sorted(set(fa) | set(fb)) if fa.get(k) != fb.get(k)}
+        out[suffix] = got
+    return out
 
 
 def iou(a: np.ndarray, b: np.ndarray) -> float:
@@ -91,15 +143,25 @@ def main() -> None:
     rows = []
     for name in names:
         if name in py_errors or name in timings.get("errors", {}):
-            rows.append({"place": name, "python_error": py_errors.get(name), "js_error": timings.get("errors", {}).get(name),
+            js_error = timings.get("errors", {}).get(name)
+            allowed = name not in py_errors and "browserRefuses" in PLACES[name]
+            rows.append({"place": name, "verdict": "refused (allowed)" if allowed else "refused",
+                         "python_error": py_errors.get(name), "js_error": js_error,
+                         "allowed_because": PLACES[name].get("browserRefuses") if allowed else None,
                          "py_seconds": py_seconds.get(name)})
             continue
         pm, ph, pk, pc, pr, pl_ = load(py_dir / name, f"earth_closeup_{name}.")
         jm, jh, jk, jc, jr, jl = load(OUT / "js" / name, "")  # the JS bake's files are not prefixed with the id
         d = np.abs(ph - jh)
         step = pm["packed"]["heightStep"]  # the close-up's own step, 1/32
+        files = compare_files(py_dir / name, f"earth_closeup_{name}.", OUT / "js" / name)
+        decoded = {"heights": bool(np.array_equal(ph, jh)), "masks": bool(np.array_equal(pk, jk)),
+                   "climate": bool(np.array_equal(pc, jc)), "rivers": pr == jr, "lakes": pl_ == jl}
+        differs = [f"{k} (bytes)" for k, v in files.items() if not v["bytes_equal"]] + [f"{k} (decoded)" for k, v in decoded.items() if not v]
         rows.append({
             "place": name,
+            "verdict": "identical" if not differs else "differs", "differs": differs,
+            "files": files,
             "h_mean": float(d.mean()), "h_p99": float(np.percentile(d, 99)), "h_max": float(d.max()),
             "h_px_differ": int(np.count_nonzero(d > 0)), "h_px_over_one_step": int(np.count_nonzero(d > step * 1.01)),
             "river_iou": iou(pk[..., 0] > 0, jk[..., 0] > 0), "lake_iou": iou(pk[..., 1] > 0, jk[..., 1] > 0),
@@ -112,17 +174,34 @@ def main() -> None:
             "rivers_json": same_items(pr, jr), "lakes_json": same_items(pl_, jl),
             "clim": [float(np.abs(pc[..., c].astype(np.int16) - jc[..., c].astype(np.int16)).mean()) for c in range(4)],
             "biome": pm["biome"] == jm["biome"],
-            "identical": {"heights": bool(np.array_equal(ph, jh)), "masks": bool(np.array_equal(pk, jk)),
-                          "climate": bool(np.array_equal(pc, jc)), "rivers": pr == jr, "lakes": pl_ == jl},
+            "identical": decoded,
             # Below 0 is the sea bed (and any land below sea level, as at the Dead Sea): its share and lowest point
             "below_0_share": float(np.count_nonzero(ph < 0) / ph.size), "lowest": float(ph.min()),
             "lake_px": int(np.count_nonzero(pk[..., 1] > 0)),
             "py_seconds": py_seconds[name], "js_seconds": timings[name],
             "js_download_mb": {k: v / 1e6 for k, v in timings.get("downloads", {}).get(name, {}).items()},
         })
-    result = {"machine": timings["machine"], "places": rows}
+    same = [r["place"] for r in rows if r["verdict"] == "identical"]
+    differ = [r for r in rows if r["verdict"] == "differs"]
+    refused = [r for r in rows if r["verdict"].startswith("refused")]
+    failing = differ + [r for r in refused if r["verdict"] == "refused"]
+    for name in names:
+        if "browserRefuses" in PLACES[name] and not any(r["place"] == name for r in refused):
+            print(f"note: {name} is allowed to be refused by the browser but was baked")
+    summary = (f"{len(same)} identical, {len(differ)} differing, {len(refused)} refused or failed "
+               f"({sum(r['verdict'] == 'refused (allowed)' for r in refused)} allowed) of {len(rows)} places")
+    result = {"machine": timings["machine"], "summary": summary, "places": rows}
     (OUT / "metrics.json").write_text(json.dumps(result, indent=1))
     print(json.dumps(result, indent=1))
+    for r in differ:
+        print(f"DIFFERS {r['place']}: {', '.join(r['differs'])}")
+    for r in refused:
+        why = r["js_error"] if r["python_error"] is None else f"Python: {r['python_error']}"
+        tail = f" (allowed: {r['allowed_because']})" if r["allowed_because"] else ""
+        print(f"REFUSED {r['place']}: {why}{tail}")
+    print(summary)
+    if failing:
+        sys.exit(1)
 
 
 if __name__ == "__main__":

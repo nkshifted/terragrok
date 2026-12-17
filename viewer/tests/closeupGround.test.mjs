@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { boxMeans, depthSource, groundSource, sample, sampleBytes } from '../src/closeupBake/ground.js';
+import { boxFloors, boxMeans, depthSource, groundSource, sample, sampleBytes } from '../src/closeupBake/ground.js';
 import { loadFixture } from './closeupFixtures.mjs';
 
 // Written by experiments/closeup_fixtures.py (section ground): earth_source.sample (det=True) on a
@@ -127,3 +127,19 @@ test('each entry is fetched once per source', async () => {
   assert.equal(entries.length, new Set(entries).size);
   assert.ok(entries.includes('ground30/.entries/Copernicus_DSM_COG_10_N10_00_E020_00_DEM.json'));
 });
+
+// The floor ranges box_mean (earth_dateline.box_floors) asks for, as literals: the same cases and
+// values as tests/test_earth_closeup_source.py's test_box_floors_literal, so neither side is checked
+// only against itself.
+const FLOOR_CASES = [
+  ['the slack past a box', [10.999], [50.999], 30.0, [50, 51, 10, 11]],
+  ['each box as wide as its own latitude makes it', [10.5, 10.95], [80.0, 1.0], 3000.0, [0, 80, 10, 10]],
+  ['across 180 degrees, continuous around the middle position', [179.9995, -179.9995], [-16.5, -16.4], 70.0, [-17, -17, -181, -180]],
+  ['near the pole, longitudes all round it: the full circle', [-180.0, -90.0, 0.0, 90.0, 179.9], [89.9, 89.9, 89.9, 89.9, 89.9], 22.0, [89, 89, -181, 179]],
+];
+for (const [what, lons, lats, footprint, want] of FLOOR_CASES) {
+  test(`boxFloors: ${what}`, () => {
+    const { laLo, laHi, loLo, loHi } = boxFloors(Float64Array.from(lons), Float64Array.from(lats), footprint);
+    assert.deepEqual([laLo, laHi, loLo, loHi], want);
+  });
+}
