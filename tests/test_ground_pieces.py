@@ -187,11 +187,69 @@ def test_cut_30_holds_the_90_tile_under_the_30_name(monkeypatch, tmp_path):
 
 
 def test_a_missing_30_marker_does_not_stop_the_fallback(monkeypatch, tmp_path):
-    """A GLO-30 miss leaves a .missing marker beside the 30 m file; the 90 m tile is still read."""
-    _Fakes(monkeypatch, tmp_path, have30=set(), have90={(10, 20)})
-    (tmp_path / "cache30").mkdir()
-    (tmp_path / "cache30" / f"{ROW_30}.tif.missing").touch()
+    """The real copernicus_tile sees the .missing marker beside the 30 m file, asks the bucket nothing, and
+    the 90 m tile is still read."""
+    import urllib.request
+
+    real_fetch = gp.edl._fetch
+    monkeypatch.setattr(gp.edl, "COPERNICUS_DIR", tmp_path / "real30")
+    monkeypatch.setattr(gp, "_cache_dir", lambda which: tmp_path / ("cache" + which))
+    marker = gp.edl.COPERNICUS_DIR / f"{ROW_30}.tif.missing"
+    marker.parent.mkdir(parents=True)
+    marker.touch()
+
+    def no_network(*a, **k):
+        raise AssertionError("asked the 30 m bucket despite the marker")
+
+    def fetch(url, dest, tries=4):
+        if "copernicus-dem-30m" in url:
+            return real_fetch(url, dest, tries)  # the real one: it must see the marker
+        n = 4
+        mask = np.zeros((n, n), dtype=np.uint8)
+        _write_mask(dest, mask)
+        return True
+
+    monkeypatch.setattr(urllib.request, "urlopen", no_network)
+    monkeypatch.setattr(gp.edl, "_fetch", fetch)
+    monkeypatch.setattr(gp.ec, "copernicus90_tile", lambda la, lo: (np.full((4, 4), 100.0, dtype=np.float32), Affine(0.25, 0.0, 20.0, 0.0, -0.25, 11.0)))
     assert gp.source_tile("30", 10, 20)[0].shape == (4, 4)
+
+
+def _entry(out, which, name, entry):
+    path = out / gp.GROUND_FOLDERS[which] / ".entries" / f"{name}.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(entry))
+
+
+def test_a_stale_missing_entry_for_a_listed_floor_is_cut_again(monkeypatch, tmp_path):
+    _Fakes(monkeypatch, tmp_path, have30=set(), have90={(10, 20)})
+    out = tmp_path / "out"
+    _entry(out, "30", ROW_30, {"missing": True})
+    sub = gp.cut_ground(out, "30", floors=(10, 10, 20, 20), chunk=4)
+    assert set(sub["tiles"]) == {ROW_30}
+
+
+def test_a_missing_entry_for_an_unlisted_floor_is_kept_without_a_read(tmp_path):
+    out = tmp_path / "out"
+    _entry(out, "30", ROW_30, {"missing": True})
+
+    def boom(*a):
+        raise AssertionError("read again")
+
+    sub = gp.cut_ground(out, "30", floors=(10, 10, 20, 20), source=boom, known=set(), chunk=4)
+    assert sub["tiles"] == {}
+
+
+def test_an_entry_with_chunks_is_kept_without_a_read(tmp_path):
+    out = tmp_path / "out"
+    entry = {"shape": [4, 4], "transform": [0.25, 0.0, 20.0, 0.0, -0.25, 11.0], "chunks": [0], "bytes": [1]}
+    _entry(out, "30", ROW_30, entry)
+
+    def boom(*a):
+        raise AssertionError("read again")
+
+    sub = gp.cut_ground(out, "30", floors=(10, 10, 20, 20), source=boom, known={(10, 20)}, chunk=4)
+    assert sub["tiles"] == {ROW_30: entry}
 
 
 def test_sea_crosses_from_a_3600_wide_tile_into_a_1200_wide_one():

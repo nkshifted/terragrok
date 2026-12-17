@@ -226,6 +226,12 @@ def _drop_row(which: str, la: int, los: list[int]) -> None:
         _wbm_path(which, la, lo).unlink(missing_ok=True)
 
 
+def _stale_missing(entry_path: Path, la: int, lo: int, known) -> bool:
+    """True where the entry records the floor as missing but the bucket lists it now (an earlier cut ran
+    before the 90 m stand-in, or before the list changed): such a floor is cut again."""
+    return (la, lo) in known and bool(json.loads(entry_path.read_text()).get("missing"))
+
+
 def cut_ground(
     out_dir: Path,
     which: str,
@@ -241,7 +247,9 @@ def cut_ground(
     index.json (see the docstring). `source(which, la, lo)` is source_tile; `known` is the bucket's
     (la, lo) set (known_tiles, fetched when None): a floor outside it is recorded as missing with no
     request. Resumable: one entry file per tile in <folder>/.entries/, written after its chunks, and the
-    sub-index is rebuilt from all entries, so batches add up. Rows are cut north to south, each west to
+    sub-index is rebuilt from all entries, so batches add up; an entry with chunks, or a missing entry for a
+    floor not in `known`, is kept without any read, but a missing entry for a floor `known` lists now is cut
+    again (the 30 m gap floors cut as missing before the 90 m stand-in). Rows are cut north to south, each west to
     east, so the neighbours a tile needs are at hand; with `drop_source`, a finished row's northern
     neighbour row loses its cached ground and masks. Returns the sub-index."""
     if which not in GROUND_FOLDERS:
@@ -259,7 +267,7 @@ def cut_ground(
     for n, (la, lo) in enumerate(todo):
         name = cp._tile_name(which, la, lo)
         entry_path = entries / f"{name}.json"
-        if entry_path.exists() and not force:
+        if entry_path.exists() and not force and not _stale_missing(entry_path, la, lo, known):
             done_n += 1
         else:
             free = shutil.disk_usage(out_dir).free
