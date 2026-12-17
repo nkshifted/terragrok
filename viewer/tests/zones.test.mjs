@@ -40,6 +40,12 @@ test('a sea depth on a tile with the true sea floor reads in real metres', () =>
   assert.equal(seaMetresPerUnit(undefined), 1);
 });
 
+test('a close-up names its own sea scale; an older one reads as before', () => {
+  assert.equal(seaMetresPerUnit({ closeup: { realMetresPerUnit: 6.25, seaMetresPerUnit: 12.5 } }), 12.5);
+  assert.equal(seaMetresPerUnit({ closeup: { realMetresPerUnit: 6.25 } }), 1);
+  assert.equal(seaMetresPerUnit({ earth: { bake: 16 } }), 20);
+});
+
 test('on a lake the height shown is the water surface, not the bed cut under it', () => {
   assert.equal(heightOverLake(-1.3, -0.87), -0.87); // wading the Caspian's bed
   assert.equal(heightOverLake(-0.5, -0.87), -0.5); // in a boat, or gliding, above the surface

@@ -26,8 +26,13 @@ export function wadingInSea(groundY, lakeMask) {
 const TRUE_SEA_FLOOR_BAKE = 15;
 const SEA_FLOOR_SCALE = 0.05;
 
-/** Real metres for one world metre of sea depth; 1 where the floor is not drawn to a scale. */
+/**
+ * Real metres for one world metre of sea depth. A close-up records its own scale; otherwise it is
+ * 1 / SEA_FLOOR_SCALE on an Earth map from bake 15, and 1 where the floor is not drawn to a scale.
+ */
 export function seaMetresPerUnit(meta) {
+  const closeupScale = meta?.closeup?.seaMetresPerUnit;
+  if (typeof closeupScale === 'number' && closeupScale > 0) return closeupScale;
   return (meta?.earth?.bake ?? 0) >= TRUE_SEA_FLOOR_BAKE ? 1 / SEA_FLOOR_SCALE : 1;
 }
 
