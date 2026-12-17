@@ -7,16 +7,27 @@ needs on demand), runs compare_closeup_bakes.mjs for the JS bake (timed, after o
 from the local pieces folder) into out/compare_closeups/js/, then prints the metrics and writes
 out/compare_closeups/metrics.json.
 
-The verdict is strict. A compared place is identical only when each of its six written files
-(height.u16z, masks.u8z, climate.u8z, rivers.json, lakes.json and the metadata .json) is equal byte for
-byte in both bakes, and the decoded heights, masks, climate, rivers and lakes are equal too. For a file
-that differs in bytes, `files` says whether its content still agrees: the gunzipped payload of a packed
-file, the parsed JSON of the others, and the metadata keys that differ. A place either bake refuses
-or fails on is listed by name with the reason. The last line printed counts the places identical,
-differing and refused, and the exit code is 1 when any place differs, or is refused or fails without
-being allowed to. A browser refusal is allowed only when the place carries a "browserRefuses" field in
-compare_closeup_places.json saying why (e.g. canadian_shield: over the 25 MB limit). A Python failure
-is never allowed.
+What "the two bakes agree to the byte" means here is the data a close-up holds, not the text of its
+files. Three things were never meant to be the same on the two sides: the gzip container around the
+packed files (Python's zlib against the browser's CompressionStream compress the same bytes
+differently), the formatting of the JSON text (separators, escapes, 4800.0 against 4800), and who the
+close-up says it is (a browser bake is earth_closeup_local_<slug> with the name as typed; this
+command-line bake is earth_closeup_<name> with the name title-cased).
+
+So a place PASSES when:
+  - each packed file (height.u16z, masks.u8z, climate.u8z) unzips to the same bytes;
+  - rivers.json and lakes.json are equal as parsed JSON, every number compared exactly;
+  - the metadata .json is equal as parsed JSON in every key but those in META_NOT_COMPARED (id, title,
+    closeup.name); any other key that differs, or is on one side only, fails;
+  - and, as a check on the readers, the decoded heights, masks, climate, rivers and lakes are equal.
+Whether each raw file is also byte-equal is in the output (`files`, `bytes_equal`) for information
+only: it does not decide pass or fail.
+
+A place either bake refuses or fails on is listed by name with the reason. The last line printed
+counts the places that passed, differed and were refused (allowed or not); the exit code is 0 when
+every baked place passes and every refusal is allowed, else 1. A browser refusal is allowed only when
+the place carries a "browserRefuses" field in compare_closeup_places.json saying why (canadian_shield:
+over the 25 MB limit). A Python failure is never allowed.
 The places are in compare_closeup_places.json. Python bakes are always redone, so a changed
 earth_closeup.py cannot be compared against a stale bake; --reuse keeps an existing one (and the
 time it was baked in). Nothing under out/ is committed.
@@ -72,23 +83,30 @@ def _flat(value, prefix: str = "") -> dict:
     return {prefix: value}
 
 
+# Metadata keys a browser bake and this one set differently by design (see the docstring)
+META_NOT_COMPARED = ("id", "title", "closeup.name")
+_ABSENT = object()
+
+
 def compare_files(py_dir: Path, py_stem: str, js_dir: Path) -> dict:
-    """Per written file: byte equality, sizes, and (when the bytes differ) whether the content agrees."""
+    """Per written file: `bytes_equal` and sizes (information), and `content_equal`, which decides: the
+    unzipped bytes of a packed file, the parsed JSON of rivers and lakes, and the parsed metadata in
+    every key but META_NOT_COMPARED (`differing_keys` lists every key that differs, excepted or not)."""
     import gzip
 
     out = {}
     for suffix, js_name in FILES:
         a, b = (py_dir / f"{py_stem}{suffix}").read_bytes(), (js_dir / js_name).read_bytes()
         got = {"bytes_equal": a == b, "sizes": [len(a), len(b)]}
-        if a != b:
-            if suffix.endswith("z"):
-                got["payload_equal"] = gzip.decompress(a) == gzip.decompress(b)
-            else:
-                ja, jb = json.loads(a), json.loads(b)
-                got["parsed_equal"] = ja == jb
-                if suffix == "json":
-                    fa, fb = _flat(ja), _flat(jb)
-                    got["differing_keys"] = {k: [fa.get(k), fb.get(k)] for k in sorted(set(fa) | set(fb)) if fa.get(k) != fb.get(k)}
+        if suffix.endswith("z"):
+            got["content_equal"] = gzip.decompress(a) == gzip.decompress(b)
+        elif suffix != "json":
+            got["content_equal"] = json.loads(a) == json.loads(b)
+        else:
+            fa, fb = _flat(json.loads(a)), _flat(json.loads(b))
+            diff = {k: [fa.get(k, _ABSENT), fb.get(k, _ABSENT)] for k in sorted(set(fa) | set(fb)) if fa.get(k, _ABSENT) != fb.get(k, _ABSENT)}
+            got["content_equal"] = all(k in META_NOT_COMPARED for k in diff)
+            got["differing_keys"] = {k: ["(absent)" if x is _ABSENT else x for x in v] for k, v in diff.items()}
         out[suffix] = got
     return out
 
@@ -157,10 +175,10 @@ def main() -> None:
         files = compare_files(py_dir / name, f"earth_closeup_{name}.", OUT / "js" / name)
         decoded = {"heights": bool(np.array_equal(ph, jh)), "masks": bool(np.array_equal(pk, jk)),
                    "climate": bool(np.array_equal(pc, jc)), "rivers": pr == jr, "lakes": pl_ == jl}
-        differs = [f"{k} (bytes)" for k, v in files.items() if not v["bytes_equal"]] + [f"{k} (decoded)" for k, v in decoded.items() if not v]
+        differs = [f"{k} (content)" for k, v in files.items() if not v["content_equal"]] + [f"{k} (decoded)" for k, v in decoded.items() if not v]
         rows.append({
             "place": name,
-            "verdict": "identical" if not differs else "differs", "differs": differs,
+            "verdict": "passes" if not differs else "differs", "differs": differs,
             "files": files,
             "h_mean": float(d.mean()), "h_p99": float(np.percentile(d, 99)), "h_max": float(d.max()),
             "h_px_differ": int(np.count_nonzero(d > 0)), "h_px_over_one_step": int(np.count_nonzero(d > step * 1.01)),
@@ -174,22 +192,22 @@ def main() -> None:
             "rivers_json": same_items(pr, jr), "lakes_json": same_items(pl_, jl),
             "clim": [float(np.abs(pc[..., c].astype(np.int16) - jc[..., c].astype(np.int16)).mean()) for c in range(4)],
             "biome": pm["biome"] == jm["biome"],
-            "identical": decoded,
+            "decoded_equal": decoded,
             # Below 0 is the sea bed (and any land below sea level, as at the Dead Sea): its share and lowest point
             "below_0_share": float(np.count_nonzero(ph < 0) / ph.size), "lowest": float(ph.min()),
             "lake_px": int(np.count_nonzero(pk[..., 1] > 0)),
             "py_seconds": py_seconds[name], "js_seconds": timings[name],
             "js_download_mb": {k: v / 1e6 for k, v in timings.get("downloads", {}).get(name, {}).items()},
         })
-    same = [r["place"] for r in rows if r["verdict"] == "identical"]
+    same = [r["place"] for r in rows if r["verdict"] == "passes"]
     differ = [r for r in rows if r["verdict"] == "differs"]
     refused = [r for r in rows if r["verdict"].startswith("refused")]
     failing = differ + [r for r in refused if r["verdict"] == "refused"]
     for name in names:
         if "browserRefuses" in PLACES[name] and not any(r["place"] == name for r in refused):
             print(f"note: {name} is allowed to be refused by the browser but was baked")
-    summary = (f"{len(same)} identical, {len(differ)} differing, {len(refused)} refused or failed "
-               f"({sum(r['verdict'] == 'refused (allowed)' for r in refused)} allowed) of {len(rows)} places")
+    summary = (f"{len(same)} passed, {len(differ)} differed, {len(refused)} refused or failed "
+               f"({sum(r['verdict'] == 'refused (allowed)' for r in refused)} allowed, {sum(r['verdict'] == 'refused' for r in refused)} not allowed) of {len(rows)} places")
     result = {"machine": timings["machine"], "summary": summary, "places": rows}
     (OUT / "metrics.json").write_text(json.dumps(result, indent=1))
     print(json.dumps(result, indent=1))
