@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import itertools
 import json
+import subprocess
 import sys
 from pathlib import Path
 
@@ -132,6 +133,13 @@ def test_the_aws_config_sets_concurrency_and_holds_no_credential():
     assert "key" not in text.lower() and "secret" not in text.lower()
 
 
+def test_the_aws_config_retries_adaptively():
+    lines = g.aws_config_text().splitlines()
+    head = lines[: lines.index("s3 =")]  # under [default], not inside the s3 block
+    assert head[0] == "[default]"
+    assert "retry_mode = adaptive" in head and f"max_attempts = {g.AWS_MAX_ATTEMPTS}" in head and g.AWS_MAX_ATTEMPTS == 10
+
+
 def _row_entries(stage: Path, la: int, count: int) -> None:
     entries = stage / "ground30" / ".entries"
     entries.mkdir(parents=True, exist_ok=True)
@@ -174,3 +182,52 @@ def test_refuses_the_on_demand_folder(tmp_path):
     with pytest.raises(SystemExit):
         refuse_stage(ROOT / "out" / "closeup_pieces" / ".." / "closeup_pieces")
     refuse_stage(tmp_path / "stage")
+
+
+class _FakeR2:
+    """R2 for release_row: the first `failures` upload calls exit 1, a later one stores the whole row."""
+
+    def __init__(self, stage: Path, failures: int) -> None:
+        self.stage, self.failures, self.calls, self.sleeps, self.held = stage, failures, 0, [], {}
+
+    def run(self, command, env, check):
+        assert command[:3] == ["aws", "s3", "cp"] and not check
+        self.calls += 1
+        if self.calls <= self.failures:
+            return subprocess.CompletedProcess(command, 1)
+        self.held.update(plan_row(61, self.stage / "ground30" / ".entries")["sizes"])
+        return subprocess.CompletedProcess(command, 0)
+
+
+@pytest.fixture
+def cut_row61(tmp_path, monkeypatch):
+    monkeypatch.setattr(g.gp, "_drop_row", lambda *a: None)  # never the real source cache
+    _row_entries(tmp_path, 61, 360)
+    (tmp_path / "ground30" / ".entries" / f"{N61}.json").unlink()
+    _tile(tmp_path / "ground30", N61, [600, 300], [0, 3], [5, 7], {"0_0.binz": 5, "1_1.binz": 7})
+    return tmp_path
+
+
+def _fake(monkeypatch, stage: Path, failures: int) -> _FakeR2:
+    r2 = _FakeR2(stage, failures)
+    monkeypatch.setattr(g, "_run", r2.run)
+    monkeypatch.setattr(g, "_sleep", r2.sleeps.append)
+    monkeypatch.setattr(g, "remote_sizes", lambda bucket, endpoint, env, la: dict(r2.held))
+    return r2
+
+
+def test_a_transient_upload_failure_is_retried_then_verified(cut_row61, monkeypatch):
+    r2 = _fake(monkeypatch, cut_row61, failures=2)
+    g.release_row(cut_row61, 61, 8, set(), "<bucket>", "<r2_endpoint>", {})
+    assert r2.sleeps == [g.UPLOAD_PAUSE_S, g.UPLOAD_PAUSE_S]
+    assert json.loads((cut_row61 / "ground30" / ".uploaded" / "61.json").read_text())["files"] == 362
+    assert not (cut_row61 / "ground30" / N61).exists()  # verified, so cleared
+
+
+def test_an_upload_that_keeps_failing_deletes_nothing(cut_row61, monkeypatch):
+    r2 = _fake(monkeypatch, cut_row61, failures=10**6)
+    with pytest.raises(subprocess.CalledProcessError):
+        g.release_row(cut_row61, 61, 8, set(), "<bucket>", "<r2_endpoint>", {})
+    assert len(r2.sleeps) == g.UPLOAD_RETRIES and r2.calls == g.UPLOAD_RETRIES + 1
+    assert (cut_row61 / "ground30" / N61 / "0_0.binz").exists() and (cut_row61 / "ground30" / N61 / "1_1.binz").exists()
+    assert not (cut_row61 / "ground30" / ".uploaded" / "61.json").exists()

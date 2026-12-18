@@ -55,6 +55,10 @@ LONS = (-180, 179)
 DIFF_SHOWN = 10
 SEGMENTS_PER_WORKER = 4  # a row is cut in this many segments per process, so ocean segments do not leave processes idle
 AWS_MAX_CONCURRENT = 32  # the aws uploads' s3 max_concurrent_requests (its default is 10)
+AWS_RETRY_MODE = "adaptive"  # the CLI's own retries back off when R2 asks for a lower request rate
+AWS_MAX_ATTEMPTS = 10  # per request, the first included
+UPLOAD_RETRIES = 3  # a failed upload step (some PutObjects still failing) is run again this many times
+UPLOAD_PAUSE_S = 30  # before each such retry
 AWS_CONFIG_NAME = ".aws_upload_config"  # in the stage folder, beside ground30/; holds no credentials
 
 
@@ -85,8 +89,11 @@ def row_segments(workers: int) -> list[tuple[int, int]]:
 
 
 def aws_config_text() -> str:
-    """The temporary AWS config of the uploads (AWS_CONFIG_FILE): concurrency only, never a credential."""
-    return f"[default]\ns3 =\n  max_concurrent_requests = {AWS_MAX_CONCURRENT}\n"
+    """The temporary AWS config of the uploads (AWS_CONFIG_FILE): retries and concurrency, never a credential."""
+    return (
+        f"[default]\nretry_mode = {AWS_RETRY_MODE}\nmax_attempts = {AWS_MAX_ATTEMPTS}\n"
+        f"s3 =\n  max_concurrent_requests = {AWS_MAX_CONCURRENT}\n"
+    )
 
 
 def _chunk_name(k: int, shape: list[int]) -> str:
@@ -257,6 +264,38 @@ def drop_row_above(la: int) -> None:
         gp._drop_row(WHICH, la + 1, list(range(LONS[0], LONS[1] + 1)))
 
 
+_run = subprocess.run  # the aws upload calls; tests replace these two
+_sleep = time.sleep
+
+
+def upload_row(bucket: str, endpoint: str, env: dict[str, str], la: int, ground: Path, sizes: dict[str, int]) -> tuple[set[str], set[str]]:
+    """Sends what R2 lacks of the row, listing it first each time; an upload command that fails (R2 refusing
+    a burst, say) is followed by a pause and another round, up to UPLOAD_RETRIES. Returns the tile folders
+    and entries sent; CalledProcessError when the last round still fails."""
+    sent_tiles: set[str] = set()
+    sent_entries: set[str] = set()
+    for attempt in range(UPLOAD_RETRIES + 1):
+        tiles, entries = tiles_to_send(sizes, remote_sizes(bucket, endpoint, env, la))
+        sent_tiles |= set(tiles)
+        sent_entries |= set(entries)
+        failed = None
+        for command in upload_commands(bucket, endpoint, ground, tiles, entries):
+            result = _run(command, env=env, check=False)
+            if result.returncode != 0:
+                failed = subprocess.CalledProcessError(result.returncode, command)
+                break
+        if failed is None:
+            return sent_tiles, sent_entries
+        if attempt == UPLOAD_RETRIES:
+            raise failed
+        print(
+            f"row {la}: upload exited {failed.returncode}; retry {attempt + 1}/{UPLOAD_RETRIES} in {UPLOAD_PAUSE_S} s (only what R2 lacks)",
+            flush=True,
+        )
+        _sleep(UPLOAD_PAUSE_S)
+    raise AssertionError("unreachable")
+
+
 def release_row(stage: Path, la: int, workers: int, known, bucket: str, endpoint: str, env: dict[str, str]) -> None:
     ground = stage / FOLDER
     record = ground / ".uploaded" / f"{la}.json"
@@ -275,14 +314,11 @@ def release_row(stage: Path, la: int, workers: int, known, bucket: str, endpoint
     n_entries = sum(1 for k in sizes if k.startswith(f"{KEY_PREFIX}.entries/"))
     if n_entries != LONS[1] - LONS[0] + 1:
         raise SystemExit(f"row {la}: {n_entries}/360 entries after the cut; nothing uploaded, run again to resume")
-    tiles, entries = tiles_to_send(sizes, remote_sizes(bucket, endpoint, env, la))
-    for command in upload_commands(bucket, endpoint, ground, tiles, entries):
-        subprocess.run(command, env=env, check=True)
+    sent_tiles, entries = upload_row(bucket, endpoint, env, la, ground, sizes)
     remote = remote_sizes(bucket, endpoint, env, la)
     up_s = time.monotonic() - t1
-    sent_tiles = set(tiles)
     sent_chunks = [s for k, s in sizes.items() if k.removeprefix(KEY_PREFIX).split("/", 1)[0] in sent_tiles]
-    sent_entries = [sizes[f"{KEY_PREFIX}.entries/{e}"] for e in entries]
+    sent_entries = [sizes[f"{KEY_PREFIX}.entries/{e}"] for e in sorted(entries)]
     if not verified(sizes, remote):
         diff = differences(sizes, remote)
         print(f"row {la}: R2 does not match ({len(diff)} differences; nothing deleted):", flush=True)
