@@ -16,6 +16,11 @@ Rows go north to south (--rows 89,-90 by default; both ends inclusive, in either
      ({"tiles": tiles with ground, "files": chunks + entries, "bytes": their total}). The entries stay, so
      a re-run neither recuts nor re-sends the row.
 
+Steps 2-4 of a row run on a background thread while the next row is cut (step 1), so the upload of a row
+overlaps the cut of the row below; at most one upload is in flight (the next one waits for it), and the
+per-row log line, with the row's wall time from cut start to record, is printed when its upload ends. A
+failed upload lets the cut in progress finish, then the run stops with no further cut or upload.
+
 It stops (exit 1, nothing deleted for the row) when free disk is under 15 GB before a row that still needs
 cutting (a cut row is always uploaded and cleared, which frees disk) or when step 3 finds a difference;
 running it again resumes. A row with an .uploaded record is skipped, after the source of the row above it
@@ -35,8 +40,10 @@ import shlex
 import shutil
 import subprocess
 import sys
+import threading
 import time
-from concurrent.futures import ProcessPoolExecutor
+from collections.abc import Callable
+from concurrent.futures import Future, ProcessPoolExecutor, ThreadPoolExecutor
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -266,6 +273,7 @@ def drop_row_above(la: int) -> None:
 
 _run = subprocess.run  # the aws upload calls; tests replace these two
 _sleep = time.sleep
+_stopping = threading.Event()  # set when the main thread stops (Ctrl-C, a failed cut): no further upload retry
 
 
 def upload_row(bucket: str, endpoint: str, env: dict[str, str], la: int, ground: Path, sizes: dict[str, int]) -> tuple[set[str], set[str]]:
@@ -286,7 +294,7 @@ def upload_row(bucket: str, endpoint: str, env: dict[str, str], la: int, ground:
                 break
         if failed is None:
             return sent_tiles, sent_entries
-        if attempt == UPLOAD_RETRIES:
+        if attempt == UPLOAD_RETRIES or _stopping.is_set():
             raise failed
         print(
             f"row {la}: upload exited {failed.returncode}; retry {attempt + 1}/{UPLOAD_RETRIES} in {UPLOAD_PAUSE_S} s (only what R2 lacks)",
@@ -296,18 +304,58 @@ def upload_row(bucket: str, endpoint: str, env: dict[str, str], la: int, ground:
     raise AssertionError("unreachable")
 
 
-def release_row(stage: Path, la: int, workers: int, known, bucket: str, endpoint: str, env: dict[str, str]) -> None:
-    ground = stage / FOLDER
-    record = ground / ".uploaded" / f"{la}.json"
-    if record.exists():
+def cut_phase(stage: Path, la: int, workers: int, known) -> dict | None:
+    """Row `la`'s cut and the drop of the source above it: {"t0", "cut_now", "cut_s"} for its upload, or
+    None when the row has an .uploaded record (skipped; the source above is still dropped)."""
+    if (stage / FOLDER / ".uploaded" / f"{la}.json").exists():
         print(f"row {la}: already uploaded, skipped", flush=True)
         drop_row_above(la)  # a skipped row must not strand the source above it
-        return
+        return None
     t0 = time.monotonic()
     cut_now = cut_row(stage, la, workers, known)
     drop_row_above(la)
-    cut_s = time.monotonic() - t0
+    return {"t0": t0, "cut_now": cut_now, "cut_s": time.monotonic() - t0}
 
+
+def release_row(stage: Path, la: int, workers: int, known, bucket: str, endpoint: str, env: dict[str, str]) -> None:
+    """One row, cut then uploaded, with no overlap."""
+    cut = cut_phase(stage, la, workers, known)
+    if cut is not None:
+        upload_phase(stage, la, cut, bucket, endpoint, env)
+
+
+def release_rows(rows: list[int], cut: Callable[[int], dict | None], upload: Callable[[int, dict], None]) -> None:
+    """Cuts the rows in order, one at a time, while the row cut before is uploaded on one background thread:
+    row la's upload (verify, delete, record) overlaps row la-1's cut, and waits for row la+1's upload to end
+    before it starts, so at most one upload is in flight. An upload that fails lets the cut in progress
+    finish, then raises its error: no further cut or upload starts. A cut that fails waits for the upload
+    in flight (which retries no more) and raises."""
+    pending: Future | None = None
+    with ThreadPoolExecutor(max_workers=1, thread_name_prefix="upload") as uploader:
+        try:
+            for la in rows:
+                if pending is not None and pending.done():
+                    pending.result()  # an upload that already failed: start no further cut
+                got = cut(la)
+                if pending is not None:
+                    pending.result()  # the row above's upload ends before this row's starts
+                    pending = None
+                if got is not None:
+                    pending = uploader.submit(upload, la, got)
+            if pending is not None:
+                pending.result()
+        except BaseException:
+            _stopping.set()
+            if pending is not None and not pending.done():
+                print("waiting for the upload in flight to end (nothing unverified is deleted)...", flush=True)
+            raise
+
+
+def upload_phase(stage: Path, la: int, cut: dict, bucket: str, endpoint: str, env: dict[str, str]) -> None:
+    """Row `la`'s upload, check, deletion and record, after its cut (`cut` from cut_phase)."""
+    ground = stage / FOLDER
+    record = ground / ".uploaded" / f"{la}.json"
+    cut_now, cut_s = cut["cut_now"], cut["cut_s"]
     t1 = time.monotonic()
     plan = plan_row(la, ground / ".entries")
     sizes = plan["sizes"]
@@ -341,7 +389,7 @@ def release_row(stage: Path, la: int, workers: int, known, bucket: str, endpoint
         f"sent {len(sent_chunks)} chunk files {sum(sent_chunks)} bytes ({sum(sent_chunks) / 1e9:.2f} GB) and "
         f"{len(sent_entries)} entries {sum(sent_entries)} bytes in {up_s:.0f} s; "
         f"row total {len(sizes) - n_entries} chunk files {totals['bytes']} bytes; verified, deleted {len(plan['delete'])} local chunks; "
-        f"{_free(stage) / 1e9:.0f} GB free",
+        f"row wall {time.monotonic() - cut['t0']:.0f} s from cut start to record; {_free(stage) / 1e9:.0f} GB free",
         flush=True,
     )
 
@@ -398,6 +446,9 @@ def main() -> None:
     segments(args.workers)  # refuses fewer than one
     stage: Path = args.stage.resolve()
     if args.dry_run:
+        print(
+            f"rows {rows[0]}..{rows[-1]}: cut one at a time, north to south; each row's upload runs while the next row is cut (one upload at a time)"
+        )
         for la in rows:
             dry_run_row(stage, la, args.workers)
         return
@@ -410,8 +461,11 @@ def main() -> None:
     env["AWS_CONFIG_FILE"] = str(config)
     known = gp.known_tiles(WHICH)
     t0 = time.monotonic()
-    for la in rows:
-        release_row(stage, la, args.workers, known, bucket, endpoint, env)
+    release_rows(
+        rows,
+        lambda la: cut_phase(stage, la, args.workers, known),
+        lambda la, cut: upload_phase(stage, la, cut, bucket, endpoint, env),
+    )
     print(f"rows {rows[0]}..{rows[-1]} done in {time.monotonic() - t0:.0f} s; {_free(stage) / 1e9:.0f} GB free")
 
 

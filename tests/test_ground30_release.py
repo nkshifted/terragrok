@@ -6,6 +6,8 @@ import itertools
 import json
 import subprocess
 import sys
+import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -29,6 +31,13 @@ def _tile(ground: Path, name: str, shape: list[int], chunks: list[int], sizes: l
     (ground / name).mkdir()
     for rel, size in files.items():
         (ground / name / rel).write_bytes(b"x" * size)
+
+
+@pytest.fixture(autouse=True)
+def _not_stopping():
+    g._stopping.clear()
+    yield
+    g._stopping.clear()
 
 
 @pytest.fixture
@@ -231,3 +240,87 @@ def test_an_upload_that_keeps_failing_deletes_nothing(cut_row61, monkeypatch):
     assert len(r2.sleeps) == g.UPLOAD_RETRIES and r2.calls == g.UPLOAD_RETRIES + 1
     assert (cut_row61 / "ground30" / N61 / "0_0.binz").exists() and (cut_row61 / "ground30" / N61 / "1_1.binz").exists()
     assert not (cut_row61 / "ground30" / ".uploaded" / "61.json").exists()
+
+
+class _Pipeline:
+    """A fake cutter and uploader that log their start and end, with uploads slower than cuts."""
+
+    def __init__(self, cut_s: float = 0.05, upload_s: float = 0.15, fail: int | None = None) -> None:
+        self.cut_s, self.upload_s, self.fail = cut_s, upload_s, fail
+        self.events: list[tuple[str, int]] = []
+        self.lock = threading.Lock()
+        self.in_flight = self.most_in_flight = 0
+
+    def log(self, what: str, la: int) -> None:
+        with self.lock:
+            self.events.append((what, la))
+
+    def cut(self, la: int) -> dict:
+        self.log("cut start", la)
+        time.sleep(self.cut_s)
+        self.log("cut end", la)
+        return {"t0": time.monotonic(), "cut_now": 0, "cut_s": 0.0}
+
+    def upload(self, la: int, cut: dict) -> None:
+        with self.lock:
+            self.in_flight += 1
+            self.most_in_flight = max(self.most_in_flight, self.in_flight)
+        self.log("upload start", la)
+        time.sleep(self.upload_s)
+        with self.lock:
+            self.in_flight -= 1
+        if la == self.fail:
+            self.log("upload failed", la)
+            raise SystemExit(f"row {la}: upload not verified; run again to resume")
+        self.log("upload end", la)
+
+
+def test_the_next_cut_starts_before_the_row_above_is_uploaded():
+    p = _Pipeline()
+    g.release_rows([61, 60, 59], p.cut, p.upload)
+    e = p.events
+    assert e.index(("cut start", 60)) < e.index(("upload end", 61))
+    assert e.index(("cut start", 59)) < e.index(("upload end", 60))
+    assert [la for what, la in e if what == "cut start"] == [61, 60, 59]  # north to south, one at a time
+    assert all(e.index(("cut end", la)) < e.index(("cut start", la - 1)) for la in (61, 60))
+    assert [la for what, la in e if what == "upload end"] == [61, 60, 59]
+
+
+def test_two_uploads_never_overlap():
+    p = _Pipeline(cut_s=0.01, upload_s=0.1)  # cuts far faster than uploads: the uploads queue up
+    g.release_rows([5, 4, 3, 2, 1], p.cut, p.upload)
+    assert p.most_in_flight == 1
+    e = p.events
+    assert all(e.index(("upload end", la)) < e.index(("upload start", la - 1)) for la in (5, 4, 3, 2))
+
+
+def test_a_skipped_row_uploads_nothing_and_the_rest_go_on():
+    p = _Pipeline()
+    g.release_rows([3, 2, 1], lambda la: None if la == 2 else p.cut(la), p.upload)
+    assert [la for what, la in p.events if what == "upload end"] == [3, 1]
+
+
+def test_a_failed_upload_stops_after_the_cut_in_progress():
+    p = _Pipeline(cut_s=0.3, upload_s=0.05, fail=61)  # the upload of 61 fails during the cut of 60
+    with pytest.raises(SystemExit, match="row 61"):
+        g.release_rows([61, 60, 59, 58], p.cut, p.upload)
+    e = p.events
+    assert e.index(("upload failed", 61)) < e.index(("cut end", 60))
+    assert [la for what, la in e if what == "cut start"] == [61, 60]  # the cut in progress finished, no more
+    assert ("cut end", 60) in e
+    assert [la for what, la in e if what.startswith("upload start")] == [61]  # 60 is not uploaded
+
+
+def test_a_failed_background_upload_deletes_nothing_of_its_row(cut_row61, monkeypatch):
+    r2 = _fake(monkeypatch, cut_row61, failures=10**6)
+    p = _Pipeline(cut_s=0.01)
+
+    def cut(la):
+        return p.cut(la) if la != 61 else {"t0": time.monotonic(), "cut_now": 0, "cut_s": 0.0}
+
+    with pytest.raises(subprocess.CalledProcessError):
+        g.release_rows([61, 60, 59], cut, lambda la, c: g.upload_phase(cut_row61, la, c, "<bucket>", "<r2_endpoint>", {}))
+    assert r2.calls >= 1
+    assert (cut_row61 / "ground30" / N61 / "0_0.binz").exists() and (cut_row61 / "ground30" / N61 / "1_1.binz").exists()
+    assert not (cut_row61 / "ground30" / ".uploaded" / "61.json").exists()
+    assert [la for what, la in p.events if what == "cut start"] == [60]  # 60's cut finished, 59's never began
