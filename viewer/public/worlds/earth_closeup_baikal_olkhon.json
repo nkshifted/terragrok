@@ -9,7 +9,7 @@
  "biome": "Arid Desert",
  "worldSpan": 4800.0,
  "minElev": -14.9,
- "maxElev": 90.63,
+ "maxElev": 90.99,
  "seaLevel": 0.0,
  "hasClimate": true,
  "climateVersion": 2,
@@ -34,12 +34,13 @@
   "lonDeg": 107.4,
   "km": 140.0,
   "realMetresPerUnit": 19.444,
+  "seaMetresPerUnit": 38.889,
   "redRock": 0.0
  },
  "landmarks": {
   "plains": [
-   0.4998,
-   0.5002
+   0.5002,
+   0.5007
   ],
   "peak": [
    0.9189,
@@ -50,8 +51,8 @@
    0.9907
   ],
   "river": [
-   0.9287,
-   0.682
+   0.9292,
+   0.683
   ],
   "coast": [
    0.9023,

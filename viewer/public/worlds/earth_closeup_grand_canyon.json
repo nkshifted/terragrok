@@ -8,14 +8,14 @@
  "resolution": "2K",
  "biome": "Temperate Highlands",
  "worldSpan": 4800.0,
- "minElev": 103.82,
- "maxElev": 438.01,
+ "minElev": 105.29,
+ "maxElev": 439.07,
  "seaLevel": 0.0,
  "hasClimate": true,
  "climateVersion": 2,
  "hasRock": false,
  "packed": {
-  "heightOffset": 95.0,
+  "heightOffset": 97.0,
   "heightStep": 0.03125
  },
  "tempRange": [
@@ -34,24 +34,25 @@
   "lonDeg": -112.1,
   "km": 45.0,
   "realMetresPerUnit": 6.25,
+  "seaMetresPerUnit": 12.5,
   "redRock": 0.9
  },
  "landmarks": {
   "plains": [
-   0.5042,
-   0.4963
+   0.5002,
+   0.5012
   ],
   "peak": [
-   0.6424,
-   0.0034
+   0.6414,
+   0.001
   ],
   "lake": [
-   0.6424,
-   0.0034
+   0.6414,
+   0.001
   ],
   "river": [
-   0.4113,
-   0.4861
+   0.4621,
+   0.5061
   ],
   "coast": [
    0.0064,

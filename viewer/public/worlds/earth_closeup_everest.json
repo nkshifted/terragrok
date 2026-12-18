@@ -8,8 +8,8 @@
  "resolution": "2K",
  "biome": "Polar Glacier",
  "worldSpan": 4800.0,
- "minElev": 457.2,
- "maxElev": 1399.47,
+ "minElev": 457.19,
+ "maxElev": 1398.04,
  "seaLevel": 0.0,
  "hasClimate": true,
  "climateVersion": 2,
@@ -34,27 +34,28 @@
   "lonDeg": 86.925,
   "km": 45.0,
   "realMetresPerUnit": 6.25,
+  "seaMetresPerUnit": 12.5,
   "redRock": 0.0
  },
  "landmarks": {
   "plains": [
-   0.1724,
+   0.172,
    0.8559
   ],
   "peak": [
    0.5012,
-   0.4978
+   0.4973
   ],
   "lake": [
    0.5012,
-   0.4978
+   0.4973
   ],
   "river": [
    0.5012,
-   0.4978
+   0.4973
   ],
   "coast": [
-   0.1724,
+   0.172,
    0.8559
   ]
  }
