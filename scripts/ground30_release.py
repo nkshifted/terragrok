@@ -5,18 +5,21 @@
 Rows go north to south (--rows 89,-90 by default; both ends inclusive, in either order). For each row:
 
   1. cut it into DIR/ground30/ with ground_pieces.cut_ground: the row's longitudes are split into
-     --workers contiguous segments, each cut in its own process. The cached source of the row above is then
+     4 x --workers contiguous segments, cut by a pool of --workers processes. The cached source of the row above is then
      deleted (every tile that needed it as a neighbour is cut); the row's own source stays for the row below;
   2. list the row's keys on R2 (closeup_pieces/ground30/<row prefix> and .entries/<row prefix>, never the
-     whole set), then send every tile folder and entry that is missing there or differs in size: the
-     chunks first, then the entries (one `aws s3 cp --recursive` each, an --include per tile);
+     whole set), then send every tile folder and entry that is missing there or differs in size (a sent
+     folder takes its entry along): the chunks first, then the entries (one `aws s3 cp --recursive` each, an
+     --include per tile), with 32 requests at once through a temporary AWS config in DIR (no credentials);
   3. list the row again and compare names and sizes with what the row's entries say;
   4. only on an exact match, delete the row's local chunk files and write DIR/ground30/.uploaded/<la>.json
      ({"tiles": tiles with ground, "files": chunks + entries, "bytes": their total}). The entries stay, so
      a re-run neither recuts nor re-sends the row.
 
-It stops (exit 1, nothing deleted for the row) when free disk is under 15 GB or when step 3 finds a
-difference; running it again resumes. A row with an .uploaded record is skipped. DIR may not be the repo's
+It stops (exit 1, nothing deleted for the row) when free disk is under 15 GB before a row that still needs
+cutting (a cut row is always uploaded and cleared, which frees disk) or when step 3 finds a difference;
+running it again resumes. A row with an .uploaded record is skipped, after the source of the row above it
+is deleted. DIR may not be the repo's
 out/closeup_pieces, which holds the on-demand cuts. --dry-run runs no tofu, no network, no cut and no
 deletion: it prints each row's segments, the keys it would upload from what DIR already holds, and the aws
 commands with <bucket> and <r2_endpoint> in place of the real ones. The R2 keys come from `tofu output` at
@@ -50,6 +53,9 @@ FOLDER = gp.GROUND_FOLDERS[WHICH]  # ground30
 KEY_PREFIX = f"{PIECES_PREFIX}{FOLDER}/"  # closeup_pieces/ground30/
 LONS = (-180, 179)
 DIFF_SHOWN = 10
+SEGMENTS_PER_WORKER = 4  # a row is cut in this many segments per process, so ocean segments do not leave processes idle
+AWS_MAX_CONCURRENT = 32  # the aws uploads' s3 max_concurrent_requests (its default is 10)
+AWS_CONFIG_NAME = ".aws_upload_config"  # in the stage folder, beside ground30/; holds no credentials
 
 
 def row_prefix(la: int) -> str:
@@ -71,6 +77,16 @@ def segments(n: int) -> list[tuple[int, int]]:
         out.append((lo, lo + width - 1))
         lo += width
     return out
+
+
+def row_segments(workers: int) -> list[tuple[int, int]]:
+    """The segments one row is cut in by a pool of `workers` processes."""
+    return segments(SEGMENTS_PER_WORKER * workers)
+
+
+def aws_config_text() -> str:
+    """The temporary AWS config of the uploads (AWS_CONFIG_FILE): concurrency only, never a credential."""
+    return f"[default]\ns3 =\n  max_concurrent_requests = {AWS_MAX_CONCURRENT}\n"
 
 
 def _chunk_name(k: int, shape: list[int]) -> str:
@@ -123,7 +139,8 @@ def differences(local: dict[str, int], remote: dict[str, int]) -> list[str]:
 
 
 def tiles_to_send(sizes: dict[str, int], remote: dict[str, int]) -> tuple[list[str], list[str]]:
-    """(tile folders, entry file names) holding a key that R2 lacks or holds at another size."""
+    """(tile folders, entry file names) holding a key that R2 lacks or holds at another size. A tile folder
+    that is sent takes its entry with it."""
     tiles, entries = set(), set()
     for key, size in sizes.items():
         if remote.get(key) == size:
@@ -131,6 +148,7 @@ def tiles_to_send(sizes: dict[str, int], remote: dict[str, int]) -> tuple[list[s
         rel = key.removeprefix(KEY_PREFIX)
         folder, file = rel.split("/", 1)
         (entries.add(file) if folder == ".entries" else tiles.add(folder))
+    entries |= {f"{t}.json" for t in tiles}
     return sorted(tiles), sorted(entries)
 
 
@@ -211,8 +229,9 @@ def cut_row(stage: Path, la: int, workers: int, known: set[tuple[int, int]]) -> 
                 have.add(path.name)
     if len(have) == LONS[1] - LONS[0] + 1:
         return 0
-    segs = segments(workers)
-    with ProcessPoolExecutor(max_workers=len(segs)) as pool:
+    check_free(stage, f"before cutting row {la}")  # only here: a cut row that needs uploading frees disk, never stop it
+    segs = row_segments(workers)
+    with ProcessPoolExecutor(max_workers=min(workers, len(segs))) as pool:
         futures = [pool.submit(_cut_segment, str(stage), la, lo0, lo1, known) for lo0, lo1 in segs]
         stops = [m for m in (f.result() for f in futures) if m]
     if stops:
@@ -232,17 +251,22 @@ def check_free(stage: Path, where: str) -> None:
         )
 
 
+def drop_row_above(la: int) -> None:
+    """Delete the cached source of row la + 1: every tile that needed it as a neighbour is cut."""
+    if la + 1 <= 89:
+        gp._drop_row(WHICH, la + 1, list(range(LONS[0], LONS[1] + 1)))
+
+
 def release_row(stage: Path, la: int, workers: int, known, bucket: str, endpoint: str, env: dict[str, str]) -> None:
     ground = stage / FOLDER
     record = ground / ".uploaded" / f"{la}.json"
     if record.exists():
         print(f"row {la}: already uploaded, skipped", flush=True)
+        drop_row_above(la)  # a skipped row must not strand the source above it
         return
-    check_free(stage, f"before row {la}")
     t0 = time.monotonic()
     cut_now = cut_row(stage, la, workers, known)
-    if la + 1 <= 89:
-        gp._drop_row(WHICH, la + 1, list(range(LONS[0], LONS[1] + 1)))
+    drop_row_above(la)
     cut_s = time.monotonic() - t0
 
     t1 = time.monotonic()
@@ -294,7 +318,10 @@ def dry_run_row(stage: Path, la: int, workers: int) -> None:
     entries_dir = ground / ".entries"
     have = len(list(entries_dir.glob(f"{row_prefix(la)}*.json"))) if entries_dir.is_dir() else 0
     drop = f", then delete the cached source of row {la + 1}" if la + 1 <= 89 else ""
-    print(f"row {la}: {have}/360 entries in the stage; would cut the rest in segments {segments(workers)}{drop}")
+    print(
+        f"row {la}: {have}/360 entries in the stage; would cut the rest in {len(row_segments(workers))} segments on {workers} processes "
+        f"{row_segments(workers)}{drop}"
+    )
     plan = plan_row(la, entries_dir)
     sizes = plan["sizes"]
     n_entries = sum(1 for k in sizes if k.startswith(f"{KEY_PREFIX}.entries/"))
@@ -312,6 +339,7 @@ def dry_run_row(stage: Path, la: int, workers: int) -> None:
         print("  (no upload commands yet: the row's tiles are not cut; after the cut, one cp for the chunks and one for the entries)")
     for command in commands:
         print("  " + shlex.join(command))
+    print(f"  the aws commands run with AWS_CONFIG_FILE={stage / AWS_CONFIG_NAME}: {aws_config_text()!r}")
     print("  then list again, compare, delete the row's chunks and write " + str(ground / ".uploaded" / f"{la}.json"))
 
 
@@ -341,6 +369,9 @@ def main() -> None:
     bucket = tofu_output("bucket_name")
     endpoint = tofu_output("r2_endpoint")
     env = child_env(os.environ, tofu_output("r2_access_key_id"), tofu_output("r2_secret_access_key"))
+    config = stage / AWS_CONFIG_NAME
+    config.write_text(aws_config_text())
+    env["AWS_CONFIG_FILE"] = str(config)
     known = gp.known_tiles(WHICH)
     t0 = time.monotonic()
     for la in rows:

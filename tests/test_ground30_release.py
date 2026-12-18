@@ -12,7 +12,8 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 
-from ground30_release import plan_row, refuse_stage, segments, tiles_to_send, verified
+import ground30_release as g
+from ground30_release import plan_row, refuse_stage, row_segments, segments, tiles_to_send, verified
 
 N61 = "Copernicus_DSM_COG_10_N61_00_E006_00_DEM"
 N61_W = "Copernicus_DSM_COG_10_N61_00_W001_00_DEM"
@@ -100,7 +101,7 @@ def test_tiles_to_send_names_the_folders_with_a_missing_or_different_file():
         f"{KEY}.entries/B.json": 2,
     }
     remote = {f"{KEY}A/0_0.binz": 5, f"{KEY}A/0_1.binz": 6, f"{KEY}B/0_0.binz": 99, f"{KEY}.entries/A.json": 2}
-    assert tiles_to_send(sizes, remote) == (["B", "C"], ["B.json"])
+    assert tiles_to_send(sizes, remote) == (["B", "C"], ["B.json", "C.json"])  # a sent folder takes its entry along
     assert tiles_to_send(sizes, {**sizes}) == ([], [])
 
 
@@ -114,6 +115,52 @@ def test_segments_cover_every_longitude_once(n):
     assert len(segs) == min(n, 360)
     widths = [lo1 - lo0 + 1 for lo0, lo1 in segs]
     assert max(widths) - min(widths) <= 1
+
+
+@pytest.mark.parametrize("workers", [1, 2, 8, 14, 89, 90, 91, 1000])
+def test_a_row_is_cut_in_four_segments_per_worker(workers):
+    segs = row_segments(workers)
+    assert len(segs) == min(4 * workers, 360)
+    assert all(lo0 <= lo1 for lo0, lo1 in segs)
+    assert all(b[0] == a[1] + 1 for a, b in itertools.pairwise(segs))
+    assert [lo for lo0, lo1 in segs for lo in range(lo0, lo1 + 1)] == list(range(-180, 180))
+
+
+def test_the_aws_config_sets_concurrency_and_holds_no_credential():
+    text = g.aws_config_text()
+    assert text.startswith("[default]\n") and f"max_concurrent_requests = {g.AWS_MAX_CONCURRENT}" in text
+    assert "key" not in text.lower() and "secret" not in text.lower()
+
+
+def _row_entries(stage: Path, la: int, count: int) -> None:
+    entries = stage / "ground30" / ".entries"
+    entries.mkdir(parents=True, exist_ok=True)
+    for lo in range(-180, -180 + count):
+        (entries / f"{g.cp._tile_name('30', la, lo)}.json").write_text('{"missing":true}')
+
+
+def test_low_disk_stops_a_row_that_needs_cutting(tmp_path, monkeypatch):
+    monkeypatch.setattr(g, "_free", lambda stage: 0)
+    _row_entries(tmp_path, 61, 359)
+    with pytest.raises(SystemExit, match="15 GB"):
+        g.cut_row(tmp_path, 61, 8, set())
+
+
+def test_low_disk_never_stops_a_row_already_cut(tmp_path, monkeypatch):
+    monkeypatch.setattr(g, "_free", lambda stage: 0)
+    _row_entries(tmp_path, 61, 360)
+    assert g.cut_row(tmp_path, 61, 8, set()) == 0  # it goes on to the upload, which frees disk
+
+
+@pytest.mark.parametrize(("la", "dropped"), [(61, [62]), (89, [])])
+def test_a_skipped_row_drops_the_source_above(tmp_path, monkeypatch, la, dropped):
+    calls = []
+    monkeypatch.setattr(g.gp, "_drop_row", lambda which, row, los: calls.append((which, row, los)))
+    (tmp_path / "ground30" / ".uploaded").mkdir(parents=True)
+    (tmp_path / "ground30" / ".uploaded" / f"{la}.json").write_text("{}")
+    g.release_row(tmp_path, la, 8, set(), "<bucket>", "<r2_endpoint>", {})
+    assert [(w, r) for w, r, _ in calls] == [("30", r) for r in dropped]
+    assert all(los == list(range(-180, 180)) for _, _, los in calls)
 
 
 def test_segments_refuse_no_workers():
