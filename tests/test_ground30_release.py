@@ -1,0 +1,129 @@
+"""The 30 m release plans a row's upload and deletion from its entries, and only trusts an exact remote match."""
+
+from __future__ import annotations
+
+import itertools
+import json
+import sys
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts"))
+
+from ground30_release import plan_row, refuse_stage, segments, tiles_to_send, verified
+
+N61 = "Copernicus_DSM_COG_10_N61_00_E006_00_DEM"
+N61_W = "Copernicus_DSM_COG_10_N61_00_W001_00_DEM"
+N60 = "Copernicus_DSM_COG_10_N60_00_E006_00_DEM"
+KEY = "closeup_pieces/ground30/"
+
+
+def _tile(ground: Path, name: str, shape: list[int], chunks: list[int], sizes: list[int], files: dict[str, int]) -> None:
+    entries = ground / ".entries"
+    entries.mkdir(parents=True, exist_ok=True)
+    (entries / f"{name}.json").write_text(json.dumps({"shape": shape, "transform": [0, 0, 0, 0, 0, 0], "chunks": chunks, "bytes": sizes}))
+    (ground / name).mkdir()
+    for rel, size in files.items():
+        (ground / name / rel).write_bytes(b"x" * size)
+
+
+@pytest.fixture
+def ground(tmp_path):
+    g = tmp_path / "ground30"
+    # 600 x 300 pixels: 3 rows of 2 chunk columns; chunks 0 (0_0), 3 (1_1) and 4 (2_0) have ground
+    _tile(g, N61, [600, 300], [0, 3, 4], [5, 7, 9], {"0_0.binz": 5, "1_1.binz": 7, "2_0.binz": 9})
+    (g / ".entries" / f"{N61_W}.json").write_text('{"missing":true}')
+    _tile(g, N60, [256, 256], [0], [4], {"0_0.binz": 4})  # another row: never in row 61's plan
+    (g / ".uploaded").mkdir()
+    (g / ".uploaded" / "59.json").write_text('{"tiles":0,"files":0,"bytes":0}')
+    return g
+
+
+def test_verified_needs_an_exact_match():
+    local = {"a/0_0.binz": 10, ".entries/a.json": 3}
+    assert verified(local, dict(local))
+    assert not verified(local, {"a/0_0.binz": 10})  # a key missing
+    assert not verified(local, {"a/0_0.binz": 11, ".entries/a.json": 3})  # a size differs
+    assert not verified(local, {**local, "a/9_9.binz": 1})  # a stray remote key
+    assert not verified({}, {})  # nothing to check is not a verified row
+
+
+def test_plan_row_uploads_every_chunk_and_entry_of_the_row(ground):
+    plan = plan_row(61, ground / ".entries")
+    keys = {key for _, key in plan["upload"]}
+    assert keys == {
+        f"{KEY}{N61}/0_0.binz", f"{KEY}{N61}/1_1.binz", f"{KEY}{N61}/2_0.binz",
+        f"{KEY}.entries/{N61}.json", f"{KEY}.entries/{N61_W}.json",
+    }  # fmt: skip
+    for local, key in plan["upload"]:
+        assert key == KEY + local.relative_to(ground).as_posix()
+    assert plan["sizes"][f"{KEY}{N61}/1_1.binz"] == 7
+    assert plan["sizes"][f"{KEY}.entries/{N61_W}.json"] == len('{"missing":true}')
+    assert plan["tiles"] == 1
+
+
+def test_plan_row_deletes_only_the_row_chunks(ground):
+    plan = plan_row(61, ground / ".entries")
+    assert sorted(p.relative_to(ground).as_posix() for p in plan["delete"]) == [f"{N61}/0_0.binz", f"{N61}/1_1.binz", f"{N61}/2_0.binz"]
+    for p in plan["delete"]:
+        assert not {".entries", ".uploaded"} & set(p.relative_to(ground).parts)
+
+
+def test_plan_row_takes_sizes_from_the_entry_when_chunks_are_gone(ground):
+    (ground / N61 / "1_1.binz").unlink()  # deleted after the upload, before the record was written
+    plan = plan_row(61, ground / ".entries")
+    assert plan["sizes"][f"{KEY}{N61}/1_1.binz"] == 7
+    assert len(plan["delete"]) == 2
+
+
+def test_plan_row_refuses_a_chunk_whose_size_is_not_the_entry(ground):
+    (ground / N61 / "0_0.binz").write_bytes(b"xx")
+    with pytest.raises(ValueError, match="0_0"):
+        plan_row(61, ground / ".entries")
+
+
+def test_a_row_with_an_uploaded_record_plans_nothing(ground):
+    (ground / ".uploaded" / "61.json").write_text('{"tiles":1,"files":5,"bytes":21}')
+    assert plan_row(61, ground / ".entries") == {"upload": [], "delete": [], "sizes": {}, "tiles": 0}
+    assert plan_row(59, ground / ".entries")["upload"] == []
+
+
+def test_tiles_to_send_names_the_folders_with_a_missing_or_different_file():
+    sizes = {
+        f"{KEY}A/0_0.binz": 5,
+        f"{KEY}A/0_1.binz": 6,
+        f"{KEY}B/0_0.binz": 7,
+        f"{KEY}C/0_0.binz": 8,
+        f"{KEY}.entries/A.json": 2,
+        f"{KEY}.entries/B.json": 2,
+    }
+    remote = {f"{KEY}A/0_0.binz": 5, f"{KEY}A/0_1.binz": 6, f"{KEY}B/0_0.binz": 99, f"{KEY}.entries/A.json": 2}
+    assert tiles_to_send(sizes, remote) == (["B", "C"], ["B.json"])
+    assert tiles_to_send(sizes, {**sizes}) == ([], [])
+
+
+@pytest.mark.parametrize("n", [1, 2, 7, 8, 14, 359, 360, 361, 1000])
+def test_segments_cover_every_longitude_once(n):
+    segs = segments(n)
+    assert segs[0][0] == -180 and segs[-1][1] == 179
+    assert all(lo0 <= lo1 for lo0, lo1 in segs)  # never empty
+    assert all(b[0] == a[1] + 1 for a, b in itertools.pairwise(segs))  # contiguous
+    assert [lo for lo0, lo1 in segs for lo in range(lo0, lo1 + 1)] == list(range(-180, 180))
+    assert len(segs) == min(n, 360)
+    widths = [lo1 - lo0 + 1 for lo0, lo1 in segs]
+    assert max(widths) - min(widths) <= 1
+
+
+def test_segments_refuse_no_workers():
+    with pytest.raises(ValueError):
+        segments(0)
+
+
+def test_refuses_the_on_demand_folder(tmp_path):
+    with pytest.raises(SystemExit):
+        refuse_stage(ROOT / "out" / "closeup_pieces")
+    with pytest.raises(SystemExit):
+        refuse_stage(ROOT / "out" / "closeup_pieces" / ".." / "closeup_pieces")
+    refuse_stage(tmp_path / "stage")
