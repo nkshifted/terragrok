@@ -94,7 +94,13 @@ def test_piece_key_keeps_relative_path():
     assert piece_key("ground30/T/1_2.binz") == "closeup_pieces/ground30/T/1_2.binz"
 
 
-INDEX7 = json.dumps({"version": 7, "ground": {"30": {"folder": "ground30/"}, "90": {"folder": "ground90/"}}})  # 83 bytes
+def whole_index7(**changes):
+    index = {"version": 7, "tiles": {}, "ice": {}, "climateGrid": {}, "depth": {"index": "depth/index.json"},
+             "ground": {"30": {"folder": "ground30/", "cog": 10}, "90": {"folder": "ground90/", "cog": 30}}}
+    return json.dumps({**index, **changes})
+
+
+INDEX7 = whole_index7()
 
 
 def _tree(tmp_path):
@@ -154,6 +160,7 @@ def test_only_uploads_a_ground_set_with_its_entries_and_not_the_root_index(tmp_p
         f = tmp_path / rel
         f.parent.mkdir(parents=True, exist_ok=True)
         f.write_bytes(b"x")
+    (tmp_path / "index7.json").write_text(INDEX7)
     only = ["ground90/", "index7.json"]
     files = piece_files(tmp_path, only=only)
     assert [rel for rel, _ in files] == ["ground90/.entries/NAME.json", "ground90/NAME/0_0.binz", "ground90/index.json", "index7.json"]
@@ -185,6 +192,7 @@ def test_only_refuses_a_prefix_that_is_not_a_folder_with_slash_or_an_existing_fi
         f = tmp_path / rel
         f.parent.mkdir(parents=True, exist_ok=True)
         f.write_bytes(b"x")
+    (tmp_path / "index7.json").write_text(INDEX7)
     for bad in ("ground90", "ground", "index7", "ground30/", "depth/", "nothing.json"):
         with pytest.raises(SystemExit):
             piece_files(tmp_path, only=[bad])
@@ -192,16 +200,15 @@ def test_only_refuses_a_prefix_that_is_not_a_folder_with_slash_or_an_existing_fi
 
 
 def test_a_full_deploy_carries_each_ground_sets_entries_with_its_chunks(tmp_path):
-    index7 = {"version": 7, "ground": {"30": {"folder": "ground30/"}, "90": {"folder": "ground90/"}}}
     _touch(tmp_path, ["ground90/NAME/0_0.binz", "ground90/.entries/NAME.json", "ground90/.entries/NAME.json.tmp", "ground90/index.json",
                       "ground30/.entries/OTHER.json", "other/.entries/a.json", "other/T/1_2.binz", ".hidden"])
-    (tmp_path / "index7.json").write_text(json.dumps(index7))
+    (tmp_path / "index7.json").write_text(INDEX7)
     files = piece_files(tmp_path)
     assert [r for r, _ in files] == ["ground30/.entries/OTHER.json", "ground90/.entries/NAME.json", "ground90/NAME/0_0.binz",
                                      "ground90/index.json", "index7.json"]
     cmds = piece_commands("b", "e", tmp_path, files)
     flat = [" ".join(c) for c in cmds]
-    assert cmds[0][:3] == ["aws", "s3", "sync"] and "--include *.binz" in flat[0]  # the chunks first
+    assert cmds[0][:3] == ["aws", "s3", "sync"] and "--include ground30/*.binz" in flat[0] and "--include *.binz" not in flat[0]  # the chunks first
     assert cmds[1][:3] == ["aws", "s3", "sync"]  # then the entries, in one sync
     assert "--include ground30/.entries/*.json" in flat[1] and "--include ground90/.entries/*.json" in flat[1] and "other" not in flat[1]
     assert "--content-type application/json" in flat[1] and f"--cache-control {CACHE}" in flat[1]
@@ -219,13 +226,20 @@ def test_full_deploy_sends_no_old_pieces(tmp_path):
     _touch(tmp_path, ["index.json", "dry.binz", "copernicus/a/0_0.binz", "copernicus90/a/0_0.binz", "ground30/x/0_0.binz",
                       "ground30/.entries/x.json", "ground30/index.json", "depth/0_0.binz", "depth/index.json", "ice/g/0_0.icez",
                       "earth_x00_y00.lakes.binz"])
-    (tmp_path / "index7.json").write_text(json.dumps({"version": 7, "ground": {"30": {"folder": "ground30/"}}}))
+    (tmp_path / "index7.json").write_text(INDEX7)
     files = [r for r, _ in piece_files(tmp_path)]
     assert files == ["depth/0_0.binz", "depth/index.json", "earth_x00_y00.lakes.binz", "ground30/.entries/x.json", "ground30/index.json",
                      "ground30/x/0_0.binz", "ice/g/0_0.icez", "index7.json"]
-    flat = [" ".join(c) for c in piece_commands("b", "e", tmp_path, piece_files(tmp_path))]
+    cmds = piece_commands("b", "e", tmp_path, piece_files(tmp_path))
+    flat = [" ".join(c) for c in cmds]
     assert not any("dry.binz" in f or "copernicus" in f or "closeup_pieces/index.json" in f for f in flat)
     assert flat[-1].count("closeup_pieces/index7.json") == 1
+    # aws's * crosses /: what the chunk sync sends is every local file an --include matches and no --exclude * undoes
+    import fnmatch
+
+    includes = [cmds[0][i + 1] for i, a in enumerate(cmds[0]) if a == "--include"]
+    sent = [r for r in (p.relative_to(tmp_path).as_posix() for p in tmp_path.rglob("*") if p.is_file()) if any(fnmatch.fnmatchcase(r, i) for i in includes)]
+    assert sorted(sent) == ["depth/0_0.binz", "earth_x00_y00.lakes.binz", "ground30/x/0_0.binz", "ice/g/0_0.icez"]
 
 
 def test_full_deploy_needs_index7(tmp_path):
@@ -288,3 +302,23 @@ def test_remove_needs_closeup_pieces_and_excludes_only(monkeypatch):
         monkeypatch.setattr(sys, "argv", ["deploy_tiles.py", *argv])
         with pytest.raises(SystemExit):
             deploy_tiles.main()
+
+
+@pytest.mark.parametrize("missing", ["tiles", "ice", "climateGrid", "ground", "depth"])
+def test_an_incomplete_index7_is_refused_in_a_full_deploy_and_with_only(tmp_path, missing):
+    _touch(tmp_path, ["ground30/x/0_0.binz"])
+    index = json.loads(INDEX7)
+    del index[missing]
+    (tmp_path / "index7.json").write_text(json.dumps(index))
+    with pytest.raises(SystemExit, match="incomplete"):
+        piece_files(tmp_path)
+    with pytest.raises(SystemExit, match="incomplete"):
+        piece_files(tmp_path, only=["index7.json"])
+    assert piece_files(tmp_path, only=["ground30/"])  # a chunk-only upload does not send the index
+
+
+def test_index7_needs_version_7_and_a_cog_in_each_ground_set(tmp_path):
+    for bad in (whole_index7(version=6), whole_index7(ground={"30": {"folder": "ground30/"}})):
+        (tmp_path / "index7.json").write_text(bad)
+        with pytest.raises(SystemExit, match="incomplete"):
+            piece_files(tmp_path)

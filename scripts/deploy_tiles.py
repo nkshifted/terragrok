@@ -123,6 +123,22 @@ def ground_folders(folder: Path) -> tuple[str, ...]:
     return tuple(sorted(s["folder"] for s in json.loads(path.read_text()).get("ground", {}).values()))
 
 
+INDEX7_KEYS = ("tiles", "ice", "climateGrid", "ground", "depth")
+
+
+def check_index7(folder: Path) -> None:
+    """SystemExit unless folder/index7.json is a whole version 7 root index: a cut that stopped part
+    way (before add_ice or add_climate_grid) leaves one without ice or climateGrid, which must not go live."""
+    path = folder / "index7.json"
+    try:
+        index = json.loads(path.read_text())
+    except (OSError, ValueError) as error:
+        raise SystemExit(f"{path} is unreadable: {error}") from error
+    missing = [k for k in INDEX7_KEYS if k not in index]
+    if index.get("version") != 7 or missing or not all("cog" in s for s in index["ground"].values()):
+        raise SystemExit(f"{path} is incomplete (needs version 7, {', '.join(INDEX7_KEYS)}, and a cog in each ground set; missing: {', '.join(missing) or 'none'}): finish the cut first")
+
+
 def piece_files(folder: Path, only: list[str] | None = None) -> list[tuple[str, int]]:
     """(relative path with /, size) of the files to upload under folder, sorted. With `only`, just the
     files whose path starts with one of those prefixes, the cutter's .entries folders included. Without
@@ -136,6 +152,8 @@ def piece_files(folder: Path, only: list[str] | None = None) -> list[tuple[str, 
                 raise SystemExit(f"--only {prefix}: not a folder (end it with /) or a file under {folder}")
     elif not (folder / "index7.json").is_file():
         raise SystemExit(f"{folder / 'index7.json'} is missing: cut the close-up pieces first")
+    if (only is None or "index7.json" in only):
+        check_index7(folder)
     grounds = ground_folders(folder) if only is None else ()
 
     def wanted(rel: Path) -> bool:
@@ -171,8 +189,10 @@ def piece_summary(files: list[tuple[str, int]]) -> dict[str, tuple[int, int]]:
 def piece_commands(bucket: str, endpoint: str, folder: Path, files: list[tuple[str, int]], only: list[str] | None = None) -> list[list[str]]:
     """The aws calls: the unchanged-skipping sync of the pieces, then the index files last, so an index
     never names a piece that is not there yet. With `only`, the sync includes just those prefixes'
-    chunks (a prefix that is a file contributes none). index7.json is the very last."""
-    includes = [f"*{suffix}" for suffix in OCTET_SUFFIXES] if only is None else [
+    chunks (a prefix that is a file contributes none). Without it, the includes are the allowed set
+    piece_files picks (aws's * crosses /, so a bare *.binz would send dry.binz and copernicus/ too).
+    index7.json is the very last."""
+    includes = ["earth_x*.binz", "ice/*.icez", "depth/*.binz", *[f"{g}*.binz" for g in ground_folders(folder)]] if only is None else [
         f"{prefix}*{suffix}" for prefix in only if prefix.endswith("/") for suffix in OCTET_SUFFIXES
     ]
     dest = f"s3://{bucket}/{PIECES_PREFIX}"

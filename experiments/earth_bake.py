@@ -27,7 +27,6 @@ import math
 import os
 import sys
 import time
-import urllib.request
 from collections.abc import Callable, Iterable
 from pathlib import Path
 
