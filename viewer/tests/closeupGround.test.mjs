@@ -8,6 +8,7 @@ import { loadFixture } from './closeupFixtures.mjs';
 // "30" ground set and a depth set cut by ground_pieces.cut_ground and depth_pieces.cut_depth from
 // synthetic sources, with every file the browser can fetch
 const fx = loadFixture('ground');
+fx.set = { cog: 10, ...fx.set }; // a fixture written before closeup_fixtures.py wrote `cog`
 const bytes = (a) => a.buffer.slice(a.byteOffset, a.byteOffset + a.byteLength);
 const serve = async (path) => (fx.files[path] ? bytes(fx.files[path]) : null);
 const win = (name) => fx.windows.find((w) => w.name === name);
@@ -143,3 +144,13 @@ for (const [what, lons, lats, footprint, want] of FLOOR_CASES) {
     assert.deepEqual([laLo, laHi, loLo, loHi], want);
   });
 }
+
+test('tile names come from the set\'s cog, not from its folder', async () => {
+  for (const [folder, cog] of [['ground90v2/', 10], ['ground30/', 30], ['renamed/', 30]]) {
+    const asked = [];
+    const ground = groundSource({ ...fx.set, folder, cog }, async (p) => { asked.push(p); return new TextEncoder().encode('{"missing":true}').buffer; });
+    assert.equal(await ground.entry(61, -7), null);
+    assert.deepEqual(asked, [`${folder}.entries/Copernicus_DSM_COG_${cog}_N61_00_W007_00_DEM.json`]);
+  }
+  assert.throws(() => groundSource({ ...fx.set, cog: undefined }, serve), /cog/);
+});

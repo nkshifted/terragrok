@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import sys
 from pathlib import Path
 
@@ -181,3 +182,33 @@ def test_only_refuses_a_prefix_that_is_not_a_folder_with_slash_or_an_existing_fi
         with pytest.raises(SystemExit):
             piece_files(tmp_path, only=[bad])
     assert piece_files(tmp_path, only=["ground90/", "index7.json"])
+
+
+def test_a_full_deploy_carries_each_ground_sets_entries_with_its_chunks(tmp_path):
+    index7 = {"version": 7, "ground": {"30": {"folder": "ground30/"}, "90": {"folder": "ground90/"}}}
+    for rel in ("index.json", "ground90/NAME/0_0.binz", "ground90/.entries/NAME.json", "ground90/.entries/NAME.json.tmp", "ground90/index.json",
+                "ground30/.entries/OTHER.json", "copernicus/.entries/a.json", "copernicus/T/1_2.binz", ".hidden"):
+        f = tmp_path / rel
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_bytes(b"x")
+    (tmp_path / "index7.json").write_text(json.dumps(index7))
+    files = piece_files(tmp_path)
+    assert [r for r, _ in files] == ["copernicus/T/1_2.binz", "ground30/.entries/OTHER.json", "ground90/.entries/NAME.json", "ground90/NAME/0_0.binz",
+                                     "ground90/index.json", "index.json", "index7.json"]
+    cmds = piece_commands("b", "e", tmp_path, files)
+    flat = [" ".join(c) for c in cmds]
+    assert cmds[0][:3] == ["aws", "s3", "sync"] and "--include *.binz" in flat[0]  # the chunks first
+    assert cmds[1][:3] == ["aws", "s3", "sync"]  # then the entries, in one sync
+    assert "--include ground30/.entries/*.json" in flat[1] and "--include ground90/.entries/*.json" in flat[1] and "copernicus" not in flat[1]
+    assert "--content-type application/json" in flat[1] and f"--cache-control {CACHE}" in flat[1]
+    assert [c[3] for c in cmds[2:]] == [str(tmp_path / r) for r in ("ground90/index.json", "index.json", "index7.json")]  # no entry copied one by one
+
+
+def test_a_full_deploy_without_index7_has_no_entries_to_carry(tmp_path):
+    for rel in ("index.json", "ground90/.entries/NAME.json", "ground90/NAME/0_0.binz"):
+        f = tmp_path / rel
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_bytes(b"x")
+    files = piece_files(tmp_path)
+    assert [r for r, _ in files] == ["ground90/NAME/0_0.binz", "index.json"]
+    assert len(piece_commands("b", "e", tmp_path, files)) == 2

@@ -107,10 +107,18 @@ class ReliefTooGreat(ValueError):
     """The window's heights do not fit the 16-bit height file."""
 
 
-def check_relief(carved: np.ndarray) -> float:
-    """The height offset the file starts from (just under the lowest ground), or ReliefTooGreat."""
+SEA_TOO_DEEP = "the sea here is too deep for a close-up this small: try a larger one"
+
+
+def check_relief(carved: np.ndarray, land: np.ndarray | None = None) -> float:
+    """The height offset the file starts from (just under the lowest ground), or ReliefTooGreat.
+
+    `land` (the window's land mask) says whether the lowest point is sea: then a larger close-up,
+    with more world units per metre to spare, is what helps, and the message says so."""
     height_offset = float(math.floor(float(carved.min())) - 8.0)
     if float(carved.max()) - height_offset >= 65535 * HEIGHT_STEP:
+        if land is not None and not bool(np.asarray(land).ravel()[int(np.argmin(carved))]):
+            raise ReliefTooGreat(SEA_TOO_DEEP)
         raise ReliefTooGreat("relief too great for the packed heights")
     return height_offset
 
@@ -321,7 +329,7 @@ def bake_closeup(
 
     worlds_dir.mkdir(parents=True, exist_ok=True)
     climate_n = 512
-    height_offset = check_relief(carved)
+    height_offset = check_relief(carved, land[crop, crop])
     ice_frac = ice_cover = None
     if ice is not None:  # finite only: a NaN would pack as full ice
         ice_cover = np.nan_to_num(np.ascontiguousarray(ice.cover[crop, crop]), nan=0.0)

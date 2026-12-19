@@ -132,11 +132,23 @@ function closeupHeights(elevM, land, unitsPerM) {
   return out;
 }
 
-/** earth_closeup.check_relief: the height offset the file starts from (just under the lowest ground), or a refusal. */
-function checkRelief(carved) {
+export const SEA_TOO_DEEP = 'the sea here is too deep for a close-up this small: try a larger one';
+
+/**
+ * earth_closeup.check_relief: the height offset the file starts from (just under the lowest ground), or a refusal.
+ * `land` (the window's land mask) says whether the lowest point is sea: then a larger close-up is what helps.
+ */
+export function checkRelief(carved, land = null) {
   const [minH, maxH] = minMax(carved.data);
   const heightOffset = Math.floor(minH) - 8.0;
-  if (!(maxH - heightOffset < 65535 * HEIGHT_STEP)) throw new Error('relief too great for the packed heights');
+  if (!(maxH - heightOffset < 65535 * HEIGHT_STEP)) {
+    if (land) {
+      let lowest = 0; // the first lowest, as numpy's argmin
+      for (let i = 1; i < carved.data.length; i++) if (carved.data[i] < carved.data[lowest]) lowest = i;
+      if (!land.data[lowest]) throw new Error(SEA_TOO_DEEP);
+    }
+    throw new Error('relief too great for the packed heights');
+  }
   return { heightOffset, minH, maxH };
 }
 
@@ -209,7 +221,8 @@ export async function bakeCloseup(req, deps, opts = {}) {
   // across, else GLO-90, and the depth. Refused before any chunk is fetched if it is too much
   const which = realMPerPx < FINE_BELOW_M ? '30' : '90';
   if (!index.ground[which]) throw new Error(OUT_OF_DATE);
-  const ground = groundSource(index.ground[which], getPiece);
+  // An index7.json written before `cog` (the number in the set's tile names) was added: from its key
+  const ground = groundSource({ cog: which === '90' ? 30 : 10, ...index.ground[which] }, getPiece);
   const depthIndex = await readJson(index.depth.index, 'the depth data for this place could not be fetched');
   const depth = depthSource(depthIndex, index.depth.index.replace(/[^/]*$/, ''), getPiece); // depth/index.json -> depth/
   const { lons, lats } = groundPositions(u, v);
@@ -306,7 +319,7 @@ export async function bakeCloseup(req, deps, opts = {}) {
     masks[4 * i + 3] = f(m * f(255));
   }
 
-  const { heightOffset, minH, maxH } = checkRelief(carved);
+  const { heightOffset, minH, maxH } = checkRelief(carved, cut({ data: land, ny: pad, nx: pad }));
 
   await tick('packing', 0.9);
   const climRgba = ice ? packClimate(temp, precip, season, CLIMATE_N, cut(ice.ice), cut(ice.cover)) : packClimate(temp, precip, season, CLIMATE_N);

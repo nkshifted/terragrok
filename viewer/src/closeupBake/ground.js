@@ -30,11 +30,14 @@ export function unwrap(lon) {
   return Float64Array.from(lon, (x) => ref + pyMod(x - ref + 180.0, 360.0) - 180.0);
 }
 
-/** closeup_pieces._tile_name: the bucket's tile name, ...COG_10... for GLO-30, ...COG_30... for GLO-90. */
-export function tileName(latFloor, lonFloor, set = '30') {
+/**
+ * closeup_pieces._tile_name: the bucket's tile name, ...COG_<cog>... (index7.json's ground[which].cog:
+ * 10 for GLO-30, 30 for GLO-90).
+ */
+export function tileName(latFloor, lonFloor, cog) {
   const ns = `${latFloor >= 0 ? 'N' : 'S'}${String(Math.abs(latFloor)).padStart(2, '0')}`;
   const ew = `${lonFloor >= 0 ? 'E' : 'W'}${String(Math.abs(lonFloor)).padStart(3, '0')}`;
-  return `Copernicus_DSM_COG_${set === '90' ? 30 : 10}_${ns}_00_${ew}_00_DEM`;
+  return `Copernicus_DSM_COG_${cog}_${ns}_00_${ew}_00_DEM`;
 }
 
 const decodeJson = (buf) => JSON.parse(new TextDecoder().decode(buf));
@@ -44,7 +47,8 @@ const planeInt16 = (raw, n, i) => ((raw[n + i] << 24) | (raw[i] << 16)) >> 16;
 
 /**
  * One ground set as ground_pieces.cut_ground wrote it (earth_source.GroundSet, read a tile's entry and
- * chunks at a time). `set` is index7.json's ground[which]: {folder, chunk, quant, offsetQ, sea};
+ * chunks at a time). `set` is index7.json's ground[which]: {folder, cog, chunk, quant, offsetQ, sea};
+ * tile names are built from `cog` (never from the folder's name, which a later cut may change);
  * `getPiece(path)` resolves a path under the site's pieces to its bytes (an ArrayBuffer), or null.
  * - entry(la, lo): the tile's entry, fetched once: null for a floor with no ground ({"missing": true}),
  *   else {name, shape: [h, w], transform: [a, b, c, d, e, f], chunks: Set, bytes: Map(chunk -> size)}.
@@ -53,17 +57,17 @@ const planeInt16 = (raw, n, i) => ((raw[n + i] << 24) | (raw[i] << 16)) >> 16;
  *   columns c0..c1-1 of the tile, as GroundSet.tile builds them: a chunk the entry does not list is all
  *   sea; a stored `sea` value is sea at height 0; else the height is (value + offsetQ) * quant.
  * - bytes(entry, r0, r1, c0, c1): the size of the chunk files read() fetches for that rectangle.
- * @param {{folder: string, chunk: number, quant: number, offsetQ: number, sea: number}} set
+ * @param {{folder: string, cog: number, chunk: number, quant: number, offsetQ: number, sea: number}} set
  * @param {(path: string) => Promise<ArrayBuffer | null>} getPiece
  */
 export function groundSource(set, getPiece) {
-  const { folder, chunk, quant, offsetQ } = set;
+  const { folder, chunk, quant, offsetQ, cog } = set;
   const seaValue = set.sea;
-  const which = folder.startsWith('ground90') ? '90' : '30';
+  if (cog !== 10 && cog !== 30) throw new Error(`the ground set ${folder} names no tile cog (10 or 30): ${cog}`);
   const entries = new Map();
 
   async function fetchEntry(la, lo) {
-    const name = tileName(la, lo, which);
+    const name = tileName(la, lo, cog);
     const buf = await getPiece(`${folder}.entries/${name}.json`);
     if (!buf) throw new Error(NO_GROUND);
     const raw = decodeJson(buf);

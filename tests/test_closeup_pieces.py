@@ -723,8 +723,50 @@ def test_index7_names_the_ground_and_depth_sets_and_drops_the_old_keys(tmp_path)
     got = cp.write_index7(tmp_path)
     assert got == json.loads((tmp_path / "index7.json").read_text())
     assert got["version"] == 7 and got["tiles"] == {"earth_x01_y02": {"lakes": 1}} and got["climateGrid"] == {"cols": 4}
-    assert got["ground"]["30"] == {"folder": "ground30/", "chunk": 256, "quant": 0.25, "offsetQ": 12000, "sea": -32768}
-    assert got["ground"]["90"] == {**got["ground"]["30"], "folder": "ground90/"}
+    assert got["ground"]["30"] == {"folder": "ground30/", "cog": 10, "chunk": 256, "quant": 0.25, "offsetQ": 12000, "sea": -32768}
+    assert got["ground"]["90"] == {**got["ground"]["30"], "folder": "ground90/", "cog": 30}
     assert got["depth"] == {"index": "depth/index.json"}
     assert not {"defects", "copernicus", "dry"} & set(got)
     assert json.loads((tmp_path / "index.json").read_text())["version"] == 6  # untouched
+
+
+def test_index7_names_tiles_as_the_cutter_does():
+    # The browser builds a tile's name from ground[which]["cog"], never from the folder's name
+    for which, cog in (("30", 10), ("90", 30)):
+        assert cp.TILE_COG[which] == cog
+        assert cp._tile_name(which, 61, -7) == f"Copernicus_DSM_COG_{cog}_N61_00_W007_00_DEM"
+
+
+def test_every_index_json_writer_rewrites_index7(tmp_path):
+    def same():
+        index, index7 = (json.loads((tmp_path / n).read_text()) for n in ("index.json", "index7.json"))
+        assert {k: index7[k] for k in ("tiles", "ice", "climateGrid")} == {k: index[k] for k in ("tiles", "ice", "climateGrid")}
+        assert index7["version"] == 7
+
+    cut(tmp_path)
+    assert not (tmp_path / "index7.json").exists()  # no ice or climateGrid yet: nothing to write
+    cp.add_ice(tmp_path, {"greenland": {"chunk": 256}}, {A})
+    assert not (tmp_path / "index7.json").exists()
+    cp.add_climate_grid(tmp_path, GRID)
+    same()
+    cut(tmp_path, only=[B])
+    same()
+    cp.add_ice(tmp_path, {}, set())
+    same()
+    cp.fill_climate(tmp_path, read_band)
+    same()
+    cp.cut_dateline(tmp_path, lambda la, lo: None, chunk=256)
+    same()
+
+
+def test_an_index_that_cannot_make_index7_removes_a_stale_one(tmp_path):
+    (tmp_path / "index7.json").write_text("{}")
+    cut(tmp_path)  # a fresh index: no ice, no climateGrid
+    assert not (tmp_path / "index7.json").exists()
+
+
+def test_index_json_is_written_in_one_place():
+    import inspect
+
+    src = inspect.getsource(cp)
+    assert "index_path.write_text(" not in src and src.count('out_dir / "index.json").write_text(') == 1  # write_index's own

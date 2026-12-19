@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { gzipSync } from 'node:zlib';
 
-import { bakeCloseup, checkRequest } from '../src/closeupBake/bake.js';
+import { bakeCloseup, checkRelief, checkRequest } from '../src/closeupBake/bake.js';
 import { piecesFor } from '../src/closeupBake/pieces.js';
 import { polarStereographic } from '../src/closeupBake/ice.js';
 import { slug } from '../src/closeupBake/slug.js';
@@ -235,9 +235,18 @@ test('relief past the height file is refused before any file is made', async () 
     bakeCloseup({ name: 'Cliff', lat: LAT, lon: LON, km: 8 }, {
       getPiece: groundServer({ west: true, landM: 6000, depth: -11000, km: 8 }), onProgress: (step) => steps.push(step),
     }, OPTS),
-    /relief too great for the packed heights/,
+    /^Error: the sea here is too deep for a close-up this small: try a larger one$/,
   );
   assert.ok(!steps.includes('packing'), steps.join(', '));
+});
+
+test('checkRelief says which: deep sea, or ground', () => {
+  const carved = { data: new Float32Array([-1500, 600]), ny: 1, nx: 2 };
+  assert.throws(() => checkRelief(carved, { data: new Uint8Array([0, 1]), ny: 1, nx: 2 }),
+    /^Error: the sea here is too deep for a close-up this small: try a larger one$/);
+  assert.throws(() => checkRelief(carved, { data: new Uint8Array([1, 0]), ny: 1, nx: 2 }),
+    /^Error: relief too great for the packed heights$/);
+  assert.equal(checkRelief({ data: new Float32Array([-3.5, 600]), ny: 1, nx: 2 }, { data: new Uint8Array([0, 1]), ny: 1, nx: 2 }).heightOffset, -12);
 });
 
 test('a window over the download limit is refused before any chunk is fetched', async () => {

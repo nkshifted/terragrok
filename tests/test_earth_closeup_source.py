@@ -186,3 +186,12 @@ def test_relief_past_the_height_file_is_refused():
     with pytest.raises(ec.ReliefTooGreat, match="relief too great for the packed heights"):
         ec.check_relief(np.array([-1500.0, 600.0], dtype=np.float32))
     assert ec.check_relief(np.array([-3.5, 600.0], dtype=np.float32)) == -12.0
+
+
+def test_relief_refused_over_deep_sea_says_try_a_larger_one():
+    heights = np.array([[-1500.0, 600.0]], dtype=np.float32)
+    with pytest.raises(ec.ReliefTooGreat, match=r"^the sea here is too deep for a close-up this small: try a larger one$"):
+        ec.check_relief(heights, np.array([[False, True]]))
+    # The lowest point on land: the plain wording
+    with pytest.raises(ec.ReliefTooGreat, match=r"^relief too great for the packed heights$"):
+        ec.check_relief(heights, np.array([[True, False]]))

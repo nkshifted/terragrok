@@ -11,8 +11,10 @@ Rows go north to south (--rows 89,-90 by default; both ends inclusive, in either
      whole set), then send every tile folder and entry that is missing there or differs in size (a sent
      folder takes its entry along): the chunks first, then the entries (one `aws s3 cp --recursive` each, an
      --include per tile), with 32 requests at once through a temporary AWS config in DIR (no credentials);
-  3. list the row again and compare names and sizes with what the row's entries say;
-  4. only on an exact match, delete the row's local chunk files and write DIR/ground30/.uploaded/<la>.json
+  3. list the row again and check that every file the row's entries name is there at its size (other
+     keys under the row's prefixes, such as chunks left by an earlier cut of a tile, are reported and
+     left in place: no entry names them, so no reader asks for them);
+  4. only when every file matches, delete the row's local chunk files and write DIR/ground30/.uploaded/<la>.json
      ({"tiles": tiles with ground, "files": chunks + entries, "bytes": their total}). The entries stay, so
      a re-run neither recuts nor re-sends the row.
 
@@ -22,7 +24,8 @@ per-row log line, with the row's wall time from cut start to record, is printed 
 failed upload lets the cut in progress finish, then the run stops with no further cut or upload.
 
 It stops (exit 1, nothing deleted for the row) when free disk is under 15 GB before a row that still needs
-cutting (a cut row is always uploaded and cleared, which frees disk) or when step 3 finds a difference;
+cutting (a cut row is always uploaded and cleared, which frees disk) or when step 3 finds a file missing
+or of another size;
 running it again resumes. A row with an .uploaded record is skipped, after the source of the row above it
 is deleted. DIR may not be the repo's
 out/closeup_pieces, which holds the on-demand cuts. --dry-run runs no tofu, no network, no cut and no
@@ -141,8 +144,15 @@ def plan_row(la: int, entries_dir: Path) -> dict:
 
 
 def verified(local: dict[str, int], remote: dict[str, int]) -> bool:
-    """True when R2 holds exactly the row's keys with the same sizes (an empty row never verifies)."""
-    return bool(local) and local == remote
+    """True when R2 holds every one of the row's keys at the same size (an empty row never verifies).
+    Other keys under the row's prefixes (strays) do not count: a recut tile with fewer chunks leaves
+    some, and they would otherwise stop the row from ever verifying. They are reported (strays)."""
+    return bool(local) and all(remote.get(k) == size for k, size in local.items())
+
+
+def strays(local: dict[str, int], remote: dict[str, int]) -> list[str]:
+    """The keys under the row's prefixes on R2 that the row's entries do not list."""
+    return sorted(remote.keys() - local.keys())
 
 
 def differences(local: dict[str, int], remote: dict[str, int]) -> list[str]:
@@ -373,6 +383,11 @@ def upload_phase(stage: Path, la: int, cut: dict, bucket: str, endpoint: str, en
         for line in diff[:DIFF_SHOWN]:
             print(f"  {line}")
         raise SystemExit(f"row {la}: upload not verified; run again to resume")
+    extra = strays(sizes, remote)
+    if extra:  # no chunk the row's entries list points at them: reported, left in place
+        print(f"row {la}: {len(extra)} key{'s' if len(extra) != 1 else ''} on R2 the row does not list (left in place):", flush=True)
+        for key in extra[:DIFF_SHOWN]:
+            print(f"  {key}")
 
     for path in plan["delete"]:
         path.unlink()

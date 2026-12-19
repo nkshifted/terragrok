@@ -25,9 +25,12 @@ only: it does not decide pass or fail.
 
 A place either bake refuses or fails on is listed by name with the reason. The last line printed
 counts the places that passed, differed and were refused (allowed or not); the exit code is 0 when
-every baked place passes and every refusal is allowed, else 1. A browser refusal is allowed only when
-the place carries a "browserRefuses" field in compare_closeup_places.json saying why (canadian_shield:
-over the 25 MB limit). A Python failure is never allowed.
+every baked place passes and every refusal is allowed, else 1. A refusal is allowed only when the place
+names it in compare_closeup_places.json: "browserRefuses" (why) with "error" (text the browser's
+message must contain) for a refusal by the browser alone (canadian_shield: over the 25 MB limit), and
+"bothRefuse" with "error" for a place both bakes must refuse with that message (qingshui_cliffs: the
+sea too deep for an 8 km close-up). Any other error, or a Python failure on a place without
+"bothRefuse", is not allowed; a "bothRefuse" place either side bakes fails.
 The places are in compare_closeup_places.json. Python bakes are always redone, so a changed
 earth_closeup.py cannot be compared against a stale bake; --reuse keeps an existing one (and the
 time it was baked in). Nothing under out/ is committed.
@@ -128,6 +131,20 @@ def same_items(a: list, b: list) -> dict:
     return out
 
 
+def allowed_refusal(place: dict, py_error: str | None, js_error: str | None) -> str | None:
+    """Why a refused place's refusal is allowed (from the places file), or None when it is not: the
+    browser alone refusing with the named "error" for a "browserRefuses" place, both sides refusing
+    with it for a "bothRefuse" one."""
+    want = place.get("error")
+    if not want or js_error is None or want not in js_error:
+        return None
+    if "bothRefuse" in place:
+        return place["bothRefuse"] if py_error is not None and want in py_error else None
+    if "browserRefuses" in place:
+        return place["browserRefuses"] if py_error is None else None
+    return None
+
+
 def main() -> None:
     import earth_closeup as ec
     ap = argparse.ArgumentParser()
@@ -154,7 +171,8 @@ def main() -> None:
             continue
         py_seconds[name] = time.perf_counter() - t0
         stamp.write_text(json.dumps(py_seconds[name]))
-    js_names = [n for n in names if n not in py_errors]  # the JS bake reads the ground the Python one cut
+    # The JS bake reads the ground the Python one cut (a "bothRefuse" place is refused after its ground is cut)
+    js_names = [n for n in names if n not in py_errors or "bothRefuse" in PLACES[n]]
     if js_names:
         subprocess.run(["node", str(HERE / "compare_closeup_bakes.mjs"), *(["--pieces", str(args.pieces)] if args.pieces else []), *js_names], check=True, cwd=REPO)
     timings = json.loads((OUT / "js" / "timings.json").read_text())
@@ -162,10 +180,10 @@ def main() -> None:
     for name in names:
         if name in py_errors or name in timings.get("errors", {}):
             js_error = timings.get("errors", {}).get(name)
-            allowed = name not in py_errors and "browserRefuses" in PLACES[name]
-            rows.append({"place": name, "verdict": "refused (allowed)" if allowed else "refused",
+            because = allowed_refusal(PLACES[name], py_errors.get(name), js_error)
+            rows.append({"place": name, "verdict": "refused" if because is None else "refused (allowed)",
                          "python_error": py_errors.get(name), "js_error": js_error,
-                         "allowed_because": PLACES[name].get("browserRefuses") if allowed else None,
+                         "allowed_because": because,
                          "py_seconds": py_seconds.get(name)})
             continue
         pm, ph, pk, pc, pr, pl_ = load(py_dir / name, f"earth_closeup_{name}.")
@@ -206,6 +224,9 @@ def main() -> None:
     for name in names:
         if "browserRefuses" in PLACES[name] and not any(r["place"] == name for r in refused):
             print(f"note: {name} is allowed to be refused by the browser but was baked")
+        if "bothRefuse" in PLACES[name] and not any(r["place"] == name for r in refused):
+            print(f"EXPECTED REFUSAL {name}: both bakes should refuse it ({PLACES[name]['bothRefuse']}) but both baked it")
+            failing.append({"place": name})
     summary = (f"{len(same)} passed, {len(differ)} differed, {len(refused)} refused or failed "
                f"({sum(r['verdict'] == 'refused (allowed)' for r in refused)} allowed, {sum(r['verdict'] == 'refused' for r in refused)} not allowed) of {len(rows)} places")
     result = {"machine": timings["machine"], "summary": summary, "places": rows}
@@ -214,7 +235,7 @@ def main() -> None:
     for r in differ:
         print(f"DIFFERS {r['place']}: {', '.join(r['differs'])}")
     for r in refused:
-        why = r["js_error"] if r["python_error"] is None else f"Python: {r['python_error']}"
+        why = r["js_error"] if r["python_error"] is None else f"Python: {r['python_error']}; browser: {r['js_error']}"
         tail = f" (allowed: {r['allowed_because']})" if r["allowed_because"] else ""
         print(f"REFUSED {r['place']}: {why}{tail}")
     print(summary)

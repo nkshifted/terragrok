@@ -885,7 +885,7 @@ def write_ground():
             print(f"  {key}: {int(land.sum())} of {land.size} land, {windows[-1]['bytes']} bytes")
 
     write_json("ground", {
-        "set": {"folder": "ground30/", "chunk": index["chunk"], "quant": index["quant"], "offsetQ": index["offsetQ"], "sea": index["sea"]},
+        "set": {"folder": "ground30/", "cog": 10, "chunk": index["chunk"], "quant": index["quant"], "offsetQ": index["offsetQ"], "sea": index["sea"]},
         "depthIndex": depth_index, "files": files, "windows": windows,
     })
 

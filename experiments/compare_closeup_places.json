@@ -5,7 +5,7 @@
   {"name": "baikal_olkhon", "lat": 53.15, "lon": 107.4, "km": 140.0, "redRock": 0.0},
   {"name": "greenland_ice_edge", "lat": 67.0, "lon": -50.0, "km": 45.0, "redRock": 0.0},
   {"name": "antarctic_peninsula", "lat": -64.8, "lon": -63.5, "km": 45.0, "redRock": 0.0},
-  {"name": "canadian_shield", "lat": 52.0, "lon": -70.0, "km": 400.0, "redRock": 0.0, "browserRefuses": "over the 25 MB limit (25.4 MB of ground and depth): the Python bake has no limit"},
+  {"name": "canadian_shield", "lat": 52.0, "lon": -70.0, "km": 400.0, "redRock": 0.0, "browserRefuses": "over the 25 MB limit (25.4 MB of ground and depth): the Python bake has no limit", "error": "there is too much ground data to fetch for a close-up this big"},
   {"name": "taveuni", "lat": -16.85, "lon": 179.95, "km": 45.0, "redRock": 0.0},
   {"name": "wrangel_west", "lat": 71.2, "lon": -179.8, "km": 45.0, "redRock": 0.0},
   {"name": "greenland_north", "lat": 83.5, "lon": -35.0, "km": 90.0, "redRock": 0.0},
@@ -24,5 +24,6 @@
   {"name": "polders", "lat": 52.55, "lon": 5.45, "km": 45.0, "redRock": 0.0},
   {"name": "sevan", "lat": 40.35, "lon": 45.35, "km": 45.0, "redRock": 0.0},
   {"name": "black_forest", "lat": 48.3, "lon": 8.15, "km": 45.0, "redRock": 0.0},
-  {"name": "smallest", "lat": 45.9766, "lon": 7.6585, "km": 30.0, "redRock": 0.0}
+  {"name": "smallest", "lat": 45.9766, "lon": 7.6585, "km": 30.0, "redRock": 0.0},
+  {"name": "qingshui_cliffs", "lat": 24.21, "lon": 121.66, "km": 8.0, "redRock": 0.0, "bothRefuse": "2,000 m mountains over deep sea in 8 km: past the 16-bit heights at this size", "error": "the sea here is too deep for a close-up this small: try a larger one"}
 ]

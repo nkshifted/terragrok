@@ -52,13 +52,19 @@ def ground(tmp_path):
     return g
 
 
-def test_verified_needs_an_exact_match():
+def test_verified_needs_every_expected_file_at_its_size():
     local = {"a/0_0.binz": 10, ".entries/a.json": 3}
     assert verified(local, dict(local))
     assert not verified(local, {"a/0_0.binz": 10})  # a key missing
     assert not verified(local, {"a/0_0.binz": 11, ".entries/a.json": 3})  # a size differs
-    assert not verified(local, {**local, "a/9_9.binz": 1})  # a stray remote key
+    assert verified(local, {**local, "a/9_9.binz": 1})  # a stray remote key (a recut tile with fewer chunks) is reported, not failing
     assert not verified({}, {})  # nothing to check is not a verified row
+
+
+def test_strays_are_the_remote_keys_the_row_does_not_list():
+    local = {"a/0_0.binz": 10, ".entries/a.json": 3}
+    assert g.strays(local, {**local, "a/9_9.binz": 1, "b/0_0.binz": 2}) == ["a/9_9.binz", "b/0_0.binz"]
+    assert g.strays(local, dict(local)) == []
 
 
 def test_plan_row_uploads_every_chunk_and_entry_of_the_row(ground):
@@ -231,6 +237,15 @@ def test_a_transient_upload_failure_is_retried_then_verified(cut_row61, monkeypa
     assert r2.sleeps == [g.UPLOAD_PAUSE_S, g.UPLOAD_PAUSE_S]
     assert json.loads((cut_row61 / "ground30" / ".uploaded" / "61.json").read_text())["files"] == 362
     assert not (cut_row61 / "ground30" / N61).exists()  # verified, so cleared
+
+
+def test_a_stray_key_on_r2_is_reported_and_the_row_still_verifies(cut_row61, monkeypatch, capsys):
+    r2 = _fake(monkeypatch, cut_row61, failures=0)
+    r2.held[f"{g.KEY_PREFIX}{N61}/9_9.binz"] = 4  # left by an earlier cut of the tile
+    g.release_row(cut_row61, 61, 8, set(), "<bucket>", "<r2_endpoint>", {})
+    assert (cut_row61 / "ground30" / ".uploaded" / "61.json").exists() and not (cut_row61 / "ground30" / N61).exists()
+    out = capsys.readouterr().out
+    assert "1 key on R2 the row does not list" in out and f"{N61}/9_9.binz" in out
 
 
 def test_an_upload_that_keeps_failing_deletes_nothing(cut_row61, monkeypatch):

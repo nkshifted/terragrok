@@ -28,15 +28,16 @@ planet in one piece (cut_dry; --dry alone): uint32 count, then count uint16 rows
 columns and count uint8 weights (0..255) of the cells of its SIZE x SIZE Mercator grid that lie in
 or beside a dry basin, little-endian, sorted by row. A reader without it bakes as before the key.
 
-index7.json (write_index7; --index7 alone) is the root index of the next site version, written beside
-index.json (which stays version 6 for the live site) from it:
+index7.json is the root index of the next site version, written beside index.json (which stays
+version 6 for the live site) from it every time index.json is written (write_index; --index7 alone
+rewrites it from the existing index.json):
 
     {"version": 7, "tiles": ..., "ice": ..., "climateGrid": ...,        (copied from index.json)
-     "ground": {"30": {"folder": "ground30/", "chunk", "quant", "offsetQ", "sea"}, "90": {"folder": "ground90/", ...}},
+     "ground": {"30": {"folder": "ground30/", "cog": 10, "chunk", "quant", "offsetQ", "sea"}, "90": {"folder": "ground90/", "cog": 30, ...}},
      "depth": {"index": "depth/index.json"}}
 
-No defects, copernicus or dry. The four ground numbers are ground_pieces' CHUNK, QUANT_M, OFFSET_Q and
-SEA_VALUE. The browser never fetches a ground set's index.json (8 MB and more); it fetches one tile's
+No defects, copernicus or dry. `cog` is the number in the set's tile names (Copernicus_DSM_COG_<cog>_...,
+TILE_COG). The four other ground numbers are ground_pieces' CHUNK, QUANT_M, OFFSET_Q and SEA_VALUE. The browser never fetches a ground set's index.json (8 MB and more); it fetches one tile's
 <folder>.entries/<tile name>.json ({"shape", "transform", "chunks", "bytes"}, or {"missing": true}).
 
 `pieces` lists the files that exist. Climate pieces are also written for tiles with no land, lake
@@ -508,7 +509,7 @@ def add_ice(out_dir: Path, regions: dict[str, dict], flags: set[tuple[int, int]]
     for key in ("climateGrid", "defects", "copernicus", "dry"):  # not recut here (add_climate_grid, cut_copernicus, cut_dry)
         if key in old:
             index[key] = old[key]
-    index_path.write_text(json.dumps(index, separators=(",", ":")))
+    write_index(out_dir, index)
     return index
 
 
@@ -559,7 +560,7 @@ def cut_pieces(
                 extra[key] = old[key]
         if only is not None:
             index = {**old["tiles"], **index}
-    index_path.write_text(json.dumps({"version": INDEX_VERSION, "tiles": dict(sorted(index.items())), **extra}, separators=(",", ":")))
+    write_index(out_dir, {"version": INDEX_VERSION, "tiles": dict(sorted(index.items())), **extra})
     if sizes:
         big = max(sizes, key=sizes.get)
         print(f"{len(tiles)} tiles, {sum(sizes.values()) / 1e6:.1f} MB in {len(sizes)} pieces; largest {big} {sizes[big] / 1e6:.2f} MB")
@@ -609,7 +610,7 @@ def fill_climate(out_dir: Path, read_band: BandReader) -> list[str]:
             added.append(tid)
             size += len(packed)
     index["tiles"] = dict(sorted(tiles.items()))
-    index_path.write_text(json.dumps(index, separators=(",", ":")))
+    write_index(out_dir, index)
     print(f"climate filled in for {len(added)} more tiles, {size / 1e6:.1f} MB")
     return added
 
@@ -623,7 +624,7 @@ def add_climate_grid(out_dir: Path, grid: dict) -> dict:
         raise ValueError(f"index.json is version {index.get('version')}: cut the pieces again first")
     index["climateGrid"] = grid
     index["version"] = INDEX_VERSION
-    index_path.write_text(json.dumps(index, separators=(",", ":")))
+    write_index(out_dir, index)
     return index
 
 
@@ -729,11 +730,15 @@ def defects_list() -> list[list[float]]:
     return [list(b) for b in ec.load_boxes()]
 
 
+# The number in a set's tile names (Copernicus_DSM_COG_<n>_...): index7.json's ground[which]["cog"],
+# which the browser builds names from (never from the folder's name)
+TILE_COG = {"30": 10, "90": 30}
+
+
 def _tile_name(which: str, la: int, lo: int) -> str:
     import earth_dateline as edl
 
-    name = edl.copernicus_name(la, lo)
-    return name if which == "30" else name.replace("_COG_10_", "_COG_30_")
+    return edl.copernicus_name(la, lo).replace("_COG_10_", f"_COG_{TILE_COG[which]}_")
 
 
 def _cut_tile(folder: Path, name: str, heights: np.ndarray, tr, dtype: str, chunk: int) -> dict:
@@ -835,7 +840,7 @@ def cut_copernicus(
     index.pop("dateline", None)
     index["defects"] = defects_list()
     index.setdefault("copernicus", {})[which] = {"index": f"{COPERNICUS_FOLDERS[which]}/index.json"}
-    index_path.write_text(json.dumps(index, separators=(",", ":")))
+    write_index(out_dir, index)
     print(f"copernicus {which}: {len(tiles)} tiles of {len(asked_floors)} asked ({cut_n} done now), {sum(sum(t['bytes']) for t in tiles.values()) / 1e6:.1f} MB")
     return sub
 
@@ -865,27 +870,44 @@ def cut_dry(out_dir: Path) -> dict:
     index = json.loads(index_path.read_text()) if index_path.exists() else {"tiles": {}}
     index.setdefault("version", INDEX_VERSION)
     index["dry"] = {"piece": f"dry.{PIECE_EXT}", "size": int(earth_ocean.SIZE), "version": int(earth_ocean.VERSION)}
-    index_path.write_text(json.dumps(index, separators=(",", ":")))
+    write_index(out_dir, index)
     print(f"dry basins: {len(field['weight'])} cells, {len(blob) / 1e3:.0f} KB")
     return index["dry"]
 
 
-def write_index7(out_dir: Path) -> dict:
-    """Write out_dir/index7.json from index.json (see the docstring) and return it."""
+INDEX7_FROM = ("tiles", "ice", "climateGrid")  # the keys index7.json copies from index.json
+
+
+def write_index(out_dir: Path, index: dict) -> None:
+    """Write out_dir/index.json, and index7.json beside it from the same contents, so index7 can never
+    lag a recut. An index without all of INDEX7_FROM (a first cut, before add_ice and add_climate_grid)
+    cannot make one: a stale index7.json is then removed rather than left to be deployed."""
+    (out_dir / "index.json").write_text(json.dumps(index, separators=(",", ":")))
+    if all(k in index for k in INDEX7_FROM):
+        _write_index7(out_dir, index)
+    elif (out_dir / "index7.json").exists():
+        (out_dir / "index7.json").unlink()
+        print("index7.json removed: index.json has no ice or climateGrid yet; it is written again once it has", flush=True)
+
+
+def _write_index7(out_dir: Path, old: dict) -> dict:
     import ground_pieces as gp  # imports this module, so not at the top
 
-    old = json.loads((out_dir / "index.json").read_text())
     numbers = {"chunk": gp.CHUNK, "quant": gp.QUANT_M, "offsetQ": gp.OFFSET_Q, "sea": gp.SEA_VALUE}
     index = {
         "version": 7,
-        "tiles": old["tiles"],
-        "ice": old["ice"],
-        "climateGrid": old["climateGrid"],
-        "ground": {k: {"folder": f"{folder}/", **numbers} for k, folder in sorted(gp.GROUND_FOLDERS.items())},
+        **{k: old[k] for k in INDEX7_FROM},
+        "ground": {k: {"folder": f"{folder}/", "cog": TILE_COG[k], **numbers} for k, folder in sorted(gp.GROUND_FOLDERS.items())},
         "depth": {"index": "depth/index.json"},
     }
     (out_dir / "index7.json").write_text(json.dumps(index, separators=(",", ":")))
     return index
+
+
+def write_index7(out_dir: Path) -> dict:
+    """Write out_dir/index7.json from index.json (see the docstring) and return it. Every writer of
+    index.json (write_index) already does this; --index7 alone redoes it."""
+    return _write_index7(out_dir, json.loads((out_dir / "index.json").read_text()))
 
 
 def main() -> None:

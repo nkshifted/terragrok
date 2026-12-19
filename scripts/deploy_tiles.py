@@ -9,8 +9,9 @@ then deploy the site at once, then purge the cache. Open tabs must be reloaded.
 
 --only PREFIX (repeatable, with --closeup-pieces) uploads just the files whose path under the pieces
 folder starts with a prefix: ground90/, ground30/, depth/ or index7.json. The browser of the next site
-version reads index7.json and, per ground tile, ground<N>/.entries/<tile name>.json (the dot folder is
-included only with --only; the cutter writes it beside the chunks). Order: the chunks (aws s3 sync,
+version reads index7.json and, per ground tile, ground<N>/.entries/<tile name>.json (the cutter writes
+it beside the chunks). A full deploy carries the .entries of every ground set index7.json names, in
+one sync after the chunks, as --only does for the sets it names. Order: the chunks (aws s3 sync,
 one --include per prefix, so nothing else is sent), then the entries, then each set's index.json,
 then index7.json last with the five-minute cache. The root index.json (version 6, which the live
 site reads) is neither required nor uploaded, and no purge is needed for new keys.
@@ -107,21 +108,34 @@ def piece_key(rel: str) -> str:
     return PIECES_PREFIX + rel
 
 
+def ground_folders(folder: Path) -> tuple[str, ...]:
+    """The ground set folders index7.json names ("ground30/", "ground90/"): the browser reads each one's
+    per-tile .entries, so they travel with the chunks. None without an index7.json."""
+    path = folder / "index7.json"
+    if not path.is_file():
+        return ()
+    return tuple(sorted(s["folder"] for s in json.loads(path.read_text()).get("ground", {}).values()))
+
+
 def piece_files(folder: Path, only: list[str] | None = None) -> list[tuple[str, int]]:
     """(relative path with /, size) of every file under folder, sorted. With `only`, just the files whose
     path starts with one of those prefixes, the cutter's .entries folders included, and no root
-    index.json is needed."""
+    index.json is needed. Without it, every file but dot paths, except the .entries of the ground sets
+    index7.json names (the browser reads them; a recut changes them with the chunks)."""
     if only is not None:
         for prefix in only:
             target = folder / prefix
             if not (target.is_dir() if prefix.endswith("/") else target.is_file()):
                 raise SystemExit(f"--only {prefix}: not a folder (end it with /) or a file under {folder}")
+    entries = tuple(f"{g}.entries/" for g in ground_folders(folder)) if only is None else ()
 
     def wanted(rel: Path) -> bool:
         if rel.suffix == ".tmp":
             return False
         if only is None:
-            return not any(part.startswith(".") for part in rel.parts)  # the cutter's .entries and temp files
+            if rel.as_posix().startswith(entries) and len(rel.parts) == 3:  # <set>/.entries/<tile name>.json
+                return True
+            return not any(part.startswith(".") for part in rel.parts)  # other .entries (copernicus) and temp files
         return rel.as_posix().startswith(tuple(only)) and all(not part.startswith(".") or part == ".entries" for part in rel.parts)
 
     found = sorted((rel.as_posix(), p.stat().st_size) for p in folder.rglob("*") if p.is_file() for rel in [p.relative_to(folder)] if wanted(rel))
@@ -160,13 +174,15 @@ def piece_commands(bucket: str, endpoint: str, folder: Path, files: list[tuple[s
     def order(rel: str) -> int:
         return 3 if rel == "index7.json" else 2 if rel == "index.json" else 1 if rel.endswith("/index.json") else 0
 
-    if only is not None:  # the per-tile entries in one more sync (it also skips the unchanged ones), after the chunks
+    # The per-tile entries in one more sync (it also skips the unchanged ones), after the chunks they list
+    entry_prefixes = sorted({rel.split(".entries/", 1)[0] for rel, _ in files if "/.entries/" in rel})
+    if entry_prefixes:
         commands.append(
             ["aws", "s3", "sync", str(folder), dest, *common, "--exclude", "*",
-             *[a for prefix in only if prefix.endswith("/") for a in ("--include", f"{prefix}.entries/*.json")],
+             *[a for prefix in entry_prefixes for a in ("--include", f"{prefix}.entries/*.json")],
              "--content-type", "application/json", "--cache-control", CACHE]
         )  # fmt: skip
-    jsons = sorted((rel for rel, _ in files if rel.endswith(".json") and not (only is not None and "/.entries/" in rel)), key=order)
+    jsons = sorted((rel for rel, _ in files if rel.endswith(".json") and "/.entries/" not in rel), key=order)
     for rel in jsons:  # other json first, then the sub-indexes, the root index.json, index7.json last
         ctype, cache = piece_headers(rel)
         commands.append(
