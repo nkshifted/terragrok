@@ -267,39 +267,6 @@ def test_blend_mixes_own_sea_and_fake_land_in_one_window(monkeypatch):
     np.testing.assert_allclose(out, [[-7.0, -30.0, -30.0, -12.0]])
 
 
-def _spy_blends(monkeypatch):
-    calls = []
-
-    def cop(terrarium, lons, lats, footprint, fine, boxes, det=False):
-        calls.append(("cop", fine, boxes))
-        return terrarium + 1.0
-
-    def dateline(elev, lons, lats, footprint, det=False):
-        calls.append(("dateline", float(elev.flat[0])))
-        return elev
-
-    monkeypatch.setattr(ecp, "blend_copernicus", cop)
-    monkeypatch.setattr(edl, "blend_dateline", dateline)
-    return calls
-
-
-def _flat_source(monkeypatch, eb):
-    monkeypatch.setattr(eb, "_terrarium_tile", lambda tx, ty, z=eb.TERRARIUM_Z: np.full((256, 256), 100.0, dtype=np.float32))
-    monkeypatch.setattr(eb, "coarse_on_mosaic", lambda tx0, ty0, shape, z=eb.TERRARIUM_Z: np.full(shape, 100.0, dtype=np.float32))
-
-
-def test_tile_read_blends_area_before_strip(monkeypatch):
-    import earth_bake as eb
-
-    _flat_source(monkeypatch, eb)
-    calls = _spy_blends(monkeypatch)
-    eb.read_elevation(40, 44, 64, 4)
-    assert [c[0] for c in calls] == ["cop", "dateline"]
-    assert calls[0][1] is False  # map tiles read GLO-90
-    assert calls[0][2] == eb.area_boxes()
-    assert calls[1][1] == 101.0  # the strip is blended on the area's result
-
-
 def test_area_sea_on_a_pixel_edge_ignores_the_other_positions(monkeypatch):
     # 67.5 W is exactly the west edge of zoom-6 column 5120 (and of map tile column 25). Read
     # beside a position to its west, the longitude came out 1 ulp low through _unwrap, so the

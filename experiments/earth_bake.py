@@ -30,12 +30,10 @@ import sys
 import time
 import urllib.request
 from collections.abc import Callable, Iterable
-from concurrent.futures import ThreadPoolExecutor
-from functools import lru_cache
 from pathlib import Path
 
 import numpy as np
-from scipy.ndimage import binary_dilation, binary_erosion, distance_transform_edt, gaussian_filter, map_coordinates, minimum_filter, uniform_filter, zoom
+from scipy.ndimage import binary_dilation, distance_transform_edt, gaussian_filter, map_coordinates, uniform_filter, zoom
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -51,8 +49,6 @@ from earth_grid import (  # noqa: E402
     tile_centre_lonlat,
     tile_id,
 )
-import earth_copernicus  # noqa: E402
-import earth_dateline  # noqa: E402
 import earth_source
 from earth_hydro import network_reach_px, network_rivers, real_lakes, seeded_lakes  # noqa: E402
 from earth_ice import RELIEF_K_MAX, RELIEF_TARGET, IceSample, apply_ice, base_exaggeration, ice_at, ice_tiles, relief_at, relief_grid  # noqa: E402
@@ -78,17 +74,15 @@ MAX_SLOPE_DEG = 72.0
 MANIFEST_NAME = "earth_manifest.json"
 # Raised whenever a change here or in the steps a tile goes through alters what is baked. A tile
 # of an older version is baked again by the next run, so a planet is never left half and half.
-BAKE_VERSION = 16  # 11: flat sea from the coarse soundings, rivers stamped segment by segment; 12: those stamps rounded alike in every tile; 13: river slopes, climate and refinement alike in neighbouring tiles; 14: rivers and lakes cut before the desert dunes, which keep away from them; lake strips too thin to draw left to the river; 15: ground, sea and land from the Copernicus and GEBCO chunk sets, the sea floor's whole depth, heights packed over a wider range; 16: no river where its line runs between two visits to one lake (over an island or a headland)
+BAKE_VERSION = 16  # 11: flat sea from the old source's coarse soundings (since removed), rivers stamped segment by segment; 12: those stamps rounded alike in every tile; 13: river slopes, climate and refinement alike in neighbouring tiles; 14: rivers and lakes cut before the desert dunes, which keep away from them; lake strips too thin to draw left to the river; 15: ground, sea and land from the Copernicus and GEBCO chunk sets, the sea floor's whole depth, heights packed over a wider range; 16: no river where its line runs between two visits to one lake (over an island or a headland)
 # The map tile's height file spans the deepest trench (-10935 m is -547 here) to above the highest
 # ice (448): 1/64 m a step. Close-ups pack with tile_pack's own, narrower range.
 MAP_HEIGHT_OFFSET = -576.0
 MAP_HEIGHT_STEP = 1.0 / 64.0
-SOURCE_PAD_PX = 48  # source pixels read beyond a tile's outermost sample, for the filters below (SOUNDED_BLEND_PX the widest)
-# The source has small bad patches: holes a few pixels across and hundreds of metres deep.
-SOURCE_PIT_M = 150.0
-SOURCE_PIT_EDGE_M = 40.0
 
 
+# The bake no longer reads Terrarium. _fetch and _terrarium_tile stay only for the source-seam checks
+# (find_source_seams, review_source_seams, check_source_seams), which compare the old source with Copernicus.
 def _fetch(url: str, dest: Path, tries: int = 4) -> None:
     if dest.exists() and dest.stat().st_size > 0:
         return
@@ -121,44 +115,6 @@ def _terrarium_tile(x: int, y: int, z: int = TERRARIUM_Z) -> np.ndarray:
         data = dest.read_bytes()
     rgb = np.asarray(Image.open(io.BytesIO(data)).convert("RGB")).astype(np.float32)
     return rgb[..., 0] * 256.0 + rgb[..., 1] + rgb[..., 2] / 256.0 - 32768.0
-
-
-def _terrarium_rows(gj: int, n: int = TILE_PX, margin: int = MARGIN_PX) -> tuple[int, int]:
-    """First and last source tile row that grid row `gj` reads."""
-    world_px = 256 * 2**TERRARIUM_Z
-    lo = node_merc(gj, -margin, n) * world_px - 0.5 - SOURCE_PAD_PX
-    hi = node_merc(gj, n - 1 + margin, n) * world_px - 0.5 + SOURCE_PAD_PX
-    return int(math.floor(lo / 256)), int(math.floor(hi / 256))
-
-
-def drop_elevation_cache(gj_done: int, gj_next: int | None) -> None:
-    """Delete the cached source tiles of a finished grid row that the next row does not read.
-    A whole-globe bake would otherwise keep some 60 GB of them."""
-    y0, y1 = _terrarium_rows(gj_done)
-    keep_from = _terrarium_rows(gj_next)[0] if gj_next is not None else y1 + 1
-    root = CACHE_DIR / "terrarium" / str(TERRARIUM_Z)
-    if not root.exists():
-        return
-    for col in root.iterdir():
-        for y in range(y0, min(keep_from, y1 + 1)):
-            (col / f"{y}.png").unlink(missing_ok=True)
-
-
-def dry_basin_tiles(margin_px: int = MARGIN_PX) -> np.ndarray:
-    """GRID x GRID booleans [gj, gi]: does the tile (with its bake margin) touch a dry basin?"""
-    from earth_ocean import SIZE, load
-
-    f = load()
-    out = np.zeros((GRID, GRID), dtype=bool)
-    per = SIZE / GRID  # coarse cells to a tile
-    reach = margin_px / (TILE_PX - 1) * per + 1.0
-    rows, cols = f["rows"].astype(np.float64) + 0.5, f["cols"].astype(np.float64) + 0.5
-    for dj in (-reach, 0.0, reach):
-        for di in (-reach, 0.0, reach):
-            gj = np.clip(np.floor((rows + dj) / per), 0, GRID - 1).astype(np.int64)
-            gi = np.floor((cols + di) / per).astype(np.int64) % GRID
-            out[gj, gi] = True
-    return out
 
 
 def upgrade_action(bake: int | None, in_gap: bool) -> str:
@@ -209,203 +165,7 @@ def upgrade_touched(min_free_gb: float = 15.0, worlds_dir: Path = VIEWER_WORLDS_
     print(f"baked {done} tiles ({failed} failed), marked {marked} unchanged ones as bake {BAKE_VERSION}; manifest lists {len(m['tiles'])} tiles", flush=True)
 
 
-def land_tiles() -> np.ndarray:
-    """GRID x GRID booleans [gj, gi]: does the tile hold any land? Read from the source at a
-    coarse zoom (1.2 km pixels at the equator), so a whole-globe bake skips the open sea without
-    fetching it. An islet smaller than that can be missed."""
-    cache = CACHE_DIR / "land_tiles.npy"
-    if cache.exists():
-        # A tile wholly below sea level is still land if it lies in a dry basin (the Caspian shore)
-        return np.load(cache) | dry_basin_tiles(margin_px=0)
-    from PIL import Image
-
-    z = 5
-    side = 2**z
-
-    def read(xy: tuple[int, int]) -> np.ndarray:
-        dest = CACHE_DIR / "terrarium" / str(z) / str(xy[0]) / f"{xy[1]}.png"
-        _fetch(TERRARIUM_URL.format(z=z, x=xy[0], y=xy[1]), dest)
-        rgb = np.asarray(Image.open(dest).convert("RGB")).astype(np.float32)
-        return rgb[..., 0] * 256.0 + rgb[..., 1] + rgb[..., 2] / 256.0 - 32768.0
-
-    with ThreadPoolExecutor(max_workers=16) as pool:
-        tiles = list(pool.map(read, [(x, y) for y in range(side) for x in range(side)]))
-    mosaic = np.vstack([np.hstack(tiles[r * side : (r + 1) * side]) for r in range(side)])
-    px = mosaic.shape[0] / GRID
-    land = np.zeros((GRID, GRID), dtype=bool)
-    for gj in range(GRID):
-        for gi in range(GRID):
-            # One source pixel of overlap each way, so land on a tile's edge counts for both
-            block = mosaic[max(int(gj * px) - 1, 0) : int((gj + 1) * px) + 2, max(int(gi * px) - 1, 0) : int((gi + 1) * px) + 2]
-            land[gj, gi] = bool((block > 0.0).any())
-    np.save(cache, land)
-    return land
-
-
 SEA_MIN_DEPTH = 0.2  # world metres
-COARSE_Z = 7  # the coarse source, 8x coarser than TERRARIUM_Z: its sea has soundings (Kane Basin is flat to z8)
-FLAT_SEA_RANGE_M = (-5.0, 10.0)  # a flat sheet at these heights is sea where the coarse source has sea
-FLAT_SEA_UNSOUNDED_M = 20.0  # flat sea's floor is the coarse soundings, but at least this deep
-SEA_SHELF_PX = 10  # it deepens from the shore to that floor over this many source pixels (< SOURCE_PAD_PX)...
-SEA_SHELVE_M = 40.0  # ...and by at least this much a pixel, or a softened coast creeps out over it
-# Where the coarse sea is deeper than FLAT_SEA_UNSOUNDED_M, neighbours this close are one sheet (Kane
-# Basin's wavers between 6.2 and 6.3 m); elsewhere only equal ones are: low coast is land
-FLAT_SHEET_TOL_M = 0.25
-# Where flat sea meets sea with soundings, its bed starts at their depth and eases to its own over
-# this many source pixels, through the water only (< SOURCE_PAD_PX). The source's soundings can
-# stop on a straight line (15.0 E off Pag), and a step down to the floor there drew that line.
-SOUNDED_BLEND_PX = 40
-
-
-def _same_as_neighbours(a: np.ndarray, tol: np.ndarray) -> np.ndarray:
-    """How many of each pixel's eight neighbours are within `tol` of it (edges: nearest)."""
-    p = np.pad(a, 1, mode="edge")
-    h, w = a.shape
-    return sum((np.abs(p[1 + dy : 1 + dy + h, 1 + dx : 1 + dx + w] - a) <= tol).astype(np.int8) for dy in (-1, 0, 1) for dx in (-1, 0, 1) if dy or dx)
-
-
-def sea_level_water(mosaic: np.ndarray, coarse: np.ndarray) -> np.ndarray:
-    """Give depth to sea the source records as a flat sheet.
-
-    Open sea has soundings, but fjords, estuaries, much coastal water and whole blocks of the
-    source (Nova Scotia, the Gulf of St Lawrence, Kane Basin) are one flat value: 0 m, or a little
-    above or below. They baked as bare ground, or as a trench of made-up depth beside the real
-    sea floor. `coarse` is the source at COARSE_Z on the same pixels, whose sea has soundings.
-
-    A pixel with at least six of its eight neighbours at its own value (see FLAT_SHEET_TOL_M) is
-    water if that value is 0, or is in FLAT_SEA_RANGE_M where the coarse source has sea; so are the
-    pixels of that value touching it. The water deepens from the land (not from sea with soundings
-    beside it) over SEA_SHELF_PX to the coarse soundings, at least FLAT_SEA_UNSOUNDED_M deep; beside sea with
-    soundings it starts at their depth instead and eases to that over SOUNDED_BLEND_PX. The
-    rules look only a few pixels around, and the coarse source is read by position, so tiles agree.
-    """
-    lo, hi = FLAT_SEA_RANGE_M
-    candidate = (mosaic == 0.0) | ((mosaic >= lo) & (mosaic <= hi) & (coarse < 0.0))
-    if not candidate.any():
-        return mosaic
-    tol = np.where(coarse < -FLAT_SEA_UNSOUNDED_M, FLAT_SHEET_TOL_M, 0.0).astype(np.float32)
-    seed = candidate & (_same_as_neighbours(mosaic, tol) >= 6)
-    if not seed.any():
-        return mosaic
-    # And its rim, up to the shore: pixels of the same value beside the water
-    p, ps = np.pad(mosaic, 1, mode="edge"), np.pad(seed, 1)
-    h, w = mosaic.shape
-    rim = np.zeros(mosaic.shape, dtype=bool)
-    for dy in (-1, 0, 1):
-        for dx in (-1, 0, 1):
-            rim |= ps[1 + dy : 1 + dy + h, 1 + dx : 1 + dx + w] & (np.abs(p[1 + dy : 1 + dy + h, 1 + dx : 1 + dx + w] - mosaic) <= tol)
-    water = candidate & (seed | rim)
-    # Distance to the nearest land, capped, by repeated erosion: the same answer whatever part of
-    # the world the mosaic happens to cover. Sea with soundings beside the water is not a shore.
-    dist = np.zeros(mosaic.shape, dtype=np.float32)
-    inside = water | (mosaic < 0.0)
-    for _ in range(SEA_SHELF_PX):
-        dist += inside
-        inside = binary_erosion(inside, border_value=1)
-    floor = np.minimum(coarse, -FLAT_SEA_UNSOUNDED_M)
-    depth = np.minimum(floor * (dist / SEA_SHELF_PX), np.maximum(-dist * SEA_SHELVE_M, floor))
-    # The soundings beside the water spread into it a pixel a step (the four neighbours, as the
-    # erosion above), the shallowest of those reaching a pixel winning: max is exact in any order
-    sounded = (mosaic < 0.0) & ~water
-    if sounded.any():
-        reach = np.where(sounded, mosaic, np.nan).astype(np.float32)
-        steps = np.zeros(mosaic.shape, dtype=np.float32)
-        for k in range(1, SOUNDED_BLEND_PX):
-            r = np.pad(reach, 1, constant_values=np.nan)
-            near = np.fmax(np.fmax(r[:-2, 1:-1], r[2:, 1:-1]), np.fmax(r[1:-1, :-2], r[1:-1, 2:]))
-            new = water & np.isnan(reach) & ~np.isnan(near)
-            if not new.any():
-                break
-            reach = np.where(new, near, reach)
-            steps[new] = k
-        t = (steps / np.float32(SOUNDED_BLEND_PX)).astype(np.float32)
-        eased = reach + (depth - reach) * t
-        depth = np.where(steps > 0, eased, depth)
-    return np.where(water, depth, mosaic).astype(mosaic.dtype)
-
-
-def fill_source_pits(mosaic: np.ndarray) -> np.ndarray:
-    """Fill the source's bad patches: a pixel far below every pixel four away is a closed hole
-    under 600 m across, which real ground almost never has (a canyon is open along its length
-    and is left alone). Without this a river that crosses one is cut down to its floor.
-
-    Works on source pixels, which neighbouring tiles read identically, so both fill alike."""
-    ring = np.ones((9, 9), dtype=bool)
-    ring[1:-1, 1:-1] = False
-    out = mosaic
-    seeds = np.zeros(mosaic.shape, dtype=bool)
-    for _ in range(3):  # a wide hole is filled from its rim inwards
-        rim = minimum_filter(out, footprint=ring, mode="nearest")
-        pit = out < rim - SOURCE_PIT_M
-        if not pit.any():
-            break
-        seeds |= pit
-        out = np.where(pit, rim, out)
-    if not seeds.any():
-        return mosaic
-    # The pixels around a hole are often partly bad too: hold them to a tighter limit
-    rim = minimum_filter(out, footprint=ring, mode="nearest")
-    edge = binary_dilation(seeds, iterations=3) & (out < rim - SOURCE_PIT_EDGE_M)
-    return np.where(edge, rim, out).astype(mosaic.dtype)
-
-
-def coarse_on_mosaic(tx0: int, ty0: int, shape: tuple[int, int], z: int = TERRARIUM_Z) -> np.ndarray:
-    """The source at COARSE_Z, read at the pixels of a zoom-`z` mosaic whose first tile is
-    (tx0, ty0). By position alone, so every mosaic over a place reads the same values there."""
-    f = 2.0 ** (z - COARSE_Z)
-    h, w = shape
-    # Mosaic pixel centres in coarse pixels
-    cy = (ty0 * 256 + np.arange(h) + 0.5) / f - 0.5
-    cx = (tx0 * 256 + np.arange(w) + 0.5) / f - 0.5
-    cty0, cty1 = int(math.floor((cy[0] - 1) / 256)), int(math.floor((cy[-1] + 1) / 256))
-    ctx0, ctx1 = int(math.floor((cx[0] - 1) / 256)), int(math.floor((cx[-1] + 1) / 256))
-    max_ty = 2**COARSE_Z - 1
-    jobs = [(tx, min(max(ty, 0), max_ty)) for ty in range(cty0, cty1 + 1) for tx in range(ctx0, ctx1 + 1)]
-    with ThreadPoolExecutor(max_workers=8) as pool:
-        tiles = list(pool.map(lambda j: _terrarium_tile(j[0], j[1], COARSE_Z), jobs))
-    cw = ctx1 - ctx0 + 1
-    grid = np.vstack([np.hstack(tiles[r * cw : (r + 1) * cw]) for r in range(cty1 - cty0 + 1)])
-    yy, xx = np.meshgrid(cy - cty0 * 256, cx - ctx0 * 256, indexing="ij")
-    return map_coordinates(grid, [yy, xx], order=1, mode="nearest").astype(np.float32)
-
-
-@lru_cache(maxsize=1)
-def area_boxes() -> list:
-    """The source's bad boxes (experiments/source_defects.json), read once per process."""
-    return earth_copernicus.load_boxes()
-
-
-def read_elevation(gi: int, gj: int, n: int = TILE_PX, margin: int = MARGIN_PX) -> np.ndarray:
-    """Real elevation (metres, sea floor negative) at the tile's samples plus `margin` around."""
-    world_px = 256 * 2**TERRARIUM_Z
-    k = np.arange(-margin, n + margin, dtype=np.float64)
-    sx = np.array([node_merc(gi, v, n) for v in k]) * world_px - 0.5
-    sy = np.array([node_merc(gj, v, n) for v in k]) * world_px - 0.5
-    pad = SOURCE_PAD_PX
-    tx0, tx1 = int(math.floor((sx[0] - pad) / 256)), int(math.floor((sx[-1] + pad) / 256))
-    ty0, ty1 = int(math.floor((sy[0] - pad) / 256)), int(math.floor((sy[-1] + pad) / 256))
-    max_ty = 2**TERRARIUM_Z - 1
-    jobs = [(tx, min(max(ty, 0), max_ty)) for ty in range(ty0, ty1 + 1) for tx in range(tx0, tx1 + 1)]
-    with ThreadPoolExecutor(max_workers=16) as pool:
-        tiles = list(pool.map(lambda j: _terrarium_tile(*j), jobs))
-    w = tx1 - tx0 + 1
-    mosaic = np.vstack([np.hstack(tiles[r * w : (r + 1) * w]) for r in range(ty1 - ty0 + 1)])
-    mosaic = sea_level_water(fill_source_pits(mosaic), coarse_on_mosaic(tx0, ty0, mosaic.shape))
-    # The source is ~1.6x finer than the tile: soften it by that much before point sampling
-    step = float(sx[1] - sx[0])
-    if step > 1.0:
-        mosaic = gaussian_filter(mosaic, sigma=0.42 * step)
-    yy, xx = np.meshgrid(sy - ty0 * 256, sx - tx0 * 256, indexing="ij")
-    elev = map_coordinates(mosaic, [yy, xx], order=1, mode="nearest").astype(np.float32)
-    # Terrarium is stitched badly north of 60 N and in the boxes of source_defects.json: there the
-    # ground comes from Copernicus (GLO-90 for a tile), read at each row's own metres per pixel.
-    # Then the same near 180 degrees from earth_dateline, which wins there. Both are blended in
-    # last, so the filters above never see the shift.
-    lons = np.array([merc_to_lonlat(node_merc(gi, v, n), 0.5)[0] for v in k])
-    lats = np.array([merc_to_lonlat(0.5, node_merc(gj, v, n))[1] for v in k])
-    footprint = equator_m_per_px(n) * np.cos(np.radians(lats))
-    elev = earth_copernicus.blend_copernicus(elev, lons, lats, footprint, False, area_boxes())
-    return earth_dateline.blend_dateline(elev, lons, lats, footprint)
 
 
 def read_ground(gi: int, gj: int, n: int = TILE_PX, margin: int = MARGIN_PX) -> tuple[np.ndarray, np.ndarray]:
@@ -874,7 +634,7 @@ def _is_baked(wid: str, worlds_dir: Path = VIEWER_WORLDS_DIR) -> bool:
     return "packed" in meta and meta.get("earth", {}).get("bake") == BAKE_VERSION
 
 
-def bake_all(rows: range, min_free_gb: float, force: bool, drop_cache: bool = False, worlds_dir: Path = VIEWER_WORLDS_DIR) -> None:
+def bake_all(rows: range, min_free_gb: float, force: bool, worlds_dir: Path = VIEWER_WORLDS_DIR) -> None:
     """Bake every land tile of `rows`, north to south. Safe to stop and run again: finished
     tiles are skipped, and a tile that fails is reported and left for the next run."""
     import shutil
@@ -930,7 +690,6 @@ def main() -> None:
     ap.add_argument("--all", action="store_true", help="bake every land tile (see --rows)")
     ap.add_argument("--rows", default=f"0,{GRID - 1}", help="with --all: first,last grid row (gj) to bake, inclusive")
     ap.add_argument("--min-free-gb", type=float, default=15.0, help="with --all: stop when the disk has less free than this")
-    ap.add_argument("--drop-cache", action="store_true", help="accepted for old scripts and does nothing: nothing is cached per row now")
     ap.add_argument("--place", help="lat,lon of the tile to bake, e.g. 45.98,7.66")
     ap.add_argument("--tile", help="gi,gj of the tile to bake")
     ap.add_argument("--ring", type=int, default=0, help="also bake this many rings of tiles around it")
@@ -947,7 +706,7 @@ def main() -> None:
         return
     if args.all:
         a, b = (int(v) for v in args.rows.split(","))
-        bake_all(range(max(a, 0), min(b, GRID - 1) + 1), args.min_free_gb, args.force, args.drop_cache, args.worlds)
+        bake_all(range(max(a, 0), min(b, GRID - 1) + 1), args.min_free_gb, args.force, args.worlds)
         return
     if args.tile:
         gi, gj = (int(v) for v in args.tile.split(","))

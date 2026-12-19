@@ -6,10 +6,8 @@ from rasterio.transform import Affine
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "experiments"))
 
-import earth_bake as eb
 import earth_dateline as edl
 from earth_dateline import BLEND_DEG, STRIP_DEG, copernicus_name, dateline_elevation, dateline_weight, touches_strip
-from earth_grid import equator_m_per_px, merc_to_lonlat, node_merc
 
 PX = 1.0 / 3600.0
 
@@ -282,78 +280,6 @@ def test_fetch_other_errors_retry_then_raise_without_a_marker(monkeypatch, tmp_p
         ed.copernicus_tile(-17, 178)
     assert len(calls) == 4
     assert list(tmp_path.iterdir()) == []
-
-
-# --- Task 2: the elevation readers blend it in -------------------------------------------------
-
-N, MARGIN = 256, 4
-
-
-def _flat_terrarium(monkeypatch, value=100.0):
-    monkeypatch.setattr(eb, "_terrarium_tile", lambda x, y, z=eb.TERRARIUM_Z: np.full((256, 256), value, dtype=np.float32))
-
-
-def _never(*a, **k):
-    raise AssertionError("the dateline reader must not be called away from 180 degrees")
-
-
-def _flat_dateline(seen=None, value=200.0):
-    def reader(lon, lat, footprint_m, tile_reader=None, sea_reader=None, det=False):
-        if seen is not None:
-            seen.append((np.array(lon), np.array(lat), np.broadcast_to(footprint_m, np.shape(lon)).copy()))
-        return np.full(np.shape(lon), value, dtype=np.float32)
-
-    return reader
-
-
-def _tile_lons(gi):
-    k = np.arange(-MARGIN, N + MARGIN, dtype=np.float64)
-    return np.array([merc_to_lonlat(node_merc(gi, a, N), 0.5)[0] for a in k])
-
-
-def test_bake_far_from_180_never_reads_the_dateline(monkeypatch):
-    _flat_terrarium(monkeypatch)
-    monkeypatch.setattr(edl, "dateline_elevation", _never)
-    out = eb.read_elevation(40, 44, N, MARGIN)
-    assert out.shape == (N + 2 * MARGIN, N + 2 * MARGIN)
-    np.testing.assert_array_equal(out, np.full(out.shape, 100.0, dtype=np.float32))
-
-
-def test_bake_in_the_strip_takes_the_dateline_by_weight(monkeypatch):
-    _flat_terrarium(monkeypatch)
-    seen = []
-    monkeypatch.setattr(edl, "dateline_elevation", _flat_dateline(seen))
-    out = eb.read_elevation(79, 44, N, MARGIN)
-    w = dateline_weight(_tile_lons(79))
-    assert (w == 1).any() and (w == 0).any() and ((w > 0) & (w < 1)).any()
-    assert (out[:, w == 1] == 200.0).all()
-    assert (out[:, w == 0] == 100.0).all()
-    # Read at each row's own footprint: the tile's metres per pixel at that latitude
-    _lon, lat, fp = seen[0]
-    np.testing.assert_allclose(fp, equator_m_per_px(N) * np.cos(np.radians(lat)), rtol=1e-12)
-
-
-def test_bake_ramp_is_continuous(monkeypatch):
-    _flat_terrarium(monkeypatch)
-    monkeypatch.setattr(edl, "dateline_elevation", _flat_dateline())
-    out = eb.read_elevation(79, 44, N, MARGIN)
-    row = out[out.shape[0] // 2].astype(np.float64)
-    w = dateline_weight(_tile_lons(79))
-    ramp = (w > 0) & (w < 1)
-    lo, hi = np.flatnonzero(ramp)[0] - 1, np.flatnonzero(ramp)[-1] + 1
-    seg = row[lo : hi + 1]
-    assert seg[0] == 100.0 and seg[-1] == 200.0
-    share = (360.0 / (80 * (N - 1))) / BLEND_DEG  # of the ramp per pixel
-    assert (np.diff(seg) >= 0).all()
-    assert np.abs(np.diff(row)).max() <= 100.0 * share + 1e-4
-
-
-def test_bake_west_of_180_also_reads_the_dateline(monkeypatch):
-    _flat_terrarium(monkeypatch)
-    monkeypatch.setattr(edl, "dateline_elevation", _flat_dateline())
-    out = eb.read_elevation(0, 44, N, MARGIN)
-    w = dateline_weight(_tile_lons(0))
-    assert (out[:, w == 1] == 200.0).all() and (out[:, w == 0] == 100.0).all()
 
 
 def test_open_sea_beside_high_land_in_the_same_tile_is_sea():

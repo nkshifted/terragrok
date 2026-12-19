@@ -55,7 +55,6 @@ def test_sea_rows_and_box_widths_tiles_keep_numpy_closeups_use_det_math():
 
 
 def test_map_tiles_default_to_platform_maths():
-    import ast
     import inspect
 
     import earth_copernicus
@@ -64,11 +63,3 @@ def test_map_tiles_default_to_platform_maths():
     for fn in (edl.blend_dateline, edl.dateline_elevation, edl.terrarium_sea, edl.sea_v, edl.half_lon_deg,
                earth_copernicus.blend_copernicus, earth_copernicus.area_sea):
         assert inspect.signature(fn).parameters["det"].default is False, fn.__name__
-
-    def det_args(path: str) -> list:
-        tree = ast.parse((Path(__file__).resolve().parent.parent / "experiments" / path).read_text())
-        calls = [n for n in ast.walk(tree) if isinstance(n, ast.Call) and getattr(n.func, "attr", None) in ("blend_copernicus", "blend_dateline")]
-        assert calls, path
-        return [next((ast.literal_eval(k.value) for k in c.keywords if k.arg == "det"), None) for c in calls]
-
-    assert set(det_args("earth_bake.py")) == {None}  # the tiles: numpy's log, tan and cos
