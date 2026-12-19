@@ -22,7 +22,6 @@ What every Earth tile must share, for the same reason chart tiles do (see AGENTS
 from __future__ import annotations
 
 import argparse
-import io
 import json
 import math
 import os
@@ -33,7 +32,7 @@ from collections.abc import Callable, Iterable
 from pathlib import Path
 
 import numpy as np
-from scipy.ndimage import binary_dilation, distance_transform_edt, gaussian_filter, map_coordinates, uniform_filter, zoom
+from scipy.ndimage import binary_dilation, distance_transform_edt, gaussian_filter, map_coordinates, zoom
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -58,7 +57,6 @@ from tile_pack import pack_heights, pack_planes  # noqa: E402
 
 CACHE_DIR = OUT_DIR / "earth_cache"
 TERRARIUM_URL = "https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png"
-TERRARIUM_Z = 10  # 153 m per pixel at the equator: a little finer than a tile's own pixels
 CHELSA_URL = "https://os.zhdk.cloud.switch.ch/chelsav2/GLOBAL/climatologies/1981-2010/bio/CHELSA_{name}_1981-2010_V.2.1.tif"
 
 # Neighbourhood filters run on this much extra ground, cropped afterwards. A tile's rivers depend
@@ -81,8 +79,8 @@ MAP_HEIGHT_OFFSET = -576.0
 MAP_HEIGHT_STEP = 1.0 / 64.0
 
 
-# The bake no longer reads Terrarium. _fetch and _terrarium_tile stay only for the source-seam checks
-# (find_source_seams, review_source_seams, check_source_seams), which compare the old source with Copernicus.
+# The bake no longer reads Terrarium. TERRARIUM_URL and _fetch stay only for earth_ocean, which the
+# close-up pieces cutter's old dry-sea cutter still uses.
 def _fetch(url: str, dest: Path, tries: int = 4) -> None:
     if dest.exists() and dest.stat().st_size > 0:
         return
@@ -100,21 +98,6 @@ def _fetch(url: str, dest: Path, tries: int = 4) -> None:
             if attempt == tries - 1:
                 raise
             time.sleep(1.5 * (attempt + 1))
-
-
-def _terrarium_tile(x: int, y: int, z: int = TERRARIUM_Z) -> np.ndarray:
-    from PIL import Image
-
-    n = 2**z
-    dest = CACHE_DIR / "terrarium" / str(z) / str(x % n) / f"{y}.png"
-    _fetch(TERRARIUM_URL.format(z=z, x=x % n, y=y), dest)
-    try:
-        data = dest.read_bytes()
-    except FileNotFoundError:  # another bake process cleared it from the cache: fetch it again
-        _fetch(TERRARIUM_URL.format(z=z, x=x % n, y=y), dest)
-        data = dest.read_bytes()
-    rgb = np.asarray(Image.open(io.BytesIO(data)).convert("RGB")).astype(np.float32)
-    return rgb[..., 0] * 256.0 + rgb[..., 1] + rgb[..., 2] / 256.0 - 32768.0
 
 
 def upgrade_action(bake: int | None, in_gap: bool) -> str:

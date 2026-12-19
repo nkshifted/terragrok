@@ -1,9 +1,10 @@
-"""Ground near the 180 degree line, where AWS Terrarium's tiles are misplaced (terragrok-0cv).
+"""The GLO-30 reader and the box mean over it (terragrok-0cv, terragrok-8xn).
 
-Terrarium's zoom-10 columns within STRIP_DEG of 180 degrees are shifted (out/fiji_seams_report.md).
-There, land comes from Copernicus DEM GLO-30 (1x1 degree Cloud-Optimised GeoTIFFs on AWS Open
-Data) and the sea floor from Terrarium zoom 6, which is placed correctly. Callers blend this with
-their own Terrarium reading by `dateline_weight`, and skip the work when `touches_strip` is False.
+`copernicus_tile` reads a Copernicus DEM GLO-30 tile (1x1 degree Cloud-Optimised GeoTIFFs on AWS
+Open Data), cached under out/earth_cache/copernicus/30m/; `_fetch` and `_read_tile` do the
+fetching and decoding, and GLO-90 reads through them too. `box_mean` averages a tile reader's
+pixels over a box of ground centred on each position, wherever the box falls, across the 180 degree
+line as well; `box_floors` says which tiles it asks for.
 
 Every value is a function of longitude and latitude only (plus the footprint), so windows that
 overlap agree, and so do the tiles either side of the line.
@@ -14,7 +15,6 @@ A `.missing` marker in the cache records a 404 (open ocean); delete
 
 from __future__ import annotations
 
-import io
 import math
 import os
 import time
@@ -30,46 +30,24 @@ from rasterio.transform import Affine
 import det_math
 from paths import OUT_DIR
 
-# The four bad zoom-10 columns on each side of 180 degrees
+# The old dateline strip's width and blend, in degrees of longitude: kept for the close-up pieces
+# cutter's old dateline test, and gone with it
 STRIP_DEG = 4 * 360 / 1024
-# Beyond the strip, the weight ramps from Copernicus to Terrarium over this much longitude
 BLEND_DEG = 0.1
 
 CACHE_DIR = OUT_DIR / "earth_cache"
 COPERNICUS_DIR = CACHE_DIR / "copernicus" / "30m"
 COPERNICUS_URL = "https://copernicus-dem-30m.s3.amazonaws.com/{name}/{name}.tif"
-TERRARIUM_URL = "https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png"
-SEA_Z = 6  # the finest Terrarium zoom placed correctly at 180 degrees
 M_PER_DEG = 111_320.0
 # Read tiles this far beyond a box: GLO-30 tiles are offset from whole degrees by half a pixel
 # (at most 5 arc-seconds near the poles)
 TILE_SLACK_DEG = 0.002
-# Sea under the strip is never at or above sea level: Copernicus decides the coast
-SEA_CEILING_M = -1.0
-# A footprint's mean must be above this to be land. Not 0: the summed-area table's rounding leaves
-# open sea a hair either side of 0 (under a millimetre) wherever land lies north or west of it
-LAND_MIN_M = 0.01
 
 TileReader = Callable[[int, int], "tuple[np.ndarray, Affine] | None"]
-SeaReader = Callable[[np.ndarray, np.ndarray], np.ndarray]
 
 
 def _wrap(lon: np.ndarray) -> np.ndarray:
     return (np.asarray(lon, dtype=np.float64) + 180.0) % 360.0 - 180.0
-
-
-def dateline_weight(lon_deg: np.ndarray) -> np.ndarray:
-    """1 inside the strip, ramping linearly to 0 over BLEND_DEG outside it."""
-    d = 180.0 - np.abs(_wrap(lon_deg))
-    return np.clip((STRIP_DEG + BLEND_DEG - d) / BLEND_DEG, 0.0, 1.0)
-
-
-def touches_strip(lon_min: float, lon_max: float) -> bool:
-    """Whether any longitude in [lon_min, lon_max] has a weight above 0; lon_min > lon_max wraps."""
-    if lon_min > lon_max:
-        return True
-    edge = 180.0 - STRIP_DEG - BLEND_DEG
-    return bool(lon_max > edge or lon_min < -edge)
 
 
 def copernicus_name(lat_floor: int, lon_floor: int) -> str:
@@ -134,17 +112,6 @@ def copernicus_tile(lat_floor: int, lon_floor: int) -> tuple[np.ndarray, Affine]
     return _read_tile(str(dest))
 
 
-def _terrarium_tile(z: int, x: int, y: int) -> np.ndarray:
-    from PIL import Image
-
-    n = 2**z
-    dest = CACHE_DIR / "terrarium" / str(z) / str(x % n) / f"{y}.png"
-    if not _fetch(TERRARIUM_URL.format(z=z, x=x % n, y=y), dest):
-        raise FileNotFoundError(f"no Terrarium tile {z}/{x % n}/{y}")
-    rgb = np.asarray(Image.open(io.BytesIO(dest.read_bytes())).convert("RGB")).astype(np.float32)
-    return rgb[..., 0] * 256.0 + rgb[..., 1] + rgb[..., 2] / 256.0 - 32768.0
-
-
 def _unwrap(lon: np.ndarray) -> np.ndarray:
     """Longitudes made continuous around the array's middle element (so 180 is not a jump)."""
     lon = np.asarray(lon, dtype=np.float64)
@@ -152,38 +119,12 @@ def _unwrap(lon: np.ndarray) -> np.ndarray:
     return ref + (lon - ref + 180.0) % 360.0 - 180.0
 
 
-def sea_v(lat_deg: np.ndarray, det: bool = False) -> np.ndarray:
-    """Web Mercator v of each latitude, clipped to the map, as terrarium_sea and area_sea place
-    their zoom-6 pixels. `det`: det_math's v (the close-ups, so the browser bake gets the same bits);
-    otherwise numpy's log and tan (the map tiles)."""
-    lat = np.clip(np.asarray(lat_deg, dtype=np.float64), -85.05112878, 85.05112878)
-    if det:
-        return det_math.merc_v(lat)
-    return (1.0 - np.log(np.tan(np.pi / 4 + np.radians(lat) / 2)) / np.pi) / 2.0
-
-
 def half_lon_deg(half_lat: np.ndarray, lat_deg: np.ndarray, det: bool = False) -> np.ndarray:
-    """dateline_elevation's box half-width in longitude: half_lat / cos(lat), the cosine floored at
-    1e-6. `det` as in sea_v."""
+    """box_mean's box half-width in longitude: half_lat / cos(lat), the cosine floored at
+    1e-6. `det`: det_math's cosine (the close-ups, so the browser bake gets the same bits); otherwise numpy's."""
     lat = np.asarray(lat_deg, dtype=np.float64)
     c = det_math.cos(lat * det_math.RAD) if det else np.cos(np.radians(lat))
     return half_lat / np.maximum(c, 1e-6)
-
-
-def terrarium_sea(lon_deg: np.ndarray, lat_deg: np.ndarray, det: bool = False) -> np.ndarray:
-    """Terrarium zoom-6 heights (bilinear) at each position (`det` as in sea_v)."""
-    from scipy.ndimage import map_coordinates
-
-    lon = _unwrap(lon_deg)
-    world = 256.0 * 2**SEA_Z
-    x = (lon + 180.0) / 360.0 * world - 0.5
-    y = sea_v(lat_deg, det) * world - 0.5
-    tx0, tx1 = int(math.floor(x.min() / 256)), int(math.floor((x.max() + 1) / 256))
-    ty0, ty1 = int(math.floor(y.min() / 256)), int(math.floor((y.max() + 1) / 256))
-    last = 2**SEA_Z - 1
-    rows = [np.hstack([_terrarium_tile(SEA_Z, tx, min(max(ty, 0), last)) for tx in range(tx0, tx1 + 1)]) for ty in range(ty0, ty1 + 1)]
-    mosaic = np.vstack(rows)
-    return map_coordinates(mosaic, [y - ty0 * 256, x - tx0 * 256], order=1, mode="nearest")
 
 
 def _sat_at(sat: np.ndarray, y: np.ndarray, x: np.ndarray) -> np.ndarray:
@@ -263,60 +204,3 @@ def box_mean(
             total[hit] += area_px * abs(tr.a * tr.e)
     mean = total / (4.0 * half_lat * half_lon)
     return mean
-
-
-def dateline_elevation(
-    lon_deg: np.ndarray,
-    lat_deg: np.ndarray,
-    footprint_m: float | np.ndarray,
-    tile_reader: TileReader | None = None,
-    sea_reader: SeaReader | None = None,
-    det: bool = False,
-) -> np.ndarray:
-    """Real heights (metres, sea floor negative) for the strip at each position.
-
-    Copernicus is averaged over a box `footprint_m` of ground across centred on each position (one
-    value, or one per position), so islands smaller than a pixel are kept rather than aliased.
-    Where that average is above LAND_MIN_M the position is land and takes it; elsewhere it is sea and takes
-    `sea_reader`'s depth (never above SEA_CEILING_M). A missing tile counts as sea. `det`: the box
-    half-width (and the default sea reader's rows) from det_math, as the close-ups need (sea_v).
-    """
-    lon_in = np.asarray(lon_deg, dtype=np.float64)
-    lat = np.asarray(lat_deg, dtype=np.float64)
-    footprint = np.broadcast_to(np.asarray(footprint_m, dtype=np.float64), lat.shape)
-    if not (footprint > 0).all():
-        raise ValueError("footprint_m must be positive")
-    tile_reader = tile_reader or copernicus_tile
-    sea_reader = sea_reader or (lambda lo, la: terrarium_sea(lo, la, det))
-    mean = box_mean(lon_in, lat, footprint, tile_reader, det)
-
-    out = mean.astype(np.float32)
-    sea = ~(mean > LAND_MIN_M)
-    if sea.any():
-        depth = np.asarray(sea_reader(lon_in[sea], lat[sea]), dtype=np.float64)
-        out[sea] = np.minimum(depth, SEA_CEILING_M)
-    return out
-
-
-def blend_dateline(
-    terrarium: np.ndarray, lon_cols: np.ndarray, lat_rows: np.ndarray, footprint_m: float | np.ndarray, det: bool = False
-) -> np.ndarray:
-    """A caller's Terrarium heights (rows at `lat_rows`, columns at `lon_cols`) with the strip's
-    ground blended in by `dateline_weight`: unchanged, and nothing read, away from 180 degrees.
-    `footprint_m` is one value, or one per row. `det` (the close-ups; the map tiles leave it off):
-    det_math for the positions' transcendentals (sea_v)."""
-    lon_cols = np.asarray(lon_cols, dtype=np.float64)
-    if not touches_strip(float(lon_cols.min()), float(lon_cols.max())):
-        return terrarium
-    weight = dateline_weight(lon_cols)
-    cols = np.flatnonzero(weight > 0.0)
-    if cols.size == 0:
-        return terrarium
-    lon2, lat2 = np.meshgrid(lon_cols[cols], np.asarray(lat_rows, dtype=np.float64))
-    fp = np.asarray(footprint_m, dtype=np.float64)
-    fp = np.broadcast_to(fp[:, None] if fp.ndim == 1 else fp, lon2.shape)
-    ground = dateline_elevation(lon2, lat2, fp, det=det)
-    w = weight[cols][None, :]
-    out = terrarium.copy()
-    out[:, cols] = (w * ground + (1.0 - w) * terrarium[:, cols]).astype(terrarium.dtype)
-    return out
