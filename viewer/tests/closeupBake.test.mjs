@@ -65,7 +65,7 @@ function groundServer({
   }
   const index = {
     version: 7, tiles, ice: {}, climateGrid: SOURCES_GRID,
-    ground: { 30: { folder: 'ground30/', ...SET }, 90: { folder: 'ground90/', ...SET } },
+    ground: { 30: { folder: 'ground30/', cog: 10, ...SET }, 90: { folder: 'ground90/', cog: 30, ...SET } },
     depth: { index: 'depth/index.json' },
   };
   served.set('index7.json', new TextEncoder().encode(JSON.stringify(index)).buffer);
@@ -272,6 +272,13 @@ test('an index without the ground or the depth is refused', async () => {
     const old = withIndex(groundServer(), (index) => ({ ...index, [drop]: undefined }));
     await assert.rejects(bakeCloseup({ name: 'Old', lat: LAT, lon: LON, km: KM }, { getPiece: old }, OPTS), { message: OUT_OF_DATE }, drop);
   }
+});
+
+test('an index7 ground set without cog is refused', async () => {
+  const old = withIndex(groundServer(), (index) => ({
+    ...index, ground: { 30: { ...index.ground[30], cog: undefined }, 90: { ...index.ground[90], cog: undefined } },
+  }));
+  await assert.rejects(bakeCloseup({ name: 'Old', lat: LAT, lon: LON, km: KM }, { getPiece: old }, OPTS), /cog/);
 });
 
 /** A synthetic BedMachine region over the test window: north polar stereographic, 2 km cells, one

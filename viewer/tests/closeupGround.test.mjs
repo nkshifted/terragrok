@@ -8,7 +8,6 @@ import { loadFixture } from './closeupFixtures.mjs';
 // "30" ground set and a depth set cut by ground_pieces.cut_ground and depth_pieces.cut_depth from
 // synthetic sources, with every file the browser can fetch
 const fx = loadFixture('ground');
-fx.set = { cog: 10, ...fx.set }; // a fixture written before closeup_fixtures.py wrote `cog`
 const bytes = (a) => a.buffer.slice(a.byteOffset, a.byteOffset + a.byteLength);
 const serve = async (path) => (fx.files[path] ? bytes(fx.files[path]) : null);
 const win = (name) => fx.windows.find((w) => w.name === name);

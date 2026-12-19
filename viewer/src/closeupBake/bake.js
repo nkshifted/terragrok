@@ -221,8 +221,7 @@ export async function bakeCloseup(req, deps, opts = {}) {
   // across, else GLO-90, and the depth. Refused before any chunk is fetched if it is too much
   const which = realMPerPx < FINE_BELOW_M ? '30' : '90';
   if (!index.ground[which]) throw new Error(OUT_OF_DATE);
-  // An index7.json written before `cog` (the number in the set's tile names) was added: from its key
-  const ground = groundSource({ cog: which === '90' ? 30 : 10, ...index.ground[which] }, getPiece);
+  const ground = groundSource(index.ground[which], getPiece);
   const depthIndex = await readJson(index.depth.index, 'the depth data for this place could not be fetched');
   const depth = depthSource(depthIndex, index.depth.index.replace(/[^/]*$/, ''), getPiece); // depth/index.json -> depth/
   const { lons, lats } = groundPositions(u, v);
