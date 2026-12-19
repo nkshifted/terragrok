@@ -46,6 +46,31 @@ export const NOT_SEA_MASK = 0.05;
 export function underSea(terrain, x, z) {
   return terrain.height(x, z) < SEA_DEPTH && terrain.lake(x, z) <= NOT_SEA_MASK;
 }
+
+/**
+ * Real metres of sea per world unit of depth here. An Earth map draws the sea floor at 1/20 of its
+ * depth, so 8 m of real sea is 0.4 units down; a terrain with no `seaMetresPerUnit` (an invented
+ * world) is measured in world units.
+ */
+function seaScale(terrain) {
+  const k = terrain.seaMetresPerUnit ? terrain.seaMetresPerUnit() : 1;
+  return k > 0 ? k : 1;
+}
+
+/**
+ * How deep the sea is here in real metres, the depth the readout shows; 0 off the sea. Wading
+ * and swimming go by this, so knee-deep is knee-deep at any scale the map is drawn at.
+ */
+export function seaDepthMetres(terrain, x, z) {
+  if (!underSea(terrain, x, z)) return 0;
+  return -terrain.height(x, z) * seaScale(terrain);
+}
+
+/** The sea bed a land vehicle stands on: no deeper than it wades (in world units). */
+function seaGround(terrain, x, z, cfg) {
+  const bed = terrain.height(x, z);
+  return underSea(terrain, x, z) ? Math.max(bed, -cfg.wadeDepth / seaScale(terrain)) : bed;
+}
 // Rivers are a blurred mask: this low a value is the reedy margin of a creek, which a canoe
 // still floats over (walking counts as "in the river" only above 0.42)
 const RIVER_MASK = 0.12;
@@ -242,16 +267,15 @@ function stepAirborne(s, cfg, dt, terrain) {
     } else advance(s, terrain, nx, nz);
   }
   s.y += s.vy * dt;
-  const bed = terrain.height(s.x, s.z);
-  const sea = underSea(terrain, s.x, s.z); // dry ground below sea level is just ground
-  const ground = sea ? Math.max(bed, -cfg.wadeDepth) : bed;
+  // Dry ground below sea level is just ground
+  const ground = seaGround(terrain, s.x, s.z, cfg);
   if (s.y <= ground) {
     s.y = ground;
     s.vy = 0;
     s.vyGround = 0;
     s.air = false;
     s.speed *= 0.92;
-    if (sea && bed < -cfg.wadeDepth) {
+    if (seaDepthMetres(terrain, s.x, s.z) > cfg.wadeDepth) {
       // Came down in water it cannot drive or wade out of
       s.swamped = true;
       s.speed = 0;
@@ -268,7 +292,7 @@ function stepLand(s, cfg, input, dt, terrain) {
     const nz = s.z + Math.cos(s.heading) * s.speed * dt;
     // Water it would wade into is a barrier; water at the foot of a drop is not (it goes over)
     const bedAhead = terrain.height(nx, nz);
-    const tooDeep = underSea(terrain, nx, nz) && bedAhead < -cfg.wadeDepth && s.y - bedAhead < 3 + cfg.wadeDepth;
+    const tooDeep = seaDepthMetres(terrain, nx, nz) > cfg.wadeDepth && s.y - bedAhead < 3 + cfg.wadeDepth / seaScale(terrain);
     const climb = slopeDegAlong(terrain, nx, nz, s.heading) * Math.sign(s.speed);
     if (tooDeep || climb > cfg.maxSlope) {
       s.blocked = 'terrain';
@@ -277,7 +301,7 @@ function stepLand(s, cfg, input, dt, terrain) {
   }
   // A lake is no barrier: driven or ridden in past wading depth, the vehicle is lost
   if (swampedInLake(s, cfg, terrain)) return;
-  const ground = underSea(terrain, s.x, s.z) ? Math.max(terrain.height(s.x, s.z), -cfg.wadeDepth) : terrain.height(s.x, s.z);
+  const ground = seaGround(terrain, s.x, s.z, cfg);
   // Where momentum alone would carry it this frame, against where the ground now is
   const coasting = y0 + s.vyGround * dt;
   if (input.action && cfg.jump) {

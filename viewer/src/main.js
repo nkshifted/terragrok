@@ -30,7 +30,7 @@ import {
 } from './earthGrid.js';
 import { CHARACTER_PRESETS, createCharacter } from './character.js';
 import { createVehicles } from './vehicles.js';
-import { LAKE_SWIM_DEPTH, NOT_SEA_MASK, VEHICLES, decayCarry } from './vehiclePhysics.js';
+import { LAKE_SWIM_DEPTH, NOT_SEA_MASK, VEHICLES, decayCarry, seaDepthMetres } from './vehiclePhysics.js';
 import {
   buildSeamAtlas,
   sampleAtlasClimate,
@@ -223,16 +223,18 @@ const character = createCharacter({
 character.holder.rotation.y = Math.PI; // the group's front is -Z, the model's is +Z
 
 // ---------- Vehicles ----------
-const vehicles = createVehicles({
-  scene,
-  terrain: {
-    height: (x, z) => sampleHeight(x, z),
-    lake: (x, z) => sampleMasks(x, z).lake,
-    lakeLevel: (x, z) => lakeLevelAt(x, z),
-    river: (x, z) => sampleMasks(x, z).river,
-    move: (x, z, nx, nz) => resolveWalk(x, z, nx, nz),
-  },
-});
+// The ground as the vehicles and the explorer on foot feel it. The sea floor is drawn to a scale
+// (sampleHeight is in world units, times the user's vertical exaggeration): wading and swimming
+// go by its real depth, the one the readout shows.
+const groundTerrain = {
+  height: (x, z) => sampleHeight(x, z),
+  lake: (x, z) => sampleMasks(x, z).lake,
+  lakeLevel: (x, z) => lakeLevelAt(x, z),
+  river: (x, z) => sampleMasks(x, z).river,
+  move: (x, z, nx, nz) => resolveWalk(x, z, nx, nz),
+  seaMetresPerUnit: () => seaMetresPerUnit(world?.meta) / (state.vScale || 1),
+};
+const vehicles = createVehicles({ scene, terrain: groundTerrain });
 
 
 function setCharacter(index) {
@@ -2476,9 +2478,10 @@ function updateOnFoot(dt, forwardInput, rightInput, sprint) {
   const bedY = sampleHeight(player.pos.x, player.pos.z);
   const lakeTop = sampleMasks(player.pos.x, player.pos.z).lake > 0.4 ? lakeLevelAt(player.pos.x, player.pos.z) : null;
   const lakeDepth = lakeTop === null ? 0 : lakeTop - bedY;
-  // Feet reach no deeper than a wade in the sea or a lake; dry ground below sea level is just ground
-  const seaFloor = m.lake > NOT_SEA_MASK ? -Infinity : -0.4;
-  const floorY = Math.max(bedY, lakeDepth > LAKE_SWIM_DEPTH ? lakeTop - 0.4 : seaFloor);
+  // Out of their depth the explorer is held just under the surface; wading, their feet are on the
+  // bed. Depth is real metres in the sea (seaDepthMetres); dry ground below sea level is just ground
+  const seaDeep = seaDepthMetres(groundTerrain, player.pos.x, player.pos.z) > LAKE_SWIM_DEPTH;
+  const floorY = Math.max(bedY, lakeDepth > LAKE_SWIM_DEPTH ? lakeTop - 0.4 : seaDeep ? -0.4 : -Infinity);
   if (keys.has(' ') && player.grounded && !player.sitting) {
     player.velY = 22;
     player.grounded = false;
@@ -2518,7 +2521,9 @@ function updateOnFoot(dt, forwardInput, rightInput, sprint) {
   // Deep enough to float: the sea below the shoreline shallows, or a lake over waist depth
   // (a lake whose level is not known counts as one, with its surface guessed just above the bed)
   const inLake = lakeDepth > LAKE_SWIM_DEPTH || (lakeTop === null && m.lake > 0.4);
-  const swimming = player.grounded && (inLake || (groundY < -0.25 && m.lake <= NOT_SEA_MASK));
+  // The sea floats the explorer past the depth a lake does, in real metres (8 m of map sea is
+  // only 0.4 world units down, yet it is still 8 m of sea)
+  const swimming = player.grounded && (inLake || seaDeep);
   player.swimming = swimming;
   if (swimming) player.sitting = false; // the tide came in
   if (!player.grounded) character.setMotion('jump');
@@ -2541,6 +2546,7 @@ function updateOnFoot(dt, forwardInput, rightInput, sprint) {
   if (!player.grounded) player.activity = 'JUMPING';
   else if (player.sitting) player.activity = 'SITTING';
   else if (hitMapEdge && moving) player.activity = atlas ? 'TERRAIN LOADING' : 'MAP EDGE';
+  else if (swimming) player.activity = 'SWIMMING';
   else if (inWater) player.activity = m.river > 0.42 ? 'CROSSING RIVER' : 'WADING';
   else if (climbing) player.activity = 'CLIMBING';
   else if (moving) player.activity = sprint ? 'SPRINTING' : 'WALKING';
@@ -2744,7 +2750,7 @@ function updateTelemetry() {
   elActivity.textContent = player.activity;
   elActivity.className = 'v badge';
   if (player.activity === 'CLIMBING') elActivity.classList.add('climbing');
-  else if (player.activity.includes('RIVER') || player.activity === 'WADING') elActivity.classList.add('wading');
+  else if (player.activity.includes('RIVER') || player.activity === 'WADING' || player.activity === 'SWIMMING') elActivity.classList.add('wading');
   else if (player.activity.includes('DIORAMA')) elActivity.classList.add('diorama');
 
   // Low ground is a coast only with the sea close by: a lowland far inland is not a beach

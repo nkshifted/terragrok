@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import { ICE_GLSL } from '../src/iceShading.js';
-import { createTerrainMaterial } from '../src/terrainShader.js';
+import { createTerrainMaterial, createWaterMaterial } from '../src/terrainShader.js';
 
 const frag = createTerrainMaterial(null, null, 1, 1, 1).fragmentShader;
 const own = frag.replace(ICE_GLSL, '');
@@ -28,4 +28,15 @@ test('Earth ice: the crevasse phase is evaluated once, and the climate alpha rea
   assert.equal(own.match(/iceCrevassePhase\(/g).length, 1);
   assert.equal(ICE_GLSL.match(/iceCrevassePhase\(/g).length, 1); // its definition
   assert.equal(iceBlock.includes('texture2D(uClimate, vUv)'), false);
+});
+
+// The sea's foam: a band along the coast, not "shallow water" (a shelf a few metres deep runs for
+// tens of kilometres, and a map draws depth at 1/20, so foam by depth covered Mezen Bay)
+const water = createWaterMaterial(null, null, 1).fragmentShader;
+const foamBlock = water.slice(water.indexOf('// Shoreline foam'), water.indexOf('// Fresnel'));
+
+test('sea foam: the band is measured from the shore, never from the depth', () => {
+  assert.ok(foamBlock.length > 0);
+  assert.equal(/depthM/.test(foamBlock), false);
+  assert.match(foamBlock, /shoreNear\(/);
 });

@@ -770,6 +770,28 @@ export function createWaterMaterial(heightFloatTex, maskTex, worldSpan, gridSize
                    mix(hash21(i + vec2(0.0, 1.0)), hash21(i + vec2(1.0, 1.0)), u.x), u.y);
       }
 
+      float heightAt(vec2 uv) {
+        vec2 t = mix((uv * (uGridSize - 1.0) + 0.5) / uGridSize, uv, uCellReg);
+        return texture2D(uHeightTex, t).r;
+      }
+
+      // How close the shore is: 1 at the water's edge, falling to 0 about 4 world units out.
+      // Three rings of eight taps; each tap counts by how dry it is (soft, so the band moves
+      // smoothly as the view does) and by how near its ring is.
+      float shoreNear(vec2 uv) {
+        float near = 0.0;
+        for (int ring = 0; ring < 3; ring++) {
+          float r = ring == 0 ? 0.8 : ring == 1 ? 1.8 : 3.2;
+          float weight = 1.0 - r / 4.0;
+          for (int k = 0; k < 8; k++) {
+            float a = (float(k) + 0.5 * float(ring)) * 0.7853982;
+            float dry = smoothstep(-0.04, 0.04, heightAt(uv + vec2(cos(a), sin(a)) * r / uWorldSpan));
+            near = max(near, dry * weight);
+          }
+        }
+        return near;
+      }
+
       void main() {
         vec2 uv = (vWorldPos.xz - uTexOrigin) / uWorldSpan + 0.5;
         uv.y = 1.0 - uv.y;
@@ -806,10 +828,10 @@ export function createWaterMaterial(heightFloatTex, maskTex, worldSpan, gridSize
         vec3 deepCol    = vec3(0.05, 0.20, 0.38);
         vec3 baseCol = mix(shallowCol, deepCol, smoothstep(0.0, 16.0, depthM));
 
-        // Animated shoreline foam bands
-        // (A shelf a few metres deep can be tens of kilometres wide: keep the surf at the shore)
-        float shoreMask = 1.0 - smoothstep(0.0, 1.4, depthM);
-        float foamRipple = sin(depthM * 3.8 - uTime * 1.1 + w1 * 3.0) * 0.5 + 0.5;
+        // Shoreline foam: animated bands along the coast. Measured from the shore, not by depth: a
+        // shelf a few metres deep can be tens of kilometres wide, and a map draws depth at 1/20
+        float shoreMask = inMap ? shoreNear(uv) : 0.0;
+        float foamRipple = sin(shoreMask * 9.0 - uTime * 1.1 + w1 * 3.0) * 0.5 + 0.5;
         float foam = smoothstep(0.42, 0.72, shoreMask + foamRipple * shoreMask * 0.5);
         baseCol = mix(baseCol, vec3(0.92, 0.97, 1.0), foam * 0.85);
 

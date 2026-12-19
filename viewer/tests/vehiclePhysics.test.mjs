@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { VEHICLES, WALK_SPEED, createVehicleState, isWater, stepVehicle, summonSpot } from '../src/vehiclePhysics.js';
+import { VEHICLES, WALK_SPEED, createVehicleState, isWater, seaDepthMetres, stepVehicle, summonSpot } from '../src/vehiclePhysics.js';
 
 /** Terrain from a height function; nothing blocks movement unless `wallX` is set. */
 function world(height, { lake = () => 0, river = () => 0, wallX = Infinity } = {}) {
@@ -143,6 +143,37 @@ test('land vehicles stop where a beach gets too deep, and a boat stops at the sh
   assert.ok(boat.x >= 0 && boat.x < 3 && boat.blocked === 'terrain', `boat reached x=${boat.x}`);
   assert.equal(boat.y, 0);
   assert.ok(isWater(COAST, boat.x, boat.z));
+});
+
+// An Earth map tile draws the sea floor at 1/20 of its real depth: 8 m of real sea (Mezen Bay)
+// is only 0.4 world units down, shallower than a jeep wades in world units
+const SHALLOW_MAP_SEA = { ...world((x) => (x < 0 ? 2 : -0.4)), seaMetresPerUnit: () => 20 };
+
+test('wading depth is real metres: 8 m of map sea stops a jeep and a horse at the shore', () => {
+  for (const kind of ['jeep', 'horse']) {
+    const s = run(createVehicleState(kind, -60, 0, EAST, SHALLOW_MAP_SEA), SHALLOW_MAP_SEA, { throttle: 1 }, 6);
+    assert.ok(s.x < 0.5 && s.blocked === 'terrain' && !s.swamped, `${kind} reached x=${s.x}`);
+  }
+  // Water within its real wading depth (0.5 m) is still crossed
+  const wadeable = { ...world((x) => (x < 0 ? 2 : -0.025)), seaMetresPerUnit: () => 20 };
+  const jeep = run(createVehicleState('jeep', -60, 0, EAST, wadeable), wadeable, { throttle: 1 }, 6);
+  assert.ok(jeep.x > 100 && !jeep.swamped, `jeep reached x=${jeep.x}`);
+});
+
+test('a jeep that comes down in map sea deeper than it wades is lost', () => {
+  const s = createVehicleState('jeep', 10, 0, EAST, SHALLOW_MAP_SEA);
+  s.y = 5;
+  s.air = true;
+  run(s, SHALLOW_MAP_SEA, {}, 2);
+  assert.ok(s.swamped, `landed at y=${s.y}`);
+});
+
+test('real sea depth: world units times the scale, zero on land, a lake or dry ground below sea level', () => {
+  assert.equal(seaDepthMetres(SHALLOW_MAP_SEA, 5, 0), 8);
+  assert.equal(seaDepthMetres(SHALLOW_MAP_SEA, -5, 0), 0);
+  assert.equal(seaDepthMetres({ ...SHALLOW_MAP_SEA, lake: () => 0.5 }, 5, 0), 0);
+  // A terrain with no scale (an invented world) is measured in world units
+  assert.equal(seaDepthMetres(COAST, 10, 0), 5.3);
 });
 
 test('driving off a cliff into the sea is an arc and a splash, not a wall', () => {
