@@ -146,30 +146,21 @@ const LANDING_SECTIONS = [
 ];
 
 /** Where Earth's ground, water, climate and ice come from, as each source asks to be credited
- *  (wording checked 2026-12-11 against the pages linked). Shown on both pages in every mode. */
+ *  (wording checked 2026-12-19 against the pages linked). Shown on both pages in every mode. */
 const CREDITS = [
   {
     what: 'Elevation',
     text:
-      'Terrain Tiles on AWS Open Data (Mapzen / Tilezen). United States 3DEP (formerly NED) and global GMTED2010 and SRTM ' +
-      'terrain data courtesy of the U.S. Geological Survey. Global ETOPO1 terrain data U.S. National Oceanic and ' +
-      'Atmospheric Administration. ArcticDEM terrain data DEM(s) were created from DigitalGlobe, Inc., imagery and funded ' +
-      'under National Science Foundation awards 1043681, 1559691, and 1542736. Australia terrain data © Commonwealth of ' +
-      'Australia (Geoscience Australia) 2017. Austria terrain data © offene Daten Österreichs – Digitales Geländemodell ' +
-      '(DGM) Österreich. Canada terrain data contains information licensed under the Open Government Licence – Canada. ' +
-      'Europe terrain data produced using Copernicus data and information funded by the European Union - EU-DEM layers. ' +
-      'Mexico terrain data source: INEGI, Continental relief, 2016. New Zealand terrain data Copyright 2011 Crown ' +
-      'copyright (c) Land Information New Zealand and the New Zealand Government (All rights reserved). Norway terrain ' +
-      'data © Kartverket. United Kingdom terrain data © Environment Agency copyright and/or database right 2015. All ' +
-      'rights reserved.',
-    url: 'https://github.com/tilezen/joerd/blob/master/docs/attribution.md',
+      'Copernicus DEM (GLO-30 and GLO-90): © DLR e.V. 2010-2014 and © Airbus Defence and Space GmbH 2014-2018 ' +
+      'provided under COPERNICUS by the European Union and ESA; all rights reserved.',
+    url: 'https://registry.opendata.aws/copernicus-dem/',
   },
   {
-    what: 'Elevation near 180°',
+    what: 'Sea floor',
     text:
-      'Copernicus DEM: © DLR e.V. 2010-2014 and © Airbus Defence and Space GmbH 2014-2018 provided under COPERNICUS ' +
-      'by the European Union and ESA; all rights reserved.',
-    url: 'https://registry.opendata.aws/copernicus-dem/',
+      'GEBCO Bathymetric Compilation Group 2026 (2026). The GEBCO_2026 Grid - a continuous terrain model for oceans ' +
+      'and land at 15 arc-second intervals. doi:10.5285/4f68d5c7-45eb-f999-e063-7086abc036fa',
+    url: 'https://www.gebco.net/data-products/gridded-bathymetry-data',
   },
   {
     what: 'Rivers',
@@ -224,7 +215,7 @@ const CREDITS = [
 /** The credits' one line, always shown: names every source, so they stay prominent while the full
  *  wording above is folded away (HydroSHEDS asks for its statement "in a reasonably prominent manner"). */
 const CREDITS_SUMMARY =
-  'Elevation: USGS, NOAA, Copernicus and national surveys (Terrain Tiles); rivers and lakes: HydroSHEDS © WWF; ' +
+  'Elevation: Copernicus DEM (DLR, Airbus, EU/ESA); sea floor: GEBCO; rivers and lakes: HydroSHEDS © WWF; ' +
   'climate: CHELSA; ice: BedMachine (NASA NSIDC); names: Natural Earth. Open for the full credits.';
 
 const MODE_NAMES = {

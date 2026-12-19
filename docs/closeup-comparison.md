@@ -2,8 +2,9 @@
 
 The browser close-up bake (`viewer/src/closeupBake/`) is a port of the Python bake
 (`experiments/earth_closeup.py`, `bake_closeup`). Every step is pinned to small Python fixtures; this
-page records what happens when both whole bakes run on real places. Both read the same Terrarium
-tiles; the Python reads its other sources whole, the JavaScript from the `closeup_pieces` files. Both
+page records what happens when both whole bakes run on real places. The comparisons below were run
+when both read the same Terrarium tiles (Earth's ground is now Copernicus DEM with GEBCO sea floor;
+the Terrarium source and the dateline blend have been removed); the Python reads its other sources whole, the JavaScript from the `closeup_pieces` files. Both
 outputs are decoded with the same unpacking and compared pixel by pixel (2048 x 2048 = 4,194,304 pixels).
 
 Reproduce: `uv run --extra diffusion python experiments/compare_closeup_bakes.py`. It always bakes
@@ -44,7 +45,8 @@ PROJ's to the last bit: V8's `Math.sin`, `Math.exp` and `Math.atanh` are not the
 
 The last two (Task 11) straddle 180 degrees. There the ground comes from `earth_dateline`: land from
 Copernicus GLO-30, which the JavaScript reads from the float32 chunks in `closeup_pieces/copernicus/`
-(dateline.js, the same summed-area tables and float64 arithmetic), and sea from Terrarium zoom 6. The
+(dateline.js, the same summed-area tables and float64 arithmetic), and sea from Terrarium zoom 6 (all of
+this was later removed; Copernicus and GEBCO now supply the whole ground). The
 climate, lakes and rivers are read across the line too. Taveuni's window runs past +180: rasterio clips
 the CHELSA window to the raster and the last column is held. Wrangel's runs past -180, where Python's
 read is shifted: `ds.read` returns only the columns inside the raster, starting at -180, while
@@ -57,7 +59,7 @@ zoom-6 sea positions); none of their last-bit differences reached a float32 valu
 North Greenland's climate window reaches past CHELSA's top edge (83.99986 N). rasterio clips the rows
 the same way it clips columns at -180: only the rows inside the raster are read, into the array's first
 rows, under the window's unclipped corner, so the climate is read shifted south. climate.js clips rows
-and columns against the raster's grid, which index.json now carries (`climateGrid`, index version 5).
+and columns against the raster's grid, which the index carried then (`climateGrid`, index version 5; the root index is now `index7.json`, version 7).
 Before that fix this place differed in 94% of its temperature pixels (by up to 6.8 C). It also needed
 climate pieces for tiles with no land (the Arctic Ocean north of it): read_climate reads CHELSA over the
 sea too, where the JavaScript had been filling from the nearest cell it had. `closeup_pieces.py`

@@ -136,7 +136,7 @@ terrain server bake it (`POST /api/earth/closeup`; real data, no model, about 20
 
 ```bash
 uv run --extra diffusion python experiments/earth_bake.py --place 45.98,7.66 --ring 1
-uv run --extra diffusion python experiments/earth_bake.py --all --drop-cache   # every land tile; safe to stop and rerun
+uv run --extra diffusion python experiments/earth_bake.py --all                # every land tile; safe to stop and rerun
 uv run --extra diffusion python experiments/earth_bake.py --overview           # the map the globe page shows
 ```
 

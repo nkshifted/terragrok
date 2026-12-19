@@ -76,8 +76,7 @@ that is cropped afterwards. New filters belong before that crop in `_synthesize_
 The Earth world (`experiments/earth_bake.py`) is baked offline from real data and has the same
 rule as a chart: every tile must be the same world. Shared by all tiles: the grid in
 `earth_grid.py`, `V_SCALE`, `DETAIL_SEED`, `MAX_SLOPE_DEG`, the river and lake rules in
-`earth_hydro.py`, the bed and bank shape in `river_carve.py`, and the source clean-up in
-`fill_source_pits`. Changing any of them means re-baking every tile: raise `BAKE_VERSION` in
+`earth_hydro.py`, and the bed and bank shape in `river_carve.py`. Changing any of them means re-baking every tile: raise `BAKE_VERSION` in
 `earth_bake.py` and the next `--all` run bakes every older tile again. Earth tiles are
 node-registered; `gj` runs south, like `qj`. Two tiles agree exactly on their shared edge,
 rivers included. Anything that works on a neighbourhood must run on source pixels or on the
@@ -99,8 +98,7 @@ height and width from the network and from the ground near it, and `carve_channe
 - Because the bed looks only that far upstream, the water can still climb a little where the
   ground rises for longer than the window. That is the price of tiles agreeing.
 
-The source elevation has flaws the bake cannot hide entirely. Small holes are filled
-(`fill_source_pits`).
+The source elevation has flaws the bake cannot hide entirely.
 Over Greenland and Antarctica the source mixes ice surface with bedrock (false seas inside the
 ice, kilometre steps, trenches), so there the ice-sheet model decides instead: `earth_ice.py`
 reads BedMachine by position alone (`ice_at`, like `dry_weight`; a cubic B-spline of its cells,
@@ -123,16 +121,18 @@ tile draws the poles flatter); lakes take it at their first shore vertex (`relie
 9 again changed only the `ice_tiles`.
 Sea is not "below zero". Ground under sea level is sea only if the sea reaches it, and no tile
 can tell: the Qattara Depression, Chott Melrhir and the Caspian's shores are below sea level
-and dry. `earth_ocean.py` decides it once for the planet (`dry_basins.npz`) and tiles read the
-answer by position (`dry_weight`), so neighbours agree. A dry basin keeps its true, negative
+and dry. `earth_sea.py` decides it per Copernicus source tile, following connection to open ocean
+across tile edges, so neighbours agree. A dry basin keeps its true, negative
 height. What marks it as not sea is the lake mask: 255 is a lake's own water, and
 `INLAND_MASK` (32) is dry basin ground. The explorer's rule is in one place, `underSea` and
 `NOT_SEA_MASK` in `vehiclePhysics.js`: below the surface *and* not marked. Anything new that
 asks "is this sea?" must use it, in the bake (`dry`, `inland`) and in the explorer, and never
 test the height alone. Versions 5 and 6 changed only those basins, and 7 only the
 tiles beside the 180 degree join; `--upgrade` re-bakes just the tiles they touch and marks the
-rest. Bake 10 changed the ground within 1.40625 degrees of 180 (grid columns 79 and 0), now read
-from Copernicus DEM (terragrok-0cv).
+rest. Bake 10 changed the ground within 1.40625 degrees of 180 (grid columns 79 and 0).
+Earth's ground now comes only from Copernicus DEM (GLO-30, GLO-90) with GEBCO 2026 for the sea
+floor, read through `earth_source.py` from the pieces the cutters write; the earlier Terrarium
+source is gone.
 
 A lake's level comes from its HydroLAKES record, not from the tile's ground, so both tiles of
 a lake that crosses an edge agree. The solver's `lake_seed` argument and `HOLLOW_FOLLOW_M` were
