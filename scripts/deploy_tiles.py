@@ -3,18 +3,24 @@
 Run `just deploy-tiles` after `tofu apply` in infra/cloudflare. `--dry-run` prints what
 would be uploaded and touches neither the network nor tofu.
 
-Order for a close-up pieces release (--closeup-pieces; v5 and v6 viewers cannot share an index):
-the chunks, then the sub-indexes, then the root index.json (this script does those in that order),
-then deploy the site at once, then purge the cache. Open tabs must be reloaded.
+A close-up pieces release (--closeup-pieces) sends what the site reads: the tile pieces, ice/ and
+depth/, each ground set index7.json names (its chunks, its .entries and its index.json), and
+index7.json last, with the five-minute cache. It needs index7.json. Nothing else at the top level
+goes (no root index.json, dry.binz, copernicus/ or copernicus90/: the old path's files). Then deploy
+the site; open tabs must be reloaded. No purge is needed for new keys.
 
 --only PREFIX (repeatable, with --closeup-pieces) uploads just the files whose path under the pieces
-folder starts with a prefix: ground90/, ground30/, depth/ or index7.json. The browser of the next site
-version reads index7.json and, per ground tile, ground<N>/.entries/<tile name>.json (the cutter writes
-it beside the chunks). A full deploy carries the .entries of every ground set index7.json names, in
-one sync after the chunks, as --only does for the sets it names. Order: the chunks (aws s3 sync,
-one --include per prefix, so nothing else is sent), then the entries, then each set's index.json,
-then index7.json last with the five-minute cache. The root index.json (version 6, which the live
-site reads) is neither required nor uploaded, and no purge is needed for new keys.
+folder starts with a prefix: ground90/, ground30/, depth/ or index7.json. The browser reads index7.json
+and, per ground tile, ground<N>/.entries/<tile name>.json (the cutter writes it beside the chunks); a
+full deploy carries the .entries of every ground set index7.json names, in one sync after the chunks,
+as --only does for the sets it names. Order: the chunks (aws s3 sync, one --include per prefix, so
+nothing else is sent), then the entries, then each set's index.json, then index7.json.
+
+--remove PREFIX (repeatable, with --closeup-pieces) deletes closeup_pieces/<PREFIX> from the bucket
+(aws s3 rm --recursive for a folder prefix ending in /, aws s3 rm for a single file such as dry.binz),
+then purges the cache. It refuses, before any aws call, an empty prefix, index7.json, depth/, ice/, a
+ground set index7.json names, and anything inside those. Each command is printed with the endpoint
+redacted. --dry-run prints them and calls nothing.
 """
 
 from __future__ import annotations
@@ -90,7 +96,7 @@ def upload_commands(bucket: str, endpoint: str, worlds: Path, ids: list[str], st
 
 
 PIECES_PREFIX = "closeup_pieces/"
-INDEX_CACHE = "public, max-age=300"  # index.json changes when pieces are re-cut; the tiles have no mutable file but no-cache ones
+INDEX_CACHE = "public, max-age=300"  # the indexes change when pieces are re-cut; the tiles have no mutable file but no-cache ones
 OCTET_SUFFIXES = (".binz", ".icez")
 
 
@@ -118,32 +124,37 @@ def ground_folders(folder: Path) -> tuple[str, ...]:
 
 
 def piece_files(folder: Path, only: list[str] | None = None) -> list[tuple[str, int]]:
-    """(relative path with /, size) of every file under folder, sorted. With `only`, just the files whose
-    path starts with one of those prefixes, the cutter's .entries folders included, and no root
-    index.json is needed. Without it, every file but dot paths, except the .entries of the ground sets
-    index7.json names (the browser reads them; a recut changes them with the chunks)."""
+    """(relative path with /, size) of the files to upload under folder, sorted. With `only`, just the
+    files whose path starts with one of those prefixes, the cutter's .entries folders included. Without
+    it, index7.json needs to be there, and what goes is index7.json, the tile pieces at the top level
+    (earth_x*.binz), ice/ and depth/, and each ground set index7.json names, with its .entries (the
+    browser reads them; a recut changes them with the chunks). Dot paths and temp files never go."""
     if only is not None:
         for prefix in only:
             target = folder / prefix
             if not (target.is_dir() if prefix.endswith("/") else target.is_file()):
                 raise SystemExit(f"--only {prefix}: not a folder (end it with /) or a file under {folder}")
-    entries = tuple(f"{g}.entries/" for g in ground_folders(folder)) if only is None else ()
+    elif not (folder / "index7.json").is_file():
+        raise SystemExit(f"{folder / 'index7.json'} is missing: cut the close-up pieces first")
+    grounds = ground_folders(folder) if only is None else ()
 
     def wanted(rel: Path) -> bool:
         if rel.suffix == ".tmp":
             return False
         if only is None:
-            if rel.as_posix().startswith(entries) and len(rel.parts) == 3:  # <set>/.entries/<tile name>.json
+            top = rel.parts[0]
+            if len(rel.parts) == 3 and rel.parts[1] == ".entries" and f"{top}/" in grounds:  # <set>/.entries/<tile name>.json
                 return True
-            return not any(part.startswith(".") for part in rel.parts)  # other .entries (copernicus) and temp files
+            if any(part.startswith(".") for part in rel.parts):
+                return False
+            return rel.as_posix() == "index7.json" or (
+                (len(rel.parts) == 1 and top.startswith("earth_x") and top.endswith(".binz")) or (len(rel.parts) > 1 and f"{top}/" in ("ice/", "depth/", *grounds))
+            )
         return rel.as_posix().startswith(tuple(only)) and all(not part.startswith(".") or part == ".entries" for part in rel.parts)
 
     found = sorted((rel.as_posix(), p.stat().st_size) for p in folder.rglob("*") if p.is_file() for rel in [p.relative_to(folder)] if wanted(rel))
-    if only is not None:
-        if not found:
-            raise SystemExit(f"nothing under {folder} starts with {', '.join(only)}")
-    elif not any(rel == "index.json" for rel, _ in found):
-        raise SystemExit(f"{folder / 'index.json'} is missing: cut the close-up pieces first")
+    if only is not None and not found:
+        raise SystemExit(f"nothing under {folder} starts with {', '.join(only)}")
     return found
 
 
@@ -158,9 +169,9 @@ def piece_summary(files: list[tuple[str, int]]) -> dict[str, tuple[int, int]]:
 
 
 def piece_commands(bucket: str, endpoint: str, folder: Path, files: list[tuple[str, int]], only: list[str] | None = None) -> list[list[str]]:
-    """The aws calls: the unchanged-skipping sync of the pieces, then the index.json files last, so an
-    index never names a piece that is not there yet. With `only`, the sync includes just those prefixes'
-    chunks (a prefix that is a file contributes none) and index7.json is the very last."""
+    """The aws calls: the unchanged-skipping sync of the pieces, then the index files last, so an index
+    never names a piece that is not there yet. With `only`, the sync includes just those prefixes'
+    chunks (a prefix that is a file contributes none). index7.json is the very last."""
     includes = [f"*{suffix}" for suffix in OCTET_SUFFIXES] if only is None else [
         f"{prefix}*{suffix}" for prefix in only if prefix.endswith("/") for suffix in OCTET_SUFFIXES
     ]
@@ -172,7 +183,7 @@ def piece_commands(bucket: str, endpoint: str, folder: Path, files: list[tuple[s
          "--content-type", "application/octet-stream", "--cache-control", CACHE]
     ]  # fmt: skip
     def order(rel: str) -> int:
-        return 3 if rel == "index7.json" else 2 if rel == "index.json" else 1 if rel.endswith("/index.json") else 0
+        return 2 if rel == "index7.json" else 1 if rel.endswith("index.json") else 0
 
     # The per-tile entries in one more sync (it also skips the unchanged ones), after the chunks they list
     entry_prefixes = sorted({rel.split(".entries/", 1)[0] for rel, _ in files if "/.entries/" in rel})
@@ -183,7 +194,7 @@ def piece_commands(bucket: str, endpoint: str, folder: Path, files: list[tuple[s
              "--content-type", "application/json", "--cache-control", CACHE]
         )  # fmt: skip
     jsons = sorted((rel for rel, _ in files if rel.endswith(".json") and "/.entries/" not in rel), key=order)
-    for rel in jsons:  # other json first, then the sub-indexes, the root index.json, index7.json last
+    for rel in jsons:  # other json first, then the sets' index.json, index7.json last
         ctype, cache = piece_headers(rel)
         commands.append(
             ["aws", "s3", "cp", str(folder / rel), f"s3://{bucket}/{piece_key(rel)}", *common,
@@ -212,6 +223,56 @@ def deploy_pieces(folder: Path, dry_run: bool, only: list[str] | None = None) ->
     for command in piece_commands(bucket, endpoint, folder, files, only):
         subprocess.run(command, env=env, check=True)
     print(f"uploaded the close-up pieces to {bucket}/{PIECES_PREFIX}")
+
+
+REMOVE_FILE_SUFFIXES = (".json", ".binz", ".icez")
+
+
+def check_remove(folder: Path, prefixes: list[str]) -> None:
+    """SystemExit, before any aws call, for a --remove prefix that could take a live file or more than
+    asked: empty, with a wildcard or a .., not a folder ending in / or a single file (.json, .binz or
+    .icez), or index7.json, ice/, depth/ or a ground set index7.json names (or anything inside them).
+    Needs folder/index7.json, for the ground sets."""
+    if not (folder / "index7.json").is_file():
+        raise SystemExit(f"--remove needs {folder / 'index7.json'}: it names the live ground sets, which are never removed")
+    live = ("index7.json", "ice/", "depth/", *ground_folders(folder))
+    for prefix in prefixes:
+        if not prefix or prefix.startswith("/") or "*" in prefix or ".." in prefix.split("/"):
+            raise SystemExit(f"--remove {prefix!r}: give a folder under closeup_pieces/ ending in /, or one file")
+        if not prefix.endswith("/") and not prefix.endswith(REMOVE_FILE_SUFFIXES):
+            raise SystemExit(f"--remove {prefix}: end a folder with /; a file must end in {', '.join(REMOVE_FILE_SUFFIXES)}")
+        hit = next((p for p in live if prefix.startswith(p)), None)
+        if hit is None and prefix.endswith("/"):
+            hit = next((p for p in live if p.startswith(prefix)), None)  # a parent of a live folder
+        if hit is not None:
+            raise SystemExit(f"--remove {prefix}: {hit} is live (index7.json or a folder it names, ice/ or depth/)")
+
+
+def remove_commands(bucket: str, endpoint: str, prefixes: list[str]) -> list[list[str]]:
+    """One aws s3 rm per prefix: --recursive for a folder, a plain rm for a file."""
+    common = ["--endpoint-url", endpoint, "--only-show-errors"]
+    return [
+        ["aws", "s3", "rm", f"s3://{bucket}/{PIECES_PREFIX}{prefix}", *(["--recursive"] if prefix.endswith("/") else []), *common]
+        for prefix in prefixes
+    ]
+
+
+def remove_pieces(folder: Path, prefixes: list[str], dry_run: bool) -> None:
+    check_remove(folder, prefixes)
+    shown = remove_commands("<bucket>", "<r2_endpoint>", prefixes)  # what is printed: the real endpoint has the account id in it
+    if dry_run:
+        for command in shown:
+            print(shlex.join(command))
+        print("then: purge the zone cache (purge_everything)")
+        return
+    bucket = tofu_output("bucket_name")
+    endpoint = tofu_output("r2_endpoint")
+    env = child_env(os.environ, tofu_output("r2_access_key_id"), tofu_output("r2_secret_access_key"))
+    for command, line in zip(remove_commands(bucket, endpoint, prefixes), shown):
+        print(shlex.join(line).replace("<bucket>", bucket), flush=True)
+        subprocess.run(command, env=env, check=True)
+    purge_cache(tofu_output("zone_id"), tofu_output("deploy_token"))
+    print(f"removed {', '.join(prefixes)} under {PIECES_PREFIX} and purged the cache")
 
 
 def child_env(base: dict[str, str], access_key_id: str, secret_access_key: str) -> dict[str, str]:
@@ -256,9 +317,15 @@ def main() -> None:
     parser.add_argument("--dry-run", action="store_true", help="print the plan; no tofu, no network")
     parser.add_argument("--closeup-pieces", type=Path, help="upload this folder (out/closeup_pieces) under closeup_pieces/ instead of the tiles")
     parser.add_argument("--only", action="append", metavar="PREFIX", help="with --closeup-pieces: upload only the files under this prefix (ground90/, depth/, ground30/, index7.json); repeatable")
+    parser.add_argument("--remove", action="append", metavar="PREFIX", help="with --closeup-pieces: delete closeup_pieces/PREFIX from the bucket (a folder ending in /, or one file), then purge the cache; repeatable")
     args = parser.parse_args()
-    if args.only and not args.closeup_pieces:
-        parser.error("--only needs --closeup-pieces")
+    if (args.only or args.remove) and not args.closeup_pieces:
+        parser.error("--only and --remove need --closeup-pieces")
+    if args.only and args.remove:
+        parser.error("--only and --remove do not go together")
+    if args.remove:
+        remove_pieces(args.closeup_pieces, args.remove, args.dry_run)
+        return
     if args.closeup_pieces:
         deploy_pieces(args.closeup_pieces, args.dry_run, args.only)
         return

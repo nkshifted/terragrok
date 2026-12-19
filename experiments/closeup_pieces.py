@@ -9,36 +9,27 @@ viewer/src/closeupBake/pieces.js.
 
 For every Earth tile with land (the baked tiles of earth_manifest.json) or a lake or river reach,
 this writes <tileId>.lakes.binz, .rivers.binz and .climate.binz (a piece with nothing in it is not
-written), the BedMachine ice grids as chunks (below), and one index.json:
+written), the BedMachine ice grids as chunks (below), and one root index, index7.json
+(write_index; it never writes or touches an index.json):
 
-    {"version": 6,
+    {"version": 7,
      "tiles": {<tileId>: {"pieces": ["lakes", "rivers", "climate"], "ice": bool}},
      "ice": {<region>: {...the chunk grid, below...}},
      "climateGrid": {"west", "north", "dLon", "dLat", "cols", "rows"},
-     "defects": [[west, south, east, north], ...], "copernicus": {...the chunk sets, below...},   (after --copernicus)
-     "dry": {"piece": "dry.binz", "size": <SIZE>, "version": <VERSION>}}   (earth_ocean's dry basins)
+     "ground": {"30": {"folder": "ground30/", "cog": 10, "chunk", "quant", "offsetQ", "sea"}, "90": {"folder": "ground90/", "cog": 30, ...}},
+     "depth": {"index": "depth/index.json"}}
+
+`ground` and `depth` are written every time (write_index): the sets themselves are cut by
+ground_pieces.py and depth_pieces.py. `cog` is the number in a ground set's tile names
+(Copernicus_DSM_COG_<cog>_..., TILE_COG). The four other ground numbers are ground_pieces' CHUNK,
+QUANT_M, OFFSET_Q and SEA_VALUE. The browser never fetches a ground set's index.json (8 MB and more);
+it fetches one tile's <folder>.entries/<tile name>.json ({"shape", "transform", "chunks", "bytes"},
+or {"missing": true}).
 
 `climateGrid` is the CHELSA raster's own grid (its transform's corner and cell size, and its size):
 read_climate's window is clipped to it by rasterio, which keeps the window's unclipped corner as its
 transform, so a reader needs the raster's edges to read as Python does (the top edge, 83.99986 N,
-and the -180 / +180 join). --climate-grid writes only this key into an existing index.
-
-`dry` is earth_ocean's dry-basin field (ground below sea level the sea cannot reach), the whole
-planet in one piece (cut_dry; --dry alone): uint32 count, then count uint16 rows, count uint16
-columns and count uint8 weights (0..255) of the cells of its SIZE x SIZE Mercator grid that lie in
-or beside a dry basin, little-endian, sorted by row. A reader without it bakes as before the key.
-
-index7.json is the root index of the next site version, written beside index.json (which stays
-version 6 for the live site) from it every time index.json is written (write_index; --index7 alone
-rewrites it from the existing index.json):
-
-    {"version": 7, "tiles": ..., "ice": ..., "climateGrid": ...,        (copied from index.json)
-     "ground": {"30": {"folder": "ground30/", "cog": 10, "chunk", "quant", "offsetQ", "sea"}, "90": {"folder": "ground90/", "cog": 30, ...}},
-     "depth": {"index": "depth/index.json"}}
-
-No defects, copernicus or dry. `cog` is the number in the set's tile names (Copernicus_DSM_COG_<cog>_...,
-TILE_COG). The four other ground numbers are ground_pieces' CHUNK, QUANT_M, OFFSET_Q and SEA_VALUE. The browser never fetches a ground set's index.json (8 MB and more); it fetches one tile's
-<folder>.entries/<tile name>.json ({"shape", "transform", "chunks", "bytes"}, or {"missing": true}).
+and the -180 / +180 join). --climate-grid writes only this key into an existing index7.json.
 
 `pieces` lists the files that exist. Climate pieces are also written for tiles with no land, lake
 or river wherever CHELSA has cells (fill_climate; --climate-fill alone): read_climate reads CHELSA
@@ -46,78 +37,13 @@ over sea as over land, and a close-up's window reaches tiles with no land in the
 (earth_ice.ice_at cover > 0 is possible there): the bounding rectangle, in the grid's projection, of
 the cells a read inside the tile can weight holds a cell with a surface (checked on 16 x 16 cell
 blocks, so it errs only towards marking). A tile with ice and nothing else is listed with no pieces.
-With --tiles, only those tiles are (re)written and merged into an existing index.json; --ice-only
-recuts the ice chunks and flags into an existing index and leaves the tile pieces alone; --dateline
-cuts only the strip's Copernicus tiles below into an existing index.
-
-Copernicus chunks (--copernicus 30|90, and --dateline for the strip alone). Map tiles and close-ups
-read Copernicus DEM instead of AWS Terrarium north of 60 N and inside the bad boxes (earth_copernicus),
-and near 180 degrees (earth_dateline). A browser cannot read the Copernicus buckets (no CORS), so
-the 1 x 1 degree tiles are cut into square chunks served from R2, and a bake fetches the chunks
-holding the rows and columns it reads. Two sets, each its own folder and sub-index:
-
-  "30"  copernicus/index.json    GLO-30 (earth_dateline.copernicus_tile, its cache and `.missing` markers)
-  "90"  copernicus90/index.json  GLO-90 (earth_copernicus.copernicus90_tile), the coarse reads
-
-index.json (version 6) points at them, and lists the bad boxes the sets were cut for:
-
-    "defects": [[west, south, east, north], ...]            (earth_copernicus.load_boxes(), in file order)
-    "copernicus": {"30": {"index": "copernicus/index.json"}, "90": {"index": "copernicus90/index.json"}}
-
-(version 5 had "dateline": {"index", "tiles"}: that key is gone, its tiles are in the "30" set.)
-Each sub-index:
-
-    {"chunk": 256, "asked": [[latFloor0, latFloor1, lonFloor0, lonFloor1], ...],
-     "tiles": {<name>: {"shape": [h, w], "transform": [a, b, c, d, e, f],
-                        "dtype": "f32" | "i16", "chunks": [k, ...], "bytes": [size of chunk k's file, ...]}}}
-
-`asked` lists the 1 x 1 degree tiles that were looked for, as inclusive rectangles of floors (a
-rectangle with lonFloor0 > lonFloor1 wraps through 179 and -180). A tile in `asked` and not in `tiles`
-does not exist (a 404, open ocean: read as None, adding nothing). A tile outside `asked` was not
-looked for, and a reader must not take it as ocean. `name` is earth_dateline.copernicus_name (GLO-30:
-...COG_10...) or the same with COG_30 (GLO-90, as in the bucket). `transform` is the tile's rasterio
-Affine (the six numbers, exact). A listed tile has every chunk k = chunkRow * ceil(w / chunk) +
-chunkCol not in "chunks" equal to zero in every pixel (such chunks are not written).
-
-What is asked (asked_rects), from the tiles whose area the bake's weight can reach:
-  north  latitude floors 59..85 (the ramp starts at 59.5 N; the map stops at 85.06 N), every longitude
-         floor -180..179; in both sets;
-  boxes  every floor each bad box plus its BOX_BLEND_DEG blend touches; in both sets; in "90" also
-         what earth_copernicus.FAKE_TEST_REACH_DEG beyond that touches (the sea's fake-land rim);
-  strip  latitude floors -86..85 at DATELINE_LON_FLOORS (178, 179, -180, -179: all the dateline blend
-         can reach); the "30" set only.
-A tile name appears once per set. dtype follows the tile's longitude floor: in the "30" set a tile at
-a strip longitude floor is f32, every other tile i16; the "90" set holds only i16.
-
-  <folder>/<name>/<chunkRow>_<chunkCol>.binz   gzip (level 9, no timestamp) of the chunk's h x w pixels
-                 (`chunk`, smaller in the last row and column of chunks), row-major, split into byte
-                 planes: byte 0 of every pixel, then byte 1 (then 2 and 3 for f32).
-    f32  the pixels as float32 little-endian, exactly as earth_dateline reads them (nodata 0). Cut as
-         before: the strip reader reads these raw.
-    i16  round(h / QUANT_M) as int16 little-endian (QUANT_M = 0.25 m), of heights already quantised
-         by earth_copernicus.quantised, so height = int16 * QUANT_M exactly (the packer refuses what
-         would not round-trip, or leave int16). All-zero chunks are not written.
-  A reader of the new areas quantises an f32 tile with QUANT_M, half to even, as earth_copernicus.quantised
-  does: float32(round(h / QUANT_M) * QUANT_M), because the strip reads raw GLO-30 and the new areas
-  read quantised GLO-30, and where a strip tile is also a north tile only the f32 form exists.
-
-Cutting (cut_copernicus) is resumable: each tile's entry is written to <folder>/.entries/<name>.json
-as soon as its chunks are (a tile that does not exist gets {"missing": true}), tiles with an entry are
-skipped (unless --force; --drop-source still deletes their GeoTIFFs), and the sub-index is merged from
-ALL the entries in the folder at the end, so batches (--floors) and --dateline after a full cut add up:
-`asked` is every tile looked for so far (a tile with no entry is incomplete: its folder is recut).
-cut_copernicus sets index.json's version to 6 (it refuses an index below 5: no climateGrid) and is the
-only writer of "defects"; the other writers keep it. It
-stops with a message when free disk falls below MIN_FREE_BYTES (15 GB; checked between tiles).
---drop-source deletes each GLO-30 GeoTIFF once its chunks are written, except tiles at the strip's
-longitude floors; it never touches the 90m cache. --floors LAT0,LAT1,LON0,LON1 (inclusive, repeatable)
-cuts only the asked tiles inside it, and then `asked` lists only the floors cut so far (a reader
-would take any other asked tile as ocean). Files are written under --out only.
+With --tiles, only those tiles are (re)written and merged into an existing index7.json; --ice-only
+recuts the ice chunks and flags into an existing index and leaves the tile pieces alone.
 
 Ice chunks. earth_ice reads BedMachine by position (a cubic B-spline over the 4 x 4 cells around a
 point, no prefilter), not by tile, so each grid (Greenland EPSG:3413, Antarctica EPSG:3031) is cut in
 its own projection into square chunks of `chunk` x `chunk` cells, and a bake fetches only the chunks
-holding the cells its window's points weight. index.json "ice" holds per region:
+holding the cells its window's points weight. index7.json "ice" holds per region:
 
     {"path": "ice/greenland", "crs": "EPSG:3413", "proj": {"lat0": 90, "latTs": 70, "lon0": -45},
      "x0", "y0", "dx", "dy": cell (r, c) sits at (x0 + c*dx, y0 + r*dy) metres (as earth_ice.IceGrid),
@@ -169,9 +95,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
-import re
-import shutil
 import struct
 import sys
 from pathlib import Path
@@ -195,16 +118,8 @@ ICE_REGIONS = (  # (name, index into earth_ice.load_grids(), the projection's st
     ("antarctica", 1, {"lat0": -90, "latTs": -71, "lon0": 0}),
 )
 PIECE_EXT = "binz"  # a piece's bytes, gzipped (not .gz: a server may send those with Content-Encoding)
-INDEX_VERSION = 6  # 3: tile pieces gzipped as .binz; 4: the dateline's Copernicus chunks; 5: climateGrid; 6: defects and copernicus sets (no dateline)
-COPERNICUS_CHUNK = 256  # pixels: see the task 11 report for the size against fetch trade-off
-# The Copernicus tile columns earth_dateline's blend can read: the strip plus the blend reaches
-# 180 - STRIP_DEG - BLEND_DEG = 178.49 degrees, and a box's half width plus TILE_SLACK_DEG is < 0.02
-DATELINE_LON_FLOORS = (178, 179, -180, -179)
-DATELINE_LAT_FLOORS = (-86, 85)  # a close-up's window stays within +-85.06 degrees
-NORTH_LAT_FLOORS = (59, 85)  # the weight ramp starts at 59.5 N; the map stops at 85.06 N
-MIN_FREE_BYTES = 15 * 10**9  # a Copernicus cut stops below this much free disk
-WINDOW_M, WINDOW_PX = 400_000.0, 2047  # the widest close-up window and its size: a box's reach past its blend
-COPERNICUS_FOLDERS = {"30": "copernicus", "90": "copernicus90"}
+INDEX_VERSION = 7  # the root index is index7.json (6 and older were index.json, with the old Copernicus sets)
+MIN_FREE_BYTES = 15 * 10**9  # free disk a cut that writes big files should keep (no cut in this module uses it now)
 REPO = Path(__file__).resolve().parent.parent
 
 # read_band(name, west, south, east, north) -> (raw integer array, west, north, dLon, dLat, scale, offset) or None
@@ -453,7 +368,7 @@ def bed_near_sea(grid, r0: int, r1: int, c0: int, c1: int) -> np.ndarray:
 
 
 def cut_ice(out_dir: Path, grids=None, chunk: int = ICE_CHUNK) -> dict[str, dict]:
-    """Writes every region's chunks under out_dir/ice/<region>/ and returns index.json's "ice"."""
+    """Writes every region's chunks under out_dir/ice/<region>/ and returns index7.json's "ice"."""
     from rasterio.crs import CRS
 
     import earth_ice
@@ -495,22 +410,20 @@ def cut_ice(out_dir: Path, grids=None, chunk: int = ICE_CHUNK) -> dict[str, dict
 
 
 def add_ice(out_dir: Path, regions: dict[str, dict], flags: set[tuple[int, int]]) -> dict:
-    """Puts the ice regions and flags into out_dir/index.json: every tile's `ice` from `flags`, and a
+    """Puts the ice regions and flags into out_dir/index7.json: every tile's `ice` from `flags`, and a
     tile flagged with no pieces of its own listed with none. Returns the whole index."""
-    index_path = out_dir / "index.json"
-    tiles = json.loads(index_path.read_text())["tiles"] if index_path.exists() else {}
+    index_path = out_dir / "index7.json"
+    old = json.loads(index_path.read_text()) if index_path.exists() else {}
+    tiles = old.get("tiles", {})
     for entry in tiles.values():
         entry["ice"] = False
     for gi, gj in flags:
         tiles.setdefault(tile_id(gi, gj), {"pieces": []})["ice"] = True
-    old = json.loads(index_path.read_text()) if index_path.exists() else {}
-    version = old.get("version", INDEX_VERSION)  # --ice-only keeps the tile pieces' version
-    index = {"version": version, "tiles": dict(sorted(tiles.items())), "ice": regions}
-    for key in ("climateGrid", "defects", "copernicus", "dry"):  # not recut here (add_climate_grid, cut_copernicus, cut_dry)
-        if key in old:
-            index[key] = old[key]
+    index = {"tiles": dict(sorted(tiles.items())), "ice": regions}
+    if "climateGrid" in old:  # not recut here (add_climate_grid)
+        index["climateGrid"] = old["climateGrid"]
     write_index(out_dir, index)
-    return index
+    return _index7(index)
 
 
 def cut_pieces(
@@ -522,7 +435,7 @@ def cut_pieces(
     has_ice: Callable[[int, int], bool],
     only: list[tuple[int, int]] | None = None,
 ) -> dict[str, dict]:
-    """Writes the pieces and index.json under out_dir. Returns the index's tiles."""
+    """Writes the pieces and index7.json under out_dir. Returns the index's tiles."""
     out_dir.mkdir(parents=True, exist_ok=True)
     ring_tiles = items_by_tile(lakes["bbox"])
     reach_tiles = items_by_tile(rivers["bbox"])
@@ -551,16 +464,16 @@ def cut_pieces(
         index[tid] = {"pieces": list(blobs), "ice": bool(has_ice(gi, gj))}
         if (n + 1) % 100 == 0:
             print(f"  {n + 1}/{len(tiles)} tiles", flush=True)
-    index_path = out_dir / "index.json"
+    index_path = out_dir / "index7.json"
     extra = {}
     if index_path.exists():
         old = json.loads(index_path.read_text())
-        for key in ("ice", "climateGrid", "defects", "copernicus", "dry"):  # not recut here (add_ice, add_climate_grid, cut_copernicus, cut_dry)
+        for key in ("ice", "climateGrid"):  # not recut here (add_ice, add_climate_grid)
             if key in old:
                 extra[key] = old[key]
         if only is not None:
             index = {**old["tiles"], **index}
-    write_index(out_dir, {"version": INDEX_VERSION, "tiles": dict(sorted(index.items())), **extra})
+    write_index(out_dir, {"tiles": dict(sorted(index.items())), **extra})
     if sizes:
         big = max(sizes, key=sizes.get)
         print(f"{len(tiles)} tiles, {sum(sizes.values()) / 1e6:.1f} MB in {len(sizes)} pieces; largest {big} {sizes[big] / 1e6:.2f} MB")
@@ -568,7 +481,7 @@ def cut_pieces(
 
 
 def climate_grid(cache_dir: Path) -> dict:
-    """The CHELSA raster's grid, as index.json's climateGrid (the three bands share it)."""
+    """The CHELSA raster's grid, as index7.json's climateGrid (the three bands share it)."""
     import rasterio
 
     from earth_closeup import CHELSA_URL
@@ -589,9 +502,9 @@ def climate_grid(cache_dir: Path) -> dict:
 
 def fill_climate(out_dir: Path, read_band: BandReader) -> list[str]:
     """Writes a climate piece for every tile of the grid whose index entry has none and where
-    read_band has cells, and lists it in out_dir/index.json (a new entry: no ice, as add_ice has
+    read_band has cells, and lists it in out_dir/index7.json (a new entry: no ice, as add_ice has
     already listed every tile with ice). Returns the tile ids written."""
-    index_path = out_dir / "index.json"
+    index_path = out_dir / "index7.json"
     index = json.loads(index_path.read_text())
     tiles = index["tiles"]
     added, size = [], 0
@@ -616,73 +529,15 @@ def fill_climate(out_dir: Path, read_band: BandReader) -> list[str]:
 
 
 def add_climate_grid(out_dir: Path, grid: dict) -> dict:
-    """Puts climateGrid into out_dir/index.json (version 3 or later: .binz pieces) and makes it
-    version INDEX_VERSION. Returns the whole index."""
-    index_path = out_dir / "index.json"
-    index = json.loads(index_path.read_text())
-    if index.get("version", 0) < 3:
-        raise ValueError(f"index.json is version {index.get('version')}: cut the pieces again first")
+    """Puts climateGrid into out_dir/index7.json. Returns the whole index."""
+    index = json.loads((out_dir / "index7.json").read_text())
     index["climateGrid"] = grid
-    index["version"] = INDEX_VERSION
     write_index(out_dir, index)
-    return index
-
-
-def pack_copernicus_chunk(block: np.ndarray) -> bytes | None:
-    """One Copernicus chunk's file (see the docstring), or None when every pixel is +0.0."""
-    a = np.ascontiguousarray(block, dtype="<f4")
-    if not a.view(np.uint32).any():
-        return None
-    return gzip_piece(np.ascontiguousarray(a.reshape(-1).view(np.uint8).reshape(-1, 4).T).tobytes())
-
-
-def pack_copernicus_chunk_i16(block: np.ndarray) -> bytes | None:
-    """One i16 Copernicus chunk's file (see the docstring), or None when every pixel is zero.
-    `block` is quantised heights; ValueError where round(h / QUANT_M) * QUANT_M would not give h back
-    exactly or the integer leaves int16."""
-    import earth_copernicus as ec
-
-    a = np.asarray(block, dtype=np.float32)
-    k = np.round(a.astype(np.float64) / ec.QUANT_M)
-    if not (np.abs(k) <= 32767).all() or not (np.float32(k * ec.QUANT_M) == a).all():  # also refuses NaN
-        raise ValueError("a height is not a multiple of QUANT_M within int16")
-    if not k.any():
-        return None
-    i = np.ascontiguousarray(k.astype("<i2"))
-    return gzip_piece(np.ascontiguousarray(i.reshape(-1).view(np.uint8).reshape(-1, 2).T).tobytes())
+    return _index7(index)
 
 
 def _wrap_lons(lo0: int, lo1: int) -> list[int]:
     return list(range(lo0, lo1 + 1)) if lo0 <= lo1 else list(range(lo0, 180)) + list(range(-180, lo1 + 1))
-
-
-def _wrap_floor(lon: float) -> int:
-    return int(np.floor(lon + 180.0) % 360) - 180
-
-
-def asked_rects(which: str, boxes=None) -> list[list[int]]:
-    """The 1 x 1 degree tiles set `which` ("30" or "90") asks for, as [latFloor0, latFloor1, lonFloor0,
-    lonFloor1] (inclusive, lonFloor0 > lonFloor1 wraps): north, one rectangle per bad box (the box plus
-    its BOX_BLEND_DEG), and for "30" the strip."""
-    import earth_copernicus as ec
-
-    boxes = ec.load_boxes() if boxes is None else boxes
-    rects = [[NORTH_LAT_FLOORS[0], NORTH_LAT_FLOORS[1], -180, 179]]
-    import earth_dateline as edl
-
-    # the widest half footprint a bake uses (400 km over 2047 px, as the dateline's reach) plus the tile slack
-    half_lat = WINDOW_M / WINDOW_PX / 2.0 / edl.M_PER_DEG + edl.TILE_SLACK_DEG
-    for west, south, east, north in boxes:
-        d = ec.BOX_BLEND_DEG + half_lat
-        d_lon = ec.BOX_BLEND_DEG + (half_lat - edl.TILE_SLACK_DEG) / np.cos(np.radians(min(max(abs(south), abs(north)), 85.06))) + edl.TILE_SLACK_DEG
-        if which == "90":  # the sea's fake-land rim reads GLO-90 a few zoom-6 pixels further (earth_copernicus.area_sea)
-            d, d_lon = d + ec.FAKE_TEST_REACH_DEG, d_lon + ec.FAKE_TEST_REACH_DEG
-        rects.append([max(int(np.floor(south - d)), -90), min(int(np.floor(north + d)), 89), _wrap_floor(west - d_lon), _wrap_floor(east + d_lon)])
-    if which == "30":
-        rects.append([DATELINE_LAT_FLOORS[0], DATELINE_LAT_FLOORS[1], DATELINE_LON_FLOORS[0], DATELINE_LON_FLOORS[-1]])
-    elif which != "90":
-        raise ValueError(f"unknown set {which!r}")
-    return rects
 
 
 def rect_floors(rects) -> list[tuple[int, int]]:
@@ -719,17 +574,6 @@ def floors_to_rects(floors) -> list[list[int]]:
     return out
 
 
-def restrict_rects(rects, floors) -> list[list[int]]:
-    """The tiles of `rects` inside any of the (lat0, lat1, lon0, lon1) `floors`, as rectangles."""
-    return floors_to_rects(set(rect_floors(rects)) & set(rect_floors([list(f) for f in floors])))
-
-
-def defects_list() -> list[list[float]]:
-    import earth_copernicus as ec
-
-    return [list(b) for b in ec.load_boxes()]
-
-
 # The number in a set's tile names (Copernicus_DSM_COG_<n>_...): index7.json's ground[which]["cog"],
 # which the browser builds names from (never from the folder's name)
 TILE_COG = {"30": 10, "90": 30}
@@ -741,206 +585,37 @@ def _tile_name(which: str, la: int, lo: int) -> str:
     return edl.copernicus_name(la, lo).replace("_COG_10_", f"_COG_{TILE_COG[which]}_")
 
 
-def _cut_tile(folder: Path, name: str, heights: np.ndarray, tr, dtype: str, chunk: int) -> dict:
-    tile_dir = folder / name
-    if tile_dir.exists():
-        shutil.rmtree(tile_dir)
-    tile_dir.mkdir()
-    pack = pack_copernicus_chunk if dtype == "f32" else pack_copernicus_chunk_i16
-    h, w = heights.shape
-    n_cols = -(-w // chunk)
-    keys, sizes = [], []
-    for a in range(0, h, chunk):
-        for b in range(0, w, chunk):
-            blob = pack(heights[a : a + chunk, b : b + chunk])
-            if blob is None:
-                continue
-            (tile_dir / f"{a // chunk}_{b // chunk}.{PIECE_EXT}").write_bytes(blob)
-            keys.append((a // chunk) * n_cols + b // chunk)
-            sizes.append(len(blob))
-    return {"shape": [h, w], "transform": [float(x) for x in list(tr)[:6]], "dtype": dtype, "chunks": keys, "bytes": sizes}
-
-
-def cut_copernicus(
-    out_dir: Path,
-    which: str,
-    rects,
-    tile_reader=None,
-    drop_source: bool = False,
-    chunk: int = COPERNICUS_CHUNK,
-    force: bool = False,
-    floors=None,
-) -> dict:
-    """Cuts the tiles in `rects` into set `which` ("30" or "90"; see the docstring) under
-    out_dir/copernicus[90]/, writes its index.json, and points out_dir/index.json at it (with the
-    defects). `tile_reader(lat_floor, lon_floor)` is GLO-30 (earth_dateline.copernicus_tile) or GLO-90
-    (earth_copernicus.copernicus90_tile) by default, as the set says. Resumable (see the docstring);
-    `floors` limits the cut and `asked`. Returns the sub-index's contents."""
-    import earth_copernicus as ec
-    import earth_dateline as edl
-
-    if which not in COPERNICUS_FOLDERS:
-        raise ValueError(f"unknown set {which!r}")
-    rects = [list(r) for r in rects]
-    if floors is not None:
-        rects = restrict_rects(rects, floors)
-    index_path = out_dir / "index.json"
-    index = json.loads(index_path.read_text()) if index_path.exists() else {"tiles": {}}
-    if index.get("version", INDEX_VERSION) < 5:
-        raise ValueError(f"index.json is version {index.get('version')}: cut the pieces again first (version 5 or later has climateGrid)")
-    reader = tile_reader or (edl.copernicus_tile if which == "30" else ec.copernicus90_tile)
-    quant = ec.quantised(reader)
-    folder = out_dir / COPERNICUS_FOLDERS[which]
-    entries = folder / ".entries"
-    entries.mkdir(parents=True, exist_ok=True)
-    todo = rect_floors(rects)
-    size, cut_n, done_n = 0, 0, 0
-    for n, (la, lo) in enumerate(todo):
-        name = _tile_name(which, la, lo)
-        entry_path = entries / f"{name}.json"
-        strip = which == "30" and lo in DATELINE_LON_FLOORS
-        drop = drop_source and which == "30" and not strip
-        if entry_path.exists() and not force:
-            done_n += 1
-            if drop:
-                (edl.COPERNICUS_DIR / f"{edl.copernicus_name(la, lo)}.tif").unlink(missing_ok=True)
-            continue
-        free = shutil.disk_usage(out_dir).free
-        if free < MIN_FREE_BYTES:
-            raise SystemExit(f"stopping: {free / 1e9:.1f} GB free is under 15 GB; make room and run again (the cut resumes), {done_n + cut_n}/{len(todo)} tiles done")
-        got = (reader if strip else quant)(la, lo)
-        if got is None:
-            entry = {"missing": True}  # open ocean (cached as .missing by the reader): looked for, not there
-        else:
-            heights, tr = got
-            entry = _cut_tile(folder, name, heights, tr, "f32" if strip else "i16", chunk)
-            size += sum(entry["bytes"])
-            print(f"  [{n + 1}/{len(todo)}] {name}: {len(entry['chunks'])} chunks, {sum(entry['bytes']) / 1e6:.1f} MB; total {size / 1e6:.0f} MB, {shutil.disk_usage(out_dir).free / 1e9:.0f} GB free", flush=True)
-        tmp = entry_path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(entry, separators=(",", ":")))
-        os.replace(tmp, entry_path)
-        cut_n += 1
-        if drop:
-            (edl.COPERNICUS_DIR / f"{edl.copernicus_name(la, lo)}.tif").unlink(missing_ok=True)
-    # the sub-index is every entry in the folder, so batches (--floors, --dateline after a full cut) add up
-    asked_floors, tiles = [], {}
-    for path in sorted(entries.glob("*.json")):
-        m = re.search(r"_(N|S)(\d+)_00_(E|W)(\d+)_00_DEM", path.stem)
-        la = int(m.group(2)) * (1 if m.group(1) == "N" else -1)
-        lo = int(m.group(4)) * (1 if m.group(3) == "E" else -1)
-        asked_floors.append((la, lo))
-        entry = json.loads(path.read_text())
-        if not entry.get("missing"):
-            tiles[path.stem] = entry
-    sub = {"chunk": chunk, "asked": floors_to_rects(asked_floors), "tiles": tiles}
-    if which == "30":  # what version 5 wrote and its strip reader needs: old site code keeps working against this index
-        sub = {"chunk": chunk, "lonFloors": list(DATELINE_LON_FLOORS), "latFloors": list(DATELINE_LAT_FLOORS), **sub}
-    (folder / "index.json").write_text(json.dumps(sub, separators=(",", ":")))
-    index["version"] = INDEX_VERSION  # an older index keeps its pieces, but its layout is now this one
-    index.pop("dateline", None)
-    index["defects"] = defects_list()
-    index.setdefault("copernicus", {})[which] = {"index": f"{COPERNICUS_FOLDERS[which]}/index.json"}
-    write_index(out_dir, index)
-    print(f"copernicus {which}: {len(tiles)} tiles of {len(asked_floors)} asked ({cut_n} done now), {sum(sum(t['bytes']) for t in tiles.values()) / 1e6:.1f} MB")
-    return sub
-
-
-def cut_dateline(out_dir: Path, tile_reader=None, chunk: int = COPERNICUS_CHUNK) -> dict:
-    """The strip's tiles alone (f32, as always) into the "30" set. Returns copernicus/index.json's contents."""
-    rects = [[DATELINE_LAT_FLOORS[0], DATELINE_LAT_FLOORS[1], DATELINE_LON_FLOORS[0], DATELINE_LON_FLOORS[-1]]]
-    return cut_copernicus(out_dir, "30", rects, tile_reader, chunk=chunk)
-
-
-def pack_dry(field: dict) -> bytes:
-    """earth_ocean's dry-basin cells as the `dry` piece (see the module docstring)."""
-    rows, cols, weight = (np.asarray(field[k]) for k in ("rows", "cols", "weight"))
-    head = np.array([len(weight)], dtype="<u4").tobytes()
-    return gzip_piece(head + rows.astype("<u2").tobytes() + cols.astype("<u2").tobytes() + weight.astype(np.uint8).tobytes())
-
-
-def cut_dry(out_dir: Path) -> dict:
-    """Write dry.binz and its `dry` key into an existing index."""
-    import earth_ocean
-
-    field = earth_ocean.load()
-    blob = pack_dry(field)
-    out_dir.mkdir(parents=True, exist_ok=True)
-    (out_dir / f"dry.{PIECE_EXT}").write_bytes(blob)
-    index_path = out_dir / "index.json"
-    index = json.loads(index_path.read_text()) if index_path.exists() else {"tiles": {}}
-    index.setdefault("version", INDEX_VERSION)
-    index["dry"] = {"piece": f"dry.{PIECE_EXT}", "size": int(earth_ocean.SIZE), "version": int(earth_ocean.VERSION)}
-    write_index(out_dir, index)
-    print(f"dry basins: {len(field['weight'])} cells, {len(blob) / 1e3:.0f} KB")
-    return index["dry"]
-
-
-INDEX7_FROM = ("tiles", "ice", "climateGrid")  # the keys index7.json copies from index.json
-
-
-def write_index(out_dir: Path, index: dict) -> None:
-    """Write out_dir/index.json, and index7.json beside it from the same contents, so index7 can never
-    lag a recut. An index without all of INDEX7_FROM (a first cut, before add_ice and add_climate_grid)
-    cannot make one: a stale index7.json is then removed rather than left to be deployed."""
-    (out_dir / "index.json").write_text(json.dumps(index, separators=(",", ":")))
-    if all(k in index for k in INDEX7_FROM):
-        _write_index7(out_dir, index)
-    elif (out_dir / "index7.json").exists():
-        (out_dir / "index7.json").unlink()
-        print("index7.json removed: index.json has no ice or climateGrid yet; it is written again once it has", flush=True)
-
-
-def _write_index7(out_dir: Path, old: dict) -> dict:
+def _index7(index: dict) -> dict:
+    """The root index as written: the version, whichever of tiles, ice and climateGrid `index` has, and
+    always the ground sets and the depth index. Nothing else of `index` is carried."""
     import ground_pieces as gp  # imports this module, so not at the top
 
     numbers = {"chunk": gp.CHUNK, "quant": gp.QUANT_M, "offsetQ": gp.OFFSET_Q, "sea": gp.SEA_VALUE}
-    index = {
-        "version": 7,
-        **{k: old[k] for k in INDEX7_FROM},
+    return {
+        "version": INDEX_VERSION,
+        **{k: index[k] for k in ("tiles", "ice", "climateGrid") if k in index},
         "ground": {k: {"folder": f"{folder}/", "cog": TILE_COG[k], **numbers} for k, folder in sorted(gp.GROUND_FOLDERS.items())},
         "depth": {"index": "depth/index.json"},
     }
-    (out_dir / "index7.json").write_text(json.dumps(index, separators=(",", ":")))
-    return index
 
 
-def write_index7(out_dir: Path) -> dict:
-    """Write out_dir/index7.json from index.json (see the docstring) and return it. Every writer of
-    index.json (write_index) already does this; --index7 alone redoes it."""
-    return _write_index7(out_dir, json.loads((out_dir / "index.json").read_text()))
+def write_index(out_dir: Path, index: dict) -> None:
+    """Write out_dir/index7.json from `index` (see _index7). An index.json beside it, left by an older
+    cut, is not read, written or removed. A first cut has no ice or climateGrid yet, and index7.json is
+    then without them until add_ice and add_climate_grid add them: do not deploy it before."""
+    (out_dir / "index7.json").write_text(json.dumps(_index7(index), separators=(",", ":")))
 
 
-def main() -> None:
+def main(argv: list[str] | None = None) -> None:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--out", type=Path, default=REPO / "out" / "closeup_pieces")
     ap.add_argument("--tiles", nargs="*", help="only these tiles, each as gi,gj")
     ap.add_argument("--manifest", type=Path, default=REPO / "viewer" / "public" / "worlds" / "earth_manifest.json")
-    ap.add_argument("--ice-only", action="store_true", help="recut only the ice chunks and flags into an existing index")
+    ap.add_argument("--ice-only", action="store_true", help="recut only the ice chunks and flags into an existing index7.json")
     ap.add_argument("--ice-chunk", type=int, default=ICE_CHUNK, help="ice chunk side in cells")
-    ap.add_argument("--dateline", action="store_true", help="cut only the Copernicus tiles near 180 degrees into an existing index")
-    ap.add_argument("--copernicus", choices=("30", "90"), help="cut the north's and the bad boxes' Copernicus chunks (and for 30 the strip) into --out")
-    ap.add_argument("--drop-source", action="store_true", help="with --copernicus 30: delete each GLO-30 GeoTIFF once cut, except the strip's tiles")
-    ap.add_argument("--force", action="store_true", help="with --copernicus: recut tiles already cut")
-    ap.add_argument("--index-only", action="store_true", help="with --copernicus: cut nothing, only rewrite the sub-index from the existing .entries")
-    ap.add_argument("--floors", action="append", metavar="LAT0,LAT1,LON0,LON1", help="with --copernicus: only the asked tiles inside these floors (inclusive; repeatable)")
-    ap.add_argument("--climate-grid", action="store_true", help="write only the CHELSA grid into an existing index")
-    ap.add_argument("--climate-fill", action="store_true", help="write only the climate pieces of tiles without land into an existing index")
-    ap.add_argument("--dry", action="store_true", help="write only the dry-basin piece into an existing index")
-    ap.add_argument("--index7", action="store_true", help="write only index7.json (the next site version's root index) from the existing index.json")
-    args = ap.parse_args()
-    if args.index7:
-        write_index7(args.out)
-        return
-    if args.dry:
-        cut_dry(args.out)
-        return
-    if args.copernicus:
-        floors = [tuple(int(x) for x in f.split(",")) for f in args.floors] if args.floors else None
-        cut_copernicus(args.out, args.copernicus, [] if args.index_only else asked_rects(args.copernicus), drop_source=args.drop_source, force=args.force, floors=floors)
-        return
-    if args.dateline:
-        cut_dateline(args.out)
-        return
+    ap.add_argument("--climate-grid", action="store_true", help="write only the CHELSA grid into an existing index7.json")
+    ap.add_argument("--climate-fill", action="store_true", help="write only the climate pieces of tiles without land into an existing index7.json")
+    args = ap.parse_args(argv)
     if args.climate_fill:
         from earth_closeup import CACHE_DIR
 
@@ -969,7 +644,6 @@ def main() -> None:
         add_climate_grid(args.out, climate_grid(CACHE_DIR))
         if not args.tiles:
             fill_climate(args.out, chelsa_band_reader(CACHE_DIR))
-        cut_dry(args.out)
 
 
 if __name__ == "__main__":

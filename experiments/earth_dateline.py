@@ -30,11 +30,6 @@ from rasterio.transform import Affine
 import det_math
 from paths import OUT_DIR
 
-# The old dateline strip's width and blend, in degrees of longitude: kept for the close-up pieces
-# cutter's old dateline test, and gone with it
-STRIP_DEG = 4 * 360 / 1024
-BLEND_DEG = 0.1
-
 CACHE_DIR = OUT_DIR / "earth_cache"
 COPERNICUS_DIR = CACHE_DIR / "copernicus" / "30m"
 COPERNICUS_URL = "https://copernicus-dem-30m.s3.amazonaws.com/{name}/{name}.tif"

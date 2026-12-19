@@ -12,7 +12,7 @@ answer with the height. Two sets, each its own folder and sub-index under --out:
     uv run --extra diffusion python experiments/ground_pieces.py --out out/closeup_pieces --set 90 \
         [--floors LA0,LA1,LO0,LO1] [--drop-source] [--force]
 
-This never touches --out/index.json (closeup_pieces.cut_copernicus owns that). Each sub-index:
+This never touches --out/index7.json (closeup_pieces.write_index owns that). Each sub-index:
 
     {"chunk": 256, "quant": 0.25, "offsetQ": 12000, "sea": -32768,
      "asked": [[latFloor0, latFloor1, lonFloor0, lonFloor1], ...],

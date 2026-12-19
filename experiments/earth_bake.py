@@ -56,7 +56,6 @@ from paths import OUT_DIR, VIEWER_WORLDS_DIR  # noqa: E402
 from tile_pack import pack_heights, pack_planes  # noqa: E402
 
 CACHE_DIR = OUT_DIR / "earth_cache"
-TERRARIUM_URL = "https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png"
 CHELSA_URL = "https://os.zhdk.cloud.switch.ch/chelsav2/GLOBAL/climatologies/1981-2010/bio/CHELSA_{name}_1981-2010_V.2.1.tif"
 
 # Neighbourhood filters run on this much extra ground, cropped afterwards. A tile's rivers depend
@@ -77,27 +76,6 @@ BAKE_VERSION = 16  # 11: flat sea from the old source's coarse soundings (since 
 # ice (448): 1/64 m a step. Close-ups pack with tile_pack's own, narrower range.
 MAP_HEIGHT_OFFSET = -576.0
 MAP_HEIGHT_STEP = 1.0 / 64.0
-
-
-# The bake no longer reads Terrarium. TERRARIUM_URL and _fetch stay only for earth_ocean, which the
-# close-up pieces cutter's old dry-sea cutter still uses.
-def _fetch(url: str, dest: Path, tries: int = 4) -> None:
-    if dest.exists() and dest.stat().st_size > 0:
-        return
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    for attempt in range(tries):
-        try:
-            req = urllib.request.Request(url, headers={"User-Agent": "terrain-tile-baker"})
-            with urllib.request.urlopen(req, timeout=60) as resp:
-                data = resp.read()
-            tmp = dest.with_suffix(f"{dest.suffix}.{os.getpid()}.part")  # bake processes run side by side
-            tmp.write_bytes(data)
-            tmp.replace(dest)
-            return
-        except Exception:
-            if attempt == tries - 1:
-                raise
-            time.sleep(1.5 * (attempt + 1))
 
 
 def upgrade_action(bake: int | None, in_gap: bool) -> str:

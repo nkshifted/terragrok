@@ -10,7 +10,6 @@ from gzip import decompress as gunzip
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "experiments"))
 
 import closeup_pieces as cp  # noqa: E402
-import earth_copernicus  # noqa: E402
 from earth_grid import tile_id  # noqa: E402
 
 FIXTURE_DIR = Path(__file__).resolve().parent.parent / "viewer" / "tests" / "fixtures" / "closeup" / "pieces"
@@ -194,7 +193,8 @@ def test_index_lists_pieces_and_ice(tmp_path):
     index = cut(tmp_path)
     assert index[tile_id(*A)] == {"pieces": ["lakes", "rivers", "climate"], "ice": False}
     assert index[tile_id(*B)]["ice"] is True
-    assert json.loads((tmp_path / "index.json").read_text()) == {"version": cp.INDEX_VERSION, "tiles": index}
+    written = json.loads((tmp_path / "index7.json").read_text())
+    assert written["version"] == cp.INDEX_VERSION and written["tiles"] == index and {"ground", "depth"} <= set(written)
     # the far-away stream's tile has a river piece and, with no climate raster there, nothing else
     far = [t for t in index if t not in (tile_id(*A), tile_id(*B))]
     assert len(far) == 2 and all(index[t]["pieces"] == ["rivers"] for t in far)  # it straddles the equator
@@ -205,7 +205,7 @@ def test_only_rewrites_the_named_tiles_and_merges_the_index(tmp_path):
     (tmp_path / f"{tile_id(*A)}.lakes.binz").unlink()
     cut(tmp_path, only=[B])
     assert not (tmp_path / f"{tile_id(*A)}.lakes.binz").exists()
-    assert tile_id(*A) in json.loads((tmp_path / "index.json").read_text())["tiles"]
+    assert tile_id(*A) in json.loads((tmp_path / "index7.json").read_text())["tiles"]
 
 
 def test_writes_the_fixture_for_the_js_reader():
@@ -319,7 +319,7 @@ def test_add_ice_flags_tiles_and_lists_ice_only_ones(tmp_path):
     assert index["tiles"][tile_id(*B)]["ice"] is False  # flags come from add_ice alone now
     assert index["tiles"][tile_id(5, 5)] == {"pieces": [], "ice": True}
     cut(tmp_path, only=[B])  # recutting tiles keeps the ice regions
-    assert json.loads((tmp_path / "index.json").read_text())["ice"] == {"greenland": {"chunk": 256}}
+    assert json.loads((tmp_path / "index7.json").read_text())["ice"] == {"greenland": {"chunk": 256}}
 
 
 def test_ice_flags_mark_every_tile_a_read_can_reach():
@@ -340,82 +340,6 @@ def test_ice_flags_mark_every_tile_a_read_can_reach():
                 continue
             if earth_ice.ice_at(u, v, [g]) is not None:
                 assert (gi, gj) in flags, (gi, gj)
-
-
-# The dateline's Copernicus tiles: float32 chunks, byte planes, gzip; absent tile = open ocean
-
-
-def _cop_tile(la, lo, h=300, w=520):
-    """A synthetic GLO-30 tile: land in one corner, the rest +0.0 (and one -0.0 pixel)."""
-    from rasterio.transform import Affine
-
-    heights = np.zeros((h, w), np.float32)
-    heights[:40, :70] = np.linspace(0.25, 900.75, 40 * 70, dtype=np.float32).reshape(40, 70)
-    heights[290, 300] = -0.0
-    return heights, Affine(1.0 / w, 0.0, lo - 0.5 / w, 0.0, -1.0 / h, la + 1 + 0.5 / h)
-
-
-def _unchunk(raw: bytes, h: int, w: int) -> np.ndarray:
-    planes = np.frombuffer(raw, np.uint8).reshape(4, h * w)
-    return np.ascontiguousarray(planes.T).view("<f4").reshape(h, w)
-
-
-def test_copernicus_chunk_is_byte_planes_and_bitwise_zero_is_omitted():
-    a = np.array([[1.5, -2.25], [0.0, 3.0e5]], np.float32)
-    raw = gunzip(cp.pack_copernicus_chunk(a))
-    assert np.array_equal(_unchunk(raw, 2, 2), a)
-    assert raw[:4] == bytes([a.view(np.uint8).reshape(-1, 4)[i, 0] for i in range(4)])  # the low bytes first
-    assert cp.pack_copernicus_chunk(np.zeros((3, 3), np.float32)) is None
-    assert cp.pack_copernicus_chunk(np.full((3, 3), -0.0, np.float32)) is not None  # -0.0 is not +0.0's bits
-
-
-def test_cut_dateline_writes_present_tiles_only_and_indexes_them(tmp_path):
-    cut(tmp_path)
-    present = {(-17, 179), (-17, -180)}
-    asked = []
-
-    def reader(la, lo):
-        asked.append((la, lo))
-        return _cop_tile(la, lo) if (la, lo) in present else None
-
-    sub = cp.cut_dateline(tmp_path, reader, chunk=256)
-    assert sorted(asked) == sorted((la, lo) for la in range(-86, 86) for lo in cp.DATELINE_LON_FLOORS)
-    assert sub["asked"] == [[-86, 85, 178, -179]]
-    from earth_dateline import copernicus_name
-
-    name = copernicus_name(-17, 179)
-    assert set(sub["tiles"]) == {copernicus_name(*t) for t in present}
-    assert sub["chunk"] == 256 and set(sub) == {"chunk", "lonFloors", "latFloors", "asked", "tiles"}
-    assert sub["lonFloors"] == [178, 179, -180, -179] and sub["latFloors"] == [-86, 85]  # what v5 wrote
-    entry = sub["tiles"][name]
-    assert entry["dtype"] == "f32"
-    heights, tr = _cop_tile(-17, 179)
-    assert entry["shape"] == [300, 520] and entry["transform"] == list(tr)[:6]
-    # 2 x 3 chunks; land only in chunk 0, the -0.0 pixel in chunk (1, 1); the rest are +0.0 and omitted
-    assert entry["chunks"] == [0, 4]
-    files = sorted(p.name for p in (tmp_path / "copernicus" / name).iterdir())
-    assert files == ["0_0.binz", "1_1.binz"]
-    assert entry["bytes"] == [(tmp_path / "copernicus" / name / f).stat().st_size for f in files]
-    got = _unchunk(gunzip((tmp_path / "copernicus" / name / "1_1.binz").read_bytes()), 300 - 256, 256)
-    assert np.array_equal(got.view(np.uint32), heights[256:, 256:512].view(np.uint32))
-    assert json.loads((tmp_path / "copernicus" / "index.json").read_text()) == sub
-    index = json.loads((tmp_path / "index.json").read_text())
-    assert index["version"] == cp.INDEX_VERSION == 6
-    assert "dateline" not in index and index["copernicus"]["30"] == {"index": "copernicus/index.json"}
-    assert index["defects"] == [list(b) for b in earth_copernicus.load_boxes()]
-    # recutting tiles or ice keeps the Copernicus sets
-    cut(tmp_path, only=[B])
-    assert json.loads((tmp_path / "index.json").read_text())["copernicus"]["30"]["index"] == "copernicus/index.json"
-    cp.add_ice(tmp_path, {}, set())
-    assert json.loads((tmp_path / "index.json").read_text())["copernicus"]["30"]["index"] == "copernicus/index.json"
-
-
-def test_dateline_columns_cover_every_tile_the_blend_can_read():
-    import earth_dateline as ed
-
-    edge = 180.0 - ed.STRIP_DEG - ed.BLEND_DEG
-    reach = 400_000.0 / 2047 / 2 / ed.M_PER_DEG / np.cos(np.radians(85.06)) + ed.TILE_SLACK_DEG  # widest half box
-    assert np.floor(edge - reach) == 178 and np.floor(-edge + reach) == -179
 
 
 GRID = {"west": -180.0, "north": 84.0, "dLon": 0.5, "dLat": 0.5, "cols": 720, "rows": 348}
@@ -439,46 +363,20 @@ def test_climate_grid_is_the_chelsa_rasters_own(tmp_path, monkeypatch):
 def test_the_climate_grid_is_kept_by_every_writer(tmp_path):
     cut(tmp_path)
     index = cp.add_climate_grid(tmp_path, GRID)
-    assert index["version"] == cp.INDEX_VERSION == 6 and index["climateGrid"] == GRID
+    assert index["version"] == cp.INDEX_VERSION == 7 and index["climateGrid"] == GRID
     cut(tmp_path, only=[B])
     cp.add_ice(tmp_path, {}, set())
-    cp.cut_dateline(tmp_path, lambda la, lo: None, chunk=256)
-    index = json.loads((tmp_path / "index.json").read_text())
-    assert index["climateGrid"] == GRID and index["version"] == 6 and "copernicus" in index
-
-
-def test_cut_copernicus_upgrades_a_v5_index_and_refuses_older(tmp_path):
-    (tmp_path / "index.json").write_text(json.dumps({"version": 5, "tiles": {}, "dateline": {"index": "copernicus/index.json", "tiles": 2}}))
-    cp.cut_dateline(tmp_path, lambda la, lo: None, chunk=256)
-    index = json.loads((tmp_path / "index.json").read_text())
-    assert index["version"] == 6 and "dateline" not in index and "copernicus" in index
-    (tmp_path / "index.json").write_text(json.dumps({"version": 2, "tiles": {}}))
-    with pytest.raises(ValueError, match="version 2"):
-        cp.cut_dateline(tmp_path, lambda la, lo: None, chunk=256)
-    with pytest.raises(ValueError, match="version 2"):
-        cp.add_climate_grid(tmp_path, GRID)
-
-
-def test_other_writers_keep_the_defects_they_find(tmp_path):
-    cut(tmp_path)
-    cp.cut_dateline(tmp_path, lambda la, lo: None, chunk=256)
-    p = tmp_path / "index.json"
-    index = json.loads(p.read_text())
-    index["defects"] = [[1.0, 2.0, 3.0, 4.0]]
-    p.write_text(json.dumps(index))
-    cut(tmp_path, only=[B])
-    cp.add_climate_grid(tmp_path, GRID)
-    cp.add_ice(tmp_path, {}, set())
-    assert json.loads(p.read_text())["defects"] == [[1.0, 2.0, 3.0, 4.0]]
+    index = json.loads((tmp_path / "index7.json").read_text())
+    assert index["climateGrid"] == GRID and index["version"] == 7 and {"ground", "depth"} <= set(index)
 
 
 def test_fill_climate_gives_every_tile_chelsa_covers_a_climate_piece(tmp_path):
     cut(tmp_path)
     cp.add_climate_grid(tmp_path, GRID)
-    before = json.loads((tmp_path / "index.json").read_text())
+    before = json.loads((tmp_path / "index7.json").read_text())
     a_bytes = (tmp_path / f"{tile_id(*A)}.climate.binz").read_bytes()
     added = cp.fill_climate(tmp_path, read_band)
-    index = json.loads((tmp_path / "index.json").read_text())
+    index = json.loads((tmp_path / "index7.json").read_text())
     # the raster reaches a degree past A and B: their neighbours (no land, lake or river) get climate
     west = (A[0] - 1, A[1])
     assert tile_id(*west) in added and index["tiles"][tile_id(*west)] == {"pieces": ["climate"], "ice": False}
@@ -491,282 +389,53 @@ def test_fill_climate_gives_every_tile_chelsa_covers_a_climate_piece(tmp_path):
     assert {k: v for k, v in index["tiles"].items() if k in before["tiles"]} == before["tiles"]
 
 
-def test_dry_piece_holds_the_field_cells_in_order():
-    field = {
-        "rows": np.array([3, 3, 900], dtype=np.uint16),
-        "cols": np.array([7, 8, 16000], dtype=np.uint16),
-        "weight": np.array([255, 128, 1], dtype=np.uint8),
-    }
-    raw = gunzip(cp.pack_dry(field))
-    (count,) = struct.unpack_from("<I", raw, 0)
-    assert count == 3 and len(raw) == 4 + 3 * 5
-    rows = np.frombuffer(raw, "<u2", 3, 4)
-    cols = np.frombuffer(raw, "<u2", 3, 10)
-    weight = np.frombuffer(raw, np.uint8, 3, 16)
-    assert rows.tolist() == [3, 3, 900] and cols.tolist() == [7, 8, 16000] and weight.tolist() == [255, 128, 1]
-
-
-# Copernicus chunk sets: "30" (GLO-30: strip f32, the rest i16) and "90" (GLO-90, i16 only)
-
-
-def _unchunk16(raw: bytes, h: int, w: int) -> np.ndarray:
-    planes = np.frombuffer(raw, np.uint8).reshape(2, h * w)
-    return np.ascontiguousarray(planes.T).view("<i2").reshape(h, w)
-
-
-def test_i16_chunk_round_trips():
-    q = np.float32(np.round(np.array([[-8191.75, -0.25, 0.0], [0.25, 1234.5, 8191.75]]) / 0.25) * 0.25)
-    raw = gunzip(cp.pack_copernicus_chunk_i16(q))
-    got = _unchunk16(raw, 2, 3)
-    assert np.array_equal(got.astype(np.float64) * 0.25, q.astype(np.float64))
-    assert raw[:6] == bytes(int(v) & 255 for v in got.reshape(-1))  # the low bytes first
-    assert cp.pack_copernicus_chunk_i16(np.zeros((3, 3), np.float32)) is None
-    with pytest.raises(ValueError):
-        cp.pack_copernicus_chunk_i16(np.array([[0.1]], np.float32))  # not a multiple of QUANT_M
-    with pytest.raises(ValueError):
-        cp.pack_copernicus_chunk_i16(np.array([[9000.0]], np.float32))  # beyond int16
-    with pytest.raises(ValueError):
-        cp.pack_copernicus_chunk_i16(np.array([[np.nan]], np.float32))
-
-
-def _floors(rects):
-    out = set()
-    for la0, la1, lo0, lo1 in rects:
-        los = list(range(lo0, lo1 + 1)) if lo0 <= lo1 else list(range(lo0, 180)) + list(range(-180, lo1 + 1))
-        out |= {(la, lo) for la in range(la0, la1 + 1) for lo in los}
-    return out
-
-
-def test_asked_rects_cover_north_boxes_and_strip():
-    boxes = [(154.9751, 54.9805, 155.0261, 56.0208), (179.98, -3.2, 180.0, -3.1), (-70.0, 10.0, -69.0, 11.0)]
-    r30, r90 = cp.asked_rects("30", boxes), cp.asked_rects("90", boxes)
-    f30, f90 = _floors(r30), _floors(r90)
-    north = {(la, lo) for la in range(59, 86) for lo in range(-180, 180)}
-    strip = {(la, lo) for la in range(-86, 86) for lo in (178, 179, -180, -179)}
-    box_floors = ({(la, 154) for la in (54, 55, 56)} | {(la, 155) for la in (54, 55, 56)}
-                  | {(la, lo) for la in (-4,) for lo in (179, -180)}
-                  | {(la, lo) for la in (9, 10, 11) for lo in (-71, -70, -69)})
-    # GLO-90 reaches FAKE_TEST_REACH_DEG further (the sea's fake-land rim): -3.1 S + 0.05 + 0.13 is in floor -3
-    assert f90 == north | box_floors | {(-3, 179), (-3, -180)}
-    assert f30 == north | box_floors | strip
-    assert [-86, 85, 178, -179] in r30
-    # the blend reaches: 59.5 N ramp starts in floor 59; a box edge at 155.0261 + 0.05 stays in 155
-    assert (59, 0) in f90 and (58, 0) not in f90
-
-
-def _tile30(la, lo):
-    return _cop_tile(la, lo, 300, 520)
-
-
-def _quant_tile(la, lo):
-    heights, tr = _cop_tile(la, lo, 300, 520)
-    return np.float32(np.round(heights / 0.25) * 0.25), tr
-
-
-def test_strip_tiles_stay_float32(tmp_path):
-    from earth_dateline import copernicus_name
-
-    reader = lambda la, lo: _cop_tile(la, lo)  # noqa: E731
-    rects = [[-17, -17, 179, 179], [60, 60, 100, 100]]
-    sub = cp.cut_copernicus(tmp_path, "30", rects, reader, chunk=256)
-    strip, north = copernicus_name(-17, 179), copernicus_name(60, 100)
-    assert sub["tiles"][strip]["dtype"] == "f32" and sub["tiles"][north]["dtype"] == "i16"
-    # the strip tile is today's bytes
-    heights, _ = _cop_tile(-17, 179)
-    got = _unchunk(gunzip((tmp_path / "copernicus" / strip / "0_0.binz").read_bytes()), 256, 256)
-    assert np.array_equal(got.view(np.uint32), heights[:256, :256].view(np.uint32))
-    assert (tmp_path / "copernicus" / strip / "0_0.binz").read_bytes() == cp.pack_copernicus_chunk(heights[:256, :256])
-    # the north tile is quantised (half to even) then i16
-    q, _ = _quant_tile(60, 100)
-    got16 = _unchunk16(gunzip((tmp_path / "copernicus" / north / "0_0.binz").read_bytes()), 256, 256)
-    assert np.array_equal(np.float32(got16 * 0.25), q[:256, :256])
-    assert sub["tiles"][north]["bytes"] == [(tmp_path / "copernicus" / north / f"{k // 3}_{k % 3}.binz").stat().st_size for k in sub["tiles"][north]["chunks"]]
-
-
-def test_the_90_set_holds_only_i16_even_at_strip_longitudes(tmp_path):
-    from earth_dateline import copernicus_name
-
-    sub = cp.cut_copernicus(tmp_path, "90", [[-17, -17, 179, 179]], lambda la, lo: _cop_tile(la, lo), chunk=256)
-    name = copernicus_name(-17, 179).replace("_COG_10_", "_COG_30_")
-    assert {e["dtype"] for e in sub["tiles"].values()} == {"i16"} and name in sub["tiles"]
-    assert (tmp_path / "copernicus90" / name / "0_0.binz").exists()
-    assert json.loads((tmp_path / "index.json").read_text())["copernicus"]["90"] == {"index": "copernicus90/index.json"}
-
-
-def test_drop_source_deletes_geotiff_after_cutting(tmp_path, monkeypatch):
-    import earth_dateline as ed
-
-    src = tmp_path / "src"
-    src.mkdir()
-    monkeypatch.setattr(ed, "COPERNICUS_DIR", src)
-    for la, lo in ((60, 100), (60, 179), (60, 5)):
-        (src / f"{ed.copernicus_name(la, lo)}.tif").write_bytes(b"x")
-    rects = [[60, 60, 100, 100], [60, 60, 179, 179], [60, 60, 5, 5]]
-    out = tmp_path / "out"
-    cp.cut_copernicus(out, "30", rects, lambda la, lo: _cop_tile(la, lo), drop_source=True, chunk=256)
-    assert not (src / f"{ed.copernicus_name(60, 100)}.tif").exists()
-    assert not (src / f"{ed.copernicus_name(60, 5)}.tif").exists()
-    assert (src / f"{ed.copernicus_name(60, 179)}.tif").exists()  # the strip's longitude: kept
-    # never touches the 90m cache
-    cache90 = tmp_path / "c90"
-    cache90.mkdir()
-    monkeypatch.setattr(earth_copernicus, "COP90_DIR", cache90)
-    (cache90 / "x.tif").write_bytes(b"x")
-    cp.cut_copernicus(out, "90", [[60, 60, 100, 100]], lambda la, lo: _cop_tile(la, lo), drop_source=True, chunk=256)
-    assert (cache90 / "x.tif").exists()
-
-
-def test_cut_is_resumable_and_force_recuts(tmp_path):
-    calls = []
-
-    def make():  # a new reader each time: earth_copernicus.quantised caches per reader
-        def reader(la, lo):
-            calls.append((la, lo))
-            return _cop_tile(la, lo)
-
-        return reader
-
-    rects = [[60, 60, 100, 101]]
-    cp.cut_copernicus(tmp_path, "30", rects, make(), chunk=256)
-    assert sorted(calls) == [(60, 100), (60, 101)]
-    # an interrupted run: one tile's entry, no merged index
-    (tmp_path / "copernicus" / "index.json").unlink()
-    from earth_dateline import copernicus_name
-
-    entry = tmp_path / "copernicus" / ".entries" / f"{copernicus_name(60, 101)}.json"
-    entry.unlink()
-    calls.clear()
-    sub = cp.cut_copernicus(tmp_path, "30", rects, make(), chunk=256)
-    assert calls == [(60, 101)] and len(sub["tiles"]) == 2
-    calls.clear()
-    cp.cut_copernicus(tmp_path, "30", rects, make(), chunk=256, force=True)
-    assert sorted(calls) == [(60, 100), (60, 101)]
-
-
-def test_floors_limit_the_cut_and_asked_lists_what_was_cut(tmp_path):
-    calls = []
-
-    def reader(la, lo):
-        calls.append((la, lo))
-        return _cop_tile(la, lo)
-
-    sub = cp.cut_copernicus(tmp_path, "90", [[59, 61, -180, 179]], reader, chunk=256, floors=[(60, 60, 10, 11), (61, 61, 5, 5)])
-    assert sorted(calls) == [(60, 10), (60, 11), (61, 5)]
-    assert _floors(sub["asked"]) == {(60, 10), (60, 11), (61, 5)}
-    assert cp.restrict_rects([[59, 61, 179, -180]], [(60, 60, -180, -180)]) == [[60, 60, -180, -180]]
-
-
-def test_index_only_rewrites_the_sub_index_from_the_entries(tmp_path):
-    sub = cp.cut_copernicus(tmp_path, "30", [[60, 60, 100, 101]], lambda la, lo: _cop_tile(la, lo), chunk=256)
-    (tmp_path / "copernicus" / "index.json").unlink()
-    again = cp.cut_copernicus(tmp_path, "30", [], lambda la, lo: pytest.fail("cut nothing"), chunk=256)
-    assert again == sub and again["lonFloors"] == [178, 179, -180, -179] and again["latFloors"] == [-86, 85]
-    assert json.loads((tmp_path / "copernicus" / "index.json").read_text()) == sub
-
-
-def test_stops_when_disk_is_nearly_full(tmp_path, monkeypatch):
-    monkeypatch.setattr(cp.shutil, "disk_usage", lambda p: type("U", (), {"free": 10 * 10**9})())
-    with pytest.raises(SystemExit, match="15 GB"):
-        cp.cut_copernicus(tmp_path, "90", [[60, 60, 100, 100]], lambda la, lo: _cop_tile(la, lo), chunk=256)
-
-
-def test_batches_add_up_and_ocean_counts_as_asked(tmp_path):
-    from earth_dateline import copernicus_name
-
-    def make():
-        return lambda la, lo: _cop_tile(la, lo) if (la, lo) != (60, 11) else None
-
-    cp.cut_copernicus(tmp_path, "30", [[60, 60, 10, 12]], make(), chunk=256, floors=[(60, 60, 10, 11)])
-    sub = cp.cut_copernicus(tmp_path, "30", [[60, 60, 10, 12]], make(), chunk=256, floors=[(60, 60, 12, 12)])
-    assert sub["asked"] == [[60, 60, 10, 12]] and set(sub["tiles"]) == {copernicus_name(60, 10), copernicus_name(60, 12)}
-    # a strip cut after a full one does not shrink it; a floors range matching nothing changes nothing
-    cp.cut_dateline(tmp_path, lambda la, lo: None, chunk=256)
-    sub = cp.cut_copernicus(tmp_path, "30", [[60, 60, 10, 12]], make(), chunk=256, floors=[(0, 0, 0, 0)])
-    assert [60, 60, 10, 12] in sub["asked"] and [-86, 85, 178, -179] in sub["asked"] and len(sub["tiles"]) == 2
-    assert not list((tmp_path / "copernicus" / ".entries").glob("*.tmp"))
-
-
-def test_drop_source_also_deletes_the_source_of_a_resumed_tile(tmp_path, monkeypatch):
-    import earth_dateline as ed
-
-    src = tmp_path / "src"
-    src.mkdir()
-    monkeypatch.setattr(ed, "COPERNICUS_DIR", src)
-    out = tmp_path / "out"
-    cp.cut_copernicus(out, "30", [[60, 60, 100, 100]], lambda la, lo: _cop_tile(la, lo), chunk=256)
-    tif = src / f"{ed.copernicus_name(60, 100)}.tif"
-    tif.write_bytes(b"x")
-    cp.cut_copernicus(out, "30", [[60, 60, 100, 100]], lambda la, lo: _cop_tile(la, lo), drop_source=True, chunk=256)
-    assert not tif.exists()
-
-
-def test_glo90_box_rects_reach_the_fake_land_rim():
-    # The Gulf of Aden box's west edge, 50.07 E: blended to 50.02, in floor 50 for "30"; the sea's
-    # fake-land test reads GLO-90 up to FAKE_TEST_REACH_DEG (6 zoom-6 pixels) further, into floor 49
-    import earth_copernicus as ec
-
-    box = [(50.07, 14.9564, 50.4253, 15.0074)]
-    assert ec.FAKE_TEST_REACH_DEG == 6 * 360.0 / 16384
-    assert cp.asked_rects("30", box)[1] == [14, 15, 50, 50]
-    assert cp.asked_rects("90", box)[1] == [14, 15, 49, 50]
-
-
-def test_box_rects_include_the_widest_footprint_and_slack():
-    # a box edge 0.0005 degrees short of the floor once blended (0.05): the half footprint and slack reach it
-    r = cp.asked_rects("90", [(10.5, 20.5, 11.9495, 21.9495)])[-1]
-    assert r == [20, 22, 10, 12]
-
-
-def test_index7_names_the_ground_and_depth_sets_and_drops_the_old_keys(tmp_path):
-    (tmp_path / "index.json").write_text(json.dumps({"version": 6, "tiles": {"earth_x01_y02": {"lakes": 1}}, "ice": {}, "climateGrid": {"cols": 4},
-                                                     "defects": [[0, 0, 1, 1]], "copernicus": {"30": {}}, "dry": {"piece": "dry.binz"}}))
-    got = cp.write_index7(tmp_path)
-    assert got == json.loads((tmp_path / "index7.json").read_text())
-    assert got["version"] == 7 and got["tiles"] == {"earth_x01_y02": {"lakes": 1}} and got["climateGrid"] == {"cols": 4}
-    assert got["ground"]["30"] == {"folder": "ground30/", "cog": 10, "chunk": 256, "quant": 0.25, "offsetQ": 12000, "sea": -32768}
-    assert got["ground"]["90"] == {**got["ground"]["30"], "folder": "ground90/", "cog": 30}
-    assert got["depth"] == {"index": "depth/index.json"}
-    assert not {"defects", "copernicus", "dry"} & set(got)
-    assert json.loads((tmp_path / "index.json").read_text())["version"] == 6  # untouched
-
-
 def test_index7_names_tiles_as_the_cutter_does():
     # The browser builds a tile's name from ground[which]["cog"], never from the folder's name
     for which, cog in (("30", 10), ("90", 30)):
         assert cp.TILE_COG[which] == cog
         assert cp._tile_name(which, 61, -7) == f"Copernicus_DSM_COG_{cog}_N61_00_W007_00_DEM"
 
+def test_write_index_writes_only_index7(tmp_path):
+    cp.write_index(tmp_path, {"tiles": {"earth_x01_y02": {"pieces": ["lakes"], "ice": False}}, "ice": {}, "climateGrid": {"cols": 4}})
+    got = json.loads((tmp_path / "index7.json").read_text())
+    assert got["version"] == 7 == cp.INDEX_VERSION
+    assert got["tiles"] == {"earth_x01_y02": {"pieces": ["lakes"], "ice": False}} and got["climateGrid"] == {"cols": 4}
+    assert got["ground"]["30"] == {"folder": "ground30/", "cog": 10, "chunk": 256, "quant": 0.25, "offsetQ": 12000, "sea": -32768}
+    assert got["ground"]["90"] == {**got["ground"]["30"], "folder": "ground90/", "cog": 30}
+    assert got["depth"] == {"index": "depth/index.json"}
+    assert not (tmp_path / "index.json").exists()
 
-def test_every_index_json_writer_rewrites_index7(tmp_path):
-    def same():
-        index, index7 = (json.loads((tmp_path / n).read_text()) for n in ("index.json", "index7.json"))
-        assert {k: index7[k] for k in ("tiles", "ice", "climateGrid")} == {k: index[k] for k in ("tiles", "ice", "climateGrid")}
-        assert index7["version"] == 7
 
+def test_write_index_leaves_an_old_index_json_alone(tmp_path):
+    (tmp_path / "index.json").write_text('{"version":6}')
+    cp.write_index(tmp_path, {"tiles": {}, "ice": {}, "climateGrid": {}})
+    assert (tmp_path / "index.json").read_text() == '{"version":6}'
+
+
+def test_partial_recut_keeps_the_index_whole(tmp_path):
     cut(tmp_path)
-    assert not (tmp_path / "index7.json").exists()  # no ice or climateGrid yet: nothing to write
-    cp.add_ice(tmp_path, {"greenland": {"chunk": 256}}, {A})
-    assert not (tmp_path / "index7.json").exists()
     cp.add_climate_grid(tmp_path, GRID)
-    same()
+    cp.add_ice(tmp_path, {"greenland": {"chunk": 256}}, {A})
+    keys = {"version", "tiles", "ice", "climateGrid", "ground", "depth"}
+    assert set(json.loads((tmp_path / "index7.json").read_text())) == keys
+    cp.add_climate_grid(tmp_path, GRID)
+    assert set(json.loads((tmp_path / "index7.json").read_text())) == keys
+    got = cp.add_ice(tmp_path, {"greenland": {"chunk": 256}}, {B})
+    assert set(got) == keys and got["climateGrid"] == GRID and len(got["tiles"]) >= 2
     cut(tmp_path, only=[B])
-    same()
-    cp.add_ice(tmp_path, {}, set())
-    same()
-    cp.fill_climate(tmp_path, read_band)
-    same()
-    cp.cut_dateline(tmp_path, lambda la, lo: None, chunk=256)
-    same()
+    again = json.loads((tmp_path / "index7.json").read_text())
+    assert set(again) == keys and again["ice"] == {"greenland": {"chunk": 256}} and again["climateGrid"] == GRID
+    assert not (tmp_path / "index.json").exists()
 
 
-def test_an_index_that_cannot_make_index7_removes_a_stale_one(tmp_path):
-    (tmp_path / "index7.json").write_text("{}")
-    cut(tmp_path)  # a fresh index: no ice, no climateGrid
-    assert not (tmp_path / "index7.json").exists()
+@pytest.mark.parametrize("argv", [["--copernicus", "30"], ["--dateline"], ["--drop-source"], ["--force"], ["--index-only"], ["--floors", "1,2,3,4"], ["--dry"], ["--index7"]])
+def test_no_old_flags(argv):
+    with pytest.raises(SystemExit):
+        cp.main(argv)
 
 
-def test_index_json_is_written_in_one_place():
+def test_index_json_is_written_nowhere():
     import inspect
 
     src = inspect.getsource(cp)
-    assert "index_path.write_text(" not in src and src.count('out_dir / "index.json").write_text(') == 1  # write_index's own
+    assert "index_path.write_text(" not in src and '"index.json").write_text(' not in src

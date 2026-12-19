@@ -162,7 +162,7 @@ def solve_physical_hydrology(
     Requires `runoff_map`.
 
     `inland` (bool, at the size of `elev`, or None) marks dry ground below sea level (Earth's
-    dry basins, earth_ocean.py): never ocean, though it may reach the grid's edge.
+    dry basins): never ocean, though it may reach the grid's edge.
 
     Returns:
       carved_elev   : float32 (ny, nx) with smooth carved river channels & banks

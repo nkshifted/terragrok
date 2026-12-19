@@ -31,7 +31,7 @@ const MIN_KM = 8.0, MAX_KM = 400.0;
 const MAX_LAT_DEG = 85.0511287798066;
 const CLIMATE_N = 512;
 const HYDRO_N = 1024;
-const INDEX = 'index7.json'; // closeup_pieces.write_index7
+const INDEX = 'index7.json'; // closeup_pieces.write_index
 const INDEX_VERSION = 7; // the pieces, ice chunks and climateGrid, and the prepared ground sets and depth
 const OUT_OF_DATE = 'the close-up data index is out of date: reload the page (if it persists, try again in a few minutes)';
 /** The most a close-up's ground and depth chunks may come to: past it the bake is refused before any chunk is fetched. */
