@@ -7,14 +7,16 @@ import { hits, mercToLonLat, shapeToPixels } from './geo.js';
 /** @typedef {import('./ndimage.js').Grid} Grid */
 
 export const RIVER_MIN_CMS = 8.0; // earth_hydro.RIVER_MIN_CMS: smaller rivers are not drawn
-export const Q0_CMS = 0.1; // earth_hydro.Q0_CMS: the least discharge kept at 45 km across
+// earth_hydro.Q0_CMS: the least discharge kept at 45 km across. 0.5, chosen on real places: 0.1 drew
+// 36 rivers at the Sea of Galilee and a carpet at Sognefjord; 0.5 keeps the main valleys (11 there)
+export const Q0_CMS = 0.5;
 export const STREAM_SNAP_M = 250; // a stream's start is moved to the lowest ground this near
 const ENTRY_DEPTH_PX = 48; // how far inside the window an arriving river is fed in
 const ENTRY_SNAP_PX = 28; // the river lines are about 500 m coarse: look this far for the valley floor
 const SECONDS_PER_YEAR = 3.156e7;
 const MAX_STEPS = 400;
 
-/** earth_hydro.q_min_cms: the least discharge a stream is kept at when `km` of ground is drawn across; 8 from ~402 km. */
+/** earth_hydro.q_min_cms: the least discharge a stream is kept at when `km` of ground is drawn across; 8 from 180 km. */
 export function qMinCms(km) {
   return Math.min(RIVER_MIN_CMS, Q0_CMS * (km / 45.0) ** 2);
 }

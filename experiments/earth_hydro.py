@@ -42,12 +42,17 @@ HEAD_TO_LAKE_KM = 15.0
 # B-spline, earth_ice.READ_REACH, not bilinearly)
 _DRAWN_RULES = np.array([RIVER_MIN_CMS, RIVER_MIN_SUMMER_C, HEAD_TO_LAKE_KM, 5.0, RIVER_MAX_ICE], dtype=np.float64)
 # The streams the close-ups draw: every unfrozen reach the map does not, from a discharge that
-# grows with the square of the reach's length scale (q_min_cms) down to that of an 8 km stream
-Q0_CMS = 0.1
+# grows with the square of the reach's length scale (q_min_cms) down to that of an 8 km stream.
+# Q0 = 0.5 m3/s at 45 km, chosen on real places (Task 6 of the real-streams plan): 0.1 drew 36 rivers
+# at the Sea of Galilee and a carpet of 141 at Sognefjord; 0.5 keeps the main valleys (the Jordan in
+# and out, the Yarmouk, the Amud and the big Golan streams: 11 rivers there, 57 at Sognefjord, 21 in
+# the Black Forest, all on HydroRIVERS lines) and drops the crowd of small ones; 1.0 lost the Golan.
+# viewer/src/closeupBake/arriving.js Q0_CMS must be the same.
+Q0_CMS = 0.5
 
 
 def q_min_cms(km: float) -> float:
-    """The least discharge a stream is kept at when `km` of ground is drawn across; 8 beyond ~400 km."""
+    """The least discharge a stream is kept at when `km` of ground is drawn across; 8 from 180 km."""
     return min(RIVER_MIN_CMS, Q0_CMS * (km / 45.0) ** 2)
 
 

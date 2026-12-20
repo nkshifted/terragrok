@@ -174,17 +174,17 @@ async function streamNet(reaches) {
 
 const at = (s) => [Math.round(s.r * (SN - 1)), Math.round(s.c * (SN - 1))];
 
-test('qMinCms is earth_hydro.q_min_cms: 0.1 m3/s at 45 km, 8 from about 402 km', () => {
-  assert.equal(Q0_CMS, 0.1);
+test('qMinCms is earth_hydro.q_min_cms: 0.5 m3/s at 45 km, 8 from 180 km', () => {
+  assert.equal(Q0_CMS, 0.5);
   assert.equal(STREAM_SNAP_M, 250);
   // Python's values, to the bit
-  assert.equal(qMinCms(8), 0.003160493827160494);
-  assert.equal(qMinCms(20), 0.019753086419753086);
-  assert.equal(qMinCms(45), 0.1);
-  assert.equal(qMinCms(100), 0.49382716049382724);
-  assert.equal(qMinCms(400), 7.901234567901236);
-  assert.equal(qMinCms(402.5), 8);
-  assert.equal(qMinCms(500), 8);
+  assert.equal(qMinCms(8), 0.01580246913580247);
+  assert.equal(qMinCms(20), 0.09876543209876543);
+  assert.equal(qMinCms(45), 0.5);
+  assert.equal(qMinCms(100), 2.469135802469136);
+  assert.ok(qMinCms(179) < 8);
+  assert.equal(qMinCms(180), 8);
+  assert.equal(qMinCms(400), 8);
 });
 
 test('streamStarts: the start is the head of the first reach that carries min_cms', async () => {

@@ -16,10 +16,11 @@ def _line(i: int) -> np.ndarray:
 
 
 def test_q_min():
-    assert h.q_min_cms(45) == 0.1
-    assert h.q_min_cms(90) == pytest.approx(0.4)
-    assert h.q_min_cms(500) == 8.0  # the cap starts at ~402 km: 0.1 * (400 / 45) ** 2 is 7.9
-    assert h.q_min_cms(8) == pytest.approx(0.1 * (8 / 45) ** 2)
+    assert h.q_min_cms(45) == 0.5
+    assert h.q_min_cms(90) == pytest.approx(2.0)
+    assert h.q_min_cms(179) < 8.0
+    assert h.q_min_cms(180) == 8.0  # the cap starts at 180 km: 0.5 * (180 / 45) ** 2 is 8
+    assert h.q_min_cms(8) == pytest.approx(0.5 * (8 / 45) ** 2)
     assert h.STREAMS_MIN_CMS == h.q_min_cms(8.0)
 
 
