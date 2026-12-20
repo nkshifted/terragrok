@@ -26,7 +26,7 @@
   0.0,
   1800.0
  ],
- "riverCount": 5,
+ "riverCount": 9,
  "lakeCount": 8,
  "closeup": {
   "name": "Lake Baikal \u00b7 Olkhon",
@@ -51,12 +51,12 @@
    0.9907
   ],
   "river": [
-   0.9292,
-   0.683
+   0.81,
+   0.9067
   ],
   "coast": [
-   0.9023,
-   0.6781
+   0.7899,
+   0.8129
   ]
  }
 }

@@ -8,14 +8,14 @@
  "resolution": "2K",
  "biome": "Polar Glacier",
  "worldSpan": 4800.0,
- "minElev": 457.19,
+ "minElev": 455.66,
  "maxElev": 1398.04,
  "seaLevel": 0.0,
  "hasClimate": true,
  "climateVersion": 2,
  "hasRock": false,
  "packed": {
-  "heightOffset": 449.0,
+  "heightOffset": 447.0,
   "heightStep": 0.03125
  },
  "tempRange": [
@@ -26,7 +26,7 @@
   0.0,
   1800.0
  ],
- "riverCount": 0,
+ "riverCount": 29,
  "lakeCount": 0,
  "closeup": {
   "name": "Everest",
@@ -39,8 +39,8 @@
  },
  "landmarks": {
   "plains": [
-   0.172,
-   0.8559
+   0.1221,
+   0.8759
   ],
   "peak": [
    0.5012,
@@ -51,12 +51,12 @@
    0.4973
   ],
   "river": [
-   0.5012,
-   0.4973
+   0.3644,
+   0.211
   ],
   "coast": [
-   0.172,
-   0.8559
+   0.2956,
+   0.0034
   ]
  }
 }

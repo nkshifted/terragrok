@@ -8,7 +8,7 @@
  "resolution": "2K",
  "biome": "Temperate Highlands",
  "worldSpan": 4800.0,
- "minElev": 114.44,
+ "minElev": 114.56,
  "maxElev": 726.57,
  "seaLevel": 0.0,
  "hasClimate": true,
@@ -26,7 +26,7 @@
   0.0,
   1800.0
  ],
- "riverCount": 13,
+ "riverCount": 33,
  "lakeCount": 1,
  "closeup": {
   "name": "Matterhorn",
@@ -39,8 +39,8 @@
  },
  "landmarks": {
   "plains": [
-   0.6033,
-   0.4279
+   0.6087,
+   0.426
   ],
   "peak": [
    0.8642,
@@ -51,8 +51,8 @@
    0.2443
   ],
   "river": [
-   0.6961,
-   0.3048
+   0.6996,
+   0.299
   ],
   "coast": [
    0.7518,

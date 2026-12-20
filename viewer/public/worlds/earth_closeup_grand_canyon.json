@@ -8,7 +8,7 @@
  "resolution": "2K",
  "biome": "Temperate Highlands",
  "worldSpan": 4800.0,
- "minElev": 105.29,
+ "minElev": 105.76,
  "maxElev": 439.07,
  "seaLevel": 0.0,
  "hasClimate": true,
@@ -26,7 +26,7 @@
   0.0,
   1800.0
  ],
- "riverCount": 11,
+ "riverCount": 1,
  "lakeCount": 0,
  "closeup": {
   "name": "Grand Canyon",
@@ -51,12 +51,12 @@
    0.001
   ],
   "river": [
-   0.4621,
-   0.5061
+   0.9809,
+   0.5305
   ],
   "coast": [
-   0.0064,
-   0.1602
+   0.9966,
+   0.5217
   ]
  }
 }

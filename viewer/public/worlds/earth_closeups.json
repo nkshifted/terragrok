@@ -42,8 +42,8 @@
  {
   "id": "earth_closeup_lake_como",
   "name": "Lake Como",
-  "lat": 45.989999999999995,
-  "lon": 9.259999999999991,
+  "lat": 45.99,
+  "lon": 9.26,
   "km": 45.0,
   "kept": true
  },

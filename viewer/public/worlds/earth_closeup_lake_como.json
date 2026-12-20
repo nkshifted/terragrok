@@ -26,12 +26,12 @@
   0.0,
   1800.0
  ],
- "riverCount": 33,
+ "riverCount": 39,
  "lakeCount": 8,
  "closeup": {
   "name": "Lake Como",
-  "latDeg": 45.989999999999995,
-  "lonDeg": 9.259999999999991,
+  "latDeg": 45.99,
+  "lonDeg": 9.26,
   "km": 45.0,
   "realMetresPerUnit": 6.25,
   "seaMetresPerUnit": 12.5,
@@ -51,8 +51,8 @@
    0.4494
   ],
   "river": [
-   0.7973,
-   0.5286
+   0.7689,
+   0.5051
   ],
   "coast": [
    0.5716,

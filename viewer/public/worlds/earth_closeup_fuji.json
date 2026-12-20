@@ -26,7 +26,7 @@
   0.0,
   1800.0
  ],
- "riverCount": 31,
+ "riverCount": 48,
  "lakeCount": 4,
  "closeup": {
   "name": "Mount Fuji",
@@ -51,8 +51,8 @@
    0.3312
   ],
   "river": [
-   0.5066,
-   0.8051
+   0.47,
+   0.9145
   ],
   "coast": [
    0.4626,
