@@ -1456,7 +1456,12 @@ body:not(.earth-view) #controls-help:not([hidden]) ~ .help-fab {
   flex-direction: column;
   align-items: center;
   gap: 3px;
-  pointer-events: none;
+  padding: 4px 8px;
+  border: none;
+  border-radius: 6px;
+  background: none;
+  font-family: inherit;
+  cursor: pointer;
   color: #f8fafc;
   font-size: 12px;
   font-weight: 600;
@@ -1467,7 +1472,12 @@ body:not(.earth-view) #controls-help:not([hidden]) ~ .help-fab {
 #scale-bar[hidden] {
   display: none;
 }
+#scale-bar:hover,
+#scale-bar:focus-visible {
+  background: rgba(15, 23, 42, 0.45);
+}
 .scale-bar-line {
+  display: block;
   height: 7px;
   border: 2px solid #f8fafc;
   border-top: none;

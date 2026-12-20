@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { formatDistance, groundMetresPerUnit, niceScale } from '../src/scaleBar.js';
+import { formatDistance, groundMetresPerUnit, loadScaleUnits, niceScale, saveScaleUnits } from '../src/scaleBar.js';
 
 const near = (a, b, tol = 1e-9) => assert.ok(Math.abs(a - b) <= tol * Math.max(1, Math.abs(b)), `${a} != ${b}`);
 
@@ -52,4 +52,32 @@ test('distances read in metres below a kilometre and kilometres above', () => {
   assert.equal(formatDistance(1000), '1 km');
   assert.equal(formatDistance(20000), '20 km');
   assert.equal(formatDistance(0.5), '0.5 m');
+});
+
+test('in miles the bar is feet below a mile and miles above, still in 1, 2 or 5 steps', () => {
+  const ft = niceScale(10, 120, 'imperial'); // 120 px is 1,200 m: 3,937 ft
+  assert.equal(ft.label, '2000 ft');
+  near(ft.px, (2000 * 0.3048) / 10);
+  assert.equal(niceScale(1, 120, 'imperial').label, '200 ft');
+  const mi = niceScale(37, 120, 'imperial'); // 4,440 m: 2.76 mi
+  assert.equal(mi.label, '2 mi');
+  near(mi.px, (2 * 1609.344) / 37);
+  assert.equal(niceScale(400, 120, 'imperial').label, '20 mi');
+  for (let mpp = 0.01; mpp < 5000; mpp *= 1.37) {
+    const s = niceScale(mpp, 120, 'imperial');
+    assert.ok(s.px <= 120 + 1e-9 && s.px >= 40, `${mpp} m/px gave ${s.px} px`);
+  }
+});
+
+test('the chosen units are remembered, and anything else reads as metric', () => {
+  const store = new Map();
+  const storage = { getItem: (k) => store.get(k) ?? null, setItem: (k, v) => store.set(k, v) };
+  assert.equal(loadScaleUnits(storage), 'metric');
+  saveScaleUnits('imperial', storage);
+  assert.equal(loadScaleUnits(storage), 'imperial');
+  store.set('terragrok.scaleUnits', 'furlongs');
+  assert.equal(loadScaleUnits(storage), 'metric');
+  const broken = { getItem: () => { throw new Error('no storage'); }, setItem: () => { throw new Error('no storage'); } };
+  assert.equal(loadScaleUnits(broken), 'metric');
+  saveScaleUnits('imperial', broken); // does not throw
 });

@@ -60,7 +60,7 @@ import {
   waterBoost,
 } from './mapLabels.js';
 import { MINIMAP_WIDTHS_M, clampZoom, createMinimap, loadMinimapSettings, saveMinimapSettings, zoomButtons } from './minimap.js';
-import { groundMetresPerUnit, niceScale } from './scaleBar.js';
+import { groundMetresPerUnit, loadScaleUnits, niceScale, saveScaleUnits } from './scaleBar.js';
 
 // ---------- Renderer & Scene ----------
 const canvas = document.getElementById('scene');
@@ -3154,6 +3154,18 @@ const scaleA = new THREE.Vector3();
 const scaleB = new THREE.Vector3();
 const scaleRight = new THREE.Vector3();
 let scaleShown = '';
+let scaleUnits = loadScaleUnits();
+
+function showScaleUnitsHint() {
+  if (elScaleBar) elScaleBar.title = scaleUnits === 'imperial' ? 'Click to show kilometres' : 'Click to show miles';
+}
+showScaleUnitsHint();
+elScaleBar?.addEventListener('click', () => {
+  scaleUnits = scaleUnits === 'imperial' ? 'metric' : 'imperial';
+  saveScaleUnits(scaleUnits);
+  showScaleUnitsHint();
+  elScaleBar.blur(); // so Space keeps working as the view's key
+});
 
 /** Measure the ground across the screen's middle, along the screen's horizontal (where the view
  *  is not foreshortened), and size the bar to it. Call after the frame is drawn. */
@@ -3171,7 +3183,7 @@ function updateScaleBar() {
       scaleB.copy(c).addScaledVector(scaleRight, len).project(camera);
       const px = Math.hypot(((scaleB.x - scaleA.x) * window.innerWidth) / 2, ((scaleB.y - scaleA.y) * window.innerHeight) / 2);
       const where = explorerLatLon(c.x, c.z);
-      if (px > 0) bar = niceScale((len * groundMetresPerUnit(world.meta, where?.lat)) / px, SCALE_BAR_MAX_PX);
+      if (px > 0) bar = niceScale((len * groundMetresPerUnit(world.meta, where?.lat)) / px, SCALE_BAR_MAX_PX, scaleUnits);
     }
   }
   const key = bar ? `${bar.label}|${Math.round(bar.px)}` : '';
