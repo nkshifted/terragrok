@@ -1,21 +1,21 @@
 {
- "id": "earth_closeup_baikal_olkhon",
- "title": "Earth close-up \u00b7 Lake Baikal \u00b7 Olkhon",
- "subtitle": "53.15\u00b0N 107.40\u00b0E \u00b7 140 km across, 68 m/px, heights x1.5",
+ "id": "earth_closeup_mt_ranier",
+ "title": "Earth close-up \u00b7 Mt. Ranier",
+ "subtitle": "46.52\u00b0N 121.83\u00b0W \u00b7 140 km across, 68 m/px, heights x1.5",
  "size": 2048,
  "climateSize": 512,
  "lakeGridSize": 1024,
  "resolution": "2K",
- "biome": "Arid Desert",
+ "biome": "Temperate Highlands",
  "worldSpan": 4800.0,
- "minElev": -14.9,
- "maxElev": 90.99,
+ "minElev": -3.19,
+ "maxElev": 225.92,
  "seaLevel": 0.0,
  "hasClimate": true,
  "climateVersion": 2,
  "hasRock": false,
  "packed": {
-  "heightOffset": -23.0,
+  "heightOffset": -12.0,
   "heightStep": 0.03125
  },
  "tempRange": [
@@ -26,12 +26,12 @@
   0.0,
   1800.0
  ],
- "riverCount": 9,
- "lakeCount": 8,
+ "riverCount": 59,
+ "lakeCount": 21,
  "closeup": {
-  "name": "Lake Baikal \u00b7 Olkhon",
-  "latDeg": 53.15,
-  "lonDeg": 107.4,
+  "name": "Mt. Ranier",
+  "latDeg": 46.51894705193738,
+  "lonDeg": -121.8313941279955,
   "km": 140.0,
   "realMetresPerUnit": 19.444,
   "seaMetresPerUnit": 38.889,
@@ -39,24 +39,24 @@
  },
  "landmarks": {
   "plains": [
-   0.5002,
-   0.5007
+   0.5007,
+   0.5002
   ],
   "peak": [
-   0.9189,
-   0.9585
+   0.5388,
+   0.234
   ],
   "lake": [
-   0.6815,
-   0.9907
+   0.3254,
+   0.6961
   ],
   "river": [
-   0.81,
-   0.9067
+   0.1085,
+   0.1739
   ],
   "coast": [
-   0.7899,
-   0.8129
+   0.0156,
+   0.062
   ]
  }
 }

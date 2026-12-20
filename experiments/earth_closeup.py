@@ -66,9 +66,8 @@ CLOSEUPS: dict[str, dict] = {
     "grand_canyon": {"title": "Grand Canyon", "lat": 36.10, "lon": -112.10, "km": 45.0, "red_rock": 0.9},
     "fuji": {"title": "Mount Fuji", "lat": 35.3606, "lon": 138.7274, "km": 45.0},
     "kilimanjaro": {"title": "Kilimanjaro", "lat": -3.0674, "lon": 37.3556, "km": 60.0},
-    # Baikal is 636 km long: no single close-up holds it. This is its middle, with Olkhon Island.
-    "baikal_olkhon": {"title": "Lake Baikal · Olkhon", "lat": 53.15, "lon": 107.40, "km": 140.0},
     "lake_como": {"title": "Lake Como", "lat": 45.99, "lon": 9.26, "km": 45.0},  # first made from the explorer
+    "mt_ranier": {"title": "Mt. Ranier", "lat": 46.51894705193738, "lon": -121.8313941279955, "km": 140.0},  # made from the explorer
 }
 
 
