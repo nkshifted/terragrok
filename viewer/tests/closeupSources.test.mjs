@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { gzipSync } from 'node:zlib';
 
 import {
-  enteringRivers, qMinCms, Q0_CMS, RIVER_MIN_CMS, STREAM_SNAP_M, streamStarts,
+  enteringRivers, qMinCms, Q0_CMS, realStarts, RIVER_MIN_CMS, riverStarts, STREAM_SNAP_M, streamStarts,
 } from '../src/closeupBake/arriving.js';
 import { mercLat } from '../src/closeupBake/detMath.js';
 import { readClimate } from '../src/closeupBake/climate.js';
@@ -172,6 +172,13 @@ async function streamNet(reaches) {
   return (await loadPieces({ climate: ['t'], hydro: [] }, one, null, { streams: true })).streams;
 }
 
+/** The merged rivers loadPieces makes of those reaches (a rivers piece of a hydro tile). */
+async function riverNet(reaches) {
+  const z = gzipSync(streamsPiece(reaches));
+  const one = async (path) => (path === 't.rivers.binz' ? z.buffer.slice(z.byteOffset, z.byteOffset + z.length) : null);
+  return (await loadPieces({ climate: [], hydro: ['t'] }, one)).rivers;
+}
+
 const at = (s) => [Math.round(s.r * (SN - 1)), Math.round(s.c * (SN - 1))];
 
 test('qMinCms is earth_hydro.q_min_cms: 0.5 m3/s at 45 km, 8 from 180 km', () => {
@@ -268,4 +275,74 @@ test('discharge is compared with min_cms in float32, as NumPy does', async () =>
   const m = Math.fround(0.3) + 1e-12;
   assert.equal(streamStarts(BOWL, SU, SV, 50.0, m, await streamNet([[[[32, 32], [40, 32]], 0.3, -1]])).length, 1);
   assert.equal(enteringRivers(BOWL, SU, SV, 10.0, await streamNet([[[[-10, 32], [5, 31], [20, 30]], 0.3, -1]]), m, true).length, 1);
+});
+
+// Starts from the rivers set (the map's drawn reaches): a drawn river whose head is in the window is
+// drawn from its head, unless a qualifying stream already reaches that head from upstream
+
+test('riverStarts: a drawn river\'s head in the window with no feeder is a start', async () => {
+  const rivers = await riverNet([[[[32, 32], [40, 32]], 9.0, -1]]);
+  const starts = riverStarts(BOWL, SU, SV, 50.0, 0.1, rivers);
+  assert.deepEqual(starts.map(at), [[32, 32]]);
+  assert.equal(starts[0].cms, 9.0);
+  // q_min 8 (no streams loaded): still a start
+  assert.deepEqual(realStarts(BOWL, SU, SV, 50.0, 8.0, rivers).map(at), [[32, 32]]);
+});
+
+test('riverStarts: a head fed by a qualifying drawn reach is not a start', async () => {
+  const rivers = await riverNet([
+    [[[20, 32], [32, 32]], 9.0, 1], // a: a start (no feeder)
+    [[[32, 32], [40, 32]], 12.0, -1], // b: fed by a
+  ]);
+  assert.deepEqual(riverStarts(BOWL, SU, SV, 50.0, 0.1, rivers).map(at), [[32, 25]]);
+  // Above a's 9 m3/s, b is where the river first carries min_cms
+  const starts = riverStarts(BOWL, SU, SV, 50.0, 10.0, rivers);
+  assert.deepEqual(starts.map(at), [[32, 32]]);
+  assert.equal(starts[0].cms, 12.0);
+});
+
+test('riverStarts: a head where a qualifying stream ends is not a start', async () => {
+  const rivers = await riverNet([[[[32, 32], [40, 32]], 9.0, -1]]);
+  const streams = await streamNet([[[[20, 20], [32, 32]], 0.5, -1]]); // joins the drawn river at its head
+  assert.deepEqual(riverStarts(BOWL, SU, SV, 50.0, 0.1, rivers, streams), []);
+  const starts = realStarts(BOWL, SU, SV, 50.0, 0.1, rivers, streams);
+  assert.deepEqual(starts.map((s) => [at(s), s.cms]), [[[25, 25], Math.fround(0.5)]]); // the stream's head instead
+  // Without the streams (q_min 8, none loaded) the river's head is the start
+  assert.deepEqual(realStarts(BOWL, SU, SV, 50.0, 8.0, rivers).map(at), [[32, 32]]);
+});
+
+test('riverStarts: a head where a small or offset stream ends is a start', async () => {
+  const rivers = await riverNet([[[[32, 32], [40, 32]], 9.0, -1]]);
+  const small = await streamNet([[[[20, 20], [32, 32]], 0.05, -1]]); // below min_cms
+  assert.deepEqual(riverStarts(BOWL, SU, SV, 50.0, 0.1, rivers, small).map(at), [[32, 32]]);
+  assert.deepEqual(realStarts(BOWL, SU, SV, 50.0, 0.1, rivers, small).map(at), [[32, 32]]);
+  const near = await streamNet([[[[20, 20], [32.01, 32]], 0.5, -1]]); // ends near the head, not at it: the join is exact
+  assert.deepEqual(riverStarts(BOWL, SU, SV, 50.0, 0.1, rivers, near).map(at), [[32, 32]]);
+});
+
+test('riverStarts: a head outside the window is not a start', async () => {
+  const rivers = await riverNet([[[[-10, 32], [20, 32]], 9.0, -1]]);
+  assert.deepEqual(riverStarts(BOWL, SU, SV, 50.0, 0.1, rivers), []);
+  assert.deepEqual(realStarts(BOWL, SU, SV, 50.0, 8.0, rivers), []);
+});
+
+test('realStarts: largest first; on a tie the stream starts, then the rivers starts by reach', async () => {
+  const streams = await streamNet([
+    [[[50, 50], [52, 52]], 1.0, -1],
+    [[[10, 10], [8, 8]], 2.0, -1],
+    [[[40, 40], [42, 42]], 2.0, -1],
+  ]);
+  const rivers = await riverNet([
+    [[[50, 10], [52, 8]], 2.0, -1],
+    [[[10, 50], [8, 52]], 9.0, -1],
+    [[[20, 10], [18, 8]], 2.0, -1],
+  ]);
+  const starts = realStarts(BOWL, SU, SV, 250.0, 0.1, rivers, streams);
+  assert.deepEqual(starts.map((s) => s.cms), [9.0, 2.0, 2.0, 2.0, 2.0, 1.0]);
+  assert.deepEqual(starts.map(at), [[49, 11], [11, 11], [39, 39], [11, 49], [11, 21], [49, 49]]);
+});
+
+test('riverStarts: discharge is compared with min_cms in float32', async () => {
+  const m = Math.fround(0.3) + 1e-12;
+  assert.equal(riverStarts(BOWL, SU, SV, 50.0, m, await riverNet([[[[32, 32], [40, 32]], 0.3, -1]])).length, 1);
 });

@@ -1,6 +1,6 @@
-// earth_closeup.entering_rivers and stream_starts: the real rivers and streams that flow into a
-// close-up's window from outside, as the points the solver feeds their discharge in at, and where the
-// real streams begin inside it. No three.js or DOM here: this runs under node for the tests.
+// earth_closeup.entering_rivers, stream_starts, river_starts and real_starts: the real rivers and
+// streams that flow into a close-up's window from outside, as the points the solver feeds their
+// discharge in at, and where the real streams and drawn rivers begin inside it. No three.js or DOM here: this runs under node for the tests.
 
 import { hits, mercToLonLat, shapeToPixels } from './geo.js';
 
@@ -163,4 +163,76 @@ export function streamStarts(elev, u, v, realMPerPx, minCms, streams) {
     out.push({ r: rr / (n - 1), c: cc / (n - 1), cms: streams.q[r] });
   }
   return out.sort((a, b) => b.cms - a.cms);
+}
+
+/** A vertex's float32 lon and lat (widened to doubles) as one key; -0 and 0 are one key, as == has it. */
+const vertexKey = (xy, p) => `${xy[2 * p]},${xy[2 * p + 1]}`;
+
+/**
+ * earth_closeup.river_starts: where the map's drawn rivers begin in the window, as {r, c (0..1), cms},
+ * in ascending reach order (not sorted: realStarts sorts).
+ *
+ * streamStarts' rule on the rivers set: the head of a reach r with q[r] >= minCms that no loaded rivers
+ * reach s with q[s] >= minCms flows into (indexOfReach(down[s]) === r), the head in the window, snapped
+ * the same way. With `streams` (loaded only when minCms < RIVER_MIN_CMS), one more rule: r is not a
+ * start when a loaded stream t with q[t] >= minCms and down[t] < 0 ends (its last vertex) exactly at
+ * r's head, as float32 lon and lat: that stream's own head upstream is the start already. Python asks
+ * this over the whole streams network; a stream ending at a head in the window meets the window, so
+ * the window's pieces hold it.
+ * @param {Grid} elev
+ * @param {ArrayLike<number>} u
+ * @param {ArrayLike<number>} v
+ * @param {number} realMPerPx
+ * @param {number} minCms
+ * @param {object} rivers the merged rivers of pieces.js loadPieces
+ * @param {object | null} [streams] the merged streams, or null when they are not loaded
+ * @returns {Array<{r: number, c: number, cms: number}>}
+ */
+export function riverStarts(elev, u, v, realMPerPx, minCms, rivers, streams = null) {
+  const n = elev.ny;
+  const { bounds, px } = windowOf(u, v, rivers);
+  const reach = Math.ceil(STREAM_SNAP_M / realMPerPx);
+  const min32 = Math.fround(minCms);
+  const fed = new Uint8Array(rivers.q.length);
+  for (let s = 0; s < rivers.q.length; s++) {
+    if (rivers.q[s] < min32 || rivers.down[s] < 0) continue;
+    const r = rivers.indexOfReach(rivers.down[s]);
+    if (r >= 0) fed[r] = 1;
+  }
+  const ends = new Set();
+  if (streams) {
+    for (let t = 0; t < streams.q.length; t++) {
+      if (streams.q[t] >= min32 && streams.down[t] < 0) ends.add(vertexKey(streams.xy, streams.off[t + 1] - 1));
+    }
+  }
+  const out = [];
+  for (const r of hits(rivers.bbox, bounds)) {
+    if (rivers.q[r] < min32 || fed[r]) continue;
+    const { x: [x], y: [y] } = px(r);
+    if (!(x >= 0 && x <= n - 1 && y >= 0 && y <= n - 1)) continue;
+    if (ends.has(vertexKey(rivers.xy, rivers.off[r]))) continue;
+    const [rr, cc] = snapLow(elev, x, y, reach);
+    out.push({ r: rr / (n - 1), c: cc / (n - 1), cms: rivers.q[r] });
+  }
+  return out;
+}
+
+/**
+ * earth_closeup.real_starts: every real start in the window, streamStarts (when `streams` is given)
+ * then riverStarts, sorted by cms, largest first, with a stable sort. On a tie the stream starts come
+ * first (in their own order, ascending reach), then the rivers starts (ascending reach). Never null:
+ * Earth invents no streams, so with q_min 8 (no streams) these are the drawn rivers' heads alone.
+ * @param {Grid} elev
+ * @param {ArrayLike<number>} u
+ * @param {ArrayLike<number>} v
+ * @param {number} realMPerPx
+ * @param {number} minCms
+ * @param {object} rivers
+ * @param {object | null} [streams]
+ * @returns {Array<{r: number, c: number, cms: number}>}
+ */
+export function realStarts(elev, u, v, realMPerPx, minCms, rivers, streams = null) {
+  const out = streams ? streamStarts(elev, u, v, realMPerPx, minCms, streams) : [];
+  out.push(...riverStarts(elev, u, v, realMPerPx, minCms, rivers, streams));
+  return out.sort((a, b) => b.cms - a.cms); // Array.prototype.sort is stable
 }

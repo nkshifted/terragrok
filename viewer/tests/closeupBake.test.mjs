@@ -51,6 +51,7 @@ const hills = (lon, lat) => 750 + 550 * Math.sin(lon * 40) * Math.cos(lat * 50);
  */
 function groundServer({
   sea = false, basin = false, west = false, landM = null, depth = -200, bytesPerChunk = 1000, ice = false, hydro = true, km = KM,
+  rivers = fx.pieces.rivers,
 } = {}) {
   const ids = piecesFor(LAT, LON, km);
   const served = new Map();
@@ -59,7 +60,7 @@ function groundServer({
   if (hydro) {
     for (const id of ids.hydro) {
       served.set(`${id}.lakes.binz`, gz(fx.pieces.lakes));
-      served.set(`${id}.rivers.binz`, gz(fx.pieces.rivers));
+      served.set(`${id}.rivers.binz`, gz(rivers));
       tiles[id] = { pieces: [...(tiles[id]?.pieces ?? []), 'lakes', 'rivers'], ice: tiles[id]?.ice ?? false };
     }
   }
@@ -197,9 +198,9 @@ test('bakeCloseup bakes the six files, and the heights decode', async () => {
   assert.ok(steps.every(([, p], i) => p >= 0 && p <= 1 && (i === 0 || p > steps[i - 1][1])), 'fractions only rise');
 });
 
-test('Earth invents no springs: with no streams listed, a bake has no spring rivers', async () => {
+test('Earth invents no springs: with no streams listed and no drawn river beginning in the window, a bake has no spring rivers', async () => {
   const asked = [];
-  const plain = groundServer();
+  const plain = groundServer({ rivers: riversPiece([]) });
   const spy = async (path) => { asked.push(path); return plain(path); };
   const out = await bakeCloseup({ name: 'No Springs', lat: LAT, lon: LON, km: KM }, { getPiece: spy }, OPTS);
   const rivers = JSON.parse(new TextDecoder().decode(out.files['rivers.json']));
@@ -223,6 +224,39 @@ test('a bake reads the streams of the window\'s tiles when they are listed', asy
   const out = await bakeCloseup({ name: 'Streams', lat: LAT, lon: LON, km: KM }, { getPiece: listed }, OPTS);
   assert.ok(out.meta.riverCount >= 0);
   assert.deepEqual(asked.filter((p) => p.includes('streams')).sort(), ids.climate.map((id) => `${id}.streams.binz`).sort());
+});
+
+/** A rivers piece (closeup_pieces.py's format) of reaches given as (lon/lat vertices, q, index of the next reach or -1). */
+function riversPiece(reaches) {
+  const nPts = reaches.reduce((a, [p]) => a + p.length, 0);
+  const n = reaches.length;
+  const buf = new ArrayBuffer(12 + 4 * (n + n + (n + 1) + 4 * n + n + 2 * nPts));
+  new Uint32Array(buf, 0, 3).set([0x56524754, n, nPts]);
+  let pos = 12;
+  const take = (Type, len) => { const a = new Type(buf, pos, len); pos += 4 * len; return a; };
+  const [id, down, off, bbox, q, xy] = [take(Int32Array, n), take(Int32Array, n), take(Int32Array, n + 1), take(Float32Array, 4 * n), take(Float32Array, n), take(Float32Array, 2 * nPts)];
+  reaches.forEach(([ll, qq, d], r) => {
+    id[r] = r;
+    down[r] = d;
+    q[r] = qq;
+    off[r + 1] = off[r] + ll.length;
+    bbox.set([Math.min(...ll.map((a) => a[0])), Math.min(...ll.map((a) => a[1])), Math.max(...ll.map((a) => a[0])), Math.max(...ll.map((a) => a[1]))], 4 * r);
+    ll.forEach(([lon, lat], k) => xy.set([lon, lat], 2 * (off[r] + k)));
+  });
+  return new Uint8Array(buf);
+}
+
+test('from 180 km (q_min 8, no streams) a drawn river that begins in the window is drawn from its head', async () => {
+  // One drawn river, its head north-west of the pin (clear of the fixture's lake), running east out of the window
+  const head = [LON - 0.6, LAT - 0.4];
+  const rivers = riversPiece([[[head, [LON + 0.4, LAT - 0.02], [LON + 2.0, LAT - 0.05]], 20.0, -1]]);
+  const asked = [];
+  const plain = groundServer({ km: 180, rivers });
+  const spy = async (path) => { asked.push(path); return plain(path); };
+  const out = await bakeCloseup({ name: 'River Head', lat: LAT, lon: LON, km: 180 }, { getPiece: spy }, OPTS);
+  const traced = JSON.parse(new TextDecoder().decode(out.files['rivers.json']));
+  assert.deepEqual(asked.filter((p) => p.includes('streams')), []); // q_min is 8: the streams are not needed
+  assert.equal(traced.filter((r) => r.source === 'spring').length, 1);
 });
 
 test('open sea: no rivers, no lakes, a flat sea', async () => {

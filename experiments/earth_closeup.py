@@ -326,6 +326,61 @@ def stream_starts(elev: np.ndarray, u: np.ndarray, v: np.ndarray, real_m_per_px:
     return sorted(out, key=lambda s: -s["cms"])
 
 
+def river_starts(
+    elev: np.ndarray, u: np.ndarray, v: np.ndarray, real_m_per_px: float, min_cms: float, rivers: dict, streams: dict | None = None
+) -> list[dict]:
+    """Where the map's drawn rivers (`rivers`, load_rivers) begin in the window, as {r, c (0..1), cms},
+    in ascending reach order (not sorted: real_starts sorts).
+
+    The rule of stream_starts, on the rivers set: the head of a reach r with q[r] >= min_cms that no
+    rivers reach s with q[s] >= min_cms flows into, the head in the window, snapped the same way. One
+    more rule when `streams` (load_streams, loaded only when min_cms < RIVER_MIN_CMS) is given: r is
+    not a start when a stream t with q[t] >= min_cms and down[t] == -1 ends (its last vertex) exactly
+    at r's head, as float32 lon and lat. That stream's own head upstream is the start already. The
+    test is over the whole streams network; the browser asks it over the window's streams pieces,
+    which agree, as a stream ending at a head in the window meets the window.
+    """
+    n = elev.shape[0]
+    west, north = _lonlat(u[0], v[0])
+    east, south = _lonlat(u[-1], v[-1])
+    reach = math.ceil(STREAM_SNAP_M / real_m_per_px)
+    q, up_off, up_idx = rivers["q"], rivers["up_off"], rivers["up_idx"]
+    cand: list[tuple[int, float, float]] = []
+    for r in _hits(rivers["bbox"], (west, south, east, north)):
+        r = int(r)
+        if q[r] < min_cms or (q[up_idx[up_off[r] : up_off[r + 1]]] >= min_cms).any():
+            continue
+        x, y = _reach_px(rivers, r, u, v)[0]
+        if 0.0 <= x <= n - 1 and 0.0 <= y <= n - 1:
+            cand.append((r, float(x), float(y)))
+    if streams is not None and cand:
+        # A float32 (lon, lat) pair as one 64-bit key; + 0 makes -0.0 the same key as 0.0, as == has it
+        def key(ll: np.ndarray) -> np.ndarray:
+            return np.ascontiguousarray(ll.astype(np.float32) + np.float32(0.0)).view(np.uint64).ravel()
+
+        t = np.nonzero((streams["q"] >= min_cms) & (streams["down"] < 0))[0]
+        ends = key(streams["xy"][streams["off"][t + 1] - 1])
+        heads = key(rivers["xy"][rivers["off"][[r for r, _, _ in cand]]])
+        cand = [c for c, joined in zip(cand, np.isin(heads, ends)) if not joined]
+    out = []
+    for r, x, y in cand:
+        rr, cc = _snap_low(elev, x, y, reach)
+        out.append({"r": rr / (n - 1), "c": cc / (n - 1), "cms": float(q[r])})
+    return out
+
+
+def real_starts(
+    elev: np.ndarray, u: np.ndarray, v: np.ndarray, real_m_per_px: float, min_cms: float, rivers: dict, streams: dict | None = None
+) -> list[dict]:
+    """Every real start in the window: stream_starts (when `streams` is given) then river_starts,
+    sorted by cms, largest first, with a stable sort. On a tie the stream starts come first (in
+    their own order, ascending reach), then the rivers starts (ascending reach). Never None: Earth
+    invents no streams, so with q_min 8 (no streams) these are the drawn rivers' heads alone."""
+    out = stream_starts(elev, u, v, real_m_per_px, min_cms, streams) if streams is not None else []
+    out += river_starts(elev, u, v, real_m_per_px, min_cms, rivers, streams)
+    return sorted(out, key=lambda s: -s["cms"])
+
+
 def bake_closeup(
     name: str,
     lat: float,
@@ -385,14 +440,16 @@ def bake_closeup(
     inland = None if inland_pad is None else np.ascontiguousarray(inland_pad[crop, crop])
     hydro_prof = compute_biome_hydrology_profile(elev, temp_c, precip_mm, (n / 512.0) ** 2)
     # Big rivers arrive from the map's network; the real streams (load_streams) down to q_min_cms(km)
-    # arrive, and start, from the streams. Earth invents no streams: the starts are [] when q_min is 8.
+    # arrive from the streams. The real starts are the heads of both (real_starts), so a drawn river
+    # that begins in the window is drawn from its head. Earth invents no streams: when q_min is 8 the
+    # streams are not loaded and the starts are the drawn rivers' heads alone.
     qm = q_min_cms(km)
     arriving = entering_rivers(elev, u[crop], v[crop], real_m_per_unit)
-    starts: list[dict] = []
+    streams = None
     if qm < RIVER_MIN_CMS:
         streams = load_streams()
         arriving += entering_rivers(elev, u[crop], v[crop], real_m_per_unit, min_cms=qm, net=streams)
-        starts = stream_starts(elev, u[crop], v[crop], real_m_per_px, qm, streams)
+    starts = real_starts(elev, u[crop], v[crop], real_m_per_px, qm, load_rivers(), streams)
     carved, riv_u8, lak_u8, lakes_data, rivers_data, lake_grid = solve_hydrology_multires(
         elev=elev,
         world_span_m=WORLD_SPAN_M,
@@ -405,7 +462,7 @@ def bake_closeup(
     )
     for f in arriving:
         print(f"  river arriving with {f['cms']:.1f} m3/s, fed in at row {f['r']:.2f}, column {f['c']:.2f}", flush=True)
-    print(f"  {len(starts)} stream starts of at least {qm:.2f} m3/s", flush=True)
+    print(f"  {len(starts)} real starts (streams and drawn rivers) of at least {qm:.2f} m3/s", flush=True)
     if inland is not None:  # tells the explorer the sea is not here (INLAND_MASK in earth_bake.py)
         lak_u8 = np.maximum(lak_u8, np.where(inland, INLAND_MASK, 0).astype(np.uint8))
     carved, _salt = dry_landlocked_basins(carved, lak_u8)

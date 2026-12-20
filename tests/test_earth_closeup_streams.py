@@ -138,3 +138,82 @@ def test_discharge_compared_in_float32():
     m = float(np.float32(0.3)) + 1e-12
     assert len(ec.stream_starts(BOWL, U, V, 50.0, m, _net([([(32, 32), (40, 32)], 0.3, -1)]))) == 1
     assert len(ec.entering_rivers(BOWL, U, V, 10.0, min_cms=m, net=_net([([(-10, 32), (5, 31), (20, 30)], 0.3, -1)]))) == 1
+
+
+# Starts from the rivers set (the map's drawn reaches): a drawn river whose head is in the window is
+# drawn from its head, unless a qualifying stream already reaches that head from upstream
+
+
+def test_river_head_in_window_with_no_feeder_is_a_start():
+    rivers = _net([([(32, 32), (40, 32)], 9.0, -1)])
+    starts = ec.river_starts(BOWL, U, V, 50.0, 0.1, rivers)
+    assert [_at(s) for s in starts] == [(32, 32)]
+    assert starts[0]["cms"] == np.float32(9.0)
+    # q_min 8 (no streams loaded): still a start
+    assert [_at(s) for s in ec.real_starts(BOWL, U, V, 50.0, 8.0, rivers)] == [(32, 32)]
+
+
+def test_river_head_fed_by_qualifying_river_is_not_a_start():
+    rivers = _net(
+        [
+            ([(20, 32), (32, 32)], 9.0, 1),  # a: a start (no feeder)
+            ([(32, 32), (40, 32)], 12.0, -1),  # b: fed by a
+        ]
+    )
+    assert [_at(s) for s in ec.river_starts(BOWL, U, V, 50.0, 0.1, rivers)] == [(32, 25)]
+    # Above a's 9 m3/s, b is where the river first carries min_cms
+    starts = ec.river_starts(BOWL, U, V, 50.0, 10.0, rivers)
+    assert [_at(s) for s in starts] == [(32, 32)]
+    assert starts[0]["cms"] == np.float32(12.0)
+
+
+def test_river_head_where_a_qualifying_stream_ends_is_not_a_start():
+    rivers = _net([([(32, 32), (40, 32)], 9.0, -1)])
+    streams = _net([([(20, 20), (32, 32)], 0.5, -1)])  # joins the drawn river at its head
+    assert ec.river_starts(BOWL, U, V, 50.0, 0.1, rivers, streams) == []
+    starts = ec.real_starts(BOWL, U, V, 50.0, 0.1, rivers, streams)
+    assert [(_at(s), s["cms"]) for s in starts] == [((25, 25), np.float32(0.5))]  # the stream's head instead
+    # Without the streams (q_min 8, none loaded) the river's head is the start
+    assert [_at(s) for s in ec.real_starts(BOWL, U, V, 50.0, 8.0, rivers)] == [(32, 32)]
+
+
+def test_river_head_where_a_small_or_offset_stream_ends_is_a_start():
+    rivers = _net([([(32, 32), (40, 32)], 9.0, -1)])
+    small = _net([([(20, 20), (32, 32)], 0.05, -1)])  # below min_cms
+    assert [_at(s) for s in ec.river_starts(BOWL, U, V, 50.0, 0.1, rivers, small)] == [(32, 32)]
+    assert [_at(s) for s in ec.real_starts(BOWL, U, V, 50.0, 0.1, rivers, small)] == [(32, 32)]
+    near = _net([([(20, 20), (32.01, 32)], 0.5, -1)])  # ends near the head, not at it: the join is exact
+    assert [_at(s) for s in ec.river_starts(BOWL, U, V, 50.0, 0.1, rivers, near)] == [(32, 32)]
+
+
+def test_river_head_outside_window_is_not_a_start():
+    rivers = _net([([(-10, 32), (20, 32)], 9.0, -1)])
+    assert ec.river_starts(BOWL, U, V, 50.0, 0.1, rivers) == []
+    assert ec.real_starts(BOWL, U, V, 50.0, 8.0, rivers) == []
+
+
+def test_real_starts_merged_order():
+    # Largest cms first, a stable sort over the stream starts (in their order) then the rivers
+    # starts (ascending reach index): on a tie, streams come first, then rivers by reach index
+    streams = _net(
+        [
+            ([(50, 50), (52, 52)], 1.0, -1),
+            ([(10, 10), (8, 8)], 2.0, -1),
+            ([(40, 40), (42, 42)], 2.0, -1),
+        ]
+    )
+    rivers = _net(
+        [
+            ([(50, 10), (52, 8)], 2.0, -1),
+            ([(10, 50), (8, 52)], 9.0, -1),
+            ([(20, 10), (18, 8)], 2.0, -1),
+        ]
+    )
+    starts = ec.real_starts(BOWL, U, V, 250.0, 0.1, rivers, streams)
+    assert [s["cms"] for s in starts] == [9.0, 2.0, 2.0, 2.0, 2.0, 1.0]
+    assert [_at(s) for s in starts] == [(49, 11), (11, 11), (39, 39), (11, 49), (11, 21), (49, 49)]
+
+
+def test_river_discharge_compared_in_float32():
+    m = float(np.float32(0.3)) + 1e-12
+    assert len(ec.river_starts(BOWL, U, V, 50.0, m, _net([([(32, 32), (40, 32)], 0.3, -1)]))) == 1

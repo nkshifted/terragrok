@@ -6,7 +6,7 @@ import { limitConcurrency, loadPieces, piecesFor } from './pieces.js';
 import { applyIce, iceAt, iceChunksFor, loadIceChunks } from './ice.js';
 import { readClimate } from './climate.js';
 import { realLakes } from './lakes.js';
-import { enteringRivers, qMinCms, RIVER_MIN_CMS, streamStarts } from './arriving.js';
+import { enteringRivers, qMinCms, realStarts, RIVER_MIN_CMS } from './arriving.js';
 import { relaxAngleOfRepose, biomeSurfaceRefinement, biomeHydrologyProfile } from './surface.js';
 import { solveHydrologyMultires } from './hydrology.js';
 import { dryLandlockedBasins, curvatureAo, packClimate, findLandmarks, packHeights, packPlanes } from './finish.js';
@@ -230,7 +230,7 @@ export async function bakeCloseup(req, deps, opts = {}) {
     throw new Error(`there is too much ground data to fetch for a close-up this big (${(size / 1e6).toFixed(1)} MB, over ${(MAX_BYTES / 1e6).toFixed(0)} MB): try a smaller one`);
   }
   // Earth invents no streams: the real ones (down to qMinCms(km)) start and arrive from the streams
-  // pieces, which are not needed when qMinCms is the map's own 8 m3/s
+  // pieces, which are not needed when qMinCms is the map's own 8 m3/s (then the drawn rivers alone start)
   const qm = qMinCms(km);
   const sources = await loadPieces(tiles, getPiece, index.tiles, { streams: qm < RIVER_MIN_CMS });
 
@@ -287,15 +287,14 @@ export async function bakeCloseup(req, deps, opts = {}) {
 
   await tick('rivers', 0.6);
   const hydroProf = biomeHydrologyProfile(elev, temp, precip, (n / 512.0) ** 2);
-  // Big rivers arrive from the map's network; the real streams down to qm arrive, and start, from the
-  // streams (earth_closeup.bake_closeup). The starts are [] when qm is 8: no springs are invented
+  // Big rivers arrive from the map's network; the real streams down to qm arrive from the streams
+  // (earth_closeup.bake_closeup). The real starts are the heads of both (realStarts), so a drawn river
+  // that begins in the window is drawn from its head. No springs are invented: when qm is 8 the
+  // streams are not loaded and the starts are the drawn rivers' heads alone
   const uIn = u.subarray(margin, margin + n), vIn = v.subarray(margin, margin + n);
   const arriving = enteringRivers(elev, uIn, vIn, realMPerUnit, sources.rivers);
-  let starts = [];
-  if (qm < RIVER_MIN_CMS) {
-    arriving.push(...enteringRivers(elev, uIn, vIn, realMPerUnit, sources.streams, qm, true));
-    starts = streamStarts(elev, uIn, vIn, realMPerPx, qm, sources.streams);
-  }
+  if (qm < RIVER_MIN_CMS) arriving.push(...enteringRivers(elev, uIn, vIn, realMPerUnit, sources.streams, qm, true));
+  const starts = realStarts(elev, uIn, vIn, realMPerPx, qm, sources.rivers, qm < RIVER_MIN_CMS ? sources.streams : null);
   const solved = solveHydrologyMultires({
     elev, worldSpanM: WORLD_SPAN_M, hydroProf, minLakeDepthM: 0.55, lakeSeed, inflowPoints: arriving, hydroN: HYDRO_N, inland,
     startPoints: starts,
