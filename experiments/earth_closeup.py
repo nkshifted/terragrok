@@ -444,7 +444,9 @@ def bake_closeup(
     # that begins in the window is drawn from its head. Earth invents no streams: when q_min is 8 the
     # streams are not loaded and the starts are the drawn rivers' heads alone.
     qm = q_min_cms(km)
-    arriving = entering_rivers(elev, u[crop], v[crop], real_m_per_unit)
+    # The drawn rivers set also holds reaches under RIVER_MIN_CMS (lake-outlet chains, heads run on to
+    # a lake): those arrive at q_min too, or a drawn river they feed is neither fed in nor started.
+    arriving = entering_rivers(elev, u[crop], v[crop], real_m_per_unit, min_cms=min(qm, RIVER_MIN_CMS))
     streams = None
     if qm < RIVER_MIN_CMS:
         streams = load_streams()
@@ -460,9 +462,12 @@ def bake_closeup(
         inland=inland,
         start_points=starts,
     )
-    for f in arriving:
-        print(f"  river arriving with {f['cms']:.1f} m3/s, fed in at row {f['r']:.2f}, column {f['c']:.2f}", flush=True)
-    print(f"  {len(starts)} real starts (streams and drawn rivers) of at least {qm:.2f} m3/s", flush=True)
+    big = sum(1 for f in arriving if f["cms"] >= RIVER_MIN_CMS)
+    print(
+        f"  {big} big rivers and {len(arriving) - big} small streams arriving; "
+        f"{len(starts)} real starts (streams and drawn rivers) of at least {qm:.2f} m3/s",
+        flush=True,
+    )
     if inland is not None:  # tells the explorer the sea is not here (INLAND_MASK in earth_bake.py)
         lak_u8 = np.maximum(lak_u8, np.where(inland, INLAND_MASK, 0).astype(np.uint8))
     carved, _salt = dry_landlocked_basins(carved, lak_u8)

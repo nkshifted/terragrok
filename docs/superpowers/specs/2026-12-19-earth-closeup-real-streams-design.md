@@ -83,7 +83,9 @@ The user picked 1.
   - The two sets are not merged: a piece's reach ids index its own network (`pack_rivers` writes
     indices, not HydroRIVERS ids), and a stream's `down` is -1 where it flows into a drawn river.
     Starts and small arriving streams come from the streams set; big arriving rivers from the
-    rivers set, as today.
+    rivers set, as today. The rivers set is fed in down to min(q_min, RIVER_MIN_CMS), not 8: it
+    also holds reaches under 8 m³/s (lake-outlet chains, heads run on to a lake), and one of
+    those entering the window may feed a drawn river whose head is then no start.
   - The builder reports the size of the streams pieces (total, and the biggest tile) before the
     upload. A tile's streams piece over about 5 MB is a reason to stop and ask.
 - Upload the new pieces and the updated index7.json (with the user's go-ahead), then deploy the

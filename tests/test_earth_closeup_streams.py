@@ -217,3 +217,37 @@ def test_real_starts_merged_order():
 def test_river_discharge_compared_in_float32():
     m = float(np.float32(0.3)) + 1e-12
     assert len(ec.river_starts(BOWL, U, V, 50.0, m, _net([([(32, 32), (40, 32)], 0.3, -1)]))) == 1
+
+
+# A window wide enough for a river to get ENTRY_DEPTH_PX (48) inside: 128 px, the bowl's floor at (64, 64)
+N2 = 128
+U2 = U0 + np.arange(N2) * DU
+V2 = V0 + np.arange(N2) * DU
+_yy2, _xx2 = np.mgrid[0:N2, 0:N2]
+BOWL2 = ((_xx2 - 64.0) ** 2 + (_yy2 - 64.0) ** 2).astype(np.float32)
+
+
+def test_small_drawn_reach_arrives_at_q_min(monkeypatch):
+    # Drawn creek a (2 m3/s, under RIVER_MIN_CMS) enters from the west and feeds drawn river b
+    # (9 m3/s) 60 px inside. The bake feeds the rivers set in at min(q_min, RIVER_MIN_CMS): at q_min
+    # 0.5, a arrives, and b's head is no start (a, carrying q_min, feeds it). At 8, a would not arrive
+    # and b's head would still be no start at q_min 0.5: b would never be traced.
+    rivers = _net(
+        [
+            ([(-10, 64), (60, 64)], 2.0, 1),  # a
+            ([(60, 64), (110, 64)], 9.0, -1),  # b
+        ]
+    )
+    monkeypatch.setattr(ec, "load_rivers", lambda: rivers)
+    qm = 0.5
+    arriving = ec.entering_rivers(BOWL2, U2, V2, 10.0, min_cms=min(qm, ec.RIVER_MIN_CMS))
+    assert len(arriving) == 1
+    assert arriving[0]["cms"] == np.float32(2.0)
+    assert (round(arriving[0]["r"] * (N2 - 1)), round(arriving[0]["c"] * (N2 - 1))) == (64, 64)
+    assert ec.river_starts(BOWL2, U2, V2, 50.0, qm, rivers) == []
+    # At RIVER_MIN_CMS a is not fed in (b begins inside, so it does not arrive either)
+    assert ec.entering_rivers(BOWL2, U2, V2, 10.0) == []
+    # Fed-at-end stays off for the rivers set: a small drawn reach that ends 20 px in is not fed in
+    shallow = _net([([(-10, 64), (20, 64)], 2.0, -1)])
+    monkeypatch.setattr(ec, "load_rivers", lambda: shallow)
+    assert ec.entering_rivers(BOWL2, U2, V2, 10.0, min_cms=qm) == []

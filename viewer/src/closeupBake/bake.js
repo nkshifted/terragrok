@@ -292,7 +292,9 @@ export async function bakeCloseup(req, deps, opts = {}) {
   // that begins in the window is drawn from its head. No springs are invented: when qm is 8 the
   // streams are not loaded and the starts are the drawn rivers' heads alone
   const uIn = u.subarray(margin, margin + n), vIn = v.subarray(margin, margin + n);
-  const arriving = enteringRivers(elev, uIn, vIn, realMPerUnit, sources.rivers);
+  // The drawn rivers set also holds reaches under RIVER_MIN_CMS (lake-outlet chains, heads run on to a
+  // lake): those arrive at qm too, or a drawn river they feed is neither fed in nor started
+  const arriving = enteringRivers(elev, uIn, vIn, realMPerUnit, sources.rivers, Math.min(qm, RIVER_MIN_CMS));
   if (qm < RIVER_MIN_CMS) arriving.push(...enteringRivers(elev, uIn, vIn, realMPerUnit, sources.streams, qm, true));
   const starts = realStarts(elev, uIn, vIn, realMPerPx, qm, sources.rivers, qm < RIVER_MIN_CMS ? sources.streams : null);
   const solved = solveHydrologyMultires({

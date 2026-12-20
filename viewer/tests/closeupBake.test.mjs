@@ -221,8 +221,7 @@ test('a bake reads the streams of the window\'s tiles when they are listed', asy
     for (const id of ids.climate) index.tiles[id].pieces.push('streams');
     return index;
   });
-  const out = await bakeCloseup({ name: 'Streams', lat: LAT, lon: LON, km: KM }, { getPiece: listed }, OPTS);
-  assert.ok(out.meta.riverCount >= 0);
+  await bakeCloseup({ name: 'Streams', lat: LAT, lon: LON, km: KM }, { getPiece: listed }, OPTS);
   assert.deepEqual(asked.filter((p) => p.includes('streams')).sort(), ids.climate.map((id) => `${id}.streams.binz`).sort());
 });
 
@@ -247,7 +246,7 @@ function riversPiece(reaches) {
 }
 
 test('from 180 km (q_min 8, no streams) a drawn river that begins in the window is drawn from its head', async () => {
-  // One drawn river, its head north-west of the pin (clear of the fixture's lake), running east out of the window
+  // One drawn river, its head south-west of the pin (clear of the fixture's lake), running east out of the window
   const head = [LON - 0.6, LAT - 0.4];
   const rivers = riversPiece([[[head, [LON + 0.4, LAT - 0.02], [LON + 2.0, LAT - 0.05]], 20.0, -1]]);
   const asked = [];

@@ -346,3 +346,29 @@ test('riverStarts: discharge is compared with min_cms in float32', async () => {
   const m = Math.fround(0.3) + 1e-12;
   assert.equal(riverStarts(BOWL, SU, SV, 50.0, m, await riverNet([[[[32, 32], [40, 32]], 0.3, -1]])).length, 1);
 });
+
+// A window wide enough for a river to get ENTRY_DEPTH_PX (48) inside: 128 px, the bowl's floor at (64, 64)
+const SN2 = 128;
+const SU2 = Float64Array.from({ length: SN2 }, (_, i) => SU0 + i * SDU);
+const SV2 = Float64Array.from({ length: SN2 }, (_, i) => SV0 + i * SDU);
+const BOWL2 = { data: Float32Array.from({ length: SN2 * SN2 }, (_, k) => (Math.floor(k / SN2) - 64) ** 2 + ((k % SN2) - 64) ** 2), ny: SN2, nx: SN2 };
+
+test('enteringRivers: a drawn reach under RIVER_MIN_CMS arrives at q_min (bake feeds the rivers at min(qm, 8))', async () => {
+  // Drawn creek a (2 m3/s) enters from the west and feeds drawn river b (9 m3/s) 60 px inside: at q_min
+  // 0.5 a arrives, and b's head is no start (a feeds it). At 8 a would not arrive and b would never be traced
+  const rivers = await riverNet([
+    [[[-10, 64], [60, 64]], 2.0, 1], // a
+    [[[60, 64], [110, 64]], 9.0, -1], // b
+  ]);
+  const qm = 0.5;
+  const arriving = enteringRivers(BOWL2, SU2, SV2, 10.0, rivers, Math.min(qm, RIVER_MIN_CMS));
+  assert.equal(arriving.length, 1);
+  assert.equal(arriving[0].cms, Math.fround(2.0));
+  assert.deepEqual([Math.round(arriving[0].r * (SN2 - 1)), Math.round(arriving[0].c * (SN2 - 1))], [64, 64]);
+  assert.deepEqual(riverStarts(BOWL2, SU2, SV2, 50.0, qm, rivers), []);
+  // At RIVER_MIN_CMS a is not fed in (b begins inside, so it does not arrive either)
+  assert.deepEqual(enteringRivers(BOWL2, SU2, SV2, 10.0, rivers), []);
+  // Fed-at-end stays off for the rivers set: a small drawn reach that ends 20 px in is not fed in
+  const shallow = await riverNet([[[[-10, 64], [20, 64]], 2.0, -1]]);
+  assert.deepEqual(enteringRivers(BOWL2, SU2, SV2, 10.0, shallow, qm), []);
+});
