@@ -6,7 +6,7 @@ import { limitConcurrency, loadPieces, piecesFor } from './pieces.js';
 import { applyIce, iceAt, iceChunksFor, loadIceChunks } from './ice.js';
 import { readClimate } from './climate.js';
 import { realLakes } from './lakes.js';
-import { enteringRivers } from './arriving.js';
+import { enteringRivers, qMinCms, RIVER_MIN_CMS, streamStarts } from './arriving.js';
 import { relaxAngleOfRepose, biomeSurfaceRefinement, biomeHydrologyProfile } from './surface.js';
 import { solveHydrologyMultires } from './hydrology.js';
 import { dryLandlockedBasins, curvatureAo, packClimate, findLandmarks, packHeights, packPlanes } from './finish.js';
@@ -229,7 +229,10 @@ export async function bakeCloseup(req, deps, opts = {}) {
   if (size > MAX_BYTES) {
     throw new Error(`there is too much ground data to fetch for a close-up this big (${(size / 1e6).toFixed(1)} MB, over ${(MAX_BYTES / 1e6).toFixed(0)} MB): try a smaller one`);
   }
-  const sources = await loadPieces(tiles, getPiece, index.tiles);
+  // Earth invents no streams: the real ones (down to qMinCms(km)) start and arrive from the streams
+  // pieces, which are not needed when qMinCms is the map's own 8 m3/s
+  const qm = qMinCms(km);
+  const sources = await loadPieces(tiles, getPiece, index.tiles, { streams: qm < RIVER_MIN_CMS });
 
   // The ice sheets: the BedMachine chunks the window's points read, from the grid on the pin's side
   // of the equator (the index marks the tiles that may read one)
@@ -284,9 +287,18 @@ export async function bakeCloseup(req, deps, opts = {}) {
 
   await tick('rivers', 0.6);
   const hydroProf = biomeHydrologyProfile(elev, temp, precip, (n / 512.0) ** 2);
-  const arriving = enteringRivers(elev, u.subarray(margin, margin + n), v.subarray(margin, margin + n), realMPerUnit, sources.rivers);
+  // Big rivers arrive from the map's network; the real streams down to qm arrive, and start, from the
+  // streams (earth_closeup.bake_closeup). The starts are [] when qm is 8: no springs are invented
+  const uIn = u.subarray(margin, margin + n), vIn = v.subarray(margin, margin + n);
+  const arriving = enteringRivers(elev, uIn, vIn, realMPerUnit, sources.rivers);
+  let starts = [];
+  if (qm < RIVER_MIN_CMS) {
+    arriving.push(...enteringRivers(elev, uIn, vIn, realMPerUnit, sources.streams, qm, true));
+    starts = streamStarts(elev, uIn, vIn, realMPerPx, qm, sources.streams);
+  }
   const solved = solveHydrologyMultires({
     elev, worldSpanM: WORLD_SPAN_M, hydroProf, minLakeDepthM: 0.55, lakeSeed, inflowPoints: arriving, hydroN: HYDRO_N, inland,
+    startPoints: starts,
   });
   const { riverU8, lakes: lakesData, rivers: riversData } = solved;
   // Tells the explorer the sea is not here (INLAND_MASK in earth_bake.py)

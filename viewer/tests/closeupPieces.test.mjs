@@ -180,3 +180,42 @@ test('the not-gzip message names a server-added Content-Encoding', async () => {
   const raw = async (path) => (path.endsWith('lakes.binz') ? new Uint8Array([1, 2, 3, 4]).buffer : null);
   await assert.rejects(loadPieces(onlyA, raw), /Content-Encoding/);
 });
+
+test('streams are asked for only when told to, and then only from the window\'s tiles', async () => {
+  const asked = [];
+  const spy = async (path) => { asked.push(path); return get(path); };
+  const none = await loadPieces({ climate: [A], hydro: [A, B] }, spy);
+  assert.deepEqual(asked.filter((p) => p.includes('streams')), []);
+  assert.equal(none.streams.reachId.length, 0); // an empty set, never the rivers
+  assert.equal(none.streams.indexOfReach(0), -1);
+  asked.length = 0;
+  await loadPieces({ climate: [A], hydro: [A, B] }, spy, null, { streams: false });
+  assert.deepEqual(asked.filter((p) => p.includes('streams')), []);
+  asked.length = 0;
+  await loadPieces({ climate: [A], hydro: [A, B] }, spy, null, { streams: true });
+  assert.deepEqual(asked.filter((p) => p.includes('streams')), [`${A}.streams.binz`]);
+});
+
+test('with the index, a tile whose list lacks "streams" is not asked for its streams', async () => {
+  const asked = [];
+  const spy = async (path) => { asked.push(path); return path.endsWith('.streams.binz') ? null : get(path); };
+  // B's streams are listed but missing: asked for, and an error; A's are not listed: not asked for
+  await assert.rejects(
+    loadPieces(both, spy, { [A]: { pieces: ['climate'] }, [B]: { pieces: ['climate', 'streams'] } }, { streams: true }),
+    /earth_x41_y30\.streams\.binz is listed/,
+  );
+  assert.deepEqual(asked.filter((p) => p.includes('streams')), [`${B}.streams.binz`]);
+  asked.length = 0;
+  const { streams } = await loadPieces(both, spy, { [A]: { pieces: ['climate'] }, [B]: { pieces: ['climate'] } }, { streams: true });
+  assert.deepEqual(asked.filter((p) => p.includes('streams')), []);
+  assert.equal(streams.reachId.length, 0);
+});
+
+test('streams are their own set: the rivers\' reaches never join it', async () => {
+  // A's rivers piece served as its streams: the streams come from A alone, the rivers from A and B
+  const asStreams = async (path) => get(path.replace('.streams.', '.rivers.'));
+  const { rivers, streams } = await loadPieces({ climate: [A], hydro: [A, B] }, asStreams, null, { streams: true });
+  const onlyARivers = (await loadPieces(onlyA, get)).rivers;
+  assert.deepEqual(Array.from(streams.reachId), Array.from(onlyARivers.reachId));
+  assert.ok(rivers.reachId.length > streams.reachId.length);
+});

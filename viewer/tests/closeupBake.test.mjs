@@ -197,6 +197,34 @@ test('bakeCloseup bakes the six files, and the heights decode', async () => {
   assert.ok(steps.every(([, p], i) => p >= 0 && p <= 1 && (i === 0 || p > steps[i - 1][1])), 'fractions only rise');
 });
 
+test('Earth invents no springs: with no streams listed, a bake has no spring rivers', async () => {
+  const asked = [];
+  const plain = groundServer();
+  const spy = async (path) => { asked.push(path); return plain(path); };
+  const out = await bakeCloseup({ name: 'No Springs', lat: LAT, lon: LON, km: KM }, { getPiece: spy }, OPTS);
+  const rivers = JSON.parse(new TextDecoder().decode(out.files['rivers.json']));
+  assert.deepEqual(rivers.filter((r) => r.source === 'spring'), []);
+  assert.deepEqual(asked.filter((p) => p.includes('streams')), []); // none are listed
+});
+
+test('a bake reads the streams of the window\'s tiles when they are listed', async () => {
+  // The fixture's rivers stand in for streams (the same format): asked for, from the climate tiles only
+  const ids = piecesFor(LAT, LON, KM);
+  const plain = groundServer();
+  const asked = [];
+  const spy = async (path) => {
+    asked.push(path);
+    return path.endsWith('.streams.binz') ? plain(path.replace('.streams.', '.rivers.')) : plain(path);
+  };
+  const listed = withIndex(spy, (index) => {
+    for (const id of ids.climate) index.tiles[id].pieces.push('streams');
+    return index;
+  });
+  const out = await bakeCloseup({ name: 'Streams', lat: LAT, lon: LON, km: KM }, { getPiece: listed }, OPTS);
+  assert.ok(out.meta.riverCount >= 0);
+  assert.deepEqual(asked.filter((p) => p.includes('streams')).sort(), ids.climate.map((id) => `${id}.streams.binz`).sort());
+});
+
 test('open sea: no rivers, no lakes, a flat sea', async () => {
   const out = await bakeCloseup({ name: 'Open Sea', lat: LAT, lon: LON, km: KM }, { getPiece: groundServer({ sea: true, hydro: false }) }, OPTS);
   assert.equal(out.meta.riverCount, 0);

@@ -1,16 +1,23 @@
-// earth_closeup.entering_rivers: the real rivers that flow into a close-up's window from outside,
-// as the points the solver feeds their discharge in at. No three.js or DOM here: this runs under
-// node for the tests.
+// earth_closeup.entering_rivers and stream_starts: the real rivers and streams that flow into a
+// close-up's window from outside, as the points the solver feeds their discharge in at, and where the
+// real streams begin inside it. No three.js or DOM here: this runs under node for the tests.
 
 import { hits, mercToLonLat, shapeToPixels } from './geo.js';
 
 /** @typedef {import('./ndimage.js').Grid} Grid */
 
 export const RIVER_MIN_CMS = 8.0; // earth_hydro.RIVER_MIN_CMS: smaller rivers are not drawn
+export const Q0_CMS = 0.1; // earth_hydro.Q0_CMS: the least discharge kept at 45 km across
+export const STREAM_SNAP_M = 250; // a stream's start is moved to the lowest ground this near
 const ENTRY_DEPTH_PX = 48; // how far inside the window an arriving river is fed in
 const ENTRY_SNAP_PX = 28; // the river lines are about 500 m coarse: look this far for the valley floor
 const SECONDS_PER_YEAR = 3.156e7;
 const MAX_STEPS = 400;
+
+/** earth_hydro.q_min_cms: the least discharge a stream is kept at when `km` of ground is drawn across; 8 from ~402 km. */
+export function qMinCms(km) {
+  return Math.min(RIVER_MIN_CMS, Q0_CMS * (km / 45.0) ** 2);
+}
 
 /** Python's round(): halves go to the even neighbour. */
 function roundHalfEven(x) {
@@ -19,54 +26,90 @@ function roundHalfEven(x) {
 }
 
 /**
+ * earth_closeup._snap_low: [row, column] of the lowest ground in the (2 reach + 1)-pixel square about
+ * (round(y), round(x)), its centre clipped to [reach, n - 1 - reach]; scanned row by row, the first
+ * lowest cell wins.
+ * @param {Grid} elev
+ */
+function snapLow(elev, x, y, reach) {
+  const n = elev.ny, { data } = elev;
+  const r0 = Math.min(Math.max(roundHalfEven(y), reach), n - 1 - reach);
+  const c0 = Math.min(Math.max(roundHalfEven(x), reach), n - 1 - reach);
+  let best = Infinity, rr = r0, cc = c0;
+  for (let dy = -reach; dy <= reach; dy++) {
+    for (let dx = -reach; dx <= reach; dx++) {
+      const e = data[(r0 + dy) * n + (c0 + dx)];
+      if (e < best) { best = e; rr = r0 + dy; cc = c0 + dx; }
+    }
+  }
+  return [rr, cc];
+}
+
+/** The window's bounds, and reach r's vertices as window pixels (x along u, y along v). */
+function windowOf(u, v, net) {
+  const [west, north] = mercToLonLat(u[0], v[0]);
+  const [east, south] = mercToLonLat(u[u.length - 1], v[v.length - 1]);
+  const du = u[1] - u[0], dv = v[1] - v[0];
+  return { bounds: [west, south, east, north], px: (r) => shapeToPixels(net.off, net.xy, r, u[0], du, v[0], dv) };
+}
+
+/**
  * earth_closeup.entering_rivers: each river is followed from where it crosses the window's edge
  * until it is ENTRY_DEPTH_PX inside, then moved to the lowest ground within ENTRY_SNAP_PX.
+ *
+ * With `fedAtEnd` (the streams; Python's `net` given), one more rule: a stream whose next reach is
+ * -1 (it joins a drawn river, or ends) before it is ENTRY_DEPTH_PX inside is fed in at the deepest
+ * vertex of the reaches followed from the edge (the first on a tie, in downstream order), with that
+ * vertex's reach's discharge, if that vertex is at least 1 px inside.
+ *
+ * The discharge is compared with `minCms` in float32, as NumPy compares the stored float32 q with a
+ * Python float: Math.fround(minCms).
  * @param {Grid} elev
  * @param {ArrayLike<number>} u Mercator column positions of the window
  * @param {ArrayLike<number>} v Mercator row positions
  * @param {number} realMPerUnit
- * @param {object} rivers the merged rivers of pieces.js loadPieces
+ * @param {object} rivers the merged rivers (or streams) of pieces.js loadPieces
+ * @param {number} [minCms]
+ * @param {boolean} [fedAtEnd]
  * @returns {Array<{r: number, c: number, q: number, cms: number}>} r, c in 0..1; q in the solver's units
  */
-export function enteringRivers(elev, u, v, realMPerUnit, rivers) {
+export function enteringRivers(elev, u, v, realMPerUnit, rivers, minCms = RIVER_MIN_CMS, fedAtEnd = false) {
   const n = elev.ny;
-  const [west, north] = mercToLonLat(u[0], v[0]);
-  const [east, south] = mercToLonLat(u[u.length - 1], v[v.length - 1]);
-  const du = u[1] - u[0], dv = v[1] - v[0];
-  const px = (r) => shapeToPixels(rivers.off, rivers.xy, r, u[0], du, v[0], dv);
+  const { bounds, px } = windowOf(u, v, rivers);
+  const min32 = Math.fround(minCms);
   const depths = ({ x, y }) => Float64Array.from(x, (xi, k) => Math.min(xi, n - 1 - xi, y[k], n - 1 - y[k])); // negative outside
 
   const found = new Map(); // by reach, in the order found
-  for (const r of hits(rivers.bbox, [west, south, east, north])) {
-    if (rivers.q[r] < RIVER_MIN_CMS) continue;
+  const keep = (reach, x, y) => { if (!found.has(reach)) found.set(reach, { x, y, cms: rivers.q[reach] }); };
+  for (const r of hits(rivers.bbox, bounds)) {
+    if (rivers.q[r] < min32) continue;
     const d = depths(px(r));
     if (d[0] >= 0 || !d.some((x) => x > 0)) continue; // starts inside, or never comes in
     // Follow it downstream, through the reaches after it, until it is well inside
     let cur = r;
+    let best = { depth: -Infinity, x: 0, y: 0, reach: -1 }; // the deepest vertex so far
     for (let guard = 0; guard < MAX_STEPS; guard++) {
       const p = px(cur);
-      const deep = depths(p).findIndex((x) => x >= ENTRY_DEPTH_PX);
+      const dp = depths(p);
+      const deep = dp.findIndex((x) => x >= ENTRY_DEPTH_PX);
       if (deep >= 0) {
-        if (!found.has(cur)) found.set(cur, { x: p.x[deep], y: p.y[deep], cms: rivers.q[cur] });
+        keep(cur, p.x[deep], p.y[deep]);
         break;
       }
-      cur = rivers.indexOfReach(rivers.down[cur]);
+      let i = 0; // np.argmax: the first deepest
+      for (let k = 1; k < dp.length; k++) if (dp[k] > dp[i]) i = k;
+      if (dp[i] > best.depth) best = { depth: dp[i], x: p.x[i], y: p.y[i], reach: cur };
+      // `down` holds global reach indices, -1 at the end (Python's nxt < 0); a reach not in the
+      // loaded pieces lies wholly outside the window, where Python's walk ends with nothing too
+      if (rivers.down[cur] < 0 && fedAtEnd && best.depth >= 1.0) keep(best.reach, best.x, best.y); // joins a drawn river (or ends) before it is well inside
+      cur = rivers.down[cur] < 0 ? -1 : rivers.indexOfReach(rivers.down[cur]);
       if (cur < 0 || !depths(px(cur)).some((x) => x >= 0)) break; // reached the sea (or beyond the loaded pieces), or clipped a corner and left again
     }
   }
 
   const out = [];
-  const { data } = elev;
   for (const f of found.values()) {
-    const r0 = Math.min(Math.max(roundHalfEven(f.y), ENTRY_SNAP_PX), n - 1 - ENTRY_SNAP_PX);
-    const c0 = Math.min(Math.max(roundHalfEven(f.x), ENTRY_SNAP_PX), n - 1 - ENTRY_SNAP_PX);
-    let best = Infinity, rr = r0, cc = c0;
-    for (let dy = -ENTRY_SNAP_PX; dy <= ENTRY_SNAP_PX; dy++) {
-      for (let dx = -ENTRY_SNAP_PX; dx <= ENTRY_SNAP_PX; dx++) {
-        const e = data[(r0 + dy) * n + (c0 + dx)];
-        if (e < best) { best = e; rr = r0 + dy; cc = c0 + dx; }
-      }
-    }
+    const [rr, cc] = snapLow(elev, f.x, f.y, ENTRY_SNAP_PX);
     out.push({
       r: rr / (n - 1),
       c: cc / (n - 1),
@@ -76,4 +119,46 @@ export function enteringRivers(elev, u, v, realMPerUnit, rivers) {
     });
   }
   return out;
+}
+
+/**
+ * earth_closeup.stream_starts: where the real streams begin in the window, as {r, c (0..1), cms},
+ * largest cms first (a stable sort: ties keep ascending reach order).
+ *
+ * A start is the head (first vertex) of a reach r with q[r] >= minCms that no reach s with
+ * q[s] >= minCms flows into, of the reaches whose bbox meets the window, in ascending order. Python
+ * asks this over the whole network (its up lists); here it is asked over the loaded reaches, through
+ * `down`: no loaded s with q[s] >= minCms has indexOfReach(down[s]) === r. The two agree, because a
+ * reach flowing into r ends at r's head, which is in the window, so its bbox meets the window and the
+ * window's tiles hold it. A head outside the window (0 <= x, y <= n - 1 in window pixels) is not a
+ * start; the head is moved to the lowest ground within ceil(STREAM_SNAP_M / realMPerPx) px. Starts
+ * in lakes or the sea are left in: the solver skips them. q is compared in float32, as NumPy does.
+ * @param {Grid} elev
+ * @param {ArrayLike<number>} u Mercator column positions of the window
+ * @param {ArrayLike<number>} v Mercator row positions
+ * @param {number} realMPerPx
+ * @param {number} minCms
+ * @param {object} streams the merged streams of pieces.js loadPieces
+ * @returns {Array<{r: number, c: number, cms: number}>}
+ */
+export function streamStarts(elev, u, v, realMPerPx, minCms, streams) {
+  const n = elev.ny;
+  const { bounds, px } = windowOf(u, v, streams);
+  const reach = Math.ceil(STREAM_SNAP_M / realMPerPx);
+  const min32 = Math.fround(minCms);
+  const fed = new Uint8Array(streams.q.length);
+  for (let s = 0; s < streams.q.length; s++) {
+    if (streams.q[s] < min32 || streams.down[s] < 0) continue;
+    const r = streams.indexOfReach(streams.down[s]);
+    if (r >= 0) fed[r] = 1;
+  }
+  const out = [];
+  for (const r of hits(streams.bbox, bounds)) {
+    if (streams.q[r] < min32 || fed[r]) continue;
+    const { x: [x], y: [y] } = px(r);
+    if (!(x >= 0 && x <= n - 1 && y >= 0 && y <= n - 1)) continue;
+    const [rr, cc] = snapLow(elev, x, y, reach);
+    out.push({ r: rr / (n - 1), c: cc / (n - 1), cms: streams.q[r] });
+  }
+  return out.sort((a, b) => b.cms - a.cms);
 }

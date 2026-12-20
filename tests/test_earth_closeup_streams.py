@@ -109,3 +109,32 @@ def test_order_largest_first():
     starts = ec.stream_starts(BOWL, U, V, 250.0, 0.1, net)
     assert [s["cms"] for s in starts] == [2.0, 2.0, 1.0, 0.5]
     assert [_at(s) for s in starts[:2]] == [(11, 49), (49, 49)]  # a tie keeps the reaches' order
+
+
+def test_stream_fed_at_end_through_two_reaches():
+    # A stream that crosses in from the west and walks two reaches before it joins a drawn river
+    # (down -1), never ENTRY_DEPTH_PX in. Its deepest vertex, 20 px in, is the end of the first reach
+    # and the head of the second (a tie: the first found, in the first reach, wins): fed in there,
+    # with the first reach's discharge, not the second's
+    net = _net(
+        [
+            ([(-10, 32), (15, 32), (20, 20)], 0.5, 1),
+            ([(20, 20), (8, 10), (3, -5)], 0.8, -1),
+        ]
+    )
+    arriving = ec.entering_rivers(BOWL, U, V, 10.0, min_cms=0.1, net=net)
+    assert len(arriving) == 1
+    assert arriving[0]["cms"] == np.float32(0.5)
+    assert _at(arriving[0]) == (32, 32)
+    # Above 0.5 m3/s only the second reach counts, and it starts inside: no stream arrives
+    assert ec.entering_rivers(BOWL, U, V, 10.0, min_cms=0.6, net=net) == []
+    # Neither head is a start: the first is outside, the second is fed by the first
+    assert ec.stream_starts(BOWL, U, V, 50.0, 0.1, net) == []
+
+
+def test_discharge_compared_in_float32():
+    # q is stored as float32 and NumPy compares it with min_cms in float32: a min_cms a hair above
+    # the stored 0.3 (that rounds to it in float32) still keeps the reach, as a start and arriving
+    m = float(np.float32(0.3)) + 1e-12
+    assert len(ec.stream_starts(BOWL, U, V, 50.0, m, _net([([(32, 32), (40, 32)], 0.3, -1)]))) == 1
+    assert len(ec.entering_rivers(BOWL, U, V, 10.0, min_cms=m, net=_net([([(-10, 32), (5, 31), (20, 30)], 0.3, -1)]))) == 1

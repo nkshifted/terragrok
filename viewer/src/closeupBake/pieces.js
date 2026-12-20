@@ -1,5 +1,5 @@
-// Reads the data pieces experiments/closeup_pieces.py cuts per Earth tile (lakes, rivers, CHELSA
-// climate) and merges them into the same arrays the Python bake gets from earth_hydro and
+// Reads the data pieces experiments/closeup_pieces.py cuts per Earth tile (lakes, rivers, streams,
+// CHELSA climate) and merges them into the same arrays the Python bake gets from earth_hydro and
 // earth_closeup.read_climate. The byte layouts are documented in that script's docstring; each
 // piece is stored gzipped as <tileId>.<kind>.binz. No three.js or DOM here: this runs under node for
 // the tests.
@@ -215,8 +215,14 @@ export function limitConcurrency(fn, n = MAX_IN_FLIGHT) {
  * piece, or null when there is no such piece. With `listed` (index7.json's `tiles`), only the pieces
  * it lists are asked for, and a listed piece that comes back null is an error. Lakes, rivers and
  * reaches that straddle tiles appear once.
+ *
+ * With `{ streams: true }` the streams (HydroRIVERS' reaches below the map's rivers, in the rivers'
+ * byte format) are fetched too, from the climate tiles: a stream is fed in or starts only where it
+ * meets the window, and a reach is in every tile its bbox touches. Their reach ids index the streams
+ * network, not the rivers', so the two sets are never merged. Without it `streams` is an empty set.
+ * @returns {Promise<{lakes: object, rivers: object, streams: object, climate: object[]}>}
  */
-export async function loadPieces({ climate: climateTiles, hydro: hydroTiles }, get, listed = null) {
+export async function loadPieces({ climate: climateTiles, hydro: hydroTiles }, get, listed = null, { streams = false } = {}) {
   const fetchKind = (tiles, kind, parse) => Promise.all(tiles.map(async (id) => {
     if (listed && !listed[id]?.pieces?.includes(kind)) return null;
     const path = `${id}.${kind}.${PIECE_EXT}`;
@@ -236,14 +242,16 @@ export async function loadPieces({ climate: climateTiles, hydro: hydroTiles }, g
     }
     return parse(raw.buffer.slice(raw.byteOffset, raw.byteOffset + raw.byteLength));
   }));
-  const [lakes, rivers, climate] = await Promise.all([
+  const [lakes, rivers, streamPieces, climate] = await Promise.all([
     fetchKind(climateTiles, 'lakes', parseLakes),
     fetchKind(hydroTiles, 'rivers', parseRivers),
+    streams ? fetchKind(climateTiles, 'streams', parseRivers) : [],
     fetchKind(climateTiles, 'climate', parseClimate),
   ]);
   return {
     lakes: mergeLakes(lakes.filter(Boolean)),
     rivers: mergeRivers(rivers.filter(Boolean)),
+    streams: mergeRivers(streamPieces.filter(Boolean)),
     climate: climate.filter(Boolean),
   };
 }

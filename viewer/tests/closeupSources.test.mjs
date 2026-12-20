@@ -2,7 +2,10 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { gzipSync } from 'node:zlib';
 
-import { enteringRivers, RIVER_MIN_CMS } from '../src/closeupBake/arriving.js';
+import {
+  enteringRivers, qMinCms, Q0_CMS, RIVER_MIN_CMS, STREAM_SNAP_M, streamStarts,
+} from '../src/closeupBake/arriving.js';
+import { mercLat } from '../src/closeupBake/detMath.js';
 import { readClimate } from '../src/closeupBake/climate.js';
 import { fillPolygon, realLakes } from '../src/closeupBake/lakes.js';
 import { mercToLonLat, pyMod1 } from '../src/closeupBake/geo.js';
@@ -129,4 +132,140 @@ test('geo: the window\'s Mercator and degree arithmetic is Python\'s, operation 
   for (const [v, lat] of [[0.3004, 58.15037566955961], [0.3008, 58.074306918179936], [0.3013, 57.978992529106904]]) {
     assert.equal(mercToLonLat(0.5, v)[1], lat, `v ${v}`);
   }
+});
+
+// The streams (HydroRIVERS below the map's rivers): the same synthetic networks and answers as
+// tests/test_earth_closeup_streams.py, served as a `streams` piece and read through loadPieces
+const SN = 64;
+const [SU0, SV0, SDU] = [0.53, 0.33, 1e-5]; // about 400 m a pixel; only the pixel positions matter here
+const SU = Float64Array.from({ length: SN }, (_, i) => SU0 + i * SDU);
+const SV = Float64Array.from({ length: SN }, (_, i) => SV0 + i * SDU);
+// A bowl: lowest at the middle pixel, rising every way
+const BOWL = { data: Float32Array.from({ length: SN * SN }, (_, k) => (Math.floor(k / SN) - 32) ** 2 + ((k % SN) - 32) ** 2), ny: SN, nx: SN };
+const SECONDS_PER_YEAR = 3.156e7;
+
+/** A rivers-format piece (closeup_pieces.py) of reaches given as (pixel vertices, q, index of the next reach or -1). */
+function streamsPiece(reaches) {
+  const nPts = reaches.reduce((a, [p]) => a + p.length, 0);
+  const n = reaches.length;
+  const buf = new ArrayBuffer(12 + 4 * (n + n + (n + 1) + 4 * n + n + 2 * nPts));
+  new Uint32Array(buf, 0, 3).set([0x56524754, n, nPts]);
+  let pos = 12;
+  const take = (Type, len) => { const a = new Type(buf, pos, len); pos += 4 * len; return a; };
+  const [id, down, off, bbox, q, xy] = [take(Int32Array, n), take(Int32Array, n), take(Int32Array, n + 1), take(Float32Array, 4 * n), take(Float32Array, n), take(Float32Array, 2 * nPts)];
+  reaches.forEach(([pts, qq, d], r) => {
+    id[r] = r; // global reach index, as in load_streams()
+    down[r] = d;
+    q[r] = qq;
+    off[r + 1] = off[r] + pts.length;
+    const ll = pts.map(([x, y]) => [(SU0 + x * SDU) * 360.0 - 180.0, mercLat(SV0 + y * SDU)]);
+    bbox.set([Math.min(...ll.map((a) => a[0])), Math.min(...ll.map((a) => a[1])), Math.max(...ll.map((a) => a[0])), Math.max(...ll.map((a) => a[1]))], 4 * r);
+    ll.forEach(([lon, lat], k) => xy.set([lon, lat], 2 * (off[r] + k)));
+  });
+  return new Uint8Array(buf);
+}
+
+/** The merged streams loadPieces makes of those reaches. */
+async function streamNet(reaches) {
+  const z = gzipSync(streamsPiece(reaches));
+  const one = async (path) => (path === 't.streams.binz' ? z.buffer.slice(z.byteOffset, z.byteOffset + z.length) : null);
+  return (await loadPieces({ climate: ['t'], hydro: [] }, one, null, { streams: true })).streams;
+}
+
+const at = (s) => [Math.round(s.r * (SN - 1)), Math.round(s.c * (SN - 1))];
+
+test('qMinCms is earth_hydro.q_min_cms: 0.1 m3/s at 45 km, 8 from about 402 km', () => {
+  assert.equal(Q0_CMS, 0.1);
+  assert.equal(STREAM_SNAP_M, 250);
+  // Python's values, to the bit
+  assert.equal(qMinCms(8), 0.003160493827160494);
+  assert.equal(qMinCms(20), 0.019753086419753086);
+  assert.equal(qMinCms(45), 0.1);
+  assert.equal(qMinCms(100), 0.49382716049382724);
+  assert.equal(qMinCms(400), 7.901234567901236);
+  assert.equal(qMinCms(402.5), 8);
+  assert.equal(qMinCms(500), 8);
+});
+
+test('streamStarts: the start is the head of the first reach that carries min_cms', async () => {
+  const net = await streamNet([
+    [[[10, 32], [20, 32]], 0.05, 1], // a: too small
+    [[[32, 32], [40, 32]], 0.3, 2], // b: the first that carries min_cms
+    [[[40, 32], [50, 40]], 1.0, -1], // c: fed by b, so not a start
+  ]);
+  const starts = streamStarts(BOWL, SU, SV, 50.0, 0.1, net);
+  assert.equal(starts.length, 1);
+  assert.deepEqual(at(starts[0]), [32, 32]);
+  assert.equal(starts[0].cms, Math.fround(0.3));
+});
+
+test('streamStarts: a head outside the window is not a start', async () => {
+  const net = await streamNet([[[[-10, 32], [20, 32]], 0.5, -1]]);
+  assert.deepEqual(streamStarts(BOWL, SU, SV, 50.0, 0.1, net), []);
+});
+
+test('streamStarts: a start is moved to the lowest ground within STREAM_SNAP_M', async () => {
+  // 50 m a pixel: the snap reaches ceil(250 / 50) = 5 pixels
+  const net = await streamNet([
+    [[[36, 32], [36, 20]], 0.5, -1], // the bowl's floor is 4 px away: reached
+    [[[45, 32], [50, 32]], 0.4, -1], // 13 px away: only as far as 40
+    [[[1, 1], [3, 3]], 0.3, -1], // at the edge: the square is kept in the grid, centred at (5, 5)
+  ]);
+  assert.deepEqual(streamStarts(BOWL, SU, SV, 50.0, 0.1, net).map(at), [[32, 32], [32, 40], [10, 10]]);
+  // 251 m a pixel: the snap reaches ceil(250 / 251) = 1 pixel
+  assert.deepEqual(streamStarts(BOWL, SU, SV, 251.0, 0.1, net).map(at), [[32, 35], [32, 44], [2, 2]]);
+});
+
+test('enteringRivers: a stream that joins a drawn river before it is well inside is still fed in', async () => {
+  // It crosses in from the west and joins a drawn river (down -1) 20 px inside, before it is
+  // ENTRY_DEPTH_PX in: fed in at its deepest point, then to the valley floor
+  const net = await streamNet([[[[-10, 32], [5, 31], [20, 30]], 0.5, -1]]);
+  const arriving = enteringRivers(BOWL, SU, SV, 10.0, net, 0.1, true);
+  assert.equal(arriving.length, 1);
+  assert.equal(arriving[0].cms, Math.fround(0.5));
+  assert.equal(arriving[0].q, (arriving[0].cms * SECONDS_PER_YEAR) / 10.0 ** 2);
+  assert.deepEqual(at(arriving[0]), [32, 32]);
+  assert.deepEqual(streamStarts(BOWL, SU, SV, 50.0, 0.1, net), []); // its head is outside: not a start too
+  // A stream that ends right at the edge (less than a pixel inside) is not fed in
+  const edge = await streamNet([[[[-10, 32], [0.5, 32]], 0.5, -1]]);
+  assert.deepEqual(enteringRivers(BOWL, SU, SV, 10.0, edge, 0.1, true), []);
+  // The map's rivers keep today's rule: no feeding at the end
+  const big = await streamNet([[[[-10, 32], [5, 31], [20, 30]], 9.0, -1]]);
+  assert.deepEqual(enteringRivers(BOWL, SU, SV, 10.0, big), []);
+});
+
+test('enteringRivers: fed at its end through two reaches, at the first deepest vertex, with that reach\'s discharge', async () => {
+  // Its deepest vertex, 20 px in, ends the first reach and heads the second (a tie: the first
+  // found, in the first reach, wins): fed in there with the first reach's discharge
+  const net = await streamNet([
+    [[[-10, 32], [15, 32], [20, 20]], 0.5, 1],
+    [[[20, 20], [8, 10], [3, -5]], 0.8, -1],
+  ]);
+  const arriving = enteringRivers(BOWL, SU, SV, 10.0, net, 0.1, true);
+  assert.equal(arriving.length, 1);
+  assert.equal(arriving[0].cms, Math.fround(0.5));
+  assert.deepEqual(at(arriving[0]), [32, 32]);
+  // Above 0.5 m3/s only the second reach counts, and it starts inside: no stream arrives
+  assert.deepEqual(enteringRivers(BOWL, SU, SV, 10.0, net, 0.6, true), []);
+  // Neither head is a start: the first is outside, the second is fed by the first
+  assert.deepEqual(streamStarts(BOWL, SU, SV, 50.0, 0.1, net), []);
+});
+
+test('streamStarts: largest first; a tie keeps the reaches\' order', async () => {
+  const net = await streamNet([
+    [[[10, 10], [12, 12]], 0.5, -1],
+    [[[50, 10], [52, 12]], 2.0, -1],
+    [[[10, 50], [12, 52]], 1.0, -1],
+    [[[50, 50], [52, 52]], 2.0, -1],
+  ]);
+  const starts = streamStarts(BOWL, SU, SV, 250.0, 0.1, net);
+  assert.deepEqual(starts.map((s) => s.cms), [2.0, 2.0, 1.0, 0.5]);
+  assert.deepEqual(starts.slice(0, 2).map(at), [[11, 49], [49, 49]]);
+});
+
+test('discharge is compared with min_cms in float32, as NumPy does', async () => {
+  // A min_cms a hair above the stored 0.3 (that rounds to it in float32) still keeps the reach
+  const m = Math.fround(0.3) + 1e-12;
+  assert.equal(streamStarts(BOWL, SU, SV, 50.0, m, await streamNet([[[[32, 32], [40, 32]], 0.3, -1]])).length, 1);
+  assert.equal(enteringRivers(BOWL, SU, SV, 10.0, await streamNet([[[[-10, 32], [5, 31], [20, 30]], 0.3, -1]]), m, true).length, 1);
 });
