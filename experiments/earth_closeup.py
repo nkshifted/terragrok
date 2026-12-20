@@ -44,7 +44,7 @@ import earth_copernicus  # noqa: E402
 from earth_grid import EARTH_CIRCUMFERENCE_M, MAX_LAT_DEG, WORLD_SPAN_M  # noqa: E402
 from earth_ice import apply_ice, ice_at  # noqa: E402
 import earth_source  # noqa: E402
-from earth_hydro import RIVER_MIN_CMS, _hits, load_lakes, load_rivers  # noqa: E402
+from earth_hydro import RIVER_MIN_CMS, _hits, load_lakes, load_rivers, load_streams, q_min_cms  # noqa: E402
 from paths import VIEWER_WORLDS_DIR  # noqa: E402
 from tile_pack import pack_heights, pack_planes  # noqa: E402
 
@@ -180,10 +180,40 @@ def real_lakes(elev: np.ndarray, u: np.ndarray, v: np.ndarray, units_per_m: floa
 
 ENTRY_DEPTH_PX = 48  # how far inside the window an arriving river is fed in
 ENTRY_SNAP_PX = 28  # the river lines are about 500 m coarse: look this far for the valley floor
+STREAM_SNAP_M = 250  # a stream's start is moved to the lowest ground this near (in pixels: ceil(STREAM_SNAP_M / m per px))
 SECONDS_PER_YEAR = 3.156e7
 
 
-def entering_rivers(elev: np.ndarray, u: np.ndarray, v: np.ndarray, real_m_per_unit: float) -> list[dict]:
+def _reach_px(net: dict, r: int, u: np.ndarray, v: np.ndarray) -> np.ndarray:
+    """Reach r's vertices as (x, y) window pixels (float64; x along u, y along v)."""
+    ll = net["xy"][net["off"][r] : net["off"][r + 1]].astype(np.float64)
+    mu = (ll[:, 0] + 180.0) / 360.0
+    mv = det_math.merc_v(np.clip(ll[:, 1], -85.0, 85.0))
+    return np.stack([(mu - u[0]) / (u[1] - u[0]), (mv - v[0]) / (v[1] - v[0])], axis=1)
+
+
+def _depth(p: np.ndarray, n: int) -> np.ndarray:
+    """How many pixels inside an n-pixel window each (x, y) is; negative outside."""
+    return np.minimum(np.minimum(p[:, 0], n - 1 - p[:, 0]), np.minimum(p[:, 1], n - 1 - p[:, 1]))
+
+
+def _snap_low(elev: np.ndarray, x: float, y: float, reach: int) -> tuple[int, int]:
+    """(row, column) of the lowest ground in the (2 reach + 1)-pixel square about (round(y), round(x)).
+
+    round() is Python's (halves to the even neighbour). The centre is clipped to [reach, n - 1 - reach]
+    so the square stays in the grid. The square is scanned row by row, top to bottom and left to right,
+    and the first lowest cell wins."""
+    n = elev.shape[0]
+    yy, xx = np.mgrid[-reach : reach + 1, -reach : reach + 1]
+    r0 = int(np.clip(round(y), reach, n - 1 - reach))
+    c0 = int(np.clip(round(x), reach, n - 1 - reach))
+    k = int(np.argmin(elev[r0 + yy, c0 + xx]))
+    return r0 + int(yy.ravel()[k]), c0 + int(xx.ravel()[k])
+
+
+def entering_rivers(
+    elev: np.ndarray, u: np.ndarray, v: np.ndarray, real_m_per_unit: float, min_cms: float = RIVER_MIN_CMS, net: dict | None = None
+) -> list[dict]:
     """Real rivers that flow into the window from outside, as points for the solver to feed
     their real discharge in at: {r, c (0..1), q (the solver's units), cms}.
 
@@ -191,24 +221,37 @@ def entering_rivers(elev: np.ndarray, u: np.ndarray, v: np.ndarray, real_m_per_u
     Each river is followed from where it crosses the edge until it is ENTRY_DEPTH_PX inside
     (water fed in at the edge itself would run straight back out), then moved to the lowest
     ground nearby, since the lines do not sit in the valleys at this scale.
+
+    `net` defaults to the map's rivers (load_rivers) and `min_cms` to theirs. Given a network
+    (the streams, load_streams), one more rule applies: a stream whose next reach is -1 (it joins
+    a drawn river, or ends) before it is ENTRY_DEPTH_PX inside is fed in at the deepest vertex of
+    the reaches followed from the edge (first such vertex on a tie, in downstream order), with that
+    vertex's reach's discharge, if that vertex is at least 1 px inside.
+
+    In full, for porting: reaches r whose bbox meets the window, in ascending index order, with
+    q[r] >= min_cms, first vertex outside (depth < 0) and some vertex inside (depth > 0), are
+    followed through `down` (at most 400 reaches): the first vertex at depth >= ENTRY_DEPTH_PX
+    feeds in, keyed by its reach (a reach reached twice feeds in once, at the first point found);
+    a next reach of -1 ends the walk (with the rule above when `net` is given); a next reach
+    wholly outside the window ends it with nothing. The points then go through _snap_low with
+    ENTRY_SNAP_PX, in the order they were first found.
     """
-    net = load_rivers()
+    feed_at_end = net is not None
+    if net is None:
+        net = load_rivers()
     n = elev.shape[0]
     west, north = _lonlat(u[0], v[0])
     east, south = _lonlat(u[-1], v[-1])
 
     def px(r: int) -> np.ndarray:
-        ll = net["xy"][net["off"][r] : net["off"][r + 1]].astype(np.float64)
-        mu = (ll[:, 0] + 180.0) / 360.0
-        mv = det_math.merc_v(np.clip(ll[:, 1], -85.0, 85.0))
-        return np.stack([(mu - u[0]) / (u[1] - u[0]), (mv - v[0]) / (v[1] - v[0])], axis=1)  # x, y
+        return _reach_px(net, r, u, v)
 
     def depth(p: np.ndarray) -> np.ndarray:  # pixels inside the window; negative outside
-        return np.minimum(np.minimum(p[:, 0], n - 1 - p[:, 0]), np.minimum(p[:, 1], n - 1 - p[:, 1]))
+        return _depth(p, n)
 
     found: dict[int, dict] = {}
     for r in _hits(net["bbox"], (west, south, east, north)):
-        if net["q"][r] < RIVER_MIN_CMS:
+        if net["q"][r] < min_cms:
             continue
         p = px(int(r))
         d = depth(p)
@@ -216,24 +259,29 @@ def entering_rivers(elev: np.ndarray, u: np.ndarray, v: np.ndarray, real_m_per_u
             continue  # starts inside, or never comes in
         # Follow it downstream, through the reaches after it, until it is well inside
         cur, guard = int(r), 0
+        best = (-np.inf, 0.0, 0.0, -1)  # the deepest vertex so far: depth, x, y, reach
         while guard < 400:
             guard += 1
             p = px(cur)
-            deep = np.nonzero(depth(p) >= ENTRY_DEPTH_PX)[0]
+            dp = depth(p)
+            deep = np.nonzero(dp >= ENTRY_DEPTH_PX)[0]
             if len(deep):
                 x, y = p[deep[0]]
                 found.setdefault(cur, {"x": float(x), "y": float(y), "cms": float(net["q"][cur])})
                 break
-            cur = int(net["down"][cur])
+            i = int(np.argmax(dp))
+            if dp[i] > best[0]:
+                best = (float(dp[i]), float(p[i, 0]), float(p[i, 1]), cur)
+            nxt = int(net["down"][cur])
+            if nxt < 0 and feed_at_end and best[0] >= 1.0:
+                # A stream that joins a drawn river (or ends) before it is well inside
+                found.setdefault(best[3], {"x": best[1], "y": best[2], "cms": float(net["q"][best[3]])})
+            cur = nxt
             if cur < 0 or depth(px(cur)).max() < 0.0:
                 break  # reached the sea, or clipped a corner and left again
     out = []
-    yy, xx = np.mgrid[-ENTRY_SNAP_PX : ENTRY_SNAP_PX + 1, -ENTRY_SNAP_PX : ENTRY_SNAP_PX + 1]
     for f in found.values():
-        r0 = int(np.clip(round(f["y"]), ENTRY_SNAP_PX, n - 1 - ENTRY_SNAP_PX))
-        c0 = int(np.clip(round(f["x"]), ENTRY_SNAP_PX, n - 1 - ENTRY_SNAP_PX))
-        k = int(np.argmin(elev[r0 + yy, c0 + xx]))
-        rr, cc = r0 + int(yy.ravel()[k]), c0 + int(xx.ravel()[k])
+        rr, cc = _snap_low(elev, f["x"], f["y"], ENTRY_SNAP_PX)
         out.append(
             {
                 "r": rr / (n - 1),
@@ -244,6 +292,38 @@ def entering_rivers(elev: np.ndarray, u: np.ndarray, v: np.ndarray, real_m_per_u
             }
         )
     return out
+
+
+def stream_starts(elev: np.ndarray, u: np.ndarray, v: np.ndarray, real_m_per_px: float, min_cms: float, net: dict) -> list[dict]:
+    """Where the real streams of `net` begin in the window, as {r, c (0..1), cms}, largest cms first.
+
+    A start is the head (first vertex) of a reach r with q[r] >= min_cms that no reach s with
+    q[s] >= min_cms flows into (down[s] == r, over the whole network, inside the window or not):
+    where the real stream first carries min_cms. Reaches are those whose bbox meets the window's,
+    taken in ascending index order. The head is in the window when 0 <= x <= n - 1 and
+    0 <= y <= n - 1 (x, y in window pixels, as entering_rivers places them); a head outside is not
+    a start (that stream arrives through entering_rivers). The head is moved to the lowest ground
+    within ceil(STREAM_SNAP_M / real_m_per_px) px (_snap_low: the same clipping and scan order as
+    the entering rivers). Starts are then sorted by cms, largest first, with a stable sort (ties
+    keep ascending reach order); cms is the reach's q as stored (float32) widened to a float.
+    Starts in lakes or the sea are left in: the solver skips them.
+    """
+    n = elev.shape[0]
+    west, north = _lonlat(u[0], v[0])
+    east, south = _lonlat(u[-1], v[-1])
+    reach = math.ceil(STREAM_SNAP_M / real_m_per_px)
+    q, up_off, up_idx = net["q"], net["up_off"], net["up_idx"]
+    out = []
+    for r in _hits(net["bbox"], (west, south, east, north)):
+        r = int(r)
+        if q[r] < min_cms or (q[up_idx[up_off[r] : up_off[r + 1]]] >= min_cms).any():
+            continue
+        x, y = _reach_px(net, r, u, v)[0]
+        if not (0.0 <= x <= n - 1 and 0.0 <= y <= n - 1):
+            continue
+        rr, cc = _snap_low(elev, float(x), float(y), reach)
+        out.append({"r": rr / (n - 1), "c": cc / (n - 1), "cms": float(q[r])})
+    return sorted(out, key=lambda s: -s["cms"])
 
 
 def bake_closeup(
@@ -304,7 +384,15 @@ def bake_closeup(
 
     inland = None if inland_pad is None else np.ascontiguousarray(inland_pad[crop, crop])
     hydro_prof = compute_biome_hydrology_profile(elev, temp_c, precip_mm, (n / 512.0) ** 2)
+    # Big rivers arrive from the map's network; the real streams (load_streams) down to q_min_cms(km)
+    # arrive, and start, from the streams. Earth invents no streams: the starts are [] when q_min is 8.
+    qm = q_min_cms(km)
     arriving = entering_rivers(elev, u[crop], v[crop], real_m_per_unit)
+    starts: list[dict] = []
+    if qm < RIVER_MIN_CMS:
+        streams = load_streams()
+        arriving += entering_rivers(elev, u[crop], v[crop], real_m_per_unit, min_cms=qm, net=streams)
+        starts = stream_starts(elev, u[crop], v[crop], real_m_per_px, qm, streams)
     carved, riv_u8, lak_u8, lakes_data, rivers_data, lake_grid = solve_hydrology_multires(
         elev=elev,
         world_span_m=WORLD_SPAN_M,
@@ -313,9 +401,11 @@ def bake_closeup(
         lake_seed=(lake_mask, lake_level),
         inflow_points=arriving,
         inland=inland,
+        start_points=starts,
     )
     for f in arriving:
-        print(f"  river arriving with {f['cms']:.0f} m3/s, fed in at row {f['r']:.2f}, column {f['c']:.2f}", flush=True)
+        print(f"  river arriving with {f['cms']:.1f} m3/s, fed in at row {f['r']:.2f}, column {f['c']:.2f}", flush=True)
+    print(f"  {len(starts)} stream starts of at least {qm:.2f} m3/s", flush=True)
     if inland is not None:  # tells the explorer the sea is not here (INLAND_MASK in earth_bake.py)
         lak_u8 = np.maximum(lak_u8, np.where(inland, INLAND_MASK, 0).astype(np.uint8))
     carved, _salt = dry_landlocked_basins(carved, lak_u8)
