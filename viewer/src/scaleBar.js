@@ -1,6 +1,7 @@
 // The isometric view's scale bar: how far a stretch of the screen is on the ground, as on a paper
 // map. No three.js or DOM here (main.js measures the view and draws the bar): it runs under node.
 import { EARTH_GRID, EARTH_WORLD_SPAN } from './earthGrid.js';
+import { FOOT_M, MILE_M, loadChoice, saveChoice } from './units.js';
 
 const EARTH_CIRCUMFERENCE_M = 40_075_017.0; // earth_grid.EARTH_CIRCUMFERENCE_M
 
@@ -23,9 +24,6 @@ export function groundMetresPerUnit(meta, lat) {
 export function formatDistance(metres) {
   return metres >= 1000 ? `${+(metres / 1000).toPrecision(3)} km` : `${+metres.toPrecision(3)} m`;
 }
-
-const FOOT_M = 0.3048;
-const MILE_M = 1609.344;
 
 /** The longest 1, 2 or 5 times a power of ten that is at most `most`. */
 function niceStep(most) {
@@ -61,17 +59,9 @@ const UNITS_KEY = 'terragrok.scaleUnits';
 
 /** The scale bar's units as last chosen in this browser: 'imperial' or 'metric' (the default). */
 export function loadScaleUnits(storage = globalThis.localStorage) {
-  try {
-    return storage?.getItem(UNITS_KEY) === 'imperial' ? 'imperial' : 'metric';
-  } catch {
-    return 'metric';
-  }
+  return loadChoice(UNITS_KEY, ['metric', 'imperial'], storage);
 }
 
 export function saveScaleUnits(units, storage = globalThis.localStorage) {
-  try {
-    storage?.setItem(UNITS_KEY, units);
-  } catch {
-    // Private mode or storage full: the choice just lasts this visit
-  }
+  saveChoice(UNITS_KEY, units, storage);
 }

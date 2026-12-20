@@ -370,6 +370,23 @@ button.pill {
   gap: 2px;
 }
 
+/* A readout that switches units when clicked (Elevation, Temp) */
+.stat-toggle {
+  margin: -3px -6px;
+  padding: 3px 6px;
+  border: none;
+  border-radius: 6px;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.stat-toggle:hover,
+.stat-toggle:focus-visible {
+  background: rgba(148, 163, 184, 0.16);
+}
+
 .stat .k {
   font-size: 9.5px;
   text-transform: uppercase;

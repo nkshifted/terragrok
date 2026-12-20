@@ -61,6 +61,7 @@ import {
 } from './mapLabels.js';
 import { MINIMAP_WIDTHS_M, clampZoom, createMinimap, loadMinimapSettings, saveMinimapSettings, zoomButtons } from './minimap.js';
 import { groundMetresPerUnit, loadScaleUnits, niceScale, saveScaleUnits } from './scaleBar.js';
+import { formatElevation, formatTemperature, loadChoice, saveChoice } from './units.js';
 
 // ---------- Renderer & Scene ----------
 const canvas = document.getElementById('scene');
@@ -2319,6 +2320,40 @@ const elElev = document.getElementById('stat-elev');
 const elSlope = document.getElementById('stat-slope');
 const elTemp = document.getElementById('stat-temp');
 const elZone = document.getElementById('stat-zone');
+
+// Elevation and Temp switch units when clicked; each choice is remembered in this browser
+const readoutUnits = {
+  elev: loadChoice('terragrok.elevUnits', ['metric', 'imperial']),
+  temp: loadChoice('terragrok.tempUnits', ['C', 'F']),
+};
+function installUnitToggle(id, hint, flip) {
+  const el = document.getElementById(id);
+  if (!el) return;
+  const showHint = () => (el.title = hint());
+  showHint();
+  el.addEventListener('click', () => {
+    flip();
+    showHint();
+    if (world) updateTelemetry();
+    el.blur(); // so Space keeps working as the view's key
+  });
+}
+installUnitToggle(
+  'toggle-elev',
+  () => (readoutUnits.elev === 'imperial' ? 'Click to show metres' : 'Click to show feet'),
+  () => {
+    readoutUnits.elev = readoutUnits.elev === 'imperial' ? 'metric' : 'imperial';
+    saveChoice('terragrok.elevUnits', readoutUnits.elev);
+  }
+);
+installUnitToggle(
+  'toggle-temp',
+  () => (readoutUnits.temp === 'F' ? 'Click to show Celsius' : 'Click to show Fahrenheit'),
+  () => {
+    readoutUnits.temp = readoutUnits.temp === 'F' ? 'C' : 'F';
+    saveChoice('terragrok.tempUnits', readoutUnits.temp);
+  }
+);
 const elCompassRose = document.getElementById('compass-rose');
 const elCompassHeading = document.getElementById('compass-heading');
 
@@ -2735,7 +2770,7 @@ function updateTelemetry() {
     const where = explorerLatLon(pt.x, pt.z);
     if (where) shownM /= readoutReliefFactor(where.lat, Boolean(clim && clim.alpha < 254.5), groundIsLand, relief);
   }
-  elElev.textContent = `${Math.round(shownM).toLocaleString('en-US')} m`;
+  elElev.textContent = formatElevation(shownM, readoutUnits.elev);
   updateCloseupLink();
   const where = explorerLatLon(pt.x, pt.z);
   const elHere = document.getElementById('geo-here');
@@ -2746,7 +2781,7 @@ function updateTelemetry() {
   }
   elSlope.textContent = `${Math.round(slope)}°`;
   if (elTemp) {
-    elTemp.textContent = clim ? `${Math.round(clim.tempC)}°C` : '—';
+    elTemp.textContent = clim ? formatTemperature(clim.tempC, readoutUnits.temp) : '—';
   }
   elActivity.textContent = player.activity;
   elActivity.className = 'v badge';
