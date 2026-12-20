@@ -80,8 +80,10 @@ The user picked 1.
     asks only for the kinds it knows (`lakes`, `rivers`, `climate`), so it ignores the new kind:
     no index version bump, and the live site keeps working while the pieces are uploaded and
     before the new bake is deployed.
-  - The bake merges the window's streams with its rivers by reach id (ids are global), so `down`
-    links between the two sets work.
+  - The two sets are not merged: a piece's reach ids index its own network (`pack_rivers` writes
+    indices, not HydroRIVERS ids), and a stream's `down` is -1 where it flows into a drawn river.
+    Starts and small arriving streams come from the streams set; big arriving rivers from the
+    rivers set, as today.
   - The builder reports the size of the streams pieces (total, and the biggest tile) before the
     upload. A tile's streams piece over about 5 MB is a reason to stop and ask.
 - Upload the new pieces and the updated index7.json (with the user's go-ahead), then deploy the
