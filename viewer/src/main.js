@@ -60,6 +60,7 @@ import {
   waterBoost,
 } from './mapLabels.js';
 import { MINIMAP_WIDTHS_M, clampZoom, createMinimap, loadMinimapSettings, saveMinimapSettings, zoomButtons } from './minimap.js';
+import { groundMetresPerUnit, niceScale } from './scaleBar.js';
 
 // ---------- Renderer & Scene ----------
 const canvas = document.getElementById('scene');
@@ -2852,6 +2853,7 @@ function animate() {
   renderer.render(scene, camera);
   if (world && minimapShowing()) drawMinimap();
   if (world) updateMapLabels();
+  updateScaleBar();
 }
 
 // ---------- Minimap (minimap.js) ----------
@@ -2974,9 +2976,7 @@ document.querySelectorAll('[data-names]').forEach((b) =>
 
 /** Kilometres of real ground to one world unit, where the view is looking. */
 function kmPerUnit(lat) {
-  const c = world?.meta?.closeup;
-  if (c) return c.km / EARTH_WORLD_SPAN;
-  return (40075.017 / (EARTH_GRID * EARTH_WORLD_SPAN)) * Math.cos((lat * Math.PI) / 180);
+  return groundMetresPerUnit(world?.meta, lat) / 1000;
 }
 
 /** Where a name is in this world, standing on the ground (the sea's surface over water), or null
@@ -3142,6 +3142,45 @@ function updateMapLabels() {
     } else {
       minimapLabelView.clear();
     }
+  }
+}
+
+// ---------- Scale bar (scaleBar.js): in the isometric view, how far a stretch of screen is ----------
+const elScaleBar = document.getElementById('scale-bar');
+const elScaleLine = elScaleBar?.querySelector('.scale-bar-line');
+const elScaleLabel = elScaleBar?.querySelector('.scale-bar-label');
+const SCALE_BAR_MAX_PX = 140;
+const scaleA = new THREE.Vector3();
+const scaleB = new THREE.Vector3();
+const scaleRight = new THREE.Vector3();
+let scaleShown = '';
+
+/** Measure the ground across the screen's middle, along the screen's horizontal (where the view
+ *  is not foreshortened), and size the bar to it. Call after the frame is drawn. */
+function updateScaleBar() {
+  if (!elScaleBar) return;
+  let bar = null;
+  if (world && state.camMode === 'diorama') {
+    scaleRight.setFromMatrixColumn(camera.matrixWorld, 0);
+    scaleRight.y = 0;
+    if (scaleRight.lengthSq() > 1e-9) {
+      scaleRight.normalize();
+      const c = camRig.dioramaCenter;
+      const len = camRig.dioramaDist * 0.1;
+      scaleA.copy(c).project(camera);
+      scaleB.copy(c).addScaledVector(scaleRight, len).project(camera);
+      const px = Math.hypot(((scaleB.x - scaleA.x) * window.innerWidth) / 2, ((scaleB.y - scaleA.y) * window.innerHeight) / 2);
+      const where = explorerLatLon(c.x, c.z);
+      if (px > 0) bar = niceScale((len * groundMetresPerUnit(world.meta, where?.lat)) / px, SCALE_BAR_MAX_PX);
+    }
+  }
+  const key = bar ? `${bar.label}|${Math.round(bar.px)}` : '';
+  if (key === scaleShown) return;
+  scaleShown = key;
+  elScaleBar.hidden = !bar;
+  if (bar) {
+    elScaleLine.style.width = `${Math.round(bar.px)}px`;
+    elScaleLabel.textContent = bar.label;
   }
 }
 
