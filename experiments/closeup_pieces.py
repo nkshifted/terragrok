@@ -495,8 +495,11 @@ def cut_pieces(
 def cut_streams(out_dir: Path, streams: dict[str, np.ndarray], only: list[tuple[int, int]] | None = None) -> dict[str, int]:
     """Writes <tid>.streams.binz (the rivers format, ids and down in the streams network) for every tile
     a stream's bbox touches, and lists "streams" in that tile's out_dir/index7.json entry (once: a tile
-    with no entry gets {"pieces": ["streams"], "ice": false}). Nothing else of the index or the folder
-    changes. Returns each piece's file name and size."""
+    with no entry gets {"pieces": ["streams"], "ice": false}). A full run (`only` None) also clears what an
+    older streams network left: every other *.streams.binz in out_dir is deleted and "streams" is taken
+    out of every other entry (an entry left with no pieces and no ice, made for its streams, goes). With
+    `only`, tiles outside it are left as they are. Nothing else of the index or the folder changes.
+    Returns each piece's file name and size."""
     index_path = out_dir / "index7.json"
     index = json.loads(index_path.read_text())
     tiles = index["tiles"]
@@ -516,6 +519,18 @@ def cut_streams(out_dir: Path, streams: dict[str, np.ndarray], only: list[tuple[
         entry = tiles.setdefault(tid, {"pieces": [], "ice": False})
         if "streams" not in entry["pieces"]:
             entry["pieces"] = [*entry["pieces"], "streams"]
+    if wanted is None:
+        # Pieces of a tile that no longer has streams are indexed in an older network: the browser merges
+        # streams by id, so one left behind would join wrong reaches
+        for stale in sorted(out_dir.glob(f"*.streams.{PIECE_EXT}")):
+            if stale.name not in sizes:
+                stale.unlink()
+                print(f"removed stale {stale.name}")
+        for tid in [t for t, e in tiles.items() if "streams" in e["pieces"] and f"{t}.streams.{PIECE_EXT}" not in sizes]:
+            entry = tiles[tid]
+            entry["pieces"] = [p for p in entry["pieces"] if p != "streams"]
+            if entry == {"pieces": [], "ice": False}:
+                del tiles[tid]
     index["tiles"] = dict(sorted(tiles.items()))
     write_index(out_dir, index)
     if sizes:

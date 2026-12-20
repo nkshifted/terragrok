@@ -530,3 +530,45 @@ def test_cut_streams_warns_for_a_tile_without_streams(tmp_path, capsys):
     cut(tmp_path)
     assert cp.cut_streams(tmp_path, synthetic_streams(), only=[(1, 1)]) == {}
     assert "tile 1,1 has no streams" in capsys.readouterr().err
+
+
+def _a_only():
+    # stream 0 of synthetic_streams alone: it touches tile A only
+    s = synthetic_streams()
+    return {"off": s["off"][:2], "xy": s["xy"][: s["off"][1]], "bbox": s["bbox"][:1], "q": s["q"][:1], "down": np.array([-1], np.int64)}
+
+
+def test_a_full_streams_recut_clears_tiles_that_no_longer_have_streams(tmp_path):
+    before = _stream_tiles(tmp_path)
+    only_streams = [t for t, v in before.items() if v["pieces"] == ["streams"]]
+    assert only_streams
+    stray = tmp_path / "x9_9.streams.binz"  # a streams piece the index never listed
+    stray.write_bytes(b"old")
+    sizes = cp.cut_streams(tmp_path, _a_only())
+    assert set(sizes) == {f"{tile_id(*A)}.streams.binz"}
+    assert sorted(p.name for p in tmp_path.glob("*.streams.binz")) == [f"{tile_id(*A)}.streams.binz"]
+    after = json.loads((tmp_path / "index7.json").read_text())["tiles"]
+    assert after[tile_id(*A)] == before[tile_id(*A)]
+    # B keeps its other pieces and its ice flag; the tiles made for their streams alone go
+    assert after[tile_id(*B)] == {**before[tile_id(*B)], "pieces": [p for p in before[tile_id(*B)]["pieces"] if p != "streams"]}
+    assert all(t not in after for t in only_streams)
+    assert {t: v for t, v in after.items() if t not in (tile_id(*B),)} == {
+        t: v for t, v in before.items() if t not in (tile_id(*B), *only_streams)}
+
+
+def test_a_streams_only_entry_with_ice_keeps_its_entry(tmp_path):
+    _stream_tiles(tmp_path)
+    index = json.loads((tmp_path / "index7.json").read_text())
+    tid = next(t for t, v in index["tiles"].items() if v["pieces"] == ["streams"])
+    index["tiles"][tid]["ice"] = True
+    (tmp_path / "index7.json").write_text(json.dumps(index))
+    cp.cut_streams(tmp_path, _a_only())
+    assert json.loads((tmp_path / "index7.json").read_text())["tiles"][tid] == {"pieces": [], "ice": True}
+
+
+def test_a_streams_recut_of_some_tiles_leaves_the_others(tmp_path):
+    before = _stream_tiles(tmp_path)
+    files = sorted(p.name for p in tmp_path.glob("*.streams.binz"))
+    cp.cut_streams(tmp_path, _a_only(), only=[A])
+    assert sorted(p.name for p in tmp_path.glob("*.streams.binz")) == files
+    assert json.loads((tmp_path / "index7.json").read_text())["tiles"] == before
