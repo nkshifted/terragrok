@@ -41,7 +41,20 @@ HEAD_TO_LAKE_KM = 15.0
 # cache is rebuilt (4: the Greenland ice grid keeps off Ellesmere Island; 5: the ice is read by cubic
 # B-spline, earth_ice.READ_REACH, not bilinearly)
 _DRAWN_RULES = np.array([RIVER_MIN_CMS, RIVER_MIN_SUMMER_C, HEAD_TO_LAKE_KM, 5.0, RIVER_MAX_ICE], dtype=np.float64)
+# The streams the close-ups draw: every unfrozen reach the map does not, from a discharge that
+# grows with the square of the reach's length scale (q_min_cms) down to that of an 8 km stream
+Q0_CMS = 0.1
+
+
+def q_min_cms(km: float) -> float:
+    """The least discharge a stream is kept at when `km` of ground is drawn across; 8 beyond ~400 km."""
+    return min(RIVER_MIN_CMS, Q0_CMS * (km / 45.0) ** 2)
+
+
+STREAMS_MIN_CMS = q_min_cms(8.0)
+_STREAM_RULES = np.array([STREAMS_MIN_CMS, RIVER_MIN_SUMMER_C, RIVER_MAX_ICE, 1.0], dtype=np.float64)
 LAKE_MIN_KM2 = 1.0
+_STREAMS: dict[str, np.ndarray] | None = None
 _RIVERS: dict[str, np.ndarray] | None = None
 
 
@@ -134,6 +147,12 @@ def _ice_fraction(lonlat: np.ndarray) -> np.ndarray:
     return out
 
 
+def _frozen(net: dict[str, np.ndarray]) -> np.ndarray:
+    """Reaches under ice that lasts the summer (the ice sheet model where it covers a reach, else the summer's warmth)."""
+    ice = net["ice"]
+    return np.where(np.isnan(ice), net["summer_c"] < RIVER_MIN_SUMMER_C, ice >= RIVER_MAX_ICE)
+
+
 def drawn_reaches(net: dict[str, np.ndarray], lakes: dict[str, np.ndarray] | None) -> np.ndarray:
     """Which reaches of the network are drawn. Decided here, once, for the whole planet: a tile
     must never decide it, or two tiles would disagree about a river they share.
@@ -145,8 +164,7 @@ def drawn_reaches(net: dict[str, np.ndarray], lakes: dict[str, np.ndarray] | Non
     """
     q, down, off, xy = net["q"], net["down"], net["off"], net["xy"]
     # The ice sheet model decides where it covers a reach; elsewhere the summer's warmth does
-    ice = net["ice"]
-    frozen = np.where(np.isnan(ice), net["summer_c"] < RIVER_MIN_SUMMER_C, ice >= RIVER_MAX_ICE)
+    frozen = _frozen(net)
     drawn = (q >= RIVER_MIN_CMS) & ~frozen
     if lakes is None or len(q) == 0:
         return drawn
@@ -421,6 +439,31 @@ def _with_lake_gaps(net: dict[str, np.ndarray]) -> dict[str, np.ndarray]:
     return {**net, "gap_off": gap_off, "gap": gap}
 
 
+def _full_network() -> dict[str, np.ndarray]:
+    """Every reach of HydroRIVERS as a network, with the summer warmth and ice at its head. Slow
+    (millions of reaches): callers cache what they keep of it."""
+    import shapefile
+
+    paths = sorted(HYDRO_DIR.glob("HydroRIVERS_*/*.shp"))
+    if not paths:
+        raise SystemExit(f"Unpack HydroRIVERS (https://data.hydrosheds.org/file/HydroRIVERS/HydroRIVERS_v10_shp.zip) under {HYDRO_DIR}")
+    shapes, q, ids, nxt = [], [], [], []
+    for shp in paths:
+        sf = shapefile.Reader(str(shp))
+        for sr in sf.iterShapeRecords(fields=["HYRIV_ID", "NEXT_DOWN", "DIS_AV_CMS"]):
+            shapes.append(np.asarray(sr.shape.points, dtype=np.float32))
+            q.append(sr.record["DIS_AV_CMS"])
+            ids.append(sr.record["HYRIV_ID"])
+            nxt.append(sr.record["NEXT_DOWN"])
+        print(f"  read {shp.name}: {len(shapes)} reaches so far", flush=True)
+    full = build_network(shapes, q, ids, nxt)
+    del shapes
+    heads = full["xy"][full["off"][:-1]]
+    full["summer_c"] = _summer_temperature(heads)
+    full["ice"] = _ice_fraction(heads)
+    return full
+
+
 def load_rivers() -> dict[str, np.ndarray]:
     """The rivers that are drawn, as a network: vertices running downstream, `down` the index
     of the reach each one flows into (-1 at a mouth), `up_off` / `up_idx` the reaches flowing
@@ -435,23 +478,7 @@ def load_rivers() -> dict[str, np.ndarray]:
             if np.array_equal(z["drawn_rules"], _DRAWN_RULES):
                 _RIVERS = _with_lake_gaps({k: z[k] for k in z.files})
                 return _RIVERS
-    import shapefile
-
-    ensure_data()
-    shapes, q, ids, nxt = [], [], [], []
-    for shp in sorted(HYDRO_DIR.glob("HydroRIVERS_*/*.shp")):
-        sf = shapefile.Reader(str(shp))
-        for sr in sf.iterShapeRecords(fields=["HYRIV_ID", "NEXT_DOWN", "DIS_AV_CMS"]):
-            shapes.append(np.asarray(sr.shape.points, dtype=np.float32))
-            q.append(sr.record["DIS_AV_CMS"])
-            ids.append(sr.record["HYRIV_ID"])
-            nxt.append(sr.record["NEXT_DOWN"])
-        print(f"  read {shp.name}: {len(shapes)} reaches so far", flush=True)
-    full = build_network(shapes, q, ids, nxt)
-    del shapes
-    heads = full["xy"][full["off"][:-1]]
-    full["summer_c"] = _summer_temperature(heads)
-    full["ice"] = _ice_fraction(heads)
+    full = _full_network()
     keep = drawn_reaches(full, load_lakes())
     out = _subset(full, keep)
     out["drawn_rules"] = _DRAWN_RULES
@@ -459,6 +486,37 @@ def load_rivers() -> dict[str, np.ndarray]:
     np.savez(cache, **out)
     _RIVERS = _with_lake_gaps(out)
     return _RIVERS
+
+
+def stream_reaches(full: dict[str, np.ndarray], drawn_ids: np.ndarray, frozen: np.ndarray, min_cms: float) -> np.ndarray:
+    """Which reaches of `full` are streams: not drawn on the map (`drawn_ids`), not frozen, of at least `min_cms`."""
+    return (full["q"] >= min_cms) & ~frozen & ~np.isin(full["id"], drawn_ids)
+
+
+def load_streams() -> dict[str, np.ndarray]:
+    """The streams as a network like `load_rivers` (a stream that flows into a drawn river ends
+    with `down` -1), without lake gaps. Cached; changing _STREAM_RULES rebuilds it."""
+    global _STREAMS
+    if _STREAMS is not None:
+        return _STREAMS
+    cache = HYDRO_DIR / "rivers_streams.npz"
+    if cache.exists():
+        with np.load(cache) as z:
+            if np.array_equal(z["stream_rules"], _STREAM_RULES):
+                _STREAMS = {k: z[k] for k in z.files}
+                return _STREAMS
+    full = _full_network()
+    drawn = drawn_reaches(full, load_lakes())
+    have = load_rivers()["id"]
+    if set(full["id"][drawn].tolist()) != set(have.tolist()):
+        raise SystemExit(f"HydroRIVERS now draws {int(drawn.sum())} reaches but rivers_drawn.npz holds {len(have)}: the streams must not overlap the map's")
+    keep = stream_reaches(full, full["id"][drawn], _frozen(full), STREAMS_MIN_CMS)
+    out = _subset(full, keep)
+    out["stream_rules"] = _STREAM_RULES
+    print(f"  streams: {int(keep.sum())} of {len(keep)} reaches", flush=True)
+    np.savez(cache, **out)
+    _STREAMS = out
+    return _STREAMS
 
 
 def load_lakes() -> dict[str, np.ndarray]:
