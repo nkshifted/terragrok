@@ -322,3 +322,15 @@ def test_index7_needs_version_7_and_a_cog_in_each_ground_set(tmp_path):
         (tmp_path / "index7.json").write_text(bad)
         with pytest.raises(SystemExit, match="incomplete"):
             piece_files(tmp_path)
+
+
+def test_full_deploy_sends_streams_pieces(tmp_path):
+    import fnmatch
+
+    _touch(tmp_path, ["earth_x41_y22.streams.binz", "earth_x41_y22.rivers.binz"])
+    (tmp_path / "index7.json").write_text(INDEX7)
+    files = [r for r, _ in piece_files(tmp_path)]
+    assert "earth_x41_y22.streams.binz" in files
+    cmds = piece_commands("b", "e", tmp_path, piece_files(tmp_path))
+    includes = [cmds[0][i + 1] for i, a in enumerate(cmds[0]) if a == "--include"]
+    assert any(fnmatch.fnmatchcase("earth_x41_y22.streams.binz", i) for i in includes)

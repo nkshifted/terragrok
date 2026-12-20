@@ -37,6 +37,9 @@ over sea as over land, and a close-up's window reaches tiles with no land in the
 (earth_ice.ice_at cover > 0 is possible there): the bounding rectangle, in the grid's projection, of
 the cells a read inside the tile can weight holds a cell with a surface (checked on 16 x 16 cell
 blocks, so it errs only towards marking). A tile with ice and nothing else is listed with no pieces.
+A streams piece (<tid>.streams.binz, the rivers format, ids and down in the streams network of
+earth_hydro.load_streams) is cut for every tile a stream touches by --streams alone (cut_streams),
+which lists "streams" in each such tile's entry of an existing index7.json and writes nothing else.
 With --tiles, only those tiles are (re)written and merged into an existing index7.json; --ice-only
 recuts the ice chunks and flags into an existing index and leaves the tile pieces alone.
 
@@ -480,6 +483,36 @@ def cut_pieces(
     return index
 
 
+def cut_streams(out_dir: Path, streams: dict[str, np.ndarray], only: list[tuple[int, int]] | None = None) -> dict[str, int]:
+    """Writes <tid>.streams.binz (the rivers format, ids and down in the streams network) for every tile
+    a stream's bbox touches, and lists "streams" in that tile's out_dir/index7.json entry (once: a tile
+    with no entry gets {"pieces": ["streams"], "ice": false}). Nothing else of the index or the folder
+    changes. Returns each piece's file name and size."""
+    index_path = out_dir / "index7.json"
+    index = json.loads(index_path.read_text())
+    tiles = index["tiles"]
+    by_tile = items_by_tile(streams["bbox"])
+    wanted = None if only is None else {tuple(o) for o in only}
+    sizes: dict[str, int] = {}
+    for (gi, gj), reaches in sorted(by_tile.items()):
+        if wanted is not None and (gi, gj) not in wanted:
+            continue
+        tid = tile_id(gi, gj)
+        packed = gzip_piece(pack_rivers(streams, reaches))
+        name = f"{tid}.streams.{PIECE_EXT}"
+        (out_dir / name).write_bytes(packed)
+        sizes[name] = len(packed)
+        entry = tiles.setdefault(tid, {"pieces": [], "ice": False})
+        if "streams" not in entry["pieces"]:
+            entry["pieces"] = [*entry["pieces"], "streams"]
+    index["tiles"] = dict(sorted(tiles.items()))
+    write_index(out_dir, index)
+    if sizes:
+        big = max(sizes, key=sizes.get)
+        print(f"{len(sizes)} streams pieces, {sum(sizes.values()) / 1e6:.1f} MB; largest {big} {sizes[big] / 1e6:.2f} MB")
+    return sizes
+
+
 def climate_grid(cache_dir: Path) -> dict:
     """The CHELSA raster's grid, as index7.json's climateGrid (the three bands share it)."""
     import rasterio
@@ -615,7 +648,14 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--ice-chunk", type=int, default=ICE_CHUNK, help="ice chunk side in cells")
     ap.add_argument("--climate-grid", action="store_true", help="write only the CHELSA grid into an existing index7.json")
     ap.add_argument("--climate-fill", action="store_true", help="write only the climate pieces of tiles without land into an existing index7.json")
+    ap.add_argument("--streams", action="store_true", help="write only the streams pieces into an existing index7.json")
     args = ap.parse_args(argv)
+    if args.streams:
+        from earth_hydro import load_streams
+
+        only = [tuple(int(x) for x in s.split(",")) for s in args.tiles] if args.tiles else None
+        cut_streams(args.out, load_streams(), only)
+        return
     if args.climate_fill:
         from earth_closeup import CACHE_DIR
 

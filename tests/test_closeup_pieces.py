@@ -439,3 +439,54 @@ def test_index_json_is_written_nowhere():
 
     src = inspect.getsource(cp)
     assert "index_path.write_text(" not in src and '"index.json").write_text(' not in src
+
+
+# ---- Streams pieces: the same format as rivers, cut from the streams network into an existing index7.json
+
+def synthetic_streams():
+    # stream 0 in A, stream 1 in B, stream 2 crosses the edge; stream 0 flows into stream 2 and the rest into a drawn river (-1)
+    lat = MID_LAT + 1.0
+    shapes = [
+        np.array([[EDGE - 3.0, lat], [EDGE - 1.5, lat]], np.float32),
+        np.array([[EDGE + 1.0, lat], [EDGE + 3.0, lat]], np.float32),
+        np.array([[EDGE - 1.5, lat], [EDGE + 0.5, lat]], np.float32),
+    ]
+    off, xy, bbox = _pack(shapes)
+    return {"off": off, "xy": xy, "bbox": bbox, "q": np.array([0.1, 0.2, 0.3], np.float32), "down": np.array([2, -1, -1], np.int64)}
+
+
+def test_cut_streams_writes_pieces_and_lists_them(tmp_path):
+    before = cut(tmp_path)
+    sizes = cp.cut_streams(tmp_path, synthetic_streams())
+    names = {f"{tile_id(*A)}.streams.binz", f"{tile_id(*B)}.streams.binz"}
+    assert set(sizes) == names and all(sizes[n] == (tmp_path / n).stat().st_size for n in names)
+    a = read_rivers(gunzip((tmp_path / f"{tile_id(*A)}.streams.binz").read_bytes()))
+    b = read_rivers(gunzip((tmp_path / f"{tile_id(*B)}.streams.binz").read_bytes()))
+    assert a["reach_id"].tolist() == [0, 2] and b["reach_id"].tolist() == [1, 2]  # ids of the streams network
+    assert a["down"].tolist() == [2, -1] and a["q"].tolist() == pytest.approx([0.1, 0.3])
+    written = json.loads((tmp_path / "index7.json").read_text())
+    for tile in (A, B):
+        assert written["tiles"][tile_id(*tile)]["pieces"] == [*before[tile_id(*tile)]["pieces"], "streams"]
+        assert written["tiles"][tile_id(*tile)]["ice"] == before[tile_id(*tile)]["ice"]
+    assert {k: v for k, v in written["tiles"].items() if k not in names and k not in (tile_id(*A), tile_id(*B))} == {
+        k: v for k, v in before.items() if k not in (tile_id(*A), tile_id(*B))}
+    assert {k: v for k, v in written.items() if k != "tiles"}.keys() >= {"version", "ground", "depth"}
+
+
+def test_cut_streams_twice_lists_once(tmp_path):
+    cut(tmp_path)
+    cp.cut_streams(tmp_path, synthetic_streams())
+    first = (tmp_path / "index7.json").read_text()
+    cp.cut_streams(tmp_path, synthetic_streams())
+    assert (tmp_path / "index7.json").read_text() == first
+    assert json.loads(first)["tiles"][tile_id(*A)]["pieces"].count("streams") == 1
+
+
+def test_a_tile_with_streams_only_gets_its_own_entry(tmp_path):
+    cut(tmp_path)
+    far = {"off": np.array([0, 2], np.int64), "xy": np.array([[EDGE + 50.0, 20.0], [EDGE + 50.5, 20.1]], np.float32),
+           "bbox": np.array([[EDGE + 50.0, 20.0, EDGE + 50.5, 20.1]], np.float32), "q": np.array([1.0], np.float32), "down": np.array([-1], np.int64)}
+    cp.cut_streams(tmp_path, far)
+    tiles = json.loads((tmp_path / "index7.json").read_text())["tiles"]
+    new = [t for t in tiles if t not in (tile_id(*A), tile_id(*B))]
+    assert any(tiles[t] == {"pieces": ["streams"], "ice": False} for t in new)
