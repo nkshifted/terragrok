@@ -490,3 +490,43 @@ def test_a_tile_with_streams_only_gets_its_own_entry(tmp_path):
     tiles = json.loads((tmp_path / "index7.json").read_text())["tiles"]
     new = [t for t in tiles if t not in (tile_id(*A), tile_id(*B))]
     assert any(tiles[t] == {"pieces": ["streams"], "ice": False} for t in new)
+
+
+def _stream_tiles(tmp_path):
+    cut(tmp_path)
+    far = {"off": np.array([0, 2], np.int64), "xy": np.array([[EDGE + 50.0, 20.0], [EDGE + 50.5, 20.1]], np.float32),
+           "bbox": np.array([[EDGE + 50.0, 20.0, EDGE + 50.5, 20.1]], np.float32), "q": np.array([1.0], np.float32), "down": np.array([-1], np.int64)}
+    both = {k: np.concatenate([synthetic_streams()[k][:-1] if k == "off" else synthetic_streams()[k], far[k]]) for k in ("xy", "bbox", "q", "down")}
+    both["off"] = np.concatenate([synthetic_streams()["off"], [synthetic_streams()["off"][-1] + 2]])
+    cp.cut_streams(tmp_path, both)
+    return json.loads((tmp_path / "index7.json").read_text())["tiles"]
+
+
+def test_a_full_recut_keeps_streams_and_streams_only_tiles(tmp_path):
+    before = _stream_tiles(tmp_path)
+    only_streams = [t for t, v in before.items() if v["pieces"] == ["streams"]]
+    assert only_streams
+    cut(tmp_path)  # lakes, rivers and climate again, over the same folder
+    after = json.loads((tmp_path / "index7.json").read_text())["tiles"]
+    assert after[tile_id(*A)]["pieces"] == ["lakes", "rivers", "climate", "streams"]
+    assert all(after[t] == before[t] for t in only_streams)
+
+
+def test_a_tiles_recut_keeps_streams_in_the_recut_tile(tmp_path):
+    before = _stream_tiles(tmp_path)
+    cut(tmp_path, only=[A])
+    after = json.loads((tmp_path / "index7.json").read_text())["tiles"]
+    assert after == before
+
+
+def test_streams_are_listed_only_while_their_file_exists(tmp_path):
+    _stream_tiles(tmp_path)
+    (tmp_path / f"{tile_id(*A)}.streams.binz").unlink()
+    cut(tmp_path)
+    assert "streams" not in json.loads((tmp_path / "index7.json").read_text())["tiles"][tile_id(*A)]["pieces"]
+
+
+def test_cut_streams_warns_for_a_tile_without_streams(tmp_path, capsys):
+    cut(tmp_path)
+    assert cp.cut_streams(tmp_path, synthetic_streams(), only=[(1, 1)]) == {}
+    assert "tile 1,1 has no streams" in capsys.readouterr().err

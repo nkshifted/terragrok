@@ -474,6 +474,15 @@ def cut_pieces(
         for key in ("ice", "climateGrid"):  # not recut here (add_ice, add_climate_grid)
             if key in old:
                 extra[key] = old[key]
+        # streams pieces are cut apart (cut_streams): keep the listing of those still on disk, for recut tiles
+        # and, in a full cut, for tiles with nothing else too
+        for tid, entry in old["tiles"].items():
+            if "streams" not in entry["pieces"] or not (out_dir / f"{tid}.streams.{PIECE_EXT}").exists():
+                continue
+            if tid in index:
+                index[tid]["pieces"] = [*index[tid]["pieces"], "streams"]
+            elif only is None:
+                index[tid] = {"pieces": ["streams"], "ice": bool(entry.get("ice", False))}
         if only is not None:
             index = {**old["tiles"], **index}
     write_index(out_dir, {"tiles": dict(sorted(index.items())), **extra})
@@ -494,6 +503,8 @@ def cut_streams(out_dir: Path, streams: dict[str, np.ndarray], only: list[tuple[
     by_tile = items_by_tile(streams["bbox"])
     wanted = None if only is None else {tuple(o) for o in only}
     sizes: dict[str, int] = {}
+    for t in sorted((wanted or set()) - set(by_tile)):
+        print(f"warning: tile {t[0]},{t[1]} has no streams: nothing written", file=sys.stderr)
     for (gi, gj), reaches in sorted(by_tile.items()):
         if wanted is not None and (gi, gj) not in wanted:
             continue
