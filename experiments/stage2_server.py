@@ -173,8 +173,13 @@ def solve_hydrology_multires(
     lake_seed: tuple[np.ndarray, np.ndarray] | None = None,
     inflow_points: list[dict] | None = None,
     inland: np.ndarray | None = None,
+    start_points: list[dict] | None = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, list, list, int]:
     """
+    `start_points`: where real streams begin, as {r, c: 0..1 down and across the tile} (other
+    keys ignored), largest first. None invents springs from the terrain; given, even empty, only
+    these run (see `starts` in solve_physical_hydrology).
+
     `inland`: dry ground below sea level (bool, at the size of `elev`), never ocean; see
     solve_physical_hydrology.
 
@@ -204,6 +209,9 @@ def solve_hydrology_multires(
         cells.append((rc[0], rc[1], f.get("q")))
     for f in inflow_points or []:
         cells.append((int(round(float(f["r"]) * (hn - 1))), int(round(float(f["c"]) * (hn - 1))), f.get("q")))
+    starts = None
+    if start_points is not None:
+        starts = [(round(float(p["r"]) * (hn - 1)), round(float(p["c"]) * (hn - 1))) for p in start_points]
     if out_n <= 1024:
         carved, riv_u8, lak_u8, lakes_data, rivers_data = solve_physical_hydrology(
             elev=elev,
@@ -217,6 +225,7 @@ def solve_hydrology_multires(
             inflows=cells,
             lake_seed=lake_seed,
             inland=inland,
+            starts=starts,
         )
         return carved, riv_u8, lak_u8, lakes_data, rivers_data, out_n
 
@@ -244,6 +253,7 @@ def solve_hydrology_multires(
             zoom(np.asarray(lake_seed[1], dtype=np.float32), down, order=0),
         ),
         inland=None if inland is None else zoom(np.asarray(inland, dtype=np.uint8), down, order=0) > 0,
+        starts=starts,
     )
 
     if len(lakes_data) == 0 and len(rivers_data) == 0:

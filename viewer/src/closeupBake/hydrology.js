@@ -54,18 +54,22 @@ export function zoom0(g, factor) {
  * @param {{mask: Grid, level: Grid} | null} [opts.lakeSeed] lakes known in advance: the only lakes
  * @param {Grid | null} [opts.inland] dry ground below sea level (Uint8, at elev's size): never ocean,
  *   though it may reach the grid's edge
+ * @param {Array<[number, number]> | null} [opts.starts] (row, col) cells where real streams begin. null
+ *   invents springs from the terrain; given (even empty), nothing is invented: each start, in order,
+ *   becomes a 'spring' river, skipped in a lake, in the sea or on an already traced river
  * @returns {{carved: Grid, riverU8: Grid, lakeU8: Grid, lakes: object[], rivers: object[]}}
  */
 export function solvePhysicalHydrology(elev, worldSpanM, {
   minLakeCells = 28, minLakeDepthM = 0.45, maxSpringRivers = 16, runoffMap = null, maxLakes = null,
-  minLakeRunoff = 0.0, inflows = null, lakeSeed = null, inland = null,
+  minLakeRunoff = 0.0, inflows = null, lakeSeed = null, inland = null, starts = null,
 } = {}) {
   const { ny, nx } = elev;
   const N = ny * nx;
   const E = elev.data;
   const cellM = worldSpanM / (nx - 1);
 
-  if (maxSpringRivers <= 0 && (maxLakes !== null && maxLakes <= 0) && !(inflows && inflows.length) && lakeSeed === null) {
+  if (maxSpringRivers <= 0 && (maxLakes !== null && maxLakes <= 0) && !(inflows && inflows.length) && lakeSeed === null
+    && !(starts && starts.length)) {
     return {
       carved: { data: Float32Array.from(E), ny, nx }, riverU8: { data: new Uint8Array(N), ny, nx },
       lakeU8: { data: new Uint8Array(N), ny, nx }, lakes: [], rivers: [],
@@ -327,6 +331,15 @@ export function solvePhysicalHydrology(elev, worldSpanM, {
     if (res) register(res, 'lake', lid);
   }
 
+  // Real starts in place of invented springs: each traced down from where it is known to begin
+  for (const [r0, c0] of starts || []) {
+    const sr = clip(r0, 0, ny - 1), sc = clip(c0, 0, nx - 1), node = sr * nx + sc;
+    if (lakeId[node] > 0 || isOcean[node] || claimed[node]) continue;
+    const res = traceDownstream(sr, sc, 0);
+    if (res) register(res, 'spring', 0);
+  }
+  const invent = starts === null; // with real starts given, no springs are invented
+
   const springLimit = cellM * cellM * 45.0;
   /** Up the biggest donors to a spring (or a lake: returns -1). */
   const walkUp = (node, steps) => {
@@ -351,7 +364,7 @@ export function solvePhysicalHydrology(elev, worldSpanM, {
   // Coastal mouths (land cells 4-adjacent to the sea) with the most water, traced up to springs
   const mouths = [];
   for (let i = 0; i < N; i++) {
-    if (!land[i] || !(da[i] >= daRef * 1.4)) continue;
+    if (!invent || !land[i] || !(da[i] >= daRef * 1.4)) continue;
     const y = (i / nx) | 0, x = i - y * nx;
     const nearSea = isOcean[i] || (y > 0 && isOcean[i - nx]) || (y < ny - 1 && isOcean[i + nx])
       || (x > 0 && isOcean[i - 1]) || (x < nx - 1 && isOcean[i + 1]);
@@ -370,7 +383,7 @@ export function solvePhysicalHydrology(elev, worldSpanM, {
 
   // Big inland tributaries, traced up to springs
   const tribs = [];
-  for (let i = 0; i < N; i++) if (land[i] && da[i] >= daRef * 1.6) tribs.push(i);
+  for (let i = 0; i < N; i++) if (invent && land[i] && da[i] >= daRef * 1.6) tribs.push(i);
   for (const node of byDaDesc(tribs)) {
     if (springAdded >= maxSpringRivers + Math.floor(maxSpringRivers / 3)) break;
     if (claimed[node]) continue;
@@ -416,12 +429,15 @@ export function solvePhysicalHydrology(elev, worldSpanM, {
  * @param {number} [a.minLakeDepthM]
  * @param {{mask: Grid, level: Grid} | null} [a.lakeSeed] at the size of elev
  * @param {Array<{r: number, c: number, q: number | null}>} [a.inflowPoints] rivers fed in inside the tile (r, c: 0..1)
+ * @param {Array<{r: number, c: number}> | null} [a.startPoints] where real streams begin (r, c: 0..1; other
+ *   keys ignored), largest first; null invents springs (see solvePhysicalHydrology's starts)
  * @param {number} [a.hydroN] the solve size (1024 in the bake; tests use smaller)
  * @param {Grid | null} [a.inland] dry ground below sea level (Uint8, at elev's size)
  * @returns {{carved: Grid, riverU8: Grid, lakeU8: Grid, lakes: object[], rivers: object[], lakeGridSize: number}}
  */
 export function solveHydrologyMultires({
   elev, worldSpanM, hydroProf, minLakeDepthM = 0.55, lakeSeed = null, inflowPoints = null, hydroN = 1024, inland = null,
+  startPoints = null,
 }) {
   const outN = elev.ny;
   const hn = Math.min(outN, hydroN);
@@ -429,6 +445,7 @@ export function solveHydrologyMultires({
   const common = {
     minLakeDepthM, maxSpringRivers: hydroProf.max_spring_rivers, maxLakes: hydroProf.max_lakes,
     minLakeRunoff: hydroProf.min_lake_runoff, inflows: cells,
+    starts: startPoints === null ? null : startPoints.map((p) => [rint(p.r * (hn - 1)), rint(p.c * (hn - 1))]),
   };
   if (outN <= hydroN) {
     const r = solvePhysicalHydrology(elev, worldSpanM, {

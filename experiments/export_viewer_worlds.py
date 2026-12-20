@@ -147,6 +147,7 @@ def solve_physical_hydrology(
     inflows: list[tuple[int, int, float | None]] | None = None,
     lake_seed: tuple[np.ndarray, np.ndarray] | None = None,
     inland: np.ndarray | None = None,
+    starts: list[tuple[int, int]] | None = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, list[dict], list[dict]]:
     """
     Solve exact Barnes Priority-Flood lake hierarchy & pit-free D8 drainage tree.
@@ -164,6 +165,11 @@ def solve_physical_hydrology(
     `inland` (bool, at the size of `elev`, or None) marks dry ground below sea level (Earth's
     dry basins): never ocean, though it may reach the grid's edge.
 
+    `starts` are (row, col) cells where real streams begin (Earth's mapped rivers). None invents
+    springs from the terrain, as for a generated planet. Given (even empty), nothing is invented:
+    each start, in the order given, becomes a "spring" river traced downstream, after arriving
+    rivers and lake outlets; a start in a lake, in the sea or on an already traced river is skipped.
+
     Returns:
       carved_elev   : float32 (ny, nx) with smooth carved river channels & banks
       river_wet_u8  : uint8 (ny, nx) riverbank wetness / gravel mask
@@ -176,7 +182,7 @@ def solve_physical_hydrology(
 
     # Dry desert / frozen glacier fast-path: legitimately 0 liquid lakes and 0 liquid rivers!
     # (A river arriving from a neighbouring tile still crosses a desert, so inflows skip this.)
-    if max_spring_rivers <= 0 and (max_lakes is not None and max_lakes <= 0) and not inflows and lake_seed is None:
+    if max_spring_rivers <= 0 and (max_lakes is not None and max_lakes <= 0) and not inflows and lake_seed is None and not starts:
         print("  Hydrology OK: 0 lakes | 0 rivers (arid/frozen biome)", flush=True)
         zeros = np.zeros((ny, nx), dtype=np.uint8)
         return elev.astype(np.float32), zeros, zeros, [], []
@@ -456,10 +462,24 @@ def solve_physical_hydrology(
             path, dest_type, dest_lake = res
             register_trace(path, "lake", lid, dest_type, dest_lake)
 
+    #    Real starts in place of invented springs: each traced down from where it is known to begin
+    for sr, sc in starts or []:
+        sr = int(np.clip(sr, 0, ny - 1))
+        sc = int(np.clip(sc, 0, nx - 1))
+        if lake_id_grid[sr, sc] > 0 or is_ocean[sr, sc] or (sr * nx + sc) in claimed_trunk:
+            continue
+        res = trace_downstream(sr, sc, "spring", start_lake_id=0)
+        if res is not None:
+            path, dest_type, dest_lake = res
+            register_trace(path, "spring", 0, dest_type, dest_lake)
+
     #    Priority B: Major Coastal River Mouths -> trace UPSTREAM to alpine springs!
     #    Find coastline land cells with highest discharge draining into the ocean
+    #    (With real starts given, no springs are invented: an empty mask skips B and C.)
     ocean_dilated = binary_dilation(is_ocean, iterations=1)
     mouth_mask = land & ocean_dilated & (da >= da_ref * 1.4)
+    if starts is not None:
+        mouth_mask[:] = False
     mouth_coords = np.argwhere(mouth_mask)
     mouth_das = da[mouth_coords[:, 0], mouth_coords[:, 1]]
     mouth_order = np.argsort(-mouth_das)
@@ -510,6 +530,8 @@ def solve_physical_hydrology(
 
     #    Priority C: Major Inland Tributaries (trace upstream to alpine spring -> confluence!)
     trib_mask = land & (da >= da_ref * 1.6)
+    if starts is not None:
+        trib_mask[:] = False
     trib_coords = np.argwhere(trib_mask)
     if len(trib_coords) > 0:
         trib_das = da[trib_coords[:, 0], trib_coords[:, 1]]

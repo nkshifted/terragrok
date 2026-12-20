@@ -177,3 +177,92 @@ def test_the_sea_cannot_reach_a_hollow_across_dry_ground():
     )
     assert len(lakes) == 1
     assert (lake_u8[42:54, 42:54] > 200).all(), "the lake fills the gap too"
+
+
+def _temperate_kwargs(**extra):
+    """The terrain and profile test_temperate_hydrology_has_zero_dead_end_rivers uses."""
+    elev = _bowl_island(n=128, span_m=3200.0)
+    return {
+        "elev": elev,
+        "world_span_m": 3200.0,
+        "min_lake_cells": 20,
+        "max_spring_rivers": 10,
+        "max_lakes": 6,
+        "runoff_map": np.ones_like(elev, dtype=np.float32),
+        "min_lake_runoff": 0.0,
+        **extra,
+    }
+
+
+def _cell_xz(r: int, c: int, n: int = 128, span_m: float = 3200.0) -> tuple[float, float]:
+    return (c / (n - 1) - 0.5) * span_m, (r / (n - 1) - 0.5) * span_m
+
+
+def _starts_at(river: dict, r: int, c: int) -> bool:
+    x, z = _cell_xz(r, c)
+    return abs(river["points"][0][0] - x) < 0.05 and abs(river["points"][0][1] - z) < 0.05
+
+
+TEMPERATE_STARTS = [(30, 70), (100, 84)]  # high on the island's north and south-east flanks
+
+
+def _ribbed_island(n: int = 128) -> np.ndarray:
+    """_bowl_island with six radial valleys cut into its flanks: enough gathered water for invented springs."""
+    elev = _bowl_island(n=n, span_m=3200.0)
+    yy, xx = np.mgrid[0:n, 0:n]
+    theta = np.arctan2(yy - (n - 1) * 0.5, xx - (n - 1) * 0.5)
+    return np.where(elev > 0, elev - 12.0 * np.abs(np.sin(3 * theta)) * np.clip(elev / 40.0, 0, 1), elev).astype(np.float32)
+
+
+def test_starts_empty_means_no_springs():
+    *_, rivers = solve_physical_hydrology(**_temperate_kwargs(starts=[]))
+    assert not any(r["source"] == "spring" for r in rivers)
+    assert [r["source"] for r in rivers] == ["lake"], "the lake's outlet still runs"
+
+    ribbed = _ribbed_island()
+    *_, invented = solve_physical_hydrology(**_temperate_kwargs(elev=ribbed))
+    assert any(r["source"] == "spring" for r in invented), "this terrain does grow invented springs"
+    *_, rivers = solve_physical_hydrology(**_temperate_kwargs(elev=ribbed, starts=[]))
+    assert not any(r["source"] == "spring" for r in rivers)
+    assert len(rivers) == len(invented) - sum(r["source"] == "spring" for r in invented)
+
+
+def test_starts_traced_and_no_dead_ends():
+    *_, rivers = solve_physical_hydrology(**_temperate_kwargs(starts=TEMPERATE_STARTS))
+    springs = [r for r in rivers if r["source"] == "spring"]
+    assert len(springs) == 2
+    for (r, c), river in zip(TEMPERATE_STARTS, springs):
+        assert _starts_at(river, r, c), f"spring starts at its start cell {(r, c)}"
+    assert all(r["dest"] != "dead_end" for r in rivers)
+
+
+def test_start_in_lake_skipped():
+    n = 128
+    elev = _bowl_island(n=n, span_m=3200.0)
+    yy, xx = np.mgrid[0:n, 0:n]
+    seed = np.hypot(xx - (63.5 - n * 0.08), yy - 63.5) < 7.0
+    level = np.where(seed, float(elev[seed].max()), 0.0).astype(np.float32)
+    lake_r, lake_c = 64, 53
+    assert seed[lake_r, lake_c]
+    *_, lakes, rivers = solve_physical_hydrology(**_temperate_kwargs(lake_seed=(seed, level), starts=[(lake_r, lake_c), TEMPERATE_STARTS[0]]))
+    assert len(lakes) == 1
+    assert not any(_starts_at(rv, lake_r, lake_c) for rv in rivers)
+    assert [r for r in rivers if r["source"] == "spring" and _starts_at(r, *TEMPERATE_STARTS[0])], "the other start still runs"
+
+
+def test_starts_on_a_desert_profile():
+    """starts=[] on an arid profile still takes the fast path; real starts do not."""
+    kw = _temperate_kwargs(max_spring_rivers=0, max_lakes=0)
+    assert solve_physical_hydrology(**kw, starts=[])[4] == []
+    *_, lakes, rivers = solve_physical_hydrology(**kw, starts=TEMPERATE_STARTS[:1])
+    assert lakes == []
+    assert [r["source"] for r in rivers] == ["spring"]
+    assert _starts_at(rivers[0], *TEMPERATE_STARTS[0])
+
+
+def test_starts_none_unchanged():
+    a = solve_physical_hydrology(**_temperate_kwargs())
+    b = solve_physical_hydrology(**_temperate_kwargs(starts=None))
+    assert a[3] == b[3] and a[4] == b[4]
+    for x, y in zip(a[:3], b[:3]):
+        assert np.array_equal(x, y)

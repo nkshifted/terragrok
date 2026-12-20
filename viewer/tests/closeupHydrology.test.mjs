@@ -191,3 +191,64 @@ mfx.cases.forEach((c, k) => {
     assertExact(got, c, `multires ${c.land}`);
   });
 });
+
+// Real stream starts in place of invented springs (closeup_fixtures.py, section hydrology)
+const sfx = loadFixture('hydrology_starts');
+
+/** fx's known lakes as a lake seed at `size` px (fx's 128 px labels grown by repetition). */
+function seedAt(size) {
+  const k = size / n, N = size * size, mask = new Uint8Array(N), level = new Float32Array(N);
+  for (let r = 0; r < size; r++) for (let q = 0; q < size; q++) {
+    const l = fx.seedLabels[Math.floor(r / k) * n + Math.floor(q / k)];
+    mask[r * size + q] = l > 0 ? 1 : 0;
+    level[r * size + q] = fx.seedLevels[l];
+  }
+  return { mask: { data: mask, ny: size, nx: size }, level: { data: level, ny: size, nx: size } };
+}
+
+test('solvePhysicalHydrology with starts matches Python', () => {
+  const c = sfx.single;
+  const got = solvePhysicalHydrology(grid(fx[c.land]), fx.worldSpanM, {
+    ...c.opts, runoffMap: grid(fx.runoff), lakeSeed: seedAt(n),
+  });
+  assertFeatures(got, c, n, fx.worldSpanM, 'starts');
+  assert.ok(iou(got.riverU8.data, c.riverU8) >= 0.95, `river IoU ${iou(got.riverU8.data, c.riverU8)}`);
+  assert.ok(iou(got.lakeU8.data, c.lakeU8) >= 0.95, `lake IoU ${iou(got.lakeU8.data, c.lakeU8)}`);
+  assertExact(got, c, 'starts');
+  // The start in the lake is skipped; the other is the only spring, and starts where it was put
+  const springs = got.rivers.filter((r) => r.source === 'spring');
+  assert.equal(springs.length, 1);
+  const [sr, sc] = c.opts.starts[1];
+  assert.ok(Math.abs(toPx(springs[0].points[0][0], n, fx.worldSpanM) - sc) < 0.01, 'spring starts at its column');
+  assert.ok(Math.abs(toPx(springs[0].points[0][1], n, fx.worldSpanM) - sr) < 0.01, 'spring starts at its row');
+});
+
+test('solveHydrologyMultires with startPoints matches Python', () => {
+  const c = sfx.multires;
+  const got = solveHydrologyMultires({
+    elev: zoom1(grid(fx[c.land]), 2.0, 'nearest'), worldSpanM: fx.worldSpanM,
+    hydroProf: { ...mfx.profile, runoff_map: zoom1(grid(fx.runoff), 2.0, 'nearest') }, minLakeDepthM: 0.55,
+    lakeSeed: seedAt(256), startPoints: c.startPoints, hydroN: 128,
+  });
+  assert.equal(got.lakeGridSize, c.lakeGridSize);
+  assertFeatures(got, c, 128, fx.worldSpanM, 'multires starts');
+  assertExact(got, c, 'multires starts');
+  assert.deepEqual(got.rivers.map((r) => r.source), ['lake', 'lake', 'spring']);
+});
+
+test('solvePhysicalHydrology: starts null invents springs, an empty list none', () => {
+  const c = fx.cases[2]; // the coast, which grows invented springs
+  const run = (starts) => solvePhysicalHydrology(grid(fx.coast), fx.worldSpanM, { ...c.opts, runoffMap: grid(fx.runoff), lakeSeed: null, starts });
+  assertExact(run(null), c, 'starts null');
+  const none = run([]);
+  assert.ok(c.rivers.some((r) => r.source === 'spring'));
+  assert.deepEqual(none.rivers.map((r) => r.source), c.rivers.filter((r) => r.source !== 'spring').map((r) => r.source));
+});
+
+test('solvePhysicalHydrology on a desert profile: an empty starts list stays dry, a real start runs', () => {
+  const opts = { maxSpringRivers: 0, maxLakes: 0, runoffMap: grid(fx.runoff) };
+  const dry = solvePhysicalHydrology(grid(fx.valley), fx.worldSpanM, { ...opts, starts: [] });
+  assert.equal(dry.rivers.length, 0);
+  const wet = solvePhysicalHydrology(grid(fx.valley), fx.worldSpanM, { ...opts, starts: [[12, 22]] });
+  assert.deepEqual(wet.rivers.map((r) => r.source), ['spring']);
+});

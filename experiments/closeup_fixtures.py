@@ -520,7 +520,8 @@ def write_hydrology():
     The router's own fields (filled surface, receivers, discharge) are recorded from the run through
     a PriorityFloodFlowRouter subclass. Multires runs on the landscapes grown to 256 px (zoom x2,
     order 1, mode 'nearest'; JS grows them the same way) with a 128 px internal solve.
-    Writes hydrology.json (the 128 px runs) and hydrology_multires.json."""
+    Writes hydrology.json (the 128 px runs), hydrology_multires.json and hydrology_starts.json (a valley
+    run and a multires run given real stream starts in place of invented springs)."""
     import contextlib
     import io
 
@@ -634,6 +635,37 @@ def write_hydrology():
             "seedZoomed": enc(ndimage.zoom(big_lbl, 0.5, order=0)),
         })
     write_json("hydrology_multires", {"profile": prof, "cases": mcases})
+
+    # Real starts in place of invented springs: one in the valley's known lake (skipped), one up the
+    # valley's west flank. The terrain, runoff and seed are hydrology.json's.
+    starts = [(70, 62), (12, 22)]
+    kw = {"min_lake_cells": prof["min_lake_cells"], "min_lake_depth_m": 0.55, "max_spring_rivers": prof["max_spring_rivers"],
+          "runoff_map": runoff, "max_lakes": prof["max_lakes"], "min_lake_runoff": prof["min_lake_runoff"],
+          "inflows": [(3, 50, 6.0)], "lake_seed": seed_of(seed_lbl), "starts": starts}
+    with contextlib.redirect_stdout(io.StringIO()):
+        carved, riv, lak, lakes, rivers = ev.solve_physical_hydrology(valley, span, **kw)
+    print(f"  valley with starts: {len(lakes)} lakes, {len(rivers)} rivers ({[r['source'] + '>' + r['dest'] for r in rivers]})")
+    single = {
+        "land": "valley",
+        "opts": {
+            "minLakeCells": kw["min_lake_cells"], "minLakeDepthM": kw["min_lake_depth_m"], "maxSpringRivers": kw["max_spring_rivers"],
+            "maxLakes": kw["max_lakes"], "minLakeRunoff": kw["min_lake_runoff"], "inflows": [list(f) for f in kw["inflows"]],
+            "lakeSeed": True, "starts": [list(p) for p in starts],
+        },
+        "carved": enc(carved), "riverU8": enc(riv), "lakeU8": enc(lak), "lakes": lakes, "rivers": rivers,
+    }
+    points = [{"r": 70 / 127, "c": 62 / 127, "cms": 3.0}, {"r": 12 / 127, "c": 22 / 127, "cms": 1.0}]
+    with contextlib.redirect_stdout(io.StringIO()):
+        carved, riv, lak, lakes, rivers, grid_n = multires(
+            elev=grow(valley), world_span_m=span, hydro_prof=dict(prof, runoff_map=grow(runoff)), min_lake_depth_m=0.55,
+            lake_seed=seed_of(big_lbl), start_points=points,
+        )
+    print(f"  multires valley with starts: {len(lakes)} lakes, {len(rivers)} rivers ({[r['source'] + '>' + r['dest'] for r in rivers]})")
+    multi = {
+        "land": "valley", "seeded": True, "startPoints": points, "lakeGridSize": grid_n,
+        "carved": enc(carved), "riverU8": enc(riv), "lakeU8": enc(lak), "lakes": lakes, "rivers": rivers,
+    }
+    write_json("hydrology_starts", {"single": single, "multires": multi})
 
 
 ICE_PLACES = (  # (name, lat, lon, km): the Greenland ice edge, the Antarctic Peninsula, Nares Strait (cover < 1)
