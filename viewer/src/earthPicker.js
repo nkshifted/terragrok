@@ -3,6 +3,7 @@
 // tectonic globe: it opens the explorer on the tile that holds the place picked.
 import * as THREE from 'three';
 import { EARTH_GRID, EARTH_PLACES, earthTileAt, formatLatLon, lonLatToMerc, mercToLonLat } from './earthGrid.js';
+import { earthTileFor, polarLonLatToXZ } from './earthFrame.js';
 import { worldsUrl } from './worldsUrl.js';
 import { deleteLocal, listLocal, mergeCloseupLists } from './localCloseups.js';
 
@@ -13,8 +14,57 @@ function explorerUrl(tile, lat, lon) {
   return `/index.html?world=${tile.id}&at=${lat.toFixed(4)},${lon.toFixed(4)}`;
 }
 
+// ---- Polar caps (pure: the tests run these under node) ----
+
+/** Latitude at the middle of each edge of a polar overview image (earth_bake.OVERVIEW_POLAR_EDGE_DEG). */
+export const CAP_EDGE_LAT_DEG = 84;
+const CAP_HALF = Math.hypot(...Object.values(polarLonLatToXZ('n', 0, CAP_EDGE_LAT_DEG))); // world units
+/**
+ * The cap images' scale on the unit sphere: stereographic r = cos(lat) / (1 + sin|lat|), so the
+ * image edge is at this value. The shader maps a direction n to n.x / (1 + |n.y|) / CAP_K.
+ */
+export const CAP_K = Math.cos(CAP_EDGE_LAT_DEG * DEG) / (1 + Math.sin(CAP_EDGE_LAT_DEG * DEG));
+
+/**
+ * Where (lat, lon) falls on earth_overview_<pole>.jpg (written by earth_bake.write_polar_overview):
+ * u to the right, v down the image's rows, both 0..1 across the square, the pole at (0.5, 0.5).
+ */
+export function capUV(pole, lat, lon) {
+  const { x, z } = polarLonLatToXZ(pole, lon, lat);
+  return { u: (x / CAP_HALF + 1) / 2, v: (z / CAP_HALF + 1) / 2 };
+}
+
+/** How far the globe can be tipped: all the way to either pole. */
+export function tipLat(lat) {
+  return Math.min(Math.max(lat, -90), 90);
+}
+
+/**
+ * The tile a click on the globe opens. Poleward of 83 degrees it is a polar tile
+ * ({id, kind: 'n' | 's', i, j}); else the Mercator tile ({id, gi, gj}) with kind 'merc'.
+ */
+export function pickTile(lat, lon) {
+  const t = earthTileFor(lat, lon);
+  if (t.kind !== 'merc') return t;
+  const { u, v } = lonLatToMerc(lon, lat);
+  return { ...earthTileAt(Math.min(u, 0.999999), Math.min(v, 0.999999)), kind: 'merc' };
+}
+
+/** Whether a tile is baked, from the manifest: its "tiles" (Mercator) and "polar" keys. */
+export function bakedTest(manifest) {
+  const merc = new Set((manifest.tiles ?? []).map(([gi, gj]) => gj * EARTH_GRID + gi));
+  const polar = {};
+  for (const pole of ['n', 's']) polar[pole] = new Set((manifest.polar?.[pole]?.tiles ?? []).map(([i, j]) => `${i},${j}`));
+  return (t) => {
+    if (t.kind === 'n' || t.kind === 's') return polar[t.kind].has(`${t.i},${t.j}`);
+    return merc.has(t.gj * EARTH_GRID + t.gi);
+  };
+}
+
 // The map image is the Mercator square, so the sphere's shader finds each point's latitude and
-// longitude and looks the colour up there. Longitude 0 faces +Z and east is +X.
+// longitude and looks the colour up there. Longitude 0 faces +Z and east is +X. Poleward of 85
+// degrees, where the square ends, it shows the cap images instead (capUV), blended in from 84.5 to
+// 85.5 degrees so no seam shows.
 const GLOBE_VERT = /* glsl */ `
   varying vec3 vLocal;
   varying vec3 vViewNormal;
@@ -26,6 +76,10 @@ const GLOBE_VERT = /* glsl */ `
 `;
 const GLOBE_FRAG = /* glsl */ `
   uniform sampler2D uMap;
+  uniform sampler2D uCapN;
+  uniform sampler2D uCapS;
+  uniform vec2 uCapReady; // north, south: 1 once the image is in
+  uniform float uCapK;    // capUV's scale: the image edge, cos(84) / (1 + sin(84))
   uniform float uGrid;
   uniform vec3 uHover;   // tile gi, gj and 0 none / 1 land / 2 open sea
   uniform vec4 uPin;     // unit direction of "you were here", w = 1 when shown
@@ -37,7 +91,8 @@ const GLOBE_FRAG = /* glsl */ `
 
   void main() {
     vec3 n = normalize(vLocal);
-    float lat = clamp(asin(clamp(n.y, -1.0, 1.0)), -MAX_LAT, MAX_LAT);
+    float trueLat = asin(clamp(n.y, -1.0, 1.0));
+    float lat = clamp(trueLat, -MAX_LAT, MAX_LAT);
     float uA = atan(n.x, n.z) / (2.0 * PI) + 0.5;
     float v = 0.5 - log(tan(PI / 4.0 + lat / 2.0)) / (2.0 * PI);
     // uA jumps from 1 to 0 at the 180th meridian, which would pick the blurriest copy of the
@@ -47,6 +102,18 @@ const GLOBE_FRAG = /* glsl */ `
     float dudx = abs(dFdx(uA)) < abs(dFdx(uB)) ? dFdx(uA) : dFdx(uB);
     float dudy = abs(dFdy(uA)) < abs(dFdy(uB)) ? dFdy(uA) : dFdy(uB);
     vec3 col = textureGrad(uMap, vec2(uA, 1.0 - v), vec2(dudx, -dFdx(v)), vec2(dudy, -dFdy(v))).rgb;
+
+    // The caps: stereographic from the pole, as capUV. Image rows run down the image and the
+    // texture's v runs up it, so the texture's v is 1 - capUV's v.
+    bool north = n.y > 0.0;
+    vec2 cap = vec2(n.x, north ? n.z : -n.z) / ((1.0 + abs(n.y)) * uCapK);
+    vec2 capTex = vec2(0.5 + 0.5 * cap.x, 0.5 - 0.5 * cap.y);
+    // Sampled on every fragment, so the derivatives that pick the mip level stay defined
+    vec3 capN = texture2D(uCapN, capTex).rgb;
+    vec3 capS = texture2D(uCapS, capTex).rgb;
+    float latDeg = abs(trueLat) / PI * 180.0;
+    float wCap = smoothstep(84.5, 85.5, latDeg) * (north ? uCapReady.x : uCapReady.y);
+    col = mix(col, north ? capN : capS, wCap);
 
     if (uHover.z > 0.5) {
       vec2 cell = vec2(uA, v) * uGrid;
@@ -83,7 +150,7 @@ function dirFromLatLon(lat, lon) {
 /**
  * The draggable globe. `onHover(place | null)` and `onPick(place)` get {lat, lon, u, v, tile}.
  */
-function createGlobe(canvas, imageUrl, { tileState, onHover, onPick }) {
+function createGlobe(canvas, imageUrl, capUrls, { tileState, onHover, onPick }) {
   const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true });
   renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
   const scene = new THREE.Scene();
@@ -94,8 +161,23 @@ function createGlobe(canvas, imageUrl, { tileState, onHover, onPick }) {
   map.colorSpace = THREE.NoColorSpace; // shown as the flat map shows it: no conversion either way
   map.wrapS = THREE.RepeatWrapping;
   map.anisotropy = renderer.capabilities.getMaxAnisotropy();
+  // The polar caps. Until one is in (or if it is missing), its pole shows the Mercator map's edge.
+  const capReady = new THREE.Vector2(0, 0);
+  const loadCap = (url, slot) => {
+    const tex = new THREE.TextureLoader().setCrossOrigin('anonymous').load(url, () => {
+      capReady.setComponent(slot, 1);
+      dirty = true;
+    });
+    tex.colorSpace = THREE.NoColorSpace;
+    tex.anisotropy = renderer.capabilities.getMaxAnisotropy();
+    return tex;
+  };
   const uniforms = {
     uMap: { value: map },
+    uCapN: { value: loadCap(capUrls.n, 0) },
+    uCapS: { value: loadCap(capUrls.s, 1) },
+    uCapReady: { value: capReady },
+    uCapK: { value: CAP_K },
     uGrid: { value: EARTH_GRID },
     uHover: { value: new THREE.Vector3(0, 0, 0) },
     uPin: { value: new THREE.Vector4(0, 0, 1, 0) },
@@ -143,12 +225,13 @@ function createGlobe(canvas, imageUrl, { tileState, onHover, onPick }) {
     const lat = Math.asin(Math.min(Math.max(n.y, -1), 1)) / DEG;
     const lon = Math.atan2(n.x, n.z) / DEG;
     const { u, v } = lonLatToMerc(lon, lat);
-    return { lat, lon, u, v, tile: earthTileAt(Math.min(u, 0.999999), Math.min(v, 0.999999)) };
+    return { lat, lon, u, v, tile: pickTile(lat, lon) };
   }
 
   function hover(place) {
     const h = uniforms.uHover.value;
-    if (place) h.set(place.tile.gi, place.tile.gj, tileState(place.tile) ? 1 : 2);
+    // No outline on a polar tile: the shader's outlines follow the Mercator grid
+    if (place && place.tile.kind === 'merc') h.set(place.tile.gi, place.tile.gj, tileState(place.tile) ? 1 : 2);
     else h.z = 0;
     dirty = true;
     onHover(place);
@@ -172,7 +255,7 @@ function createGlobe(canvas, imageUrl, { tileState, onHover, onPick }) {
     // Degrees per pixel, so the ground follows the pointer at any zoom
     const k = ((view.dist - 1) * 2 * Math.tan(15 * DEG)) / canvas.clientHeight / DEG;
     view.lon = ((((view.lon - dx * k + 180) % 360) + 360) % 360) - 180;
-    view.lat = Math.min(Math.max(view.lat + dy * k, -85), 85);
+    view.lat = tipLat(view.lat + dy * k);
     dirty = true;
   });
   canvas.addEventListener('pointerup', (ev) => {
@@ -209,7 +292,7 @@ function createGlobe(canvas, imageUrl, { tileState, onHover, onPick }) {
       cancelAnimationFrame(rafId);
     },
     lookAt(lat, lon) {
-      view.lat = Math.min(Math.max(lat, -85), 85);
+      view.lat = tipLat(lat);
       view.lon = lon;
       dirty = true;
     },
@@ -269,7 +352,8 @@ export function setupEarthView({ onBack = null, developerHints = true, serverClo
     describe(null);
     if (mode === 'globe' && shown && isBaked) {
       if (!globe) {
-        globe = createGlobe(canvas, overview.src, { tileState: isBaked, onHover: describe, onPick: go });
+        const caps = { n: worldsUrl('earth_overview_n.jpg'), s: worldsUrl('earth_overview_s.jpg') };
+        globe = createGlobe(canvas, overview.src, caps, { tileState: isBaked, onHover: describe, onPick: go });
         if (pinAt) {
           globe.setPin(pinAt.lat, pinAt.lon);
           globe.lookAt(pinAt.lat, pinAt.lon);
@@ -339,7 +423,7 @@ export function setupEarthView({ onBack = null, developerHints = true, serverClo
       pin.style.top = `${v * 100}%`;
       pin.style.display = 'block';
       idleText = `You were at ${formatLatLon(lat, lon)}. Click anywhere on land to explore it.`;
-      resumeTile = { tile: earthTileAt(u, v), lat, lon };
+      resumeTile = { tile: pickTile(lat, lon), lat, lon };
     }
   }
   describe(null);
@@ -361,8 +445,7 @@ export function setupEarthView({ onBack = null, developerHints = true, serverClo
       }
       return;
     }
-    const baked = new Set(manifest.tiles.map(([gi, gj]) => gj * EARTH_GRID + gi));
-    const bakedTile = (t) => baked.has(t.gj * EARTH_GRID + t.gi);
+    const bakedTile = bakedTest(manifest);
     isBaked = bakedTile;
     syncMap(); // the globe can be made now
 
