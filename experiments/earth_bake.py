@@ -877,10 +877,33 @@ def bake_all(rows: range, min_free_gb: float, force: bool, worlds_dir: Path = VI
         raise SystemExit(1)
 
 
+def _polar_sea_log(pole: str, worlds_dir: Path) -> Path:
+    """Candidate tiles of `pole`'s map that held no land when baked (they write no files)."""
+    return worlds_dir / f"polar_sea_{pole}.json"
+
+
+def _read_polar_sea(pole: str, worlds_dir: Path) -> set[tuple[int, int]]:
+    """The logged sea tiles, if the log is of this BAKE_VERSION (an older bake's rules may differ)."""
+    path = _polar_sea_log(pole, worlds_dir)
+    if not path.exists():
+        return set()
+    log = json.loads(path.read_text())
+    return {(int(i), int(j)) for i, j in log.get("tiles", [])} if log.get("bake") == BAKE_VERSION else set()
+
+
+def _write_polar_sea(pole: str, worlds_dir: Path, sea: set[tuple[int, int]]) -> None:
+    path = _polar_sea_log(pole, worlds_dir)
+    tmp = path.with_name(f"{path.stem}.{os.getpid()}.tmp")
+    tmp.write_text(json.dumps({"bake": BAKE_VERSION, "tiles": sorted([i, j] for i, j in sea)}))
+    tmp.replace(path)
+
+
 def bake_polar(pole: str, min_free_gb: float, force: bool, worlds_dir: Path = VIEWER_WORLDS_DIR) -> None:
     """Bake every land tile of `pole`'s polar map, and its pole's tile whatever it holds; then set
     the manifest's polar key and write the cap's overview. Safe to stop and run again: finished
-    tiles are skipped, and a tile that fails is reported and left for the next run."""
+    tiles are skipped, and so are candidates an earlier run of this bake found to be sea (logged in
+    polar_sea_<pole>.json; --force bakes them again); a tile that fails is reported and left for
+    the next run."""
     import shutil
 
     problems = earth_source.prepared_sets_complete(earth_source.ground("90"), earth_source.depth())
@@ -891,11 +914,12 @@ def bake_polar(pole: str, min_free_gb: float, force: bool, worlds_dir: Path = VI
     todo = [(i, j) for j in range(POLAR_GRID) for i in range(POLAR_GRID) if land[j, i]]
     print(f"{len(todo)} candidate tiles on the {pole} polar map", flush=True)
     worlds_dir.mkdir(parents=True, exist_ok=True)
+    sea_tiles = _read_polar_sea(pole, worlds_dir)
     done = failed = sea = 0
     t0 = time.perf_counter()
     for i, j in todo:
         frame = PolarFrame(pole, i, j)
-        if not force and _is_baked(frame.id, worlds_dir):
+        if not force and ((i, j) in sea_tiles or _is_baked(frame.id, worlds_dir)):
             continue
         free_gb = shutil.disk_usage(worlds_dir).free / 1e9
         if free_gb < min_free_gb:
@@ -909,6 +933,13 @@ def bake_polar(pole: str, min_free_gb: float, force: bool, worlds_dir: Path = VI
             continue
         done += 1
         sea += bool(meta.get("ocean"))
+        was_sea = (i, j) in sea_tiles
+        if meta.get("ocean") and not frame.holds_pole:  # the pole's tile is always baked, never logged
+            sea_tiles.add((i, j))
+        else:
+            sea_tiles.discard((i, j))
+        if was_sea != ((i, j) in sea_tiles):
+            _write_polar_sea(pole, worlds_dir, sea_tiles)
         if done % 20 == 0:
             write_polar_manifest(pole, worlds_dir)
             print(f"  -- {done} baked this run ({sea} sea), {failed} failed, {(time.perf_counter() - t0) / done:.1f} s a tile, {free_gb:.0f} GB free", flush=True)

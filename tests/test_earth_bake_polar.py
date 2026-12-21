@@ -148,3 +148,95 @@ def test_heights_agree_at_the_switch(tmp_path, monkeypatch):
     print(f"heights at the switch: median |diff| {np.median(d):.3f}, 95th {np.percentile(d, 95):.3f}, max {d.max():.3f} world units")
     assert np.median(d) <= 0.5
     assert np.percentile(d, 95) <= 2.0
+
+
+def _stub_polar_run(monkeypatch, candidates, sea):
+    """bake_polar with its data and its tiles stubbed: candidates are (i, j) tiles, `sea` those that
+    hold no land. Returns the list of tiles bake_tile was called for."""
+    import earth_source
+
+    baked = []
+    grid = np.zeros((POLAR_GRID, POLAR_GRID), dtype=bool)
+    for i, j in candidates:
+        grid[j, i] = True
+    monkeypatch.setattr(earth_source, "prepared_sets_complete", lambda g, d: [])
+    monkeypatch.setattr(earth_source, "ground", lambda which="90": None)
+    monkeypatch.setattr(earth_source, "depth", lambda: None)
+    monkeypatch.setattr(eb, "polar_candidate_tiles", lambda pole: grid.copy())
+    monkeypatch.setattr(eb, "write_polar_overview", lambda pole, worlds_dir: worlds_dir / "overview.jpg")
+
+    def fake_bake(frame, worlds_dir):
+        baked.append((frame.i, frame.j))
+        if (frame.i, frame.j) in sea:
+            return {"id": frame.id, **frame.meta_ids(), "ocean": True}
+        meta = {"id": frame.id, "packed": {}, "earth": {**frame.meta_ids(), "bake": eb.BAKE_VERSION}}
+        (worlds_dir / f"{frame.id}.json").write_text(json.dumps(meta))
+        (worlds_dir / f"{frame.id}.height.u16z").write_bytes(b"")
+        return meta
+
+    monkeypatch.setattr(eb, "bake_tile", fake_bake)
+    return baked
+
+
+def test_a_second_polar_run_skips_the_sea_tiles_it_logged(tmp_path, monkeypatch):
+    candidates = [(3, 4), (5, 6), (7, 8)]
+    sea = {(3, 4), (7, 8)}
+    baked = _stub_polar_run(monkeypatch, candidates, sea)
+    eb.bake_polar("s", 0.0, False, tmp_path)
+    assert sorted(baked) == sorted([*candidates, (POLE_TILE, POLE_TILE)])
+    log = json.loads((tmp_path / "polar_sea_s.json").read_text())
+    assert log == {"bake": eb.BAKE_VERSION, "tiles": [[3, 4], [7, 8]]}
+    assert json.loads((tmp_path / eb.MANIFEST_NAME).read_text())["polar"]["s"]["tiles"] == [[5, 6], [17, 17]]
+
+    baked.clear()
+    eb.bake_polar("s", 0.0, False, tmp_path)
+    assert baked == []  # land tiles are baked, sea tiles logged
+
+    baked.clear()
+    eb.bake_polar("s", 0.0, True, tmp_path)
+    assert sorted(baked) == sorted([*candidates, (POLE_TILE, POLE_TILE)])
+
+    # A log of another bake version is not trusted
+    (tmp_path / "polar_sea_s.json").write_text(json.dumps({"bake": eb.BAKE_VERSION - 1, "tiles": [[3, 4], [7, 8]]}))
+    baked.clear()
+    eb.bake_polar("s", 0.0, False, tmp_path)
+    assert sorted(baked) == [(3, 4), (7, 8)]
+
+
+def test_the_pole_tile_is_never_logged_as_sea(tmp_path, monkeypatch):
+    pole = (POLE_TILE, POLE_TILE)
+    baked = _stub_polar_run(monkeypatch, [(2, 2)], {(2, 2), pole})
+    eb.bake_polar("n", 0.0, False, tmp_path)
+    assert json.loads((tmp_path / "polar_sea_n.json").read_text())["tiles"] == [[2, 2]]
+    baked.clear()
+    eb.bake_polar("n", 0.0, False, tmp_path)
+    assert baked == [pole]
+
+
+def test_climate_read_in_pieces_equals_one_window():
+    """_climate_pieces splits a wide tile by longitude; each piece reads its own window, and the
+    values equal a single window's read over the same points."""
+    from rasterio.io import MemoryFile
+    from rasterio.transform import from_origin
+
+    rng = np.random.default_rng(1)
+    # Fine enough that the 0.1 degree pad round a window holds the cells a point reads, as at
+    # CHELSA's 1/120 degree
+    res = 0.02
+    data = rng.integers(1000, 4000, size=(int(20 / res), int(100 / res)), dtype=np.uint16)  # 60..80 N, 60 W..40 E
+    with MemoryFile() as mem:
+        with mem.open(driver="GTiff", width=data.shape[1], height=data.shape[0], count=1, dtype="uint16",
+                      crs="EPSG:4326", transform=from_origin(-60.0, 80.0, res, res)) as dst:  # fmt: skip
+            dst.write(data, 1)
+            dst.scales, dst.offsets = (0.1,), (-273.15,)
+        with mem.open() as ds:
+            lon2, lat2 = np.meshgrid(np.linspace(-40.0, 25.0, 300), np.linspace(70.0, 70.6, 7))
+            pieces = eb._climate_pieces(lon2)
+            assert pieces is not None and len(pieces) == 7
+            whole = eb._chelsa_at(ds, lon2, lat2)
+            split = np.empty_like(whole)
+            for piece in pieces:
+                split[piece] = eb._chelsa_at(ds, lon2[piece], lat2[piece])
+            # The same cells and weights; a window's other offset moves a point's fraction by an ulp
+            np.testing.assert_allclose(split, whole, rtol=0, atol=1e-4)
+            assert eb._climate_pieces(lon2[:, :20]) is None  # a few degrees wide: one window
