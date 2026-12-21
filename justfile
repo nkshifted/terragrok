@@ -92,7 +92,7 @@ infra-output name:
 deploy-tiles:
     uv run python scripts/deploy_tiles.py
 
-# Upload out/closeup_pieces to R2 under closeup_pieces/ (--dry-run to list; no cache purge)
+# Upload out/closeup_pieces to R2 under closeup_pieces/ (--dry-run to list; new keys need no purge, --remove purges)
 deploy-closeup-pieces *args:
     uv run python scripts/deploy_tiles.py --closeup-pieces out/closeup_pieces {{args}}
 

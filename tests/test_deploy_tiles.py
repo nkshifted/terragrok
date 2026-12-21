@@ -179,6 +179,14 @@ def test_only_uploads_a_ground_set_with_its_entries_and_not_the_root_index(tmp_p
     assert cmds[-1][cmds[-1].index("--cache-control") + 1] == INDEX_CACHE
 
 
+def test_only_a_file_runs_no_chunk_sync(tmp_path):
+    (tmp_path / "index7.json").write_text(INDEX7)
+    files = piece_files(tmp_path, only=["index7.json"])
+    cmds = piece_commands("b", "e", tmp_path, files, only=["index7.json"])
+    assert [c[:3] for c in cmds] == [["aws", "s3", "cp"]]  # no sync that lists every remote key to send nothing
+    assert cmds[0][3] == str(tmp_path / "index7.json")
+
+
 def test_only_needs_no_root_index_and_finds_nothing_to_upload_loudly(tmp_path):
     (tmp_path / "ground90").mkdir()
     (tmp_path / "ground90" / "index.json").write_bytes(b"x")
@@ -275,6 +283,13 @@ def test_remove_plans_one_recursive_rm_for_a_folder_and_a_plain_rm_for_a_file(tm
 def test_remove_needs_index7_to_know_the_live_folders(tmp_path):
     with pytest.raises(SystemExit, match="index7.json"):
         check_remove(tmp_path, ["copernicus/"])
+
+
+@pytest.mark.parametrize("index", [{"version": 7}, {"version": 7, "ground": {}}, {"version": 7, "ground": []}])
+def test_remove_refuses_when_index7_names_no_ground_sets(tmp_path, index):
+    (tmp_path / "index7.json").write_text(json.dumps(index))
+    with pytest.raises(SystemExit, match="ground"):
+        check_remove(tmp_path, ["ground30/"])
 
 
 def test_remove_refuses_before_any_aws_call_and_prints_no_endpoint(tmp_path, monkeypatch, capsys):

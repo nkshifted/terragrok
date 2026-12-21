@@ -197,11 +197,12 @@ def piece_commands(bucket: str, endpoint: str, folder: Path, files: list[tuple[s
     ]
     dest = f"s3://{bucket}/{PIECES_PREFIX}"
     common = ["--endpoint-url", endpoint, "--only-show-errors"]
+    # Only files selected: no chunk sync, which would list every remote key to send nothing
     commands = [
         ["aws", "s3", "sync", str(folder), dest, *common, "--exclude", "*",
          *[a for pattern in includes for a in ("--include", pattern)],
          "--content-type", "application/octet-stream", "--cache-control", CACHE]
-    ]  # fmt: skip
+    ] if includes else []  # fmt: skip
     def order(rel: str) -> int:
         return 2 if rel == "index7.json" else 1 if rel.endswith("index.json") else 0
 
@@ -255,7 +256,13 @@ def check_remove(folder: Path, prefixes: list[str]) -> None:
     Needs folder/index7.json, for the ground sets."""
     if not (folder / "index7.json").is_file():
         raise SystemExit(f"--remove needs {folder / 'index7.json'}: it names the live ground sets, which are never removed")
-    live = ("index7.json", "ice/", "depth/", *ground_folders(folder))
+    try:
+        ground = json.loads((folder / "index7.json").read_text()).get("ground")
+    except (OSError, ValueError) as error:
+        raise SystemExit(f"--remove: {folder / 'index7.json'} is unreadable: {error}") from error
+    if not isinstance(ground, dict) or not ground:
+        raise SystemExit(f"--remove: {folder / 'index7.json'} names no ground sets, so the live ones cannot be protected")
+    live =("index7.json", "ice/", "depth/", *ground_folders(folder))
     for prefix in prefixes:
         if not prefix or prefix.startswith("/") or "*" in prefix or ".." in prefix.split("/"):
             raise SystemExit(f"--remove {prefix!r}: give a folder under closeup_pieces/ ending in /, or one file")

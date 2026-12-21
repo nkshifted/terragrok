@@ -18,8 +18,8 @@ This never touches --out/index7.json (closeup_pieces.write_index owns that). Eac
      "asked": [[latFloor0, latFloor1, lonFloor0, lonFloor1], ...],
      "tiles": {<name>: {"shape": [h, w], "transform": [a, b, c, d, e, f], "chunks": [k, ...], "bytes": [size of chunk k's file, ...]}}}
 
-`asked` and `transform` mean what they do in closeup_pieces' Copernicus sub-indexes (inclusive floor
-rectangles, lonFloor0 > lonFloor1 wraps; the tile's rasterio Affine). `name` is the bucket's tile name
+`asked` holds inclusive floor rectangles (lonFloor0 > lonFloor1 wraps); `transform` is the tile's
+rasterio Affine. `name` is the bucket's tile name
 (...COG_30... for "90", ...COG_10... for "30"). A tile in `asked` and not in `tiles` has no ground (open
 ocean, or a floor the bucket's tileList.txt does not list): all sea. A listed tile has every chunk
 k = chunkRow * ceil(w / chunk) + chunkCol not in "chunks" entirely sea (such chunks are not written).
@@ -106,8 +106,7 @@ def _wbm_path(which: str, la: int, lo: int) -> Path:
 
 def source_tile(which: str, la: int, lo: int):
     """`(heights, mask, transform)` of one tile, or None where there is no ground. Heights are rounded
-    to 0.25 m (half to even, as earth_copernicus.quantised, but with no height limit: Everest is
-    inside GLO-30). `mask` is the water mask on the ground's own grid, None when the bucket has no mask
+    to 0.25 m (half to even, with no height limit: Everest is inside GLO-30). `mask` is the water mask on the ground's own grid, None when the bucket has no mask
     file for the tile; a mask of another shape raises. For "30", a tile GLO-30 does not have is the GLO-90
     tile (its heights, its mask, its transform), or None where neither bucket has it."""
     import rasterio
