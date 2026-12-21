@@ -141,29 +141,29 @@ export function createTileStreamController({ onChange, getPlayerPos, serverTiles
     return arr;
   }
 
-  /** What the server's heartbeat answer would be, for an Earth world. */
-  function earthStatus() {
+  /** What the server's heartbeat answer would be, for an Earth world (around centre `c` on map `e`). */
+  function earthStatus(e = earth, c = centre) {
     const out = [];
     const pad = (v) => String(v).padStart(2, '0');
     for (let dj = -FAR_RING; dj <= FAR_RING; dj++) {
       for (let di = -FAR_RING; di <= FAR_RING; di++) {
-        const qi = centre.qi + di;
-        const qj = centre.qj + dj;
+        const qi = c.qi + di;
+        const qj = c.qj + dj;
         if (qi === 0 && qj === 0) continue;
         let tileId;
         let baked;
-        if (earth.polar) {
+        if (e.polar) {
           // A polar map is a square around its pole: no wrap, nothing past its edges
-          const i = earth.i + qi;
-          const j = earth.j + qj;
-          if (i < 0 || i >= earth.grid || j < 0 || j >= earth.grid) continue;
-          baked = earth.have.has(`${i},${j}`);
-          tileId = baked ? `earth_${earth.polar}_x${pad(i)}_y${pad(j)}` : `earth_sea_${earth.polar}_${i}_${j}`;
+          const i = e.i + qi;
+          const j = e.j + qj;
+          if (i < 0 || i >= e.grid || j < 0 || j >= e.grid) continue;
+          baked = e.have.has(`${i},${j}`);
+          tileId = baked ? `earth_${e.polar}_x${pad(i)}_y${pad(j)}` : `earth_sea_${e.polar}_${i}_${j}`;
         } else {
-          const gj = earth.j + qj;
-          if (gj < 0 || gj >= earth.grid) continue; // beyond the map's north or south edge
-          const gi = (((earth.i + qi) % earth.grid) + earth.grid) % earth.grid; // wraps eastwards
-          baked = earth.have.has(`${gi},${gj}`);
+          const gj = e.j + qj;
+          if (gj < 0 || gj >= e.grid) continue; // beyond the map's north or south edge
+          const gi = (((e.i + qi) % e.grid) + e.grid) % e.grid; // wraps eastwards
+          baked = e.have.has(`${gi},${gj}`);
           tileId = baked ? `earth_x${pad(gi)}_y${pad(gj)}` : `earth_sea_${gi}_${gj}`;
         }
         out.push({
@@ -362,6 +362,57 @@ export function createTileStreamController({ onChange, getPlayerPos, serverTiles
     }
   }
 
+  /** The manifest's baked tiles of a home's map (Mercator or one pole's), as a Set of "i,j". */
+  function bakedOf(e) {
+    return fetch(worldsUrl('earth_manifest.json'), { cache: 'no-store' })
+      .then((r) => r.json())
+      .then((m) => {
+        const list = e.polar ? m.polar?.[e.polar]?.tiles : m.tiles;
+        return new Set((list || []).map(([i, j]) => `${i},${j}`));
+      })
+      .catch(() => new Set());
+  }
+
+  function earthOf(homeMeta) {
+    // A Mercator tile (gi, gj on the 80 x 80 square) or a polar one (pi, pj on its pole's map)
+    const h = homeMeta.earth;
+    const polar = h.polar || null;
+    return polar ? { polar, i: h.pi, j: h.pj, grid: h.grid || 35, have: null } : { polar: null, i: h.gi, j: h.gj, grid: h.grid, have: null };
+  }
+
+  /**
+   * Load the tiles around `pos` on an Earth home's map before switching to it (mapSwitch.js),
+   * so the ground is all there the moment the explorer arrives: the stitched window in full and
+   * the far rings as far copies. Runs beside the current stream; hand the result to start().
+   * @returns {Promise<{earth: object, centre: {qi: number, qj: number}, window: object[], far: object[]}>}
+   */
+  async function prepare(homeMeta, pos) {
+    const span = homeMeta.worldSpan || 4800;
+    const e = earthOf(homeMeta);
+    e.have = await bakedOf(e);
+    const c = { qi: Math.round(pos.x / span), qj: Math.round(pos.z / span) };
+    const list = earthStatus(e, c).tiles.filter((t) => !(t.qi === 0 && t.qj === 0));
+    const ring = (t) => Math.max(Math.abs(t.qi - c.qi), Math.abs(t.qj - c.qj));
+    const load = (t) =>
+      loadTile(t).catch((err) => {
+        // The heartbeat after the switch tries again
+        console.warn('[tile-stream] preload failed', t.tileId, err.message);
+        return null;
+      });
+    const win = (await Promise.all(list.filter((t) => ring(t) <= 1).map(load))).filter(Boolean);
+    // Far copies a few at a time, each downsampled as it lands so only a few full tiles are held
+    const queue = list.filter((t) => ring(t) > 1).sort((a, b) => a.dist - b.dist);
+    const farCopies = [];
+    const worker = async () => {
+      for (let t = queue.shift(); t; t = queue.shift()) {
+        const entry = await load(t);
+        if (entry) farCopies.push(makeFarCopy(entry));
+      }
+    };
+    await Promise.all([worker(), worker(), worker(), worker()]);
+    return { earth: e, centre: c, window: win, far: farCopies };
+  }
+
   function stopTimer() {
     if (timer) window.clearInterval(timer);
     timer = null;
@@ -370,26 +421,19 @@ export function createTileStreamController({ onChange, getPlayerPos, serverTiles
   /**
    * @param {object} homeMeta  the home world's meta JSON
    * @param {{heights: Float32Array, masks: Uint8Array, climate: Uint8Array|null, rivers: object[], lakes: object[]}} home
+   * @param {object} [staged]  from prepare(): start live, with the tiles around the player loaded
    */
-  function start(homeMeta, home) {
+  function start(homeMeta, home, staged = null) {
     stop();
-    if (homeMeta?.earth) {
-      // A Mercator tile (gi, gj on the 80 x 80 square) or a polar one (pi, pj on its pole's map)
-      const h = homeMeta.earth;
-      const polar = h.polar || null;
-      const e = polar
-        ? { polar, i: h.pi, j: h.pj, grid: h.grid || 35, have: null }
-        : { polar: null, i: h.gi, j: h.gj, grid: h.grid, have: null };
+    if (staged) {
+      earth = staged.earth;
+      centre = { ...staged.centre };
+    } else if (homeMeta?.earth) {
+      const e = earthOf(homeMeta);
       earth = e;
-      fetch(worldsUrl('earth_manifest.json'), { cache: 'no-store' })
-        .then((r) => r.json())
-        .then((m) => {
-          const list = polar ? m.polar?.[polar]?.tiles : m.tiles;
-          e.have = new Set((list || []).map(([i, j]) => `${i},${j}`));
-        })
-        .catch(() => {
-          e.have = new Set();
-        });
+      bakedOf(e).then((have) => {
+        e.have = have;
+      });
     } else if (!serverTiles() || !homeMeta?.planetOrigin || homeMeta.drillOrigin || homeMeta.tileOrigin) return;
     homeWorldId = homeMeta.id;
     worldSpan = homeMeta.worldSpan || 4800;
@@ -413,6 +457,13 @@ export function createTileStreamController({ onChange, getPlayerPos, serverTiles
         ATLAS_CLIM_N
       ),
     });
+    if (staged) {
+      for (const entry of staged.window) remember(entry);
+      for (const copy of staged.far) far.set(copy.key, copy);
+      // Live at once, so the atlas can be stitched before the next frame draws
+      live = true;
+      lastStatus = earthStatus();
+    }
     beat();
     timer = window.setInterval(beat, HEARTBEAT_MS);
   }
@@ -510,6 +561,7 @@ export function createTileStreamController({ onChange, getPlayerPos, serverTiles
 
   return {
     start,
+    prepare,
     stop,
     poke,
     isLive,

@@ -665,6 +665,15 @@ export function createVehicles({ scene, terrain }) {
       return { turned, landed: state.landed, swamped: state.swamped };
     },
 
+    /** The same place on another map (mapSwitch.js): move to (x, z) and turn, keeping the speed. */
+    moveTo(x, z, turn) {
+      if (!state) return;
+      state.x = x;
+      state.z = z;
+      state.heading += turn;
+      if (model) pose();
+    },
+
     /** Put the rider group on the seat, turned and tilted with the vehicle. */
     placeRider(rider) {
       seatWorld.copy(model.seat);

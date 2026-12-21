@@ -59,6 +59,7 @@ import {
 } from './mapLabels.js';
 import { MINIMAP_WIDTHS_M, clampZoom, createMinimap, loadMinimapSettings, saveMinimapSettings, zoomButtons } from './minimap.js';
 import { earthTileFor, frameOf } from './earthFrame.js';
+import { atPole, carryAcross, switchTarget, trueNorthYaw } from './mapSwitch.js';
 import { groundMetresPerUnit, loadScaleUnits, niceScale, saveScaleUnits } from './scaleBar.js';
 import { formatElevation, formatTemperature, loadChoice, saveChoice } from './units.js';
 
@@ -1710,7 +1711,12 @@ async function loadWorld(worldId) {
   vehicles.release();
   const loader = document.getElementById('loading');
   loader.classList.remove('hidden');
+  installWorld(worldId, await fetchWorldData(worldId));
+  loader.classList.add('hidden');
+}
 
+/** A world's home tile: its meta and rasters, rivers and lakes. */
+async function fetchWorldData(worldId) {
   // A close-up made in this browser is read from IndexedDB (or this page's memory), the rest from /worlds
   const local = isLocalId(worldId);
   const getLocal = async (suffix) => {
@@ -1739,7 +1745,16 @@ async function loadWorld(worldId) {
     fetches.push(fetch(worldsUrl(`${worldId}.rock.u8`)).then((r) => (r.ok ? r.arrayBuffer() : null)));
   }
   const [{ heights, masks, climate }, splines, lakes, rockBuf] = await Promise.all(fetches);
+  return { meta, heights, masks, climate, splines, lakes, rockBuf };
+}
 
+/**
+ * Put a fetched world on screen. With `swap` (the automatic map switch, mapSwitch.js) the
+ * explorer stays where it is in the world (swap.place() moves it into the new map's
+ * coordinates) and the tiles around it come preloaded (swap.staged), so nothing is seen to load.
+ */
+function installWorld(worldId, data, swap = null) {
+  const { meta, heights, masks, climate, splines, lakes, rockBuf } = data;
   disposeWorldScene();
 
   const rockN = meta.climateSize || meta.size;
@@ -1862,14 +1877,21 @@ async function loadWorld(worldId) {
 
   updateSun();
   setStyleMode(state.styleMode);
-  teleportTo('plains');
-
-  // Scale default Diorama framing cleanly to worldSpan (4.8km vs 1.2km drilled sub-regions!)
-  camRig.dioramaDist = THREE.MathUtils.clamp(worldSpan * 0.45, 420, 2200);
+  if (swap) swap.place();
+  else {
+    teleportTo('plains');
+    // Scale default Diorama framing cleanly to worldSpan (4.8km vs 1.2km drilled sub-regions!)
+    camRig.dioramaDist = THREE.MathUtils.clamp(worldSpan * 0.45, 420, 2200);
+  }
 
   // Sync URL query so refreshing stays on this exact world
   const curUrl = new URL(window.location.href);
   curUrl.searchParams.set('world', worldId);
+  if (swap) {
+    // ...and on this spot of it: the home tile may be far from the explorer
+    const at = explorerLatLon();
+    curUrl.searchParams.set('at', `${at.lat.toFixed(5)},${at.lon.toFixed(5)}`);
+  }
   window.history.replaceState(null, '', `${curUrl.pathname}?${curUrl.searchParams.toString()}`);
 
   // Update resolution badge & drill-down UI state
@@ -1957,9 +1979,89 @@ async function loadWorld(worldId) {
   } else {
     homeMeanClimate = [128, 128, 128];
   }
-  tileStream.start(meta, { heights, masks, climate, rock, rivers: splines, lakes });
+  tileStream.start(meta, { heights, masks, climate, rock, rivers: splines, lakes }, swap?.staged);
+  // Stitch the preloaded ground now, before a frame can draw (or walk on) the home tile alone
+  if (swap) rebuildChart();
+}
 
-  loader.classList.add('hidden');
+// ---------- The automatic switch between the Mercator map and a polar map ----------
+let mapSwitchBusy = false;
+let mapSwitchRetryAt = 0;
+/** Mercator's baked tiles ("gi,gj"): a switch down from a polar map needs a baked home. */
+let mercBaked = null;
+
+/** What the switch follows: the explorer, or in the isometric view the middle of the view. */
+function switchFocus() {
+  return state.camMode === 'diorama' ? camRig.dioramaCenter : player.pos;
+}
+
+/** Each frame: past the switch latitude, preload the other map around the explorer and swap. */
+function checkMapSwitch() {
+  if (mapSwitchBusy || !world?.meta?.earth || !atlas || performance.now() < mapSwitchRetryAt) return;
+  if (!mercBaked) {
+    mercBaked = new Set();
+    fetch(worldsUrl('earth_manifest.json'), { cache: 'no-store' })
+      .then((r) => r.json())
+      .then((m) => {
+        mercBaked = new Set((m.tiles || []).map(([i, j]) => `${i},${j}`));
+      })
+      .catch(() => {
+        mercBaked = null;
+      });
+    return;
+  }
+  const f = switchFocus();
+  const target = switchTarget(world.meta, f.x, f.z, 0, { mercBaked });
+  if (!target) return;
+  mapSwitchBusy = true;
+  switchMap(target)
+    .catch((err) => {
+      console.warn('[map-switch] failed, trying again shortly:', err.message);
+      mapSwitchRetryAt = performance.now() + 5000;
+    })
+    .finally(() => {
+      mapSwitchBusy = false;
+    });
+}
+
+async function switchMap(target) {
+  const fromMeta = world.meta;
+  const t0 = performance.now();
+  const data = await fetchWorldData(target.worldId);
+  const staged = await tileStream.prepare(data.meta, { x: target.x, z: target.z });
+  // Another world was opened meanwhile, or the explorer turned back short of the line
+  if (world?.meta !== fromMeta) return;
+  const f = switchFocus();
+  if (!switchTarget(fromMeta, f.x, f.z, 0, { mercBaked })) return;
+  installWorld(target.worldId, data, { staged, place: () => carryExplorer(fromMeta, data.meta) });
+  console.info(`[map-switch] ${fromMeta.id} -> ${target.worldId} in ${(performance.now() - t0).toFixed(0)} ms`);
+}
+
+/** Move the explorer, camera and vehicle to the same places and true headings on the new map. */
+function carryExplorer(fromMeta, toMeta) {
+  const carry = (p) => carryAcross(fromMeta, p.x, p.z, 0, toMeta);
+  const c = carry(camRig.dioramaCenter);
+  if (c) {
+    camRig.dioramaCenter.x = c.x;
+    camRig.dioramaCenter.z = c.z;
+    camRig.dioramaYaw += c.turn;
+  }
+  // In the isometric view the pin may have been left on the other hemisphere: it comes along
+  const p = carry(player.pos) || (c && { ...c });
+  if (p) {
+    player.pos.x = p.x;
+    player.pos.z = p.z;
+    player.yaw += p.turn;
+    player.carryHeading += p.turn;
+    camRig.yaw += p.turn;
+    explorer.position.copy(player.pos);
+  }
+  const v = vehicles.state;
+  if (v) {
+    const q = carry(v);
+    if (q) vehicles.moveTo(q.x, q.z, q.turn);
+    else vehicles.release();
+  }
 }
 
 // ---------- Teleport & Modes ----------
@@ -2818,13 +2920,17 @@ function updateTelemetry() {
   }
   elZone.textContent = zone;
 
-  // Compass: the rose turns so its N points at chart north (-Z) as seen from the camera
+  // Compass: the rose turns so its N points at true north as seen from the camera. That is the
+  // map's -Z on Mercator; on a polar map it turns with the longitude (mapSwitch.trueNorthYaw), so
+  // the compass reads the same either side of the switch. At a pole there is no north to show.
   const yaw = state.camMode === 'diorama' ? camRig.dioramaYaw : camRig.yaw;
-  const heading = (((-THREE.MathUtils.radToDeg(yaw)) % 360) + 360) % 360;
+  const north = trueNorthYaw(world.meta, pt.x, pt.z);
+  const heading = ((THREE.MathUtils.radToDeg(north - yaw) % 360) + 360) % 360;
   if (elCompassRose) elCompassRose.style.transform = `rotate(${(-heading).toFixed(1)}deg)`;
   if (elCompassHeading) {
     const names = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'];
-    const label = `${names[Math.round(heading / 45) % 8]} ${String(Math.round(heading) % 360).padStart(3, '0')}°`;
+    const label =
+      where && atPole(where.lat) ? '90°' : `${names[Math.round(heading / 45) % 8]} ${String(Math.round(heading) % 360).padStart(3, '0')}°`;
     if (elCompassHeading.textContent !== label) elCompassHeading.textContent = label;
   }
   // The minimap's pointer: which way you are going, against the way the camera (map up) faces
@@ -2848,6 +2954,7 @@ function animate() {
   // Tiles landed or the player crossed into a new tile: re-stitch before this frame draws
   if (atlasDirty) rebuildChart();
   updateMovement(dt);
+  checkMapSwitch();
 
   // Follow player with directional shadow frustum & 48K GPU grass ring
   const focus = state.camMode === 'diorama' ? camRig.dioramaCenter : player.pos;

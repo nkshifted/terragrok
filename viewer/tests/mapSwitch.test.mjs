@@ -1,0 +1,161 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+
+import { frameOf, polarTileId } from '../src/earthFrame.js';
+import { earthTileAt, earthTileId, lonLatToMerc } from '../src/earthGrid.js';
+import { atPole, carryAcross, switchTarget, trueNorthYaw } from '../src/mapSwitch.js';
+
+const near = (a, b, tol, what = '') => assert.ok(Math.abs(a - b) <= tol, `${what} ${a} != ${b}`);
+const lonDiff = (a, b) => ((((a - b + 180) % 360) + 360) % 360) - 180;
+const angDiff = (a, b) => Math.atan2(Math.sin(a - b), Math.cos(a - b));
+const polarMeta = (pole, pi = 17, pj = 17) => ({ id: polarTileId(pole, pi, pj), worldSpan: 4800, earth: { polar: pole, grid: 35, pi, pj } });
+const mercMeta = (gi, gj) => ({ id: earthTileId(gi, gj), worldSpan: 4800, earth: { gi, gj, grid: 80 } });
+
+/** A place on Mercator: the tile holding it, and where in it. */
+function onMerc(lat, lon) {
+  const m = lonLatToMerc(lon, lat);
+  const t = earthTileAt(m.u, m.v);
+  return { meta: mercMeta(t.gi, t.gj), x: t.x, z: t.z };
+}
+
+/** A place on a polar map, relative to the pole tile. */
+function onPolar(lat, lon) {
+  const meta = polarMeta(lat > 0 ? 'n' : 's');
+  const p = frameOf(meta).toXZ(lat, lon);
+  return { meta, x: p.x, z: p.z };
+}
+
+/** The compass heading (radians, from true north toward east) of a camera yaw at a place. */
+const compass = (meta, x, z, yaw) => trueNorthYaw(meta, x, z) - yaw;
+
+test('no switch short of the margin, on either map', () => {
+  for (const sign of [1, -1]) {
+    for (const lon of [-40, 0, 100, 179.9]) {
+      const m = onMerc(sign * 83.04, lon);
+      assert.equal(switchTarget(m.meta, m.x, m.z, 0.3), null, `merc ${sign * 83.04} ${lon}`);
+      const p = onPolar(sign * 82.96, lon);
+      assert.equal(switchTarget(p.meta, p.x, p.z, 0.3), null, `polar ${sign * 82.96} ${lon}`);
+    }
+  }
+});
+
+test('past 83.05 on Mercator: the same place on the polar map, same true heading', () => {
+  for (const sign of [1, -1]) {
+    for (const lon of [-40, 0, 100, -170]) {
+      const lat = sign * 83.06;
+      const m = onMerc(lat, lon);
+      const yaw = 0.7;
+      const t = switchTarget(m.meta, m.x, m.z, yaw);
+      assert.ok(t, `a target at ${lat} ${lon}`);
+      assert.equal(t.worldId, polarTileId(sign > 0 ? 'n' : 's', 17, 17));
+      const tmeta = polarMeta(sign > 0 ? 'n' : 's');
+      const at = frameOf(tmeta).toLatLon(t.x, t.z);
+      near(at.lat, lat, 1e-7, 'lat');
+      near(lonDiff(at.lon, lon), 0, 1e-7, 'lon');
+      near(angDiff(compass(tmeta, t.x, t.z, t.yaw), compass(m.meta, m.x, m.z, yaw)), 0, 1e-9, 'heading');
+      near(angDiff(t.yaw - yaw, t.turn), 0, 1e-12, 'turn');
+    }
+  }
+});
+
+test('back equatorward of 82.95: the same place on Mercator, and the round trip is exact', () => {
+  for (const sign of [1, -1]) {
+    for (const lon of [-40, 0, 100, -170]) {
+      const start = onMerc(sign * 83.06, lon);
+      const yaw = -2.1;
+      const there = switchTarget(start.meta, start.x, start.z, yaw);
+      const tmeta = polarMeta(sign > 0 ? 'n' : 's');
+      const back = carryAcross(tmeta, there.x, there.z, there.yaw, start.meta);
+      near(back.x, start.x, 1e-6, 'x');
+      near(back.z, start.z, 1e-6, 'z');
+      near(angDiff(back.yaw, yaw), 0, 1e-9, 'yaw');
+
+      const p = onPolar(sign * 82.94, lon);
+      const t = switchTarget(p.meta, p.x, p.z, yaw);
+      assert.ok(t, `a target at ${sign * 82.94} ${lon}`);
+      const home = onMerc(sign * 82.94, lon).meta;
+      assert.equal(t.worldId, home.id);
+      const at = frameOf(home).toLatLon(t.x, t.z);
+      near(at.lat, sign * 82.94, 1e-7, 'lat');
+      near(lonDiff(at.lon, lon), 0, 1e-7, 'lon');
+      near(angDiff(compass(home, t.x, t.z, t.yaw), compass(p.meta, p.x, p.z, yaw)), 0, 1e-9, 'heading');
+    }
+  }
+});
+
+test('lingering at the switch latitude after one switch does not switch again', () => {
+  const start = onMerc(83.06, 20);
+  const t = switchTarget(start.meta, start.x, start.z, 0);
+  const meta = polarMeta('n');
+  for (let k = 0; k < 200; k++) {
+    const lat = 83 + 0.04 * Math.sin(k * 0.7);
+    const lon = 20 + 0.01 * Math.cos(k * 1.3);
+    const p = frameOf(meta).toXZ(lat, lon);
+    assert.equal(switchTarget(meta, p.x, p.z, t.yaw), null, `switched at ${lat}`);
+  }
+  // ...and the same back on Mercator after switching down
+  const p = onPolar(82.94, 20);
+  const down = switchTarget(p.meta, p.x, p.z, 0);
+  const home = frameOf(onMerc(82.94, 20).meta);
+  for (let k = 0; k < 200; k++) {
+    const lat = 83 + 0.04 * Math.sin(k * 0.7);
+    const q = home.toXZ(lat, 20);
+    assert.equal(switchTarget(onMerc(82.94, 20).meta, q.x, q.z, down.yaw), null, `switched back at ${lat}`);
+  }
+});
+
+test('trueNorthYaw: 0 on Mercator, and on a polar map a camera at that yaw looks toward the pole side north', () => {
+  const m = onMerc(70, 10);
+  assert.equal(trueNorthYaw(m.meta, m.x, m.z), 0);
+  for (const sign of [1, -1]) {
+    for (const lon of [-135, -40, 0, 60, 150]) {
+      const p = onPolar(sign * 84, lon);
+      const yaw = trueNorthYaw(p.meta, p.x, p.z);
+      // The camera looks along (-sin yaw, -cos yaw): a step that way goes north
+      const f = frameOf(p.meta);
+      const ahead = f.toLatLon(p.x - Math.sin(yaw) * 10, p.z - Math.cos(yaw) * 10);
+      const here = f.toLatLon(p.x, p.z);
+      assert.ok(ahead.lat > here.lat, `north at ${sign * 84} ${lon}`);
+      near(lonDiff(ahead.lon, here.lon), 0, 1e-9, 'straight north');
+    }
+  }
+});
+
+test('trueNorthYaw agrees across the switch: the compass reads the same before and after', () => {
+  for (const [lat, lon] of [[83.07, -60], [-83.2, 120], [83.1, 179.5]]) {
+    const m = onMerc(lat, lon);
+    for (const yaw of [0, 1, -2.5]) {
+      const t = switchTarget(m.meta, m.x, m.z, yaw);
+      const tmeta = polarMeta(lat > 0 ? 'n' : 's');
+      near(angDiff(trueNorthYaw(tmeta, t.x, t.z) - t.yaw, trueNorthYaw(m.meta, m.x, m.z) - yaw), 0, 1e-9);
+    }
+  }
+});
+
+test('the Mercator home is a baked tile: the one underfoot if baked, else the nearest', () => {
+  const p = onPolar(82.9, 100);
+  const under = onMerc(82.9, 100).meta.earth;
+  const baked = new Set([`${under.gi - 3},${under.gj + 1}`, `${under.gi + 9},${under.gj}`]);
+  const t = switchTarget(p.meta, p.x, p.z, 0, { mercBaked: baked });
+  assert.equal(t.worldId, earthTileId(under.gi - 3, under.gj + 1));
+  const home = mercMeta(under.gi - 3, under.gj + 1);
+  const at = frameOf(home).toLatLon(t.x, t.z);
+  near(at.lat, 82.9, 1e-7);
+  near(lonDiff(at.lon, 100), 0, 1e-7);
+  baked.add(`${under.gi},${under.gj}`);
+  assert.equal(switchTarget(p.meta, p.x, p.z, 0, { mercBaked: baked }).worldId, onMerc(82.9, 100).meta.id);
+  // ...across the 180th meridian too
+  const q = onPolar(-82.9, 179.9);
+  const qu = onMerc(-82.9, 179.9).meta.earth;
+  assert.equal(qu.gi, 79);
+  const t2 = switchTarget(q.meta, q.x, q.z, 0, { mercBaked: new Set([`1,${qu.gj}`, `70,${qu.gj}`]) });
+  assert.equal(t2.worldId, earthTileId(1, qu.gj));
+});
+
+test('atPole: within 5 m of either pole', () => {
+  assert.equal(atPole(90), true);
+  assert.equal(atPole(-90), true);
+  assert.equal(atPole(90 - 4 / 111195), true);
+  assert.equal(atPole(90 - 6 / 111195), false);
+  assert.equal(atPole(83), false);
+});
