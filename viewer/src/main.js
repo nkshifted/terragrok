@@ -9,7 +9,7 @@ import { buildTerrainClipmapGeometry } from './clipmap.js';
 import { createTileStreamController } from './tileStream.js';
 import { loadTileRasters } from './tilePack.js';
 import { worldsUrl } from './worldsUrl.js';
-import { coastBelow, coastSearchPoints, heightOverLake, isCoast, isSeaCell, seaMetresPerUnit, seaZone, wadingInSea } from './zones.js';
+import { coastBelow, coastSearchPoints, heightOverLake, isCoast, isSeaCell, landMetresPerUnit, seaMetresPerUnit, seaZone, wadingInSea } from './zones.js';
 import { deleteLocal, getLocalFile, hasLocal, isLocalId, listLocal, mergeCloseupLists, saveLocal } from './localCloseups.js';
 import { loadAppMode, parseAppMode, revealAllowed } from './appMode.js';
 import { installHelpScreen } from './helpScreen.js';
@@ -2755,7 +2755,7 @@ function updateTelemetry() {
   // Real places are drawn to a scale: show the real height, not world units. The sea floor has a
   // scale of its own, and only where it is the true floor (seaMetresPerUnit)
   const scaleMeta = world?.meta;
-  const metresPerUnit = scaleMeta?.closeup?.realMetresPerUnit ?? (scaleMeta?.earth?.vScale ? 1 / scaleMeta.earth.vScale : 1);
+  const metresPerUnit = landMetresPerUnit(scaleMeta);
   // Dry land below sea level reads in real metres too (-130 m in the Qattara Depression)
   const onLand = shown > 0 || notSea(pt.x, pt.z);
   let shownM = onLand ? (shown / (state.vScale || 1)) * metresPerUnit : (shown / (state.vScale || 1)) * seaMetresPerUnit(scaleMeta);

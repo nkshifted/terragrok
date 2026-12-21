@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { landMetresPerUnit } from './zones.js';
 
 /**
  * Builds rich, multi-layered procedural world props driven by height, slope,
@@ -15,6 +16,13 @@ import * as THREE from 'three';
  *   seed               per-tile scatter seed, so neighbouring tiles do not repeat one pattern
  *   density            fraction of the usual tree / rock count (distant tiles use fewer)
  */
+// Tries per tile (times the span factor): the lushest Earth tiles keep about 4 tries in 5, so a
+// forest tile gets about 10,000 trees, as many as the old fixed count
+const TREE_TRIES = 6500;
+const TREE_SHORE_M = 5.5; // real metres: no trees below this (a beach), unless it is a lake's dry shore
+const ROCK_SHORE_M = 1.5;
+const ROCK_TRIES = 10000; // the rockiest keep about a third: about 6,800 rocks, as before
+
 export function buildWorldProps(worldData, vScale = 1.0, opts = {}) {
   const { originX = 0, originZ = 0, surfaceAt = null, seed = 4242, density = 1.0 } = opts;
   const group = new THREE.Group();
@@ -34,8 +42,18 @@ export function buildWorldProps(worldData, vScale = 1.0, opts = {}) {
   };
   const cellSize = worldSpan / (size - 1);
   const spanFactor = Math.min(Math.max(worldSpan / 2400, 1.0), 2.1);
-  const maxTrees = Math.round(5200 * spanFactor * density);
-  const maxRocks = Math.round(3400 * spanFactor * density);
+  // A fixed number of tries per tile, each kept or not by the ground under it: the count then
+  // follows how much of the tile suits a tree or rock. Stopping at a fixed count instead piled a
+  // whole tile's worth into the few places that suit them (a dry coast's one strip of forest), so
+  // that tile looked many times denser than its neighbours (terragrok-y0y).
+  const treeTries = Math.round(TREE_TRIES * spanFactor * density);
+  // The shore's height in this world's units: a beach is a few real metres high, and an Earth tile
+  // or a close-up draws a real metre at a fraction of a unit (5.5 units was 183 m on the map: every
+  // lowland under it, the Amazon and Madagascar's west coast among them, grew no trees)
+  const unitsPerM = 1 / landMetresPerUnit(worldData.meta);
+  const treeShore = TREE_SHORE_M * unitsPerM;
+  const rockShore = ROCK_SHORE_M * unitsPerM;
+  const rockTries = Math.round(ROCK_TRIES * spanFactor * density);
 
   const sampleClimateAt = (gx, gy) => {
     if (!hasClimate || !climate) return null;
@@ -62,9 +80,7 @@ export function buildWorldProps(worldData, vScale = 1.0, opts = {}) {
   const spz = pl ? (pl[1] - 0.5) * worldSpan : 99999;
 
   // --- Scatter Trees (climate-driven timberline & species!) ---
-  let attempts = 0;
-  while (pines.length + broadleafs.length < maxTrees && attempts < maxTrees * 16) {
-    attempts++;
+  for (let attempts = 0; attempts < treeTries; attempts++) {
     const gx = Math.floor(rand() * (size - 4)) + 2;
     const gy = Math.floor(rand() * (size - 4)) + 2;
     const idx = gy * size + gx;
@@ -76,7 +92,7 @@ export function buildWorldProps(worldData, vScale = 1.0, opts = {}) {
 
     const hNorm = elev / Math.max(maxElev, 1);
     // (lake above 0.05 and no lake: dry ground below sea level, which is not a shore)
-    if ((elev < 5.5 && lake <= 0.05) || lake > 0.2 || river > 0.26) continue;
+    if ((elev < treeShore && lake <= 0.05) || lake > 0.2 || river > 0.26) continue;
     if (onYoungLava(gx, gy)) continue;
 
     let tempC = 14.0 - hNorm * 18.0;
@@ -121,9 +137,7 @@ export function buildWorldProps(worldData, vScale = 1.0, opts = {}) {
   }
 
   // --- Scatter Craggy Boulders (Cliff bases, mountain ridges & riverbanks!) ---
-  attempts = 0;
-  while (rocks.length < maxRocks && attempts < maxRocks * 22) {
-    attempts++;
+  for (let attempts = 0; attempts < rockTries; attempts++) {
     const gx = Math.floor(rand() * (size - 4)) + 2;
     const gy = Math.floor(rand() * (size - 4)) + 2;
     const idx = gy * size + gx;
@@ -131,7 +145,7 @@ export function buildWorldProps(worldData, vScale = 1.0, opts = {}) {
     const mIdx = idx * 4;
     const river = masks[mIdx] / 255;
     const lake = masks[mIdx + 1] / 255;
-    if ((elev < 1.5 && lake <= 0.05) || lake > 0.4) continue;
+    if ((elev < rockShore && lake <= 0.05) || lake > 0.4) continue;
     if (onYoungLava(gx, gy)) continue;
 
     const dzx = (heights[idx + 1] - heights[idx - 1]) / (2 * cellSize);

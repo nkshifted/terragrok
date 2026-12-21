@@ -27,6 +27,16 @@ const TRUE_SEA_FLOOR_BAKE = 15;
 const SEA_FLOOR_SCALE = 0.05;
 
 /**
+ * Real metres for one world metre of land height: a close-up records its own scale, an Earth map
+ * tile was baked at earth.vScale world metres per real one, and a generated world is drawn 1:1.
+ */
+export function landMetresPerUnit(meta) {
+  const closeupScale = meta?.closeup?.realMetresPerUnit;
+  if (typeof closeupScale === 'number' && closeupScale > 0) return closeupScale;
+  return meta?.earth?.vScale ? 1 / meta.earth.vScale : 1;
+}
+
+/**
  * Real metres for one world metre of sea depth. A close-up records its own scale; otherwise it is
  * 1 / SEA_FLOOR_SCALE on an Earth map from bake 15, and 1 where the floor is not drawn to a scale.
  */
