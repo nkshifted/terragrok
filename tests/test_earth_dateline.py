@@ -172,3 +172,125 @@ def test_box_mean_of_ones_is_the_share_of_the_box_with_a_tile():
     lat = np.array([10.5, 10.5, 10.5])
     got = edl.box_mean(lon, lat, 900.0, reader)
     np.testing.assert_allclose(got, [1.0, 0.5, 0.0], atol=1e-6)
+
+
+# --- the polar end of box_mean ---------------------------------------------------------------
+
+def _old_half_lon_deg(half_lat, lat_deg, det=False):
+    """box_mean's box half-width before the pole was handled (reference for parity below 85.1)."""
+    lat = np.asarray(lat_deg, dtype=np.float64)
+    c = edl.det_math.cos(lat * edl.det_math.RAD) if det else np.cos(np.radians(lat))
+    return half_lat / np.maximum(c, 1e-6)
+
+
+def _old_box_floors(lon_deg, lat_deg, footprint_m, det=False):
+    import math
+
+    lat = np.asarray(lat_deg, dtype=np.float64)
+    footprint = np.broadcast_to(np.asarray(footprint_m, dtype=np.float64), lat.shape)
+    half_lat = footprint / 2.0 / edl.M_PER_DEG
+    half_lon = _old_half_lon_deg(half_lat, lat, det)
+    lon = edl._unwrap(lon_deg)
+    la_lo = max(int(math.floor((lat - half_lat).min() - edl.TILE_SLACK_DEG)), -90)
+    la_hi = min(int(math.floor((lat + half_lat).max() + edl.TILE_SLACK_DEG)), 89)
+    lo_lo = int(math.floor((lon - half_lon).min() - edl.TILE_SLACK_DEG))
+    lo_hi = int(math.floor((lon + half_lon).max() + edl.TILE_SLACK_DEG))
+    return la_lo, la_hi, lo_lo, lo_hi
+
+
+def _old_box_mean(lon_deg, lat_deg, footprint_m, tile_reader, det=False):
+    import math
+
+    lon_in = np.asarray(lon_deg, dtype=np.float64)
+    lat = np.asarray(lat_deg, dtype=np.float64)
+    footprint = np.broadcast_to(np.asarray(footprint_m, dtype=np.float64), lat.shape)
+    half_lat = footprint / 2.0 / edl.M_PER_DEG
+    half_lon = _old_half_lon_deg(half_lat, lat, det)
+    lat0, lat1 = lat - half_lat, lat + half_lat
+    total = np.zeros(lon_in.shape, dtype=np.float64)
+    la_lo, la_hi, lo_lo, lo_hi = _old_box_floors(lon_in, lat, footprint_m, det)
+    for la in range(la_lo, la_hi + 1):
+        for lo in range(lo_lo, lo_hi + 1):
+            got = tile_reader(la, (lo + 180) % 360 - 180)
+            if got is None:
+                continue
+            heights, tr = got
+            h, w = heights.shape
+            east_of_west = edl._wrap(lon_in - tr.c)
+            x0, x1 = (east_of_west - half_lon) / tr.a, (east_of_west + half_lon) / tr.a
+            y0, y1 = (lat1 - tr.f) / tr.e, (lat0 - tr.f) / tr.e
+            hit = (x1 > 0) & (x0 < w) & (y1 > 0) & (y0 < h)
+            if not hit.any():
+                continue
+            x0, x1 = np.clip(x0[hit], 0, w), np.clip(x1[hit], 0, w)
+            y0, y1 = np.clip(y0[hit], 0, h), np.clip(y1[hit], 0, h)
+            c0, c1 = math.floor(x0.min()), min(math.ceil(x1.max()), w)
+            r0, r1 = math.floor(y0.min()), min(math.ceil(y1.max()), h)
+            c1, r1 = max(c1, c0 + 1), max(r1, r0 + 1)
+            sat = np.zeros((r1 - r0 + 1, c1 - c0 + 1), dtype=np.float64)
+            np.cumsum(np.cumsum(heights[r0:r1, c0:c1], axis=0, dtype=np.float64), axis=1, out=sat[1:, 1:])
+            x0, x1, y0, y1 = x0 - c0, x1 - c0, y0 - r0, y1 - r0
+            area_px = edl._sat_at(sat, y1, x1) - edl._sat_at(sat, y0, x1) - edl._sat_at(sat, y1, x0) + edl._sat_at(sat, y0, x0)
+            total[hit] += area_px * abs(tr.a * tr.e)
+    return total / (4.0 * half_lat * half_lon)
+
+
+def _coarse_tile(lat_floor, lon_floor, value):
+    n = 8
+    tr = Affine(1.0 / n, 0.0, float(lon_floor), 0.0, -1.0 / n, lat_floor + 1.0)
+    return np.full((n, n), value, dtype=np.float32), tr
+
+
+def test_box_mean_unchanged_below_85_1():
+    rng = np.random.default_rng(11)
+    tiles = {}
+
+    def reader(la, lo):
+        if (la, lo) not in tiles:
+            r = np.random.default_rng((la + 90) * 1000 + lo + 180)
+            tiles[(la, lo)] = (r.uniform(0, 3000, (24, 24)).astype(np.float32), Affine(1 / 24, 0.0, float(lo), 0.0, -1 / 24, la + 1.0))
+        return tiles[(la, lo)]
+
+    lon = rng.uniform(-180, 180, 2000)
+    lat = rng.uniform(-85.1, 85.1, 2000)
+    fp = rng.uniform(20, 2000, 2000)
+    for det in (True, False):
+        for i in range(0, 2000, 40):  # sliced so each call asks for few floors
+            sl = slice(i, i + 1)
+            want = _old_box_mean(lon[sl], lat[sl], fp[sl], reader, det)
+            got = edl.box_mean(lon[sl], lat[sl], fp[sl], reader, det)
+            assert got.tobytes() == want.tobytes()
+            assert edl.box_floors(lon[sl], lat[sl], fp[sl], det) == _old_box_floors(lon[sl], lat[sl], fp[sl], det)
+        want = _old_half_lon_deg(fp / 2.0 / edl.M_PER_DEG, lat, det)
+        assert edl.half_lon_deg(fp / 2.0 / edl.M_PER_DEG, lat, det).tobytes() == want.tobytes()
+
+
+def test_box_mean_at_the_pole():
+    asked = []
+
+    def reader(la, lo):
+        asked.append((la, lo))
+        return _coarse_tile(la, lo, 7.0)
+
+    for det in (True, False):
+        for lat in (90.0, -90.0, 89.9999, -89.9999, 89.99, -89.99):
+            for lon in (0.0, 179.9, -135.0):
+                asked.clear()
+                got = edl.box_mean(np.array([lon]), np.array([lat]), 30.0, reader, det)
+                assert np.isfinite(got).all()
+                np.testing.assert_allclose(got, 7.0, rtol=1e-9)
+                assert all(-90 <= la <= 89 for la, _ in asked)
+                lons = {(lo + 180) % 360 - 180 for _, lo in asked}
+                assert len(asked) <= 360 * 3 and len(lons) <= 360
+                la_lo, la_hi, lo_lo, lo_hi = edl.box_floors(np.array([lon]), np.array([lat]), 30.0, det)
+                assert -90 <= la_lo and la_hi <= 89 and lo_hi - lo_lo + 1 <= 360
+
+
+def test_box_mean_near_pole_averages_the_cap():
+    def reader(la, lo):
+        return _coarse_tile(la, lo, float(lo))
+
+    for det in (True, False):
+        got = edl.box_mean(np.array([37.0, -120.0]), np.array([89.99999, -89.99999]), 30.0, reader, det)
+        assert np.isfinite(got).all()
+        assert (np.abs(got) < 10).all()

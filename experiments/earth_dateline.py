@@ -115,11 +115,12 @@ def _unwrap(lon: np.ndarray) -> np.ndarray:
 
 
 def half_lon_deg(half_lat: np.ndarray, lat_deg: np.ndarray, det: bool = False) -> np.ndarray:
-    """box_mean's box half-width in longitude: half_lat / cos(lat), the cosine floored at
-    1e-6. `det`: det_math's cosine (the close-ups, so the browser bake gets the same bits); otherwise numpy's."""
+    """box_mean's box half-width in longitude: half_lat / cos(lat), at most 180 (a box that wide
+    already holds every longitude, as at the poles). `det`: det_math's cosine (the close-ups, so the
+    browser bake gets the same bits); otherwise numpy's."""
     lat = np.asarray(lat_deg, dtype=np.float64)
     c = det_math.cos(lat * det_math.RAD) if det else np.cos(np.radians(lat))
-    return half_lat / np.maximum(c, 1e-6)
+    return np.minimum(half_lat / np.maximum(c, 1e-12), 180.0)
 
 
 def _sat_at(sat: np.ndarray, y: np.ndarray, x: np.ndarray) -> np.ndarray:
@@ -136,7 +137,8 @@ def _sat_at(sat: np.ndarray, y: np.ndarray, x: np.ndarray) -> np.ndarray:
 
 def box_floors(lon_deg: np.ndarray, lat_deg: np.ndarray, footprint_m: float | np.ndarray, det: bool = False) -> tuple[int, int, int, int]:
     """The inclusive floor ranges `(la_lo, la_hi, lo_lo, lo_hi)` box_mean asks its tile reader for: every
-    box widened by TILE_SLACK_DEG, latitudes clipped to -90..89. The longitudes are continuous around
+    box widened by TILE_SLACK_DEG, latitudes clipped to -90..89 and at most 360 longitude floors
+    (every tile once). The longitudes are continuous around
     the middle position's (lo_lo may be under -180 or lo_hi over 179 near 180 degrees); a floor is
     `(lo + 180) % 360 - 180`."""
     lat = np.asarray(lat_deg, dtype=np.float64)
@@ -147,7 +149,7 @@ def box_floors(lon_deg: np.ndarray, lat_deg: np.ndarray, footprint_m: float | np
     la_lo = max(int(math.floor((lat - half_lat).min() - TILE_SLACK_DEG)), -90)
     la_hi = min(int(math.floor((lat + half_lat).max() + TILE_SLACK_DEG)), 89)
     lo_lo = int(math.floor((lon - half_lon).min() - TILE_SLACK_DEG))
-    lo_hi = int(math.floor((lon + half_lon).max() + TILE_SLACK_DEG))
+    lo_hi = min(int(math.floor((lon + half_lon).max() + TILE_SLACK_DEG)), lo_lo + 359)
     return la_lo, la_hi, lo_lo, lo_hi
 
 
@@ -168,6 +170,11 @@ def box_mean(
     half_lat = footprint / 2.0 / M_PER_DEG
     half_lon = half_lon_deg(half_lat, lat, det)
     lat0, lat1 = lat - half_lat, lat + half_lat
+    # A box reaching past a pole stops at it, and its area shrinks to match
+    past_pole = (lat0 < -90.0) | (lat1 > 90.0)
+    lat0, lat1 = np.maximum(lat0, -90.0), np.minimum(lat1, 90.0)
+    all_lon = half_lon >= 180.0
+    half_lat_in_box = np.where(past_pole, (lat1 - lat0) / 2.0, half_lat)
 
     total = np.zeros(lon_in.shape, dtype=np.float64)
     la_lo, la_hi, lo_lo, lo_hi = box_floors(lon_in, lat, footprint_m, det)
@@ -182,6 +189,8 @@ def box_mean(
             # gives the same numbers in every window that holds it, either side of 180
             east_of_west = _wrap(lon_in - tr.c)
             x0, x1 = (east_of_west - half_lon) / tr.a, (east_of_west + half_lon) / tr.a
+            if all_lon.any():  # 360 degrees across: the whole tile, whichever side of it the position is
+                x0, x1 = np.where(all_lon, 0.0, x0), np.where(all_lon, float(w), x1)
             y0, y1 = (lat1 - tr.f) / tr.e, (lat0 - tr.f) / tr.e  # tr.e < 0: the north edge is the lower row
             hit = (x1 > 0) & (x0 < w) & (y1 > 0) & (y0 < h)
             if not hit.any():
@@ -197,5 +206,5 @@ def box_mean(
             x0, x1, y0, y1 = x0 - c0, x1 - c0, y0 - r0, y1 - r0
             area_px = _sat_at(sat, y1, x1) - _sat_at(sat, y0, x1) - _sat_at(sat, y1, x0) + _sat_at(sat, y0, x0)
             total[hit] += area_px * abs(tr.a * tr.e)
-    mean = total / (4.0 * half_lat * half_lon)
+    mean = total / (4.0 * half_lat_in_box * half_lon)
     return mean
