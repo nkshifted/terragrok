@@ -56,6 +56,10 @@ def public_closeups(entries: list[dict], ids: list[str]) -> list[dict]:
     return [e for e in entries if e["id"] in wanted]
 
 
+POLAR_TILES = ("earth_n_x", "earth_s_x")  # earth_<pole>_xII_yJJ.*; polar_sea_<pole>.json is bake bookkeeping and stays home
+POLAR_OVERVIEWS = ("earth_overview_n.jpg", "earth_overview_s.jpg")
+
+
 def select_files(names: list[str], ids: list[str]) -> list[str]:
     missing = [i for i in ids if f"earth_closeup_{i}.json" not in names]
     if missing:
@@ -65,7 +69,7 @@ def select_files(names: list[str], ids: list[str]) -> list[str]:
         n
         for n in names
         if n != "earth_closeups.json"
-        and (n.startswith(("earth_x", "earth_overview.")) or n == "earth_manifest.json" or n.startswith(prefixes))
+        and (n.startswith(("earth_x", "earth_overview.", *POLAR_TILES)) or n in POLAR_OVERVIEWS or n == "earth_manifest.json" or n.startswith(prefixes))
     ]
 
 
@@ -81,13 +85,14 @@ def upload_commands(bucket: str, endpoint: str, worlds: Path, ids: list[str], st
         return ["aws", "s3", "sync", str(worlds), dest, *common, *flags, *tail, "--cache-control", CACHE]
 
     closeups = [f"earth_closeup_{i}.*" for i in ids]
-    json_includes = ["earth_x*.json", "earth_manifest.json"] + [
+    polar_json = [f"{p}*.json" for p in POLAR_TILES]
+    json_includes = ["earth_x*.json", *polar_json, "earth_manifest.json"] + [
         p for i in ids for p in (f"earth_closeup_{i}.json", f"earth_closeup_{i}.*.json")
     ]
     return [
         sync(json_includes, "--content-type", "application/json"),
-        sync(["earth_x*", *closeups], "--exclude", "*.json", "--content-type", "application/octet-stream"),
-        sync(["earth_overview.jpg"], "--content-type", "image/jpeg"),
+        sync(["earth_x*", *[f"{p}*" for p in POLAR_TILES], *closeups], "--exclude", "*.json", "--content-type", "application/octet-stream"),
+        sync(["earth_overview.jpg", *POLAR_OVERVIEWS], "--content-type", "image/jpeg"),
         ["aws", "s3", "cp", str(worlds / "earth_manifest.json"), dest + "earth_manifest.json", *common,
          "--cache-control", "no-cache", "--content-type", "application/json"],
         ["aws", "s3", "cp", str(staged / "earth_closeups.json"), dest + "earth_closeups.json", *common,
@@ -373,7 +378,9 @@ def main() -> None:
         if args.dry_run:
             tiles = [n for n in selected if n.startswith("earth_x")]
             closeup_files = [n for n in selected if n.startswith("earth_closeup_")]
+            polar = [n for n in selected if n.startswith(POLAR_TILES)]
             print(f"earth_x files: {len(tiles)}")
+            print(f"polar tile files: {len(polar)}, polar overviews: {sum(n in POLAR_OVERVIEWS for n in selected)}")
             print("manifest: 1, overview: 1")
             print(f"close-up files: {len(closeup_files)} ({len(ids)} close-ups)")
             print(f"earth_closeups.json: {len(entries)} entries: {', '.join(e['id'] for e in entries)}")
