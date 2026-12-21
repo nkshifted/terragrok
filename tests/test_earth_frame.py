@@ -142,3 +142,152 @@ def _toy_ice_grid():
     surface = np.full((size, size), 1500.0, dtype=np.float32)
     bed = np.full((size, size), 200.0, dtype=np.float32)
     return ei.IceGrid(crs="EPSG:3413", x0=x0, y0=y0, dx=dx, dy=-dx, mask=mask, surface=surface, bed=bed)
+
+
+# ---- PolarFrame
+
+from earth_frame import PolarFrame, TileFrame  # noqa: E402
+from earth_polar import POLAR_GRID, POLE_TILE, PROJ_M_PER_UNIT, ground_m_per_unit, lonlat_to_xz, xz_to_lonlat  # noqa: E402
+
+
+def test_frames_conform_to_the_protocol():
+    assert isinstance(MercatorFrame(38, 27), TileFrame)
+    assert isinstance(PolarFrame("n", 17, 17), TileFrame)
+
+    class Short:  # a frame missing a member fails loudly
+        id = "x"
+
+        def lonlat(self, n, margin): ...
+
+    assert not isinstance(Short(), TileFrame)
+
+
+def test_polar_frame_lonlat():
+    lon2, lat2 = PolarFrame("s", 17, 17).lonlat(65, 4)
+    assert lon2.shape == lat2.shape == (73, 73)
+    assert lat2[4 + 32, 4 + 32] == -90.0
+    assert (lat2 <= -89.0).all()
+
+
+def test_polar_neighbours_share_edges():
+    a_lon, a_lat = PolarFrame("n", 10, 12).lonlat(65, 0)
+    b_lon, b_lat = PolarFrame("n", 11, 12).lonlat(65, 0)
+    assert np.allclose(a_lon[:, -1], b_lon[:, 0], rtol=0, atol=1e-12)
+    assert np.allclose(a_lat[:, -1], b_lat[:, 0], rtol=0, atol=1e-12)
+    c_lon, c_lat = PolarFrame("n", 10, 13).lonlat(65, 0)  # and the row below
+    assert np.allclose(a_lon[-1], c_lon[0], rtol=0, atol=1e-12) and np.allclose(a_lat[-1], c_lat[0], rtol=0, atol=1e-12)
+
+
+def test_polar_rows_and_columns_follow_the_map():
+    """Columns grow with +x (east at lon 0), rows with +z (south at lon 0 on both maps)."""
+    for pole in ("n", "s"):
+        lon2, lat2 = PolarFrame(pole, 17, 10).lonlat(33, 0)  # a tile on the lon 0 side... or 180
+        x0, z0 = lonlat_to_xz(pole, lon2[0, 0], lat2[0, 0])
+        x1, z1 = lonlat_to_xz(pole, lon2[-1, -1], lat2[-1, -1])
+        assert x1 > x0 and z1 > z0
+
+
+def test_polar_bounds_cover_the_pole():
+    west, south, east, north = PolarFrame("n", 17, 17).bounds(2048, 112)
+    assert (west, east, north) == (-180.0, 180.0, 90.0)
+    _, lat2 = PolarFrame("n", 17, 17).lonlat(2048, 112)
+    assert south <= lat2.min() + 1e-9 and south > 89.0
+    west, south, east, north = PolarFrame("s", 17, 17).bounds(2048, 112)
+    assert (west, east, south) == (-180.0, 180.0, -90.0) and north < -89.0
+
+
+def test_polar_bounds_hold_every_sample():
+    for pole, i, j in (("n", 5, 20), ("s", 30, 3), ("n", 16, 17), ("n", 17, 5), ("s", 17, 29)):
+        f = PolarFrame(pole, i, j)
+        west, south, east, north = f.bounds(257, 14)
+        lon2, lat2 = f.lonlat(257, 14)
+        assert south - 1e-9 <= lat2.min() and lat2.max() <= north + 1e-9
+        assert -180.0 <= west < east <= west + 360.0
+        lon_in = west + (lon2 - west) % 360.0  # every sample's longitude, a whole number of turns from inside
+        assert (lon_in <= east + 1e-9).all()
+
+
+def test_polar_bounds_across_180_find_both_sides():
+    """The north map's 180 degree meridian runs along -z from the pole: tile (17, 5) straddles it.
+    Its bounds reach past 180, and earth_hydro._hits finds a lake on either side."""
+    from earth_hydro import _hits
+
+    f = PolarFrame("n", 17, 5)
+    lon2, _ = f.lonlat(257, 14)
+    assert lon2.max() > 170 and lon2.min() < -170
+    west, south, east, north = f.bounds(257, 14)
+    assert east > 180.0
+    mid = (south + north) / 2.0
+    bbox = np.array([[179.0, mid, 179.5, mid + 0.01], [-179.5, mid, -179.0, mid + 0.01], [0.0, mid, 1.0, mid + 0.01]])
+    assert _hits(bbox, (west, south, east, north)).tolist() == [0, 1]
+
+
+def test_polar_to_px_inverts_lonlat():
+    for pole, i, j in (("n", 17, 17), ("s", 3, 30), ("n", 17, 5)):
+        f = PolarFrame(pole, i, j)
+        n, margin = 129, 7
+        lon2, lat2 = f.lonlat(n, margin)
+        pts = np.stack([lon2.ravel(), lat2.ravel()], axis=1)
+        px = f.to_px(pts, n, margin)
+        cols, rows = np.meshgrid(np.arange(n + 2 * margin), np.arange(n + 2 * margin))
+        if f.holds_pole:
+            keep = lat2.ravel() != (90.0 if pole == "n" else -90.0)  # the pole has no longitude to place it by
+        else:
+            keep = np.ones(pts.shape[0], dtype=bool)
+        assert np.allclose(px[keep, 0], cols.ravel()[keep], atol=1e-6)
+        assert np.allclose(px[keep, 1], rows.ravel()[keep], atol=1e-6)
+
+
+def test_polar_footprint_and_identity():
+    f = PolarFrame("s", 3, 30)
+    assert f.id == "earth_s_x03_y30" == f.climate_key
+    assert f.grid == POLAR_GRID == 35
+    assert not f.holds_pole and PolarFrame("s", POLE_TILE, POLE_TILE).holds_pole
+    _, lat2 = f.lonlat(65, 2)
+    assert np.allclose(f.footprint_m(65, lat2), ground_m_per_unit(lat2) * 4800.0 / 64, rtol=1e-12)
+    assert f.meta_ids() == {"polar": "s", "pi": 3, "pj": 30, "projMPerUnit": PROJ_M_PER_UNIT}
+    assert f.detail_origin_px(2048, 112) == (float(3 * 2047 - 112), float(30 * 2047 - 112))
+    lon, lat = f.centre_lonlat()
+    x, z = lonlat_to_xz("s", lon, lat)
+    assert abs(x - (3 - 17) * 4800.0) < 1e-6 and abs(z - (30 - 17) * 4800.0) < 1e-6
+    assert f.real_m_per_px(2048) == ground_m_per_unit(lat) * 4800.0 / 2047
+    assert PolarFrame("n", 17, 17).centre_lonlat() == xz_to_lonlat("n", 0.0, 0.0) == (0.0, 90.0)
+
+
+def test_polar_climate_grid_is_the_same_tile():
+    """climate_on_tile reads pixel k of the tile at coarse sample clim_margin + k (c - 1) / (n - 1):
+    the 512 climate grid with its margin must be the same tile as the 2048 one with its own."""
+    f = PolarFrame("n", 12, 20)
+    n, margin = 2048, 112
+    cm = margin * 512 // n
+    fine_lon, fine_lat = f.lonlat(n, margin)
+    coarse_lon, coarse_lat = f.lonlat(512, cm)
+    for k in (0, 2047):
+        assert abs(coarse_lon[cm + k * 511 // 2047, cm + k * 511 // 2047] - fine_lon[margin + k, margin + k]) < 1e-9
+        assert abs(coarse_lat[cm + k * 511 // 2047, cm + k * 511 // 2047] - fine_lat[margin + k, margin + k]) < 1e-9
+
+
+def test_polar_ice_and_relief_go_through_positions():
+    import earth_ice as ei
+    from earth_polar import tile_at
+    from rasterio.warp import transform
+
+    xs, ys = transform("EPSG:4326", "EPSG:3413", [-60.0], [82.0])
+    size, dx = 24, 5000.0
+    g = ei.IceGrid(
+        crs="EPSG:3413", x0=xs[0] - size / 2 * dx, y0=ys[0] + size / 2 * dx, dx=dx, dy=-dx,
+        mask=np.full((size, size), ei.MASK_GROUNDED, dtype=np.uint8),
+        surface=np.full((size, size), 1500.0, dtype=np.float32), bed=np.full((size, size), 200.0, dtype=np.float32),
+    )
+    f = PolarFrame("n", *tile_at("n", -60.0, 82.0))
+    n, margin = 64, 8
+    lon2, lat2 = f.lonlat(n, margin)
+    want = ei.ice_at_lonlat(lon2, lat2, [g])
+    got = f.ice(n, margin, grids=[g])
+    assert want is not None and got is not None
+    assert np.array_equal(got.cover, want.cover)
+    assert np.array_equal(f.relief(got, n, margin, 0.03), ei.relief_factor(lat2, want.cover, 0.03))
+    assert f.relief(None, n, margin, 0.03) is None
+    lon, lat = float(lon2[40, 40]), float(lat2[40, 40])
+    point = ei.ice_at_lonlat(np.array([[lon]]), np.array([[lat]]), [g])
+    assert f.relief_at(lon, lat, 0.03, grids=[g]) == float(ei.relief_factor(lat, point.cover[0, 0], 0.03))

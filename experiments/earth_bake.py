@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import sys
 import time
@@ -43,8 +44,10 @@ from earth_grid import (  # noqa: E402
     tile_at,
     tile_id,
 )
+import earth_ice  # noqa: E402
 import earth_source
-from earth_frame import MercatorFrame, TileFrame  # noqa: E402
+from earth_frame import MercatorFrame, PolarFrame, TileFrame  # noqa: E402
+from earth_polar import POLAR_GRID, POLE_TILE, PROJ_M_PER_UNIT, ground_m_per_unit, lonlat_to_xz, xz_to_lonlat  # noqa: E402
 from earth_hydro import network_reach_px, network_rivers, real_lakes, seeded_lakes  # noqa: E402
 from earth_ice import RELIEF_K_MAX, RELIEF_TARGET, IceSample, apply_ice, base_exaggeration, ice_at, ice_tiles  # noqa: E402
 from river_carve import carve_channels  # noqa: E402
@@ -52,6 +55,7 @@ from paths import OUT_DIR, VIEWER_WORLDS_DIR  # noqa: E402
 from tile_pack import pack_heights, pack_planes  # noqa: E402
 
 CACHE_DIR = OUT_DIR / "earth_cache"
+CLIMATE_CACHE_DIR = CACHE_DIR / "climate"  # read_climate's per-tile cache
 CHELSA_URL = "https://os.zhdk.cloud.switch.ch/chelsav2/GLOBAL/climatologies/1981-2010/bio/CHELSA_{name}_1981-2010_V.2.1.tif"
 
 # Neighbourhood filters run on this much extra ground, cropped afterwards. A tile's rivers depend
@@ -168,14 +172,14 @@ def read_climate(frame: TileFrame, n: int = 512, margin: int = 16) -> dict[str, 
     """Mean temperature (deg C), yearly rainfall (mm) and temperature seasonality (sd x 100) over
     the tile plus `margin`, at n + 2*margin samples a side, each read at its own lon/lat
     (frame.lonlat). Cached per tile."""
-    cache = CACHE_DIR / "climate" / f"{frame.climate_key}_{n}_{margin}.npz"
+    cache = CLIMATE_CACHE_DIR / f"{frame.climate_key}_{n}_{margin}.npz"
     if cache.exists():
         with np.load(cache) as z:
             return {k: z[k] for k in z.files}
     import rasterio
-    from rasterio.windows import from_bounds
 
     lon2, lat2 = frame.lonlat(n, margin)
+    pieces = _climate_pieces(lon2)
     out: dict[str, np.ndarray] = {}
     for key, name in (("temp", "bio1"), ("precip", "bio12"), ("season", "bio4")):
         # Read from a local copy when there is one (out/earth_cache/chelsa/, 1.2 GB for the three):
@@ -183,15 +187,13 @@ def read_climate(frame: TileFrame, n: int = 512, margin: int = 16) -> dict[str, 
         url = CHELSA_URL.format(name=name)
         local = CACHE_DIR / "chelsa" / url.rsplit("/", 1)[1]
         with rasterio.open(str(local) if local.exists() else "/vsicurl/" + url) as ds:
-            west, east = max(lon2.min() - 0.1, -180.0), min(lon2.max() + 0.1, 180.0)
-            south, north = max(lat2.min() - 0.1, -89.9), min(lat2.max() + 0.1, 83.9)
-            win = from_bounds(west, south, east, north, ds.transform).round_offsets().round_lengths()
-            raw = ds.read(1, window=win).astype(np.float32)
-            tr = ds.window_transform(win)
-            val = raw * float(ds.scales[0]) + float(ds.offsets[0])
-            col = (np.clip(lon2, west, east) - tr.c) / tr.a - 0.5
-            row = (np.clip(lat2, south, north) - tr.f) / tr.e - 0.5
-            out[key] = map_coordinates(val, [row, col], order=1, mode="nearest").astype(np.float32)
+            if pieces is None:
+                out[key] = _chelsa_at(ds, lon2, lat2)
+            else:
+                val = np.empty(lon2.shape, dtype=np.float32)
+                for piece in pieces:
+                    val[piece] = _chelsa_at(ds, lon2[piece], lat2[piece])
+                out[key] = val
     cache.parent.mkdir(parents=True, exist_ok=True)
     # Written aside and moved in whole: another bake process baking the same tile reads it
     # meanwhile, and a half-written file failed it (BadZipFile)
@@ -199,6 +201,36 @@ def read_climate(frame: TileFrame, n: int = 512, margin: int = 16) -> dict[str, 
     np.savez_compressed(tmp, **out)
     tmp.replace(cache)
     return out
+
+
+CLIMATE_PIECE_DEG = 10.0
+
+
+def _climate_pieces(lon2: np.ndarray) -> list[np.ndarray] | None:
+    """None when one window reads the samples (a Mercator tile, a few degrees wide); else masks of
+    the samples by CLIMATE_PIECE_DEG of longitude. A polar tile across 180 degrees, or holding a
+    pole, has samples all round: one window would be the raster's whole width for every band."""
+    if lon2.max() - lon2.min() <= 3.0 * CLIMATE_PIECE_DEG:
+        return None
+    band = np.floor((lon2 + 180.0) / CLIMATE_PIECE_DEG).astype(np.int64)
+    return [band == b for b in np.unique(band)]
+
+
+def _chelsa_at(ds, lon: np.ndarray, lat: np.ndarray) -> np.ndarray:
+    """One CHELSA band at points (any shape), bilinear, from the window they span. CHELSA stops at
+    84 N: points north of it take its top rows (only sea lies there but for a few islands' tips)."""
+    from rasterio.windows import from_bounds
+
+    west, east = max(lon.min() - 0.1, -180.0), min(lon.max() + 0.1, 180.0)
+    south, north = max(lat.min() - 0.1, -89.9), min(lat.max() + 0.1, 83.9)
+    south = min(south, north - 0.2)  # every point north of the top: a window of its top rows
+    win = from_bounds(west, south, east, north, ds.transform).round_offsets().round_lengths()
+    raw = ds.read(1, window=win).astype(np.float32)
+    tr = ds.window_transform(win)
+    val = raw * float(ds.scales[0]) + float(ds.offsets[0])
+    col = (np.clip(lon, west, east) - tr.c) / tr.a - 0.5
+    row = (np.clip(lat, south, north) - tr.f) / tr.e - 0.5
+    return map_coordinates(val, [row, col], order=1, mode="nearest").astype(np.float32)
 
 
 # Land below sea level (the source's own ground, any of it, not only the dry basins of the old
@@ -269,8 +301,6 @@ def bake_tile(frame: TileFrame, n: int = TILE_PX, worlds_dir: Path = VIEWER_WORL
     # Imported here: these live beside the diffusion engine, and importing that module loads torch
     from basins import dry_landlocked_basins
     from biome_profile import compute_biome_hydrology_profile
-    from chart import CLIMATE_PRECIP_RANGE, CLIMATE_TEMP_RANGE, CLIMATE_VERSION, pack_climate
-    from export_viewer_worlds import compute_curvature_ao, find_landmarks
     from stage2_server import _apply_biome_surface_refinement, _relax_angle_of_repose
 
     t0 = time.perf_counter()
@@ -286,6 +316,10 @@ def bake_tile(frame: TileFrame, n: int = TILE_PX, worlds_dir: Path = VIEWER_WORL
     land = final_land(src_land, ice, ice_land)
     core = slice(margin, -margin)
     if not land[core, core].any():
+        if frame.holds_pole:
+            # The pole's tile is always there (the flag stands on it): open sea at the depth the
+            # explorer gives its ocean tiles, so the sea floor has no step around it
+            return _bake_flat_sea(frame, n, worlds_dir, t0)
         # A tile an earlier bake found land in (a change of rule can turn a speck of coast into
         # sea): take its files away, or the old tile stays on the map beside its new neighbours
         for stale in worlds_dir.glob(f"{world_id}.*"):
@@ -354,7 +388,57 @@ def bake_tile(frame: TileFrame, n: int = TILE_PX, worlds_dir: Path = VIEWER_WORL
         carved, lake_mask, lake_level, np.ascontiguousarray(land[crop, crop]), np.ascontiguousarray(elev_m[crop, crop])
     )
     carved, _salt = dry_landlocked_basins(carved, lak_u8)
+    return _write_tile(
+        frame, n, worlds_dir, carved, riv_u8, lak_u8, lakes_data, lake_grid, rivers_data,
+        temp_c, precip_mm, t_season, ice_frac, ice_cover, hydro_prof, t0, t_elev,
+    )
 
+
+OCEAN_TILE_DEPTH = -55.0  # world metres: the explorer's ocean tiles (oceanTile in viewer/src/tileStream.js)
+
+
+def _bake_flat_sea(frame: TileFrame, n: int, worlds_dir: Path, t0: float) -> dict:
+    """A tile with no land that must exist anyway (a pole's): flat sea at OCEAN_TILE_DEPTH, no
+    rivers or lakes, the climate read like any tile's."""
+    from biome_profile import compute_biome_hydrology_profile
+
+    margin = MARGIN_PX
+    carved = np.full((n, n), OCEAN_TILE_DEPTH, dtype=np.float32)
+    clim_margin = margin * 512 // n
+    clim = read_climate(frame, 512, clim_margin)
+    crop = slice(margin, margin + n)
+    temp_c, precip_mm, t_season = (np.ascontiguousarray(climate_on_tile(clim[k], n, margin, clim_margin)[crop, crop]) for k in ("temp", "precip", "season"))
+    hydro_prof = compute_biome_hydrology_profile(carved, temp_c, precip_mm, (n / 512.0) ** 2)
+    none = np.zeros((n, n), dtype=bool)
+    lak_u8, lakes_data, lake_grid = tile_lakes(carved, none, np.zeros((n, n), np.float32), none, carved)
+    riv_u8 = np.zeros((n, n), dtype=np.uint8)
+    return _write_tile(frame, n, worlds_dir, carved, riv_u8, lak_u8, lakes_data, lake_grid, [], temp_c, precip_mm, t_season, None, None, hydro_prof, t0, 0.0)
+
+
+def _write_tile(
+    frame: TileFrame,
+    n: int,
+    worlds_dir: Path,
+    carved: np.ndarray,
+    riv_u8: np.ndarray,
+    lak_u8: np.ndarray,
+    lakes_data: list,
+    lake_grid: int,
+    rivers_data: list,
+    temp_c: np.ndarray,
+    precip_mm: np.ndarray,
+    t_season: np.ndarray,
+    ice_frac: np.ndarray | None,
+    ice_cover: np.ndarray | None,
+    hydro_prof: dict,
+    t0: float,
+    t_elev: float,
+) -> dict:
+    """The tile's masks, packed rasters, rivers, lakes and meta, from its finished heights."""
+    from chart import CLIMATE_PRECIP_RANGE, CLIMATE_TEMP_RANGE, CLIMATE_VERSION, pack_climate
+    from export_viewer_worlds import compute_curvature_ao, find_landmarks
+
+    world_id = frame.id
     elev_ao = zoom(carved, 1024.0 / n, order=1).astype(np.float32) if n > 1024 else carved
     curv = compute_curvature_ao(elev_ao)
     curv_u8 = np.clip(zoom(curv.astype(np.float32), n / float(curv.shape[0]), order=1), 0, 255).astype(np.uint8)
@@ -427,7 +511,8 @@ def bake_tile(frame: TileFrame, n: int = TILE_PX, worlds_dir: Path = VIEWER_WORL
 
 
 def write_manifest(worlds_dir: Path = VIEWER_WORLDS_DIR) -> dict:
-    """List the baked tiles; a grid position that is not listed is open sea."""
+    """List the baked tiles; a grid position that is not listed is open sea. The polar maps' key
+    (write_polar_manifest) is kept as it is."""
     tiles = []
     for p in sorted(worlds_dir.glob("earth_x*_y*.json")):
         if p.name.count(".") != 1:
@@ -436,8 +521,99 @@ def write_manifest(worlds_dir: Path = VIEWER_WORLDS_DIR) -> dict:
         if "gi" in e:
             tiles.append([e["gi"], e["gj"]])
     manifest = {"grid": GRID, "tilePx": TILE_PX, "worldSpan": WORLD_SPAN_M, "vScale": V_SCALE, "tiles": tiles}
+    old = _read_manifest(worlds_dir)
+    if old is not None and "polar" in old:
+        manifest["polar"] = old["polar"]
     (worlds_dir / MANIFEST_NAME).write_text(json.dumps(manifest))
     return manifest
+
+
+def _read_manifest(worlds_dir: Path) -> dict | None:
+    path = worlds_dir / MANIFEST_NAME
+    return json.loads(path.read_text()) if path.exists() else None
+
+
+def write_polar_manifest(pole: str, worlds_dir: Path = VIEWER_WORLDS_DIR) -> dict:
+    """Set the manifest's `polar[pole]` to the baked tiles of that pole's map, keeping the rest of
+    the manifest (a missing one is made, listing the Mercator tiles in `worlds_dir`)."""
+    tiles = []
+    for p in sorted(worlds_dir.glob(f"earth_{pole}_x*_y*.json")):
+        if p.name.count(".") != 1:
+            continue  # the tile's rivers / lakes files
+        e = json.loads(p.read_text()).get("earth") or {}
+        if e.get("polar") == pole:
+            tiles.append([e["pi"], e["pj"]])
+    manifest = _read_manifest(worlds_dir)
+    if manifest is None:
+        manifest = write_manifest(worlds_dir)
+    manifest.setdefault("polar", {})[pole] = {"grid": POLAR_GRID, "tiles": tiles}
+    (worlds_dir / MANIFEST_NAME).write_text(json.dumps(manifest))
+    return manifest
+
+
+def polar_candidate_tiles(pole: str, ground_tiles: Iterable[str] | None = None, ice: bool = True, margin_px: int = MARGIN_PX) -> np.ndarray:
+    """POLAR_GRID x POLAR_GRID booleans [j, i]: does the tile's padded ground reach a one degree
+    square of the named ground tiles (Copernicus names; the prepared ground set's when None), or,
+    with `ice`, BedMachine land (an ice shelf stands on what the ground calls sea)? Errs towards
+    marking: a square is taken as the box round its outline on the polar map."""
+    sign = 1.0 if pole == "n" else -1.0
+    m = margin_px / (TILE_PX - 1)  # the margin, in tiles
+    out = np.zeros((POLAR_GRID, POLAR_GRID), dtype=bool)
+    reach = (POLE_TILE + 0.5 + m) * WORLD_SPAN_M * math.sqrt(2.0)  # the map's farthest padded corner
+    lat_edge = abs(xz_to_lonlat(pole, reach, 0.0)[1])
+    t = np.linspace(0.0, 1.0, 9)
+
+    def mark(x_lo: float, x_hi: float, z_lo: float, z_hi: float) -> None:
+        # Tile i's padded ground is x in [(i - POLE_TILE - 0.5 - m), (i - POLE_TILE + 0.5 + m)] tiles
+        i0 = max(math.ceil(x_lo / WORLD_SPAN_M + POLE_TILE - 0.5 - m - 1e-9), 0)
+        i1 = min(math.floor(x_hi / WORLD_SPAN_M + POLE_TILE + 0.5 + m + 1e-9), POLAR_GRID - 1)
+        j0 = max(math.ceil(z_lo / WORLD_SPAN_M + POLE_TILE - 0.5 - m - 1e-9), 0)
+        j1 = min(math.floor(z_hi / WORLD_SPAN_M + POLE_TILE + 0.5 + m + 1e-9), POLAR_GRID - 1)
+        if i0 <= i1 and j0 <= j1:
+            out[j0 : j1 + 1, i0 : i1 + 1] = True
+
+    names = earth_source.ground("90").tiles if ground_tiles is None else ground_tiles
+    for name in names:
+        la, lo = earth_source._floors_of(name)
+        if (la + 1 if sign < 0 else la) * sign < 0 or max(abs(la), abs(la + 1)) < lat_edge:
+            continue  # the other hemisphere, or wholly beyond the map
+        # The square's outline, densely enough that its box holds the curved edges
+        lons = np.concatenate([lo + t, np.full(9, lo + 1.0), lo + 1.0 - t, np.full(9, float(lo))])
+        lats = np.concatenate([np.full(9, float(la)), la + t, np.full(9, la + 1.0), la + 1.0 - t])
+        x, z = lonlat_to_xz(pole, lons, lats)
+        slack = 0.01 * WORLD_SPAN_M  # the arcs between outline points bulge by far less
+        mark(x.min() - slack, x.max() + slack, z.min() - slack, z.max() + slack)
+    if ice:
+        _mark_polar_ice(pole, mark)
+    return out
+
+
+def _mark_polar_ice(pole: str, mark: Callable[[float, float, float, float], None]) -> None:
+    """Calls `mark` with the polar map box of each square of BedMachine cells holding land (not
+    ocean), grown by the cells a read reaches (as earth_ice.ice_tiles does for Mercator)."""
+    from rasterio.warp import transform
+
+    from earth_ice import READ_REACH, _covered_blocks, load_grids
+
+    block = 64
+    for g in load_grids():
+        br, bc = _covered_blocks(g, block, land_only=True)
+        if len(br) == 0:
+            continue
+        xa = g.x0 + (bc * block - READ_REACH) * g.dx
+        xb = g.x0 + (np.minimum((bc + 1) * block, g.mask.shape[1]) - 1 + READ_REACH) * g.dx
+        ya = g.y0 + (br * block - READ_REACH) * g.dy
+        yb = g.y0 + (np.minimum((br + 1) * block, g.mask.shape[0]) - 1 + READ_REACH) * g.dy
+        px = np.stack([xa, xb, xb, xa], axis=1)
+        py = np.stack([ya, ya, yb, yb], axis=1)
+        lon, lat = transform(g.crs, "EPSG:4326", px.ravel().tolist(), py.ravel().tolist())
+        lon, lat = np.asarray(lon).reshape(px.shape), np.asarray(lat).reshape(px.shape)
+        # Both maps are polar stereographic, so a square of cells is near enough a square here too:
+        # the box round its corners holds it (with a little slack for the ellipsoid)
+        x, z = lonlat_to_xz(pole, lon, lat)
+        slack = 0.01 * WORLD_SPAN_M
+        for k in np.nonzero((lat.mean(axis=1) > 0) == (pole == "n"))[0]:
+            mark(x[k].min() - slack, x[k].max() + slack, z[k].min() - slack, z[k].max() + slack)
 
 
 def _sample_grid(
@@ -483,12 +659,25 @@ def write_overview(worlds_dir: Path = VIEWER_WORLDS_DIR, size: int = 4096) -> Pa
     ice = ice_at(centres, centres)
     elev, ice_land = apply_ice(elev, ice)
 
+    lat2 = np.broadcast_to(lats[:, None], (size, size))
+    lon2 = np.broadcast_to(lons[None, :], (size, size))
+    out = _relief_colours(elev, final_land(src_land, ice, ice_land), _lake_coverage(size), ice, lon2, lat2, 900.0 * 2048.0 / size)
+    dest = worlds_dir / "earth_overview.jpg"
+    Image.fromarray(out).save(dest, quality=86)
+    return dest
+
+
+def _relief_colours(
+    elev: np.ndarray, land: np.ndarray, lake: np.ndarray, ice: IceSample | None, lon2: np.ndarray, lat2: np.ndarray, shade_m: float
+) -> np.ndarray:
+    """An overview's shaded relief (uint8 RGB) from its heights (metres, BedMachine applied), land,
+    lake cover (0..1) and the lon/lat of each pixel. `shade_m` is the height step across a pixel
+    that shades it fully (scale it with the ground a pixel spans, so relief looks alike at any size)."""
     # Land below sea level (a dry basin) is land, not the sea its height suggests; and land under a
     # metre sits at the tint's green stop, not between it and the sea's blue
-    elev = np.where(final_land(src_land, ice, ice_land) & (elev < 1.0), 1.0, elev)
+    elev = np.where(land & (elev < 1.0), 1.0, elev)
     # Lakes are drawn from the lake data below; under one, the source may give its bed, which
     # for the Caspian is below sea level and would be tinted as sea
-    lake = _lake_coverage(size)
     elev = np.where((lake > 0.5) & (elev <= 0.0), 1.0, elev)
     # Height tints: sea by depth, land from lowland green through dry brown to snow
     stops_m = np.array([-8000, -4000, -200, 0, 1, 250, 900, 1800, 3000, 4500, 6500], dtype=np.float32)
@@ -496,15 +685,69 @@ def write_overview(worlds_dir: Path = VIEWER_WORLDS_DIR, size: int = 4096) -> Pa
         [[8, 22, 48], [14, 40, 84], [34, 84, 138], [70, 132, 176], [96, 132, 84], [122, 148, 92],
          [164, 160, 104], [158, 132, 96], [136, 116, 100], [206, 204, 204], [250, 250, 252]], dtype=np.float32)  # fmt: skip
     rgb = np.stack([np.interp(elev, stops_m, stops_rgb[:, c]) for c in range(3)], axis=-1)
-    rgb = _tint_permanent_ice(rgb, elev, size, ice)
+    rgb = _tint_permanent_ice(rgb, elev, elev.shape[0], ice, lon2, lat2)
     rgb = rgb * (1.0 - lake[..., None]) + np.array(LAKE_RGB, dtype=np.float32) * lake[..., None]
     gy, gx = np.gradient(np.where(elev > 0, elev, elev * 0.15))
-    shade = np.clip(1.0 + (-gx - gy) / (900.0 * 2048.0 / size), 0.55, 1.35)  # the same relief at any size
+    shade = np.clip(1.0 + (-gx - gy) / shade_m, 0.55, 1.35)
     shade = shade + lake * (1.0 - shade)  # a lake's surface is flat
-    out = np.clip(rgb * shade[..., None], 0, 255).astype(np.uint8)
-    dest = worlds_dir / "earth_overview.jpg"
+    return np.clip(rgb * shade[..., None], 0, 255).astype(np.uint8)
+
+
+OVERVIEW_POLAR_EDGE_DEG = 84.0
+
+
+def write_polar_overview(pole: str, worlds_dir: Path = VIEWER_WORLDS_DIR, size: int = 1024) -> Path:
+    """The globe's picture of a polar cap: a square of the pole's stereographic map (earth_polar,
+    oriented like its tiles: +x right, +z down) reaching OVERVIEW_POLAR_EDGE_DEG at the middle of
+    each edge, coloured as write_overview colours the Mercator square."""
+    from PIL import Image
+
+    sign = 1.0 if pole == "n" else -1.0
+    half = float(np.hypot(*lonlat_to_xz(pole, 0.0, sign * OVERVIEW_POLAR_EDGE_DEG)))  # world units
+    centres = ((np.arange(size, dtype=np.float64) + 0.5) / size * 2.0 - 1.0) * half
+    x2, z2 = np.meshgrid(centres, centres)
+    lon2, lat2 = (np.asarray(a, dtype=np.float64) for a in xz_to_lonlat(pole, x2, z2))
+    px_units = 2.0 * half / size
+    footprint = ground_m_per_unit(lat2) * px_units  # each cell averages the ground under it
+    ground, depth = earth_source.ground("90"), earth_source.depth()
+    elev = np.empty((size, size), dtype=np.float32)
+    src_land = np.empty((size, size), dtype=bool)
+    for r0 in range(0, size, 64):  # bands of rows: the sampler holds several arrays per position
+        r1 = min(r0 + 64, size)
+        e, lnd = earth_source.sample(lon2[r0:r1].ravel(), lat2[r0:r1].ravel(), footprint[r0:r1].ravel(), ground, depth)
+        elev[r0:r1], src_land[r0:r1] = e.reshape(r1 - r0, size), lnd.reshape(r1 - r0, size)
+    ice = earth_ice.ice_at_lonlat(lon2, lat2)
+    elev, ice_land = apply_ice(elev, ice)
+    lake = _polar_lake_coverage(pole, size, half)
+    # The shading's full step scales with the ground a pixel spans, as write_overview's does
+    shade_m = 900.0 * 2048.0 * (PROJ_M_PER_UNIT * px_units) / EARTH_CIRCUMFERENCE_M
+    out = _relief_colours(elev, final_land(src_land, ice, ice_land), lake, ice, lon2, lat2, shade_m)
+    dest = worlds_dir / f"earth_overview_{pole}.jpg"
+    dest.parent.mkdir(parents=True, exist_ok=True)
     Image.fromarray(out).save(dest, quality=86)
     return dest
+
+
+def _polar_lake_coverage(pole: str, size: int, half: float) -> np.ndarray:
+    """_lake_coverage for the polar overview square (`half` world units from the pole to an edge)."""
+    from PIL import Image, ImageDraw
+
+    from earth_hydro import load_lakes
+
+    lakes = load_lakes()
+    big = size * 2
+    img = Image.new("L", (big, big), 0)
+    draw = ImageDraw.Draw(img)
+    lat_edge = abs(xz_to_lonlat(pole, half * math.sqrt(2.0), 0.0)[1])
+    bb = lakes["bbox"]
+    near = (bb[:, 3] >= lat_edge) if pole == "n" else (bb[:, 1] <= -lat_edge)
+    for r in np.nonzero(near)[0]:
+        ll = lakes["xy"][lakes["off"][r] : lakes["off"][r + 1]].astype(np.float64)
+        x, z = lonlat_to_xz(pole, ll[:, 0], ll[:, 1])
+        island = r > 0 and lakes["ring_lake"][r - 1] == lakes["ring_lake"][r]
+        pts = [(float((a / half + 1.0) / 2.0 * big), float((b / half + 1.0) / 2.0 * big)) for a, b in zip(x, z)]
+        draw.polygon(pts, fill=0 if island else 255)
+    return (np.asarray(img, dtype=np.float32) / 255.0).reshape(size, 2, size, 2).mean(axis=(1, 3))
 
 
 LAKE_RGB = (46, 102, 160)  # a little deeper than the shallow sea, so a lake reads against a coast
@@ -531,10 +774,12 @@ def _lake_coverage(size: int) -> np.ndarray:
     return (np.asarray(img, dtype=np.float32) / 255.0).reshape(size, 2, size, 2).mean(axis=(1, 3))
 
 
-def _tint_permanent_ice(rgb: np.ndarray, elev: np.ndarray, size: int, sample: IceSample | None) -> np.ndarray:
+def _tint_permanent_ice(
+    rgb: np.ndarray, elev: np.ndarray, size: int, sample: IceSample | None, lon2: np.ndarray, lat2: np.ndarray
+) -> np.ndarray:
     """Whiten land that stays frozen through its summer (ice sheets, ice caps and shelves).
-    Height alone cannot show them: Greenland's ice is no higher than the Rockies. Needs the
-    local CHELSA files; without them the map is left as it is."""
+    Height alone cannot show them: Greenland's ice is no higher than the Rockies. `lon2` / `lat2`
+    place each pixel. Needs the local CHELSA files; without them the map is left as it is."""
     files = {k: CACHE_DIR / "chelsa" / CHELSA_URL.format(name=k).rsplit("/", 1)[1] for k in ("bio1", "bio4")}
     if not all(p.exists() for p in files.values()):
         return rgb
@@ -547,16 +792,15 @@ def _tint_permanent_ice(rgb: np.ndarray, elev: np.ndarray, size: int, sample: Ic
             raw = ds.read(1, out_shape=(ds.height // 10, ds.width // 10), resampling=Resampling.average, masked=True)
             val = raw.astype(np.float32) * float(ds.scales[0]) + float(ds.offsets[0])
             grids[key] = (val.filled(np.nan), ds.bounds)
-    lats = np.array([merc_to_lonlat(0.5, (j + 0.5) / size)[1] for j in range(size)])
-    lons = np.array([merc_to_lonlat((i + 0.5) / size, 0.5)[0] for i in range(size)])
     fields = {}
     for key, (val, b) in grids.items():
-        row = np.clip(((b.top - lats) / (b.top - b.bottom) * val.shape[0]).astype(int), 0, val.shape[0] - 1)
-        col = np.clip(((lons - b.left) / (b.right - b.left) * val.shape[1]).astype(int), 0, val.shape[1] - 1)
-        fields[key] = val[np.ix_(row, col)]
+        # North of CHELSA's top (84 N) a pixel takes its top row
+        row = np.clip(((b.top - lat2) / (b.top - b.bottom) * val.shape[0]).astype(int), 0, val.shape[0] - 1)
+        col = np.clip(((lon2 - b.left) / (b.right - b.left) * val.shape[1]).astype(int), 0, val.shape[1] - 1)
+        fields[key] = val[row, col]
     # Warmest month, near enough: the yearly mean plus 1.4 standard deviations of the months
     summer_c = fields["bio1"] + 1.4 * fields["bio4"] / 100.0
-    polar = (np.abs(lats) > 60.0)[:, None]
+    polar = np.abs(lat2) > 60.0
     # Floating ice shelves have no climate record: frozen if they are polar and above the sea
     frozen = np.where(np.isnan(summer_c), polar, summer_c < 1.5) & (elev > 0.0)
     # The source gives the rock under parts of the ice sheets, which lies below sea level and
@@ -633,19 +877,66 @@ def bake_all(rows: range, min_free_gb: float, force: bool, worlds_dir: Path = VI
         raise SystemExit(1)
 
 
+def bake_polar(pole: str, min_free_gb: float, force: bool, worlds_dir: Path = VIEWER_WORLDS_DIR) -> None:
+    """Bake every land tile of `pole`'s polar map, and its pole's tile whatever it holds; then set
+    the manifest's polar key and write the cap's overview. Safe to stop and run again: finished
+    tiles are skipped, and a tile that fails is reported and left for the next run."""
+    import shutil
+
+    problems = earth_source.prepared_sets_complete(earth_source.ground("90"), earth_source.depth())
+    if problems:
+        raise SystemExit("the prepared sets are not complete, nothing baked:\n  " + "\n  ".join(problems))
+    land = polar_candidate_tiles(pole)
+    land[POLE_TILE, POLE_TILE] = True
+    todo = [(i, j) for j in range(POLAR_GRID) for i in range(POLAR_GRID) if land[j, i]]
+    print(f"{len(todo)} candidate tiles on the {pole} polar map", flush=True)
+    worlds_dir.mkdir(parents=True, exist_ok=True)
+    done = failed = sea = 0
+    t0 = time.perf_counter()
+    for i, j in todo:
+        frame = PolarFrame(pole, i, j)
+        if not force and _is_baked(frame.id, worlds_dir):
+            continue
+        free_gb = shutil.disk_usage(worlds_dir).free / 1e9
+        if free_gb < min_free_gb:
+            write_polar_manifest(pole, worlds_dir)
+            raise SystemExit(f"stopped before {frame.id}: {free_gb:.1f} GB free is under --min-free-gb {min_free_gb}")
+        try:
+            meta = bake_tile(frame, worlds_dir=worlds_dir)
+        except Exception as exc:  # one bad tile must not end the run
+            failed += 1
+            print(f"  FAILED {frame.id}: {type(exc).__name__}: {exc}", flush=True)
+            continue
+        done += 1
+        sea += bool(meta.get("ocean"))
+        if done % 20 == 0:
+            write_polar_manifest(pole, worlds_dir)
+            print(f"  -- {done} baked this run ({sea} sea), {failed} failed, {(time.perf_counter() - t0) / done:.1f} s a tile, {free_gb:.0f} GB free", flush=True)
+    m = write_polar_manifest(pole, worlds_dir)
+    secs = (time.perf_counter() - t0) / max(done, 1)
+    print(f"finished the {pole} polar map: {done} baked this run ({sea} of them sea, left out), {failed} failed, {secs:.1f} s a tile; manifest lists {len(m['polar'][pole]['tiles'])} tiles", flush=True)
+    print(f"wrote {write_polar_overview(pole, worlds_dir)}", flush=True)
+    if failed:
+        raise SystemExit(1)
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--all", action="store_true", help="bake every land tile (see --rows)")
     ap.add_argument("--rows", default=f"0,{GRID - 1}", help="with --all: first,last grid row (gj) to bake, inclusive")
-    ap.add_argument("--min-free-gb", type=float, default=15.0, help="with --all: stop when the disk has less free than this")
+    ap.add_argument("--min-free-gb", type=float, default=15.0, help="with --all or --polar: stop when the disk has less free than this")
     ap.add_argument("--place", help="lat,lon of the tile to bake, e.g. 45.98,7.66")
     ap.add_argument("--tile", help="gi,gj of the tile to bake")
     ap.add_argument("--ring", type=int, default=0, help="also bake this many rings of tiles around it")
-    ap.add_argument("--force", action="store_true", help="re-bake tiles that already exist")
+    ap.add_argument("--force", action="store_true", help="re-bake tiles that already exist (also with --polar)")
     ap.add_argument("--upgrade", action="store_true", help="bring bake 15 tiles to this bake: re-bake only those the newer bake changed (rivers between two visits to a lake) and mark the rest as current; older tiles are left for --all")
     ap.add_argument("--worlds", type=Path, default=VIEWER_WORLDS_DIR, help="the folder the tiles are baked into and read from")
     ap.add_argument("--overview", action="store_true", help="write the map the globe page's Earth picker shows")
+    ap.add_argument("--polar", choices=("n", "s"), help="bake that pole's polar map (its land tiles and the pole's tile), its manifest key and overview")
     args = ap.parse_args()
+    if args.polar:
+        bake_polar(args.polar, args.min_free_gb, args.force, args.worlds)
+        return
     if args.overview:
         print(f"wrote {write_overview(args.worlds)}")
         return
