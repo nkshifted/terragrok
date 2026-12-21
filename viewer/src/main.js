@@ -59,7 +59,7 @@ import {
 } from './mapLabels.js';
 import { MINIMAP_WIDTHS_M, clampZoom, createMinimap, loadMinimapSettings, saveMinimapSettings, zoomButtons } from './minimap.js';
 import { earthTileFor, frameOf } from './earthFrame.js';
-import { createPoleMarker, poleMarkerPlacement } from './poleMarker.js';
+import { createPoleMarker, disposePoleMarker, poleMarkerPlacement } from './poleMarker.js';
 import { atPole, carryAcross, switchTarget, trueNorthYaw } from './mapSwitch.js';
 import { groundMetresPerUnit, loadScaleUnits, niceScale, saveScaleUnits } from './scaleBar.js';
 import { formatElevation, formatTemperature, loadChoice, saveChoice } from './units.js';
@@ -1680,6 +1680,12 @@ function sampleClimate(x, z) {
 
 // ---------- Dispose Helper ----------
 function disposeWorldScene() {
+  if (poleMarker) {
+    scene.remove(poleMarker);
+    disposePoleMarker(poleMarker);
+    poleMarker = null;
+    poleMarkerAt = null;
+  }
   volcanoFx.dispose();
   if (tileStream) tileStream.stop();
   atlas = null;
@@ -1948,6 +1954,7 @@ function syncPoleMarker(meta) {
   const pole = meta?.earth?.polar;
   if (poleMarker && (!at || poleMarker.userData.pole !== pole)) {
     scene.remove(poleMarker);
+    disposePoleMarker(poleMarker);
     poleMarker = null;
   }
   poleMarkerAt = at;

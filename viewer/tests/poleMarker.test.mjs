@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import * as THREE from 'three';
 import { polarTileId } from '../src/earthFrame.js';
 import { earthTileId } from '../src/earthGrid.js';
-import { createPoleMarker, poleMarkerPlacement } from '../src/poleMarker.js';
+import { createPoleMarker, disposePoleMarker, poleMarkerPlacement } from '../src/poleMarker.js';
 
 const polarMeta = (pole, pi = 17, pj = 17) => ({ id: polarTileId(pole, pi, pj), worldSpan: 4800, earth: { polar: pole, grid: 35, pi, pj } });
 const mercMeta = { id: earthTileId(10, 10), worldSpan: 4800, earth: { gi: 10, gj: 10, grid: 80 } };
@@ -48,4 +48,29 @@ test('the marker is a flag on a pole with a sign, and the north one stands on a 
     assert.ok(box.max.y > 8 && box.max.y < 40, `height ${box.max.y}`);
   }
   assert.throws(() => createPoleMarker('x'));
+});
+
+test('disposePoleMarker frees every geometry, material and the sign texture', () => {
+  for (const pole of ['n', 's']) {
+    const g = createPoleMarker(pole);
+    const things = new Set();
+    g.traverse((o) => {
+      if (o.geometry) things.add(o.geometry);
+      for (const m of [].concat(o.material || [])) {
+        things.add(m);
+        if (m.map) things.add(m.map);
+      }
+    });
+    assert.ok(things.size >= 8);
+    const calls = new Map([...things].map((t) => [t, 0]));
+    for (const t of things) {
+      const orig = t.dispose.bind(t);
+      t.dispose = () => {
+        calls.set(t, calls.get(t) + 1);
+        orig();
+      };
+    }
+    disposePoleMarker(g);
+    for (const [t, n] of calls) assert.equal(n, 1, `${t.type} disposed ${n} times`);
+  }
 });

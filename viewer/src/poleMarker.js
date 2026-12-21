@@ -110,3 +110,21 @@ export function createPoleMarker(pole) {
   };
   return group;
 }
+
+/** Free a marker's GPU resources: every geometry, material and the sign's texture. */
+export function disposePoleMarker(group) {
+  const seen = new Set();
+  const free = (o) => {
+    if (o && !seen.has(o)) {
+      seen.add(o);
+      o.dispose();
+    }
+  };
+  group.traverse((o) => {
+    free(o.geometry);
+    for (const m of [].concat(o.material || [])) {
+      free(m.map);
+      free(m);
+    }
+  });
+}
