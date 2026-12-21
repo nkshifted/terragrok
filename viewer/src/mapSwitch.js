@@ -31,6 +31,26 @@ export function carryAcross(fromMeta, x, z, yaw, toMeta) {
   return { x: p.x, z: p.z, yaw: yaw + turn, turn };
 }
 
+/**
+ * A world-fixed azimuth (degrees, a direction (sin az, cos az) in x, z: the sun's) carried by a
+ * switch's `turn` (radians). Yaw and this azimuth turn the same way, so the sun keeps its bearing
+ * from true north and the light does not swing when the map changes under it. In [0, 360).
+ */
+export function carryAzimuth(azimDeg, turn) {
+  const a = azimDeg + (turn * 180) / Math.PI;
+  return ((a % 360) + 360) % 360;
+}
+
+/**
+ * What the switch reads from earth_manifest.json: Mercator's baked tiles ("gi,gj") and the polar
+ * maps it lists (`polar[pole]`); a manifest without a `polar` key has none.
+ */
+export function switchManifestOf(m) {
+  const tiles = Array.isArray(m?.tiles) ? m.tiles : [];
+  const polar = m?.polar && typeof m.polar === 'object' ? m.polar : {};
+  return { mercBaked: new Set(tiles.map(([i, j]) => `${i},${j}`)), polar };
+}
+
 function polarHomeMeta(pole) {
   return { id: polarTileId(pole, POLE_TILE, POLE_TILE), earth: { polar: pole, grid: 35, pi: POLE_TILE, pj: POLE_TILE } };
 }
@@ -54,6 +74,7 @@ function nearestBaked(gi, gj, baked) {
  * while it stays: Mercator -> polar poleward of 83.05°, polar -> Mercator equatorward of 82.95°.
  * The polar map's home is its pole tile (always baked); Mercator's is the tile underfoot, or
  * with `opts.mercBaked` (a Set of "gi,gj") the nearest baked tile, since a home must have files.
+ * With `opts.polar` (the manifest's `polar` object), Mercator -> polar only to a map it lists.
  * @returns {null | {worldId: string, meta: object, x: number, z: number, yaw: number, turn: number}}
  */
 export function switchTarget(meta, x, z, yaw, opts = {}) {
@@ -63,7 +84,9 @@ export function switchTarget(meta, x, z, yaw, opts = {}) {
   let to;
   if (f.kind === 'merc') {
     if (!(Math.abs(lat) > SWITCH_LAT_DEG + SWITCH_MARGIN_DEG)) return null;
-    to = polarHomeMeta(lat > 0 ? 'n' : 's');
+    const pole = lat > 0 ? 'n' : 's';
+    if (opts.polar && !opts.polar[pole]) return null;
+    to = polarHomeMeta(pole);
   } else {
     if (!(Math.abs(lat) < SWITCH_LAT_DEG - SWITCH_MARGIN_DEG)) return null;
     const under = earthTileFor(lat, lon);

@@ -60,7 +60,7 @@ import {
 import { MINIMAP_WIDTHS_M, clampZoom, createMinimap, loadMinimapSettings, saveMinimapSettings, zoomButtons } from './minimap.js';
 import { earthTileFor, frameOf } from './earthFrame.js';
 import { createPoleMarker, disposePoleMarker, poleMarkerPlacement } from './poleMarker.js';
-import { atPole, carryAcross, switchTarget, trueNorthYaw } from './mapSwitch.js';
+import { atPole, carryAcross, carryAzimuth, switchManifestOf, switchTarget, trueNorthYaw } from './mapSwitch.js';
 import { groundMetresPerUnit, loadScaleUnits, niceScale, saveScaleUnits } from './scaleBar.js';
 import { formatElevation, formatTemperature, loadChoice, saveChoice } from './units.js';
 
@@ -2069,8 +2069,11 @@ function syncWorldLinks(worldId, meta) {
 // ---------- The automatic switch between the Mercator map and a polar map ----------
 let mapSwitchBusy = false;
 let mapSwitchRetryAt = 0;
-/** Mercator's baked tiles ("gi,gj"): a switch down from a polar map needs a baked home. */
-let mercBaked = null;
+/** What the switch reads from the manifest (switchManifestOf): Mercator's baked tiles, as a
+ *  switch down from a polar map needs a baked home, and the polar maps there are to switch to.
+ *  Null until it has loaded; no switch runs before then. */
+let switchManifest = null;
+let switchManifestLoading = false;
 
 /** What the switch follows: the explorer, or in the isometric view the middle of the view. */
 function switchFocus() {
@@ -2080,20 +2083,29 @@ function switchFocus() {
 /** Each frame: past the switch latitude, preload the other map around the explorer and swap. */
 function checkMapSwitch() {
   if (mapSwitchBusy || !world?.meta?.earth || !atlas || performance.now() < mapSwitchRetryAt) return;
-  if (!mercBaked) {
-    mercBaked = new Set();
+  if (!switchManifest) {
+    if (switchManifestLoading) return;
+    switchManifestLoading = true;
     fetch(worldsUrl('earth_manifest.json'), { cache: 'no-store' })
-      .then((r) => r.json())
-      .then((m) => {
-        mercBaked = new Set((m.tiles || []).map(([i, j]) => `${i},${j}`));
+      .then((r) => {
+        if (!r.ok) throw new Error(`HTTP ${r.status}`);
+        return r.json();
       })
-      .catch(() => {
-        mercBaked = null;
+      .then((m) => {
+        switchManifest = switchManifestOf(m);
+      })
+      .catch((err) => {
+        // Offline, or a 404 page: try again in a while, not every frame
+        console.warn('[map-switch] no manifest, trying again shortly:', err.message);
+        mapSwitchRetryAt = performance.now() + 5000;
+      })
+      .finally(() => {
+        switchManifestLoading = false;
       });
     return;
   }
   const f = switchFocus();
-  const target = switchTarget(world.meta, f.x, f.z, 0, { mercBaked });
+  const target = switchTarget(world.meta, f.x, f.z, 0, switchManifest);
   if (!target) return;
   mapSwitchBusy = true;
   switchMap(target)
@@ -2127,7 +2139,7 @@ async function switchMap(target) {
   // Another world was opened meanwhile, or the explorer turned back short of the line
   if (world?.meta !== fromMeta || !atlas) return;
   const f = switchFocus();
-  if (!switchTarget(fromMeta, f.x, f.z, 0, { mercBaked })) return;
+  if (!switchTarget(fromMeta, f.x, f.z, 0, switchManifest)) return;
   const t1 = performance.now();
   swapWorld(target.worldId, data, { rock, home, staged, stitched, meanClimate, place: () => carryExplorer(fromMeta, data.meta) });
   console.info(
@@ -2148,7 +2160,13 @@ function swapWorld(worldId, data, swap) {
   // The home tile's figures that the ground and grass were made with
   terrainMat.uniforms.uMaxElev.value = meta.maxElev;
   if (grassObj) grassObj.material.uniforms.uMaxElev.value = meta.maxElev;
-  swap.place();
+  const turn = swap.place();
+  // The sun is fixed in world axes: turn it with the explorer, or the light and shadows would
+  // swing by the longitude at every switch (rebuildChart below sets it on the new far tiles)
+  if (turn) {
+    state.sunAzimDeg = carryAzimuth(state.sunAzimDeg, turn);
+    updateSun();
+  }
   syncWorldLinks(worldId, meta);
   // ...but a page reload opens the place itself: the tile underfoot if it is baked (the home
   // may be many tiles away, and a reload only finds `at` inside the tile it opens)
@@ -2164,7 +2182,10 @@ function swapWorld(worldId, data, swap) {
   syncPoleMarker(meta);
 }
 
-/** Move the explorer, camera and vehicle to the same places and true headings on the new map. */
+/**
+ * Move the explorer, camera and vehicle to the same places and true headings on the new map.
+ * @returns {number} the turn (radians) the switch focus was carried by, 0 if none
+ */
 function carryExplorer(fromMeta, toMeta) {
   const carry = (p) => carryAcross(fromMeta, p.x, p.z, 0, toMeta);
   const c = carry(camRig.dioramaCenter);
@@ -2189,6 +2210,9 @@ function carryExplorer(fromMeta, toMeta) {
     if (q) vehicles.moveTo(q.x, q.z, q.turn);
     else vehicles.release();
   }
+  // The turn where the switch was decided: the view's middle in the isometric view
+  const focus = state.camMode === 'diorama' ? c : p;
+  return (focus || p || c)?.turn ?? 0;
 }
 
 // ---------- Teleport & Modes ----------

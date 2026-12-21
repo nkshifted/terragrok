@@ -85,15 +85,25 @@ export function buildLabelIndex(labels) {
   return index;
 }
 
-/** Every label within `reach` tiles of a place (the map joins up at 180 degrees). */
+/** Poleward of this latitude, nearbyLabels looks all the way round (see there). */
+export const POLAR_LABEL_LAT = 80;
+
+/**
+ * Every label within `reach` tiles of a place (the map joins up at 180 degrees). Poleward of
+ * POLAR_LABEL_LAT a Mercator column is a sliver of longitude, and on a polar map a name a few
+ * hundred km away can be at any longitude: there it takes every column, from `reach` rows
+ * equatorward of the place up to the map's edge row (names past 85° sit in the edge row).
+ */
 export function nearbyLabels(index, lat, lon, reach = 2) {
   const { gi, gj } = tileKey(lon, lat);
   const out = [];
-  for (let dj = -reach; dj <= reach; dj++) {
-    const j = gj + dj;
-    if (j < 0 || j >= EARTH_GRID) continue;
-    for (let di = -reach; di <= reach; di++) {
-      const i = (((gi + di) % EARTH_GRID) + EARTH_GRID) % EARTH_GRID;
+  const polar = Math.abs(lat) > POLAR_LABEL_LAT;
+  const j0 = polar && lat > 0 ? 0 : gj - reach;
+  const j1 = polar && lat < 0 ? EARTH_GRID - 1 : gj + reach;
+  const span = polar ? EARTH_GRID : 2 * reach + 1;
+  for (let j = Math.max(0, j0); j <= Math.min(EARTH_GRID - 1, j1); j++) {
+    for (let k = 0; k < Math.min(span, EARTH_GRID); k++) {
+      const i = polar ? k : (((gi - reach + k) % EARTH_GRID) + EARTH_GRID) % EARTH_GRID;
       const cell = index.get(`${i},${j}`);
       if (cell) for (const l of cell) out.push(l);
     }

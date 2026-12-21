@@ -51,6 +51,30 @@ test('nearbyLabels finds what is around a place, across 180 degrees too', () => 
   assert.deepEqual(nearbyLabels(index, 0, 0, 2), []);
 });
 
+test('nearbyLabels near a pole finds names all the way round, not just at your longitude', () => {
+  const labels = unpackLabels('water', {
+    labels: [
+      ['Lincoln Sea', 4, [-55, 84.5], 's'],
+      ['Arctic Ocean', 0, [120, 87], 's'],
+      ['Kara Sea', 2, [70, 76], 's'],
+      ['Ross Ice Shelf', 3, [175, -84], 's'],
+      ['Weddell Sea', 2, [-45, -73], 's'],
+    ],
+  });
+  const index = buildLabelIndex(labels);
+  const names = (lat, lon, reach = 2) => nearbyLabels(index, lat, lon, reach).map((l) => l.name).sort();
+  // At the North Pole on the polar map, at longitude 0: names at 55W and 120E, not the Kara Sea far south
+  assert.deepEqual(names(89.9, 0), ['Arctic Ocean', 'Lincoln Sea']);
+  assert.deepEqual(names(84, -120), ['Arctic Ocean', 'Lincoln Sea']);
+  assert.deepEqual(names(-86, 10), ['Ross Ice Shelf']);
+  // Equatorward of 80 it is the usual few tiles round the place
+  assert.deepEqual(names(79, 0), []);
+  assert.deepEqual(names(76, 70, 1), ['Kara Sea']);
+  // No name twice
+  const all = nearbyLabels(index, 88, 0, 3).map((l) => l.id);
+  assert.equal(new Set(all).size, all.length);
+});
+
 test('far out only the big names are in the running; capitals always are', () => {
   assert.ok(rankLimit('cities', 500) < rankLimit('cities', 300));
   assert.ok(rankLimit('cities', 300) < rankLimit('cities', 50));

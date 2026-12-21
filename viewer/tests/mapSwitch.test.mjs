@@ -3,7 +3,7 @@ import { test } from 'node:test';
 
 import { frameOf, polarTileId } from '../src/earthFrame.js';
 import { earthTileAt, earthTileId, lonLatToMerc } from '../src/earthGrid.js';
-import { atPole, carryAcross, switchTarget, trueNorthYaw } from '../src/mapSwitch.js';
+import { atPole, carryAcross, carryAzimuth, switchManifestOf, switchTarget, trueNorthYaw } from '../src/mapSwitch.js';
 
 const near = (a, b, tol, what = '') => assert.ok(Math.abs(a - b) <= tol, `${what} ${a} != ${b}`);
 const lonDiff = (a, b) => ((((a - b + 180) % 360) + 360) % 360) - 180;
@@ -158,4 +158,65 @@ test('atPole: within 5 m of either pole', () => {
   assert.equal(atPole(90 - 4 / 111195), true);
   assert.equal(atPole(90 - 6 / 111195), false);
   assert.equal(atPole(83), false);
+});
+
+test('the sun keeps its bearing from true north across the switch, both ways', () => {
+  const sunAz = 48;
+  // The sun's bearing from true north, in the same sense as the compass
+  const bearing = (meta, x, z, azDeg) => (azDeg * Math.PI) / 180 - trueNorthYaw(meta, x, z);
+  for (const sign of [1, -1]) {
+    for (const lon of [-60, 0, 120, 179.5, -179.5]) {
+      const m = onMerc(sign * 83.06, lon);
+      const t = switchTarget(m.meta, m.x, m.z, 0);
+      const inAz = carryAzimuth(sunAz, t.turn);
+      near(angDiff(bearing(t.meta, t.x, t.z, inAz), bearing(m.meta, m.x, m.z, sunAz)), 0, 1e-9, `in ${sign} ${lon}`);
+      assert.ok(inAz >= 0 && inAz < 360, `in [0, 360): ${inAz}`);
+      // A real swing unless at longitude 0
+      if (lon !== 0) assert.ok(Math.abs(angDiff((inAz * Math.PI) / 180, (sunAz * Math.PI) / 180)) > 0.1, `turns at ${lon}`);
+      // ...and back down to Mercator, where the sun is where it started
+      const tmeta = polarMeta(sign > 0 ? 'n' : 's');
+      const back = onPolar(sign * 82.94, lon);
+      const b = switchTarget(tmeta, back.x, back.z, 0);
+      const outAz = carryAzimuth(carryAzimuth(sunAz, frameTurn(m, tmeta)), b.turn);
+      near(angDiff(bearing(b.meta, b.x, b.z, outAz), bearing(m.meta, m.x, m.z, sunAz)), 0, 1e-9, `out ${sign} ${lon}`);
+      near(angDiff((outAz * Math.PI) / 180, (sunAz * Math.PI) / 180), 0, 1e-9, `back to ${sunAz}`);
+    }
+  }
+});
+
+/** The turn of a switch from a Mercator place onto `tmeta`. */
+function frameTurn(m, tmeta) {
+  return carryAcross(m.meta, m.x, m.z, 0, tmeta).turn;
+}
+
+test('carryAzimuth wraps into [0, 360)', () => {
+  near(carryAzimuth(350, (20 * Math.PI) / 180), 10, 1e-9);
+  near(carryAzimuth(10, (-20 * Math.PI) / 180), 350, 1e-9);
+  near(carryAzimuth(48, 0), 48, 0);
+});
+
+test('no switch onto a polar map the manifest does not list', () => {
+  const north = onMerc(83.2, 10);
+  const south = onMerc(-83.2, 10);
+  const none = switchManifestOf({ tiles: [[1, 2]] });
+  assert.deepEqual(none.polar, {});
+  assert.equal(switchTarget(north.meta, north.x, north.z, 0, none), null);
+  assert.equal(switchTarget(south.meta, south.x, south.z, 0, none), null);
+  const onlyN = switchManifestOf({ tiles: [[1, 2]], polar: { n: { grid: 35, tiles: [[17, 17]] } } });
+  assert.ok(switchTarget(north.meta, north.x, north.z, 0, onlyN));
+  assert.equal(switchTarget(south.meta, south.x, south.z, 0, onlyN), null);
+  // Down from a polar map needs no polar key
+  const p = onPolar(82.9, 10);
+  assert.ok(switchTarget(p.meta, p.x, p.z, 0, none));
+});
+
+test('switchManifestOf: the baked Mercator tiles as "gi,gj"; junk reads as nothing', () => {
+  const m = switchManifestOf({ tiles: [[3, 4], [70, 9]], polar: { s: { tiles: [] } } });
+  assert.deepEqual([...m.mercBaked], ['3,4', '70,9']);
+  assert.deepEqual(Object.keys(m.polar), ['s']);
+  for (const junk of [null, undefined, {}, { tiles: 'x', polar: 3 }]) {
+    const j = switchManifestOf(junk);
+    assert.equal(j.mercBaked.size, 0);
+    assert.deepEqual(j.polar, {});
+  }
 });
