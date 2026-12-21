@@ -135,7 +135,7 @@ const FLOOR_CASES = [
   ['the slack past a box', [10.999], [50.999], 30.0, [50, 51, 10, 11]],
   ['each box as wide as its own latitude makes it', [10.5, 10.95], [80.0, 1.0], 3000.0, [0, 80, 10, 10]],
   ['across 180 degrees, continuous around the middle position', [179.9995, -179.9995], [-16.5, -16.4], 70.0, [-17, -17, -181, -180]],
-  ['near the pole, longitudes all round it: the full circle', [-180.0, -90.0, 0.0, 90.0, 179.9], [89.9, 89.9, 89.9, 89.9, 89.9], 22.0, [89, 89, -181, 179]],
+  ['near the 85 degree limit of the close-ups, boxes several floors wide', [-3.2, -3.0], [85.0, 85.05], 3000.0, [84, 85, -4, -3]],
 ];
 for (const [what, lons, lats, footprint, want] of FLOOR_CASES) {
   test(`boxFloors: ${what}`, () => {

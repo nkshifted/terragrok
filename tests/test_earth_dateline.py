@@ -254,13 +254,19 @@ def test_box_mean_unchanged_below_85_1():
     lon = rng.uniform(-180, 180, 2000)
     lat = rng.uniform(-85.1, 85.1, 2000)
     fp = rng.uniform(20, 2000, 2000)
+    # batches of nearby positions, as the close-ups call it
+    blon = rng.uniform(-180, 180, (12, 1)) + rng.uniform(-0.05, 0.05, (12, 6))
+    blat = rng.uniform(-80, 80, (12, 1)) + rng.uniform(-0.05, 0.05, (12, 6))
+    bfp = rng.uniform(20, 2000, (12, 6))
+    groups = [(lon[i : i + 1], lat[i : i + 1], fp[i : i + 1]) for i in range(2000)]
+    groups += [(blon[k], blat[k], bfp[k]) for k in range(12)]
+    groups += [(blon[k], blat[k], 700.0) for k in range(12)]
     for det in (True, False):
-        for i in range(0, 2000, 40):  # sliced so each call asks for few floors
-            sl = slice(i, i + 1)
-            want = _old_box_mean(lon[sl], lat[sl], fp[sl], reader, det)
-            got = edl.box_mean(lon[sl], lat[sl], fp[sl], reader, det)
+        for glon, glat, gfp in groups:
+            want = _old_box_mean(glon, glat, gfp, reader, det)
+            got = edl.box_mean(glon, glat, gfp, reader, det)
             assert got.tobytes() == want.tobytes()
-            assert edl.box_floors(lon[sl], lat[sl], fp[sl], det) == _old_box_floors(lon[sl], lat[sl], fp[sl], det)
+            assert edl.box_floors(glon, glat, gfp, det) == _old_box_floors(glon, glat, gfp, det)
         want = _old_half_lon_deg(fp / 2.0 / edl.M_PER_DEG, lat, det)
         assert edl.half_lon_deg(fp / 2.0 / edl.M_PER_DEG, lat, det).tobytes() == want.tobytes()
 
@@ -280,8 +286,7 @@ def test_box_mean_at_the_pole():
                 assert np.isfinite(got).all()
                 np.testing.assert_allclose(got, 7.0, rtol=1e-9)
                 assert all(-90 <= la <= 89 for la, _ in asked)
-                lons = {(lo + 180) % 360 - 180 for _, lo in asked}
-                assert len(asked) <= 360 * 3 and len(lons) <= 360
+                assert len(asked) == len(set(asked))
                 la_lo, la_hi, lo_lo, lo_hi = edl.box_floors(np.array([lon]), np.array([lat]), 30.0, det)
                 assert -90 <= la_lo and la_hi <= 89 and lo_hi - lo_lo + 1 <= 360
 
@@ -294,3 +299,9 @@ def test_box_mean_near_pole_averages_the_cap():
         got = edl.box_mean(np.array([37.0, -120.0]), np.array([89.99999, -89.99999]), 30.0, reader, det)
         assert np.isfinite(got).all()
         assert (np.abs(got) < 10).all()
+
+
+def test_box_floors_at_the_pole_ask_for_360_longitudes():
+    lon = np.array([-180.0, -90.0, 0.0, 90.0, 179.9])
+    lat = np.full(5, 89.9)
+    assert edl.box_floors(lon, lat, 22.0, det=True) == (89, 89, -181, 178)

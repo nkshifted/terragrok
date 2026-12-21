@@ -158,9 +158,9 @@ FLOOR_CASES = [
     ([10.999], [50.999], 30.0, (50, 51, 10, 11)),  # the slack past a box
     ([10.5, 10.95], [80.0, 1.0], 3000.0, (0, 80, 10, 10)),  # each box as wide as its own latitude makes it
     ([179.9995, -179.9995], [-16.5, -16.4], 70.0, (-17, -17, -181, -180)),  # across 180, continuous around the middle position
-    ([-180.0, -90.0, 0.0, 90.0, 179.9], [89.9] * 5, 22.0, (89, 89, -181, 178)),  # near the pole, longitudes all round: the full circle, 360 floors at most (the browser asks for one more, which it never does past 85)
+    ([-3.2, -3.0], [85.0, 85.05], 3000.0, (84, 85, -4, -3)),  # near the 85 degree limit of the close-ups, boxes several floors wide
 ]
-FLOOR_CUTS = [(50, 51, 10, 11), (0, 80, 10, 10), (-17, -17, 179, -180), (89, 89, -180, 179)]
+FLOOR_CUTS = [(50, 51, 10, 11), (0, 80, 10, 10), (-17, -17, 179, -180), (84, 85, -4, -3)]
 
 
 @pytest.mark.parametrize("case", range(len(FLOOR_CASES)))
