@@ -10,6 +10,7 @@ from scipy.ndimage import binary_dilation
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "experiments"))
 
+from earth_frame import MercatorFrame  # noqa: E402
 from earth_hydro import drawn_reaches  # noqa: E402
 
 
@@ -64,7 +65,7 @@ def test_lakes_are_not_cut_or_drawn_on_ice(monkeypatch):
     _toy_lake(monkeypatch, n, (x0 + 120, x0 + 60, x0 + 340, x0 + 200))  # crosses into tile (41, 40)
     ground = np.full((n + 2 * margin,) * 2, 500.0, dtype=np.float32)
     ice = _ice_of(40, 40, n, margin)
-    out, mask, level = real_lakes(ground, 40, 40, n, margin, v_scale=0.03 * 100, ice=ice, inland_lake=lambda lake: False)
+    out, mask, level = real_lakes(ground, MercatorFrame(40, 40), n, margin, v_scale=0.03 * 100, ice=ice, inland_lake=lambda lake: False)
     frozen = ice >= 0.5
     assert mask[~frozen].any(), "the lake should be cut where the ice is below 0.5"
     assert not mask[frozen].any(), "no lake where ice >= 0.5 (0.5 included)"
@@ -84,7 +85,7 @@ def test_lakes_on_ice_agree_across_a_tile_edge(monkeypatch):
     got = []
     for gi in (40, 41):
         ground = np.full((n + 2 * margin,) * 2, 500.0, dtype=np.float32)
-        out, mask, _ = real_lakes(ground, gi, 40, n, margin, v_scale=3.0, ice=_ice_of(gi, 40, n, margin), inland_lake=lambda lake: False)
+        out, mask, _ = real_lakes(ground, MercatorFrame(gi, 40), n, margin, v_scale=3.0, ice=_ice_of(gi, 40, n, margin), inland_lake=lambda lake: False)
         got.append((out[crop, crop], mask[crop, crop]))
     (w_out, w_mask), (e_out, e_mask) = got
     assert w_mask[:, -1].any(), "the open part of the lake should cross the shared edge"
@@ -100,21 +101,22 @@ def test_lake_levels_take_the_relief_factor(monkeypatch):
     x0 = 40 * (n - 1)
     _toy_lake(monkeypatch, n, (x0 + 60, x0 + 60, x0 + 160, x0 + 160))
     ground = np.full((n + 2 * margin,) * 2, 100.0 * v_scale * 2.0, dtype=np.float32)  # the lake's 100 m, stretched x2
-    _, _, plain_level = real_lakes(ground, 40, 40, n, margin, v_scale=v_scale, inland_lake=lambda lake: False)
+    _, _, plain_level = real_lakes(ground, MercatorFrame(40, 40), n, margin, v_scale=v_scale, inland_lake=lambda lake: False)
     seen = []
 
-    def twice(u: float, v: float) -> float:
-        seen.append((u, v))
+    def twice(lon: float, lat: float) -> float:
+        seen.append((lon, lat))
         return 2.0
 
-    out, mask, level = real_lakes(ground, 40, 40, n, margin, v_scale=v_scale, relief_at=twice, inland_lake=lambda lake: False)
+    out, mask, level = real_lakes(ground, MercatorFrame(40, 40), n, margin, v_scale=v_scale, relief_at=twice, inland_lake=lambda lake: False)
     assert mask.any()
     assert np.allclose(level[mask], 2.0 * plain_level[mask])
     # The first outer-ring vertex decides: the same point whichever tile reads the lake
-    from earth_grid import GRID
+    from earth_grid import GRID, merc_to_lonlat
 
     assert len(seen) == 1
-    assert abs(seen[0][0] - (x0 + 60) / (n - 1) / GRID) < 1e-9 and abs(seen[0][1] - (x0 + 60) / (n - 1) / GRID) < 1e-9
+    lon, lat = merc_to_lonlat((x0 + 60) / (n - 1) / GRID, (x0 + 60) / (n - 1) / GRID)
+    assert abs(seen[0][0] - lon) < 1e-9 and abs(seen[0][1] - lat) < 1e-9
     shore = (~mask) & binary_dilation(mask, iterations=3)
     assert np.abs(out[shore] - ground[shore]).max() <= 0.12 + 1e-4, "the shore stands at the ground around it"
     assert (ground[mask] - out[mask]).max() <= 12.0, "no pit below the ground: the lake is no deeper than its depth"
@@ -133,8 +135,8 @@ def test_a_lake_below_sea_level_keeps_its_own_level_only_if_inland(monkeypatch):
         asked.append(lake)
         return True
 
-    _, mask, own = real_lakes(ground, 40, 40, n, margin, v_scale=v_scale, inland_lake=inland)
-    _, _, sea = real_lakes(ground, 40, 40, n, margin, v_scale=v_scale, inland_lake=lambda lake: False)
+    _, mask, own = real_lakes(ground, MercatorFrame(40, 40), n, margin, v_scale=v_scale, inland_lake=inland)
+    _, _, sea = real_lakes(ground, MercatorFrame(40, 40), n, margin, v_scale=v_scale, inland_lake=lambda lake: False)
     assert mask.any() and set(asked) == {0}
     assert np.allclose(own[mask], -400.0 * v_scale)  # the lake's own level
     assert np.allclose(sea[mask], -400.0 * 0.05)  # a lagoon: the sea's rule
@@ -197,7 +199,7 @@ def test_a_marked_stretch_of_a_river_is_neither_cut_nor_drawn(monkeypatch):
     _, xx = np.meshgrid(k, k, indexing="ij")
     ground = (60.0 - 0.02 * xx).astype(np.float32)
     no_lake = np.zeros(ground.shape, dtype=bool)
-    courses, rivers = earth_hydro.network_rivers(ground, no_lake, np.zeros(ground.shape, np.float32), 40, 40, n, margin, 2.34)
+    courses, rivers = earth_hydro.network_rivers(ground, no_lake, np.zeros(ground.shape, np.float32), MercatorFrame(40, 40), n, margin, 2.34)
     carved, wet = carve_channels(ground, courses, 2.34)
     crop = slice(margin, margin + n)
     cut = (ground - carved)[crop, crop]
@@ -229,7 +231,7 @@ def test_a_point_on_the_end_of_a_marked_stretch_is_hidden_whatever_the_rounding(
         net["gap_off"] = np.array([0, 1], dtype=np.int64)
         net["gap"] = np.array([[start, 0.6]], dtype=np.float32)
         monkeypatch.setattr(earth_hydro, "_RIVERS", net)
-        courses, _ = earth_hydro.network_rivers(ground, no_lake, np.zeros(ground.shape, np.float32), 40, 40, n, margin, 2.34)
+        courses, _ = earth_hydro.network_rivers(ground, no_lake, np.zeros(ground.shape, np.float32), MercatorFrame(40, 40), n, margin, 2.34)
         return ~np.isfinite(courses[0][1])
 
     exact = hidden(0.5)  # the reach's middle point sits at 0.5

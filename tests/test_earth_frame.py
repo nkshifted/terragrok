@@ -1,0 +1,144 @@
+"""TileFrame: where a map tile's pixels lie on the globe. MercatorFrame must reproduce the bake's
+arithmetic before frames existed, bit for bit, so Mercator tiles bake byte-identically."""
+
+from __future__ import annotations
+
+import math
+import sys
+from pathlib import Path
+
+import numpy as np
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "experiments"))
+
+from earth_frame import MercatorFrame  # noqa: E402
+from earth_grid import GRID, equator_m_per_px, merc_to_lonlat, node_merc, tile_centre_lonlat, tile_id  # noqa: E402
+
+
+# ---- The arithmetic as it was before frames (earth_bake.read_ground, earth_hydro._to_uv, _to_px,
+# _tile_bounds at 893a290), kept here verbatim as the reference
+
+
+def _old_axes(gi: int, gj: int, n: int, margin: int) -> tuple[np.ndarray, np.ndarray]:
+    k = np.arange(-margin, n + margin, dtype=np.float64)
+    lons = np.array([merc_to_lonlat(node_merc(gi, v, n), 0.5)[0] for v in k])
+    lats = np.array([merc_to_lonlat(0.5, node_merc(gj, v, n))[1] for v in k])
+    return lons, lats
+
+
+def _old_to_uv(lonlat: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    u = (lonlat[:, 0].astype(np.float64) + 180.0) / 360.0
+    lat = np.radians(np.clip(lonlat[:, 1].astype(np.float64), -85.0, 85.0))
+    return u, 0.5 - np.log(np.tan(np.pi / 4.0 + lat / 2.0)) / (2.0 * np.pi)
+
+
+def _old_to_px(lonlat: np.ndarray, gi: int, gj: int, n: int, margin: int) -> np.ndarray:
+    u, v = _old_to_uv(lonlat)
+    east = (u * GRID - gi + GRID / 2.0) % GRID - GRID / 2.0
+    return np.stack([east * (n - 1) + margin, (v * GRID - gj) * (n - 1) + margin], axis=1)
+
+
+def _old_tile_bounds(gi: int, gj: int, n: int, margin: int) -> tuple[float, float, float, float]:
+    west, north = merc_to_lonlat(node_merc(gi, -margin, n), node_merc(gj, -margin, n))
+    east, south = merc_to_lonlat(node_merc(gi, n - 1 + margin, n), node_merc(gj, n - 1 + margin, n))
+    return west, south, east, north
+
+
+# ---- MercatorFrame
+
+
+def test_lonlat_is_the_old_grids_exactly():
+    n, margin = 64, 8
+    lon2, lat2 = MercatorFrame(38, 27).lonlat(n, margin)
+    lons, lats = _old_axes(38, 27, n, margin)
+    old_lon, old_lat = np.meshgrid(lons, lats)
+    assert lon2.shape == lat2.shape == (n + 2 * margin, n + 2 * margin)
+    assert lon2.dtype == lat2.dtype == np.float64
+    assert np.array_equal(lon2, old_lon) and np.array_equal(lat2, old_lat)
+    assert lat2[0, 0] > lat2[-1, 0], "rows run top (north) to bottom"
+
+
+def test_footprint_is_the_old_footprint_exactly():
+    n, margin = 64, 8
+    f = MercatorFrame(38, 27)
+    _, lat2 = f.lonlat(n, margin)
+    _, lats = _old_axes(38, 27, n, margin)
+    old = np.broadcast_to((equator_m_per_px(n) * np.cos(np.radians(lats)))[:, None], lat2.shape)
+    assert np.array_equal(f.footprint_m(n, lat2), old)
+
+
+def test_bounds_are_the_old_tile_bounds():
+    for gi, gj in ((0, 40), (GRID - 1, 40), (38, 27)):
+        assert MercatorFrame(gi, gj).bounds(2048, 112) == _old_tile_bounds(gi, gj, 2048, 112)
+    west, _, east, _ = MercatorFrame(0, 40).bounds(2048, 112)
+    assert west < -180.0 < east, "the first column reaches past the 180 degree join"
+
+
+def test_to_px_is_the_old_to_px_across_the_180_degree_join():
+    n, margin = 2048, 112
+    pts = np.array([[179.95, 65.0], [-179.95, 65.0], [179.999, -10.0], [-179.999, -10.0], [0.0, 0.0]], dtype=np.float32)
+    for gi, gj in ((0, 20), (GRID - 1, 20), (0, 40), (GRID - 1, 40), (38, 27)):
+        got = MercatorFrame(gi, gj).to_px(pts, n, margin)
+        assert got.shape == (len(pts), 2)
+        assert np.array_equal(got, _old_to_px(pts, gi, gj, n, margin))
+    first = MercatorFrame(0, 20).to_px(pts[:2], n, margin)
+    assert -30 < first[0, 0] - margin < 0 < first[1, 0] - margin < 30, "both sides of the join beside the tile"
+
+
+def test_identity_detail_origin_and_meta():
+    f = MercatorFrame(38, 27)
+    assert f.id == tile_id(38, 27) == "earth_x38_y27"
+    assert f.climate_key == "earth_x38_y27"
+    assert f.grid == GRID
+    assert f.detail_origin_px(2048, 112) == (float(38 * 2047 - 112), float(27 * 2047 - 112))
+    assert f.meta_ids() == {"gi": 38, "gj": 27}
+    assert f.centre_lonlat() == tile_centre_lonlat(38, 27)
+    lat = tile_centre_lonlat(38, 27)[1]
+    assert f.real_m_per_px(2048) == equator_m_per_px(2048) * math.cos(math.radians(lat))
+
+
+def test_lake_relief_is_the_old_mercator_point_read(monkeypatch):
+    """A lake's relief factor is read at its first shore vertex; for Mercator the frame asks
+    earth_ice.relief_at at that vertex's Mercator (u mod 1, v), as real_lakes did."""
+    import earth_ice
+
+    seen = []
+    monkeypatch.setattr(earth_ice, "relief_at", lambda u, v, v_scale: seen.append((u, v, v_scale)) or 1.25)
+    pt = np.array([[-179.5, 70.0]], dtype=np.float32)
+    assert MercatorFrame(0, 20).relief_at(float(pt[0, 0]), float(pt[0, 1]), 0.03) == 1.25
+    u, v = _old_to_uv(pt)
+    assert seen == [(float(u[0] % 1.0), float(v[0]), 0.03)]
+
+
+def test_ice_and_relief_go_through_positions():
+    """earth_ice.ice_at_lonlat / relief_factor over the frame's grids give what ice_at / relief_grid
+    over the Mercator axes did (no BedMachine needed: a toy grid)."""
+    import earth_ice as ei
+
+    g = _toy_ice_grid()
+    n, margin = 64, 8
+    f = MercatorFrame(19, 11)  # 94.5-90 W, about 78 N: the toy grid's edge crosses it
+    k = np.arange(-margin, n + margin, dtype=np.float64)
+    u = np.array([node_merc(19, a, n) for a in k])
+    v = np.array([node_merc(11, a, n) for a in k])
+    old = ei.ice_at(u, v, [g])
+    new = f.ice(n, margin, grids=[g])
+    assert old is not None and new is not None
+    for name in ("cover", "ice", "floating", "ocean", "surface_m", "bed_m"):
+        assert np.array_equal(getattr(old, name), getattr(new, name))
+    assert np.array_equal(f.relief(new, n, margin, 0.03), ei.relief_grid(v, old, 0.03))
+    assert f.relief(None, n, margin, 0.03) is None
+
+
+def _toy_ice_grid():
+    """A small polar stereographic grid (EPSG:3413) around 78 N 93 W, all grounded ice."""
+    import earth_ice as ei
+    from rasterio.warp import transform
+
+    xs, ys = transform("EPSG:4326", "EPSG:3413", [-93.0], [78.0])
+    size, dx = 24, 5000.0
+    x0, y0 = xs[0] - size / 2 * dx, ys[0] + size / 2 * dx
+    mask = np.full((size, size), ei.MASK_GROUNDED, dtype=np.uint8)
+    surface = np.full((size, size), 1500.0, dtype=np.float32)
+    bed = np.full((size, size), 200.0, dtype=np.float32)
+    return ei.IceGrid(crs="EPSG:3413", x0=x0, y0=y0, dx=dx, dy=-dx, mask=mask, surface=surface, bed=bed)

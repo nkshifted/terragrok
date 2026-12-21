@@ -25,7 +25,8 @@ from scipy.ndimage import binary_dilation, binary_opening, distance_transform_ed
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from earth_grid import GRID, equator_m_per_px, merc_to_lonlat, node_merc  # noqa: E402
+from earth_frame import MercatorFrame, TileFrame  # noqa: E402
+from earth_grid import GRID  # noqa: E402
 from paths import OUT_DIR  # noqa: E402
 
 HYDRO_DIR = OUT_DIR / "earth_cache" / "hydro"
@@ -426,7 +427,7 @@ def lake_gap_tiles(n: int, margin: int) -> np.ndarray:
     out = np.zeros((GRID, GRID), dtype=bool)
     for gj in range(GRID):
         for gi in range(GRID):
-            out[gj, gi] = len(_hits(bbox, _tile_bounds(gi, gj, n, margin))) > 0
+            out[gj, gi] = len(_hits(bbox, MercatorFrame(gi, gj).bounds(n, margin))) > 0
     return out
 
 
@@ -562,27 +563,6 @@ def load_lakes() -> dict[str, np.ndarray]:
     return out
 
 
-def _to_uv(lonlat: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """(lon, lat) -> Mercator (u, v); u is not wrapped."""
-    u = (lonlat[:, 0].astype(np.float64) + 180.0) / 360.0
-    lat = np.radians(np.clip(lonlat[:, 1].astype(np.float64), -85.0, 85.0))
-    return u, 0.5 - np.log(np.tan(np.pi / 4.0 + lat / 2.0)) / (2.0 * np.pi)
-
-
-def _to_px(lonlat: np.ndarray, gi: int, gj: int, n: int, margin: int) -> np.ndarray:
-    """(lon, lat) -> (x, y) in the padded tile's pixels. The map joins up at 180 degrees: a
-    point just across the join from the tile is placed beside it, not a planet's width away."""
-    u, v = _to_uv(lonlat)
-    east = (u * GRID - gi + GRID / 2.0) % GRID - GRID / 2.0  # tiles east of this one, the short way round
-    return np.stack([east * (n - 1) + margin, (v * GRID - gj) * (n - 1) + margin], axis=1)
-
-
-def _tile_bounds(gi: int, gj: int, n: int, margin: int) -> tuple[float, float, float, float]:
-    west, north = merc_to_lonlat(node_merc(gi, -margin, n), node_merc(gj, -margin, n))
-    east, south = merc_to_lonlat(node_merc(gi, n - 1 + margin, n), node_merc(gj, n - 1 + margin, n))
-    return west, south, east, north
-
-
 def _hits(bbox: np.ndarray, bounds: tuple[float, float, float, float]) -> np.ndarray:
     west, south, east, north = bounds
     rows = (bbox[:, 3] >= south) & (bbox[:, 1] <= north)
@@ -610,8 +590,7 @@ def drop_thin_lake_parts(mask: np.ndarray) -> np.ndarray:
 
 def real_lakes(
     elev: np.ndarray,
-    gi: int,
-    gj: int,
+    frame: TileFrame,
     n: int,
     margin: int,
     v_scale: float,
@@ -628,8 +607,10 @@ def real_lakes(
     drawn where it is LAKE_MAX_ICE or more: HydroLAKES outlines melt ponds on the ice shelves,
     and a basin cut there would read as sea through the ice.
 
-    `relief_at(u, v)` is the factor the ground's heights were stretched by at a Mercator point
-    (earth_ice.relief_at), or None for 1 everywhere. A lake takes it at the first vertex of its
+    `frame` places the tile on the globe (earth_frame.TileFrame).
+
+    `relief_at(lon, lat)` is the factor the ground's heights were stretched by at a point
+    (TileFrame.relief_at), or None for 1 everywhere. A lake takes it at the first vertex of its
     shore, whichever tile reads it, so its level and depth are the same in every tile.
 
     `inland_lake(lake)` says whether a lake at or below sea level is inland (it keeps its own
@@ -637,7 +618,7 @@ def real_lakes(
     from PIL import Image, ImageDraw
 
     pad_n = elev.shape[0]
-    bounds = _tile_bounds(gi, gj, n, margin)
+    bounds = frame.bounds(n, margin)
     out = elev.astype(np.float32, copy=True)
 
     # ---- Lakes: a basin at the real surface height, shelving from the shore
@@ -648,7 +629,7 @@ def real_lakes(
     draw_m, draw_l, draw_d = ImageDraw.Draw(mask_img), ImageDraw.Draw(level_img), ImageDraw.Draw(depth_img)
     min_px_area = 24.0  # ~6 cells of the 1K grid the solver works on
     for r in _hits(lakes["bbox"], bounds):
-        px = _to_px(lakes["xy"][lakes["off"][r] : lakes["off"][r + 1]], gi, gj, n, margin)
+        px = frame.to_px(lakes["xy"][lakes["off"][r] : lakes["off"][r + 1]], n, margin)
         lake = int(lakes["ring_lake"][r])
         shore = r == 0 or lakes["ring_lake"][r - 1] != lake
         poly = [(float(x), float(y)) for x, y in px]
@@ -661,8 +642,8 @@ def real_lakes(
         real_level = float(lakes["elev"][lake])
         scale = v_scale
         if relief_at is not None:
-            u, v = _to_uv(lakes["xy"][lakes["off"][r] : lakes["off"][r] + 1])
-            scale = v_scale * float(relief_at(float(u[0] % 1.0), float(v[0])))
+            lon, lat = lakes["xy"][lakes["off"][r]]
+            scale = v_scale * float(relief_at(float(lon), float(lat)))
         level = real_level * scale if real_level > 0.0 else max(real_level * 0.05, -55.0)
         if real_level <= 0.0 and inland_lake(lake):
             # An inland lake (the Dead Sea, Chott Melrhir): its shore keeps its true
@@ -732,13 +713,13 @@ def network_rivers(
     ground: np.ndarray,
     lake_mask: np.ndarray,
     lake_level: np.ndarray,
-    gi: int,
-    gj: int,
+    frame: TileFrame,
     n: int,
     margin: int,
     world_m_per_px: float,
 ) -> tuple[list[tuple[np.ndarray, np.ndarray, np.ndarray]], list[dict]]:
-    """The rivers of a padded tile, from the global network.
+    """The rivers of a padded tile placed on the globe by `frame` (earth_frame.TileFrame), from
+    the global network.
 
     Returns (courses for river_carve.carve_channels, smallest first; the tile's rivers for the
     explorer to draw as water, in tile world coordinates).
@@ -749,7 +730,7 @@ def network_rivers(
     # Which reaches exist is decided by the network alone, never by the tile
     # load_rivers has already left out what is not drawn; a network built by hand has not
     drawn = np.ones(len(q), dtype=bool) if "drawn_rules" in net else drawn_reaches(net, None)
-    hits = _hits(net["bbox"], _tile_bounds(gi, gj, n, margin))
+    hits = _hits(net["bbox"], frame.bounds(n, margin))
     hits = hits[drawn[hits]]
     if len(hits) == 0:
         return [], []
@@ -805,7 +786,7 @@ def network_rivers(
 
     def _line(r: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         """The reach's vertices in pixels, the distance along them, and where its points sit along it."""
-        px = _to_px(xy[off[r] : off[r + 1]], gi, gj, n, margin)
+        px = frame.to_px(xy[off[r] : off[r + 1]], n, margin)
         s = np.concatenate([[0.0], np.cumsum(np.hypot(np.diff(px[:, 0]), np.diff(px[:, 1])))])
         return px, s, np.linspace(0.0, s[-1], max(2, int(math.ceil(s[-1])) + 1))
 

@@ -6,6 +6,7 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "experiments"))
 
+from earth_frame import MercatorFrame
 from earth_grid import GRID, MAX_LAT_DEG, lonlat_to_merc, merc_to_lonlat, node_merc, tile_at, tile_centre_lonlat, tile_id
 
 
@@ -116,7 +117,7 @@ def _toy_world(monkeypatch, reaches, ground_at=None):
     def bake(gi, gj):
         g = ground(gi, gj)
         no_lake = np.zeros(g.shape, dtype=bool)
-        courses, rivers = earth_hydro.network_rivers(g, no_lake, np.zeros(g.shape, np.float32), gi, gj, n, margin, 2.34)
+        courses, rivers = earth_hydro.network_rivers(g, no_lake, np.zeros(g.shape, np.float32), MercatorFrame(gi, gj), n, margin, 2.34)
         carved, wet = carve_channels(g, courses, 2.34)
         crop = slice(margin, margin + n)
         return carved[crop, crop], wet[crop, crop], rivers, g[crop, crop]
@@ -265,12 +266,12 @@ def test_a_river_just_across_the_180_degree_join_is_placed_beside_the_tile():
     n, margin = 2048, 96
     pts = np.array([[179.95, 65.0], [-179.95, 65.0]], dtype=np.float32)
     gj = 20
-    first = earth_hydro._to_px(pts, 0, gj, n, margin)  # the first column: its west edge is the join
-    last = earth_hydro._to_px(pts, GRID - 1, gj, n, margin)  # the last column: its east edge is
+    first = MercatorFrame(0, gj).to_px(pts, n, margin)  # the first column: its west edge is the join
+    last = MercatorFrame(GRID - 1, gj).to_px(pts, n, margin)  # the last column: its east edge is
     # 0.05 degrees is 23 px here: both tiles see both points, close on either side of their shared edge
     assert -30 < first[0, 0] - margin < 0 < first[1, 0] - margin < 30
     assert -30 < last[0, 0] - (margin + n - 1) < 0 < last[1, 0] - (margin + n - 1) < 30
     # and each finds a shape lying wholly on the far side
     bbox = np.array([[179.9, 64.9, 179.99, 65.1], [-179.99, 64.9, -179.9, 65.1], [10.0, 64.9, 11.0, 65.1]], dtype=np.float32)
-    assert list(earth_hydro._hits(bbox, earth_hydro._tile_bounds(0, gj, n, margin))) == [0, 1]
-    assert list(earth_hydro._hits(bbox, earth_hydro._tile_bounds(GRID - 1, gj, n, margin))) == [0, 1]
+    assert list(earth_hydro._hits(bbox, MercatorFrame(0, gj).bounds(n, margin))) == [0, 1]
+    assert list(earth_hydro._hits(bbox, MercatorFrame(GRID - 1, gj).bounds(n, margin))) == [0, 1]

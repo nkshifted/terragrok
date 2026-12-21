@@ -23,7 +23,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import math
 import os
 import sys
 import time
@@ -40,16 +39,14 @@ from earth_grid import (  # noqa: E402
     TILE_PX,
     WORLD_SPAN_M,
     EARTH_CIRCUMFERENCE_M,
-    equator_m_per_px,
     merc_to_lonlat,
-    node_merc,
     tile_at,
-    tile_centre_lonlat,
     tile_id,
 )
 import earth_source
+from earth_frame import MercatorFrame, TileFrame  # noqa: E402
 from earth_hydro import network_reach_px, network_rivers, real_lakes, seeded_lakes  # noqa: E402
-from earth_ice import RELIEF_K_MAX, RELIEF_TARGET, IceSample, apply_ice, base_exaggeration, ice_at, ice_tiles, relief_at, relief_grid  # noqa: E402
+from earth_ice import RELIEF_K_MAX, RELIEF_TARGET, IceSample, apply_ice, base_exaggeration, ice_at, ice_tiles  # noqa: E402
 from river_carve import carve_channels  # noqa: E402
 from paths import OUT_DIR, VIEWER_WORLDS_DIR  # noqa: E402
 from tile_pack import pack_heights, pack_planes  # noqa: E402
@@ -110,7 +107,7 @@ def upgrade_touched(min_free_gb: float = 15.0, worlds_dir: Path = VIEWER_WORLDS_
         if free_gb < min_free_gb:
             raise SystemExit(f"stopped before {path.stem}: {free_gb:.1f} GB free is under --min-free-gb {min_free_gb}")
         try:
-            bake_tile(e["gi"], e["gj"], worlds_dir=worlds_dir)
+            bake_tile(MercatorFrame(e["gi"], e["gj"]), worlds_dir=worlds_dir)
             done += 1
         except Exception as exc:
             failed += 1
@@ -128,19 +125,14 @@ def upgrade_touched(min_free_gb: float = 15.0, worlds_dir: Path = VIEWER_WORLDS_
 SEA_MIN_DEPTH = 0.2  # world metres
 
 
-def read_ground(gi: int, gj: int, n: int = TILE_PX, margin: int = MARGIN_PX) -> tuple[np.ndarray, np.ndarray]:
+def read_ground(frame: TileFrame, n: int = TILE_PX, margin: int = MARGIN_PX) -> tuple[np.ndarray, np.ndarray]:
     """`(elev_m float32, land bool)` at the tile's samples plus `margin` around, from the prepared
     ground and depth sets (earth_source.sample): each sample averages the ground under its own
     pixel, so the source's resolution never shows through, and land is decided there, not by height."""
-    k = np.arange(-margin, n + margin, dtype=np.float64)
-    lons = np.array([merc_to_lonlat(node_merc(gi, v, n), 0.5)[0] for v in k])
-    lats = np.array([merc_to_lonlat(0.5, node_merc(gj, v, n))[1] for v in k])
-    footprint = equator_m_per_px(n) * np.cos(np.radians(lats))
-    lon2, lat2 = np.meshgrid(lons, lats)
-    foot2 = np.broadcast_to(footprint[:, None], lon2.shape)
+    lon2, lat2 = frame.lonlat(n, margin)
+    foot2 = frame.footprint_m(n, lat2)
     elev, land = earth_source.sample(lon2.ravel(), lat2.ravel(), foot2.ravel(), earth_source.ground("90"), earth_source.depth())
-    shape = (len(lats), len(lons))
-    return elev.reshape(shape), land.reshape(shape)
+    return elev.reshape(lon2.shape), land.reshape(lon2.shape)
 
 
 def final_land(land: np.ndarray, ice: IceSample | None, ice_land: np.ndarray | None) -> np.ndarray:
@@ -172,19 +164,18 @@ def candidate_tiles(ground_tiles: Iterable[str]) -> np.ndarray:
     return out
 
 
-def read_climate(gi: int, gj: int, n: int = 512, margin: int = 16) -> dict[str, np.ndarray]:
+def read_climate(frame: TileFrame, n: int = 512, margin: int = 16) -> dict[str, np.ndarray]:
     """Mean temperature (deg C), yearly rainfall (mm) and temperature seasonality (sd x 100) over
-    the tile plus `margin`, at n + 2*margin samples a side. Cached per tile."""
-    cache = CACHE_DIR / "climate" / f"{tile_id(gi, gj)}_{n}_{margin}.npz"
+    the tile plus `margin`, at n + 2*margin samples a side, each read at its own lon/lat
+    (frame.lonlat). Cached per tile."""
+    cache = CACHE_DIR / "climate" / f"{frame.climate_key}_{n}_{margin}.npz"
     if cache.exists():
         with np.load(cache) as z:
             return {k: z[k] for k in z.files}
     import rasterio
     from rasterio.windows import from_bounds
 
-    k = np.arange(-margin, n + margin, dtype=np.float64)
-    lons = np.array([merc_to_lonlat(node_merc(gi, v, n), 0.5)[0] for v in k])
-    lats = np.array([merc_to_lonlat(0.5, node_merc(gj, v, n))[1] for v in k])
+    lon2, lat2 = frame.lonlat(n, margin)
     out: dict[str, np.ndarray] = {}
     for key, name in (("temp", "bio1"), ("precip", "bio12"), ("season", "bio4")):
         # Read from a local copy when there is one (out/earth_cache/chelsa/, 1.2 GB for the three):
@@ -192,16 +183,15 @@ def read_climate(gi: int, gj: int, n: int = 512, margin: int = 16) -> dict[str, 
         url = CHELSA_URL.format(name=name)
         local = CACHE_DIR / "chelsa" / url.rsplit("/", 1)[1]
         with rasterio.open(str(local) if local.exists() else "/vsicurl/" + url) as ds:
-            west, east = max(lons[0] - 0.1, -180.0), min(lons[-1] + 0.1, 180.0)
-            south, north = max(lats[-1] - 0.1, -89.9), min(lats[0] + 0.1, 83.9)
+            west, east = max(lon2.min() - 0.1, -180.0), min(lon2.max() + 0.1, 180.0)
+            south, north = max(lat2.min() - 0.1, -89.9), min(lat2.max() + 0.1, 83.9)
             win = from_bounds(west, south, east, north, ds.transform).round_offsets().round_lengths()
             raw = ds.read(1, window=win).astype(np.float32)
             tr = ds.window_transform(win)
             val = raw * float(ds.scales[0]) + float(ds.offsets[0])
-            col = (np.clip(lons, west, east) - tr.c) / tr.a - 0.5
-            row = (np.clip(lats, south, north) - tr.f) / tr.e - 0.5
-            rr, cc = np.meshgrid(row, col, indexing="ij")
-            out[key] = map_coordinates(val, [rr, cc], order=1, mode="nearest").astype(np.float32)
+            col = (np.clip(lon2, west, east) - tr.c) / tr.a - 0.5
+            row = (np.clip(lat2, south, north) - tr.f) / tr.e - 0.5
+            out[key] = map_coordinates(val, [row, col], order=1, mode="nearest").astype(np.float32)
     cache.parent.mkdir(parents=True, exist_ok=True)
     # Written aside and moved in whole: another bake process baking the same tile reads it
     # meanwhile, and a half-written file failed it (BadZipFile)
@@ -273,7 +263,9 @@ def climate_on_tile(grid: np.ndarray, n: int, margin: int, clim_margin: int) -> 
     return np.ascontiguousarray(rows[:, i0] * (1.0 - w)[None, :] + rows[:, i0 + 1] * w[None, :])
 
 
-def bake_tile(gi: int, gj: int, n: int = TILE_PX, worlds_dir: Path = VIEWER_WORLDS_DIR) -> dict:
+def bake_tile(frame: TileFrame, n: int = TILE_PX, worlds_dir: Path = VIEWER_WORLDS_DIR) -> dict:
+    """Bake the map tile `frame` places on the globe (earth_frame.MercatorFrame for the Mercator
+    grid) into `worlds_dir`. Returns its meta, or {"id", ..., "ocean": True} when it holds no land."""
     # Imported here: these live beside the diffusion engine, and importing that module loads torch
     from basins import dry_landlocked_basins
     from biome_profile import compute_biome_hydrology_profile
@@ -282,17 +274,14 @@ def bake_tile(gi: int, gj: int, n: int = TILE_PX, worlds_dir: Path = VIEWER_WORL
     from stage2_server import _apply_biome_surface_refinement, _relax_angle_of_repose
 
     t0 = time.perf_counter()
-    world_id = tile_id(gi, gj)
+    world_id = frame.id
     margin = MARGIN_PX
     pad_n = n + 2 * margin
-    elev_m, src_land = read_ground(gi, gj, n, margin)
+    elev_m, src_land = read_ground(frame, n, margin)
     t_elev = time.perf_counter() - t0
-    k = np.arange(-margin, n + margin, dtype=np.float64)
-    u_axis = np.array([node_merc(gi, a, n) for a in k])
-    v_axis = np.array([node_merc(gj, a, n) for a in k])
     # Greenland and Antarctica: the source's ice is patched with bedrock (false seas, steps,
     # trenches), so BedMachine's surface and classes take over, per pixel (earth_ice.py)
-    ice = ice_at(u_axis, v_axis)
+    ice = frame.ice(n, margin)
     elev_m, ice_land = apply_ice(elev_m, ice)
     land = final_land(src_land, ice, ice_land)
     core = slice(margin, -margin)
@@ -301,18 +290,18 @@ def bake_tile(gi: int, gj: int, n: int = TILE_PX, worlds_dir: Path = VIEWER_WORL
         # sea): take its files away, or the old tile stays on the map beside its new neighbours
         for stale in worlds_dir.glob(f"{world_id}.*"):
             stale.unlink()
-        return {"id": world_id, "gi": gi, "gj": gj, "ocean": True}
+        return {"id": world_id, **frame.meta_ids(), "ocean": True}
 
     # Where BedMachine covers the ground, land is stretched toward RELIEF_TARGET times true
     # steepness by a factor of latitude and cover alone, so neighbours agree (earth_ice.relief_factor)
-    relief = relief_grid(v_axis, ice, V_SCALE)
+    relief = frame.relief(ice, n, margin, V_SCALE)
     elev = to_world_heights(elev_m, land, relief=relief)
     # Heights are drawn about 2-3x true proportion, so a real 45 degree face is near 70 here.
     # A lower limit shaves the great peaks (58 took 300 m off Everest).
     elev = _relax_angle_of_repose(elev, cell_size_m=WORLD_SPAN_M / n, max_slope_deg=MAX_SLOPE_DEG, iterations=6)
 
     clim_margin = margin * 512 // n
-    clim = read_climate(gi, gj, 512, clim_margin)
+    clim = read_climate(frame, 512, clim_margin)
     temp_c, precip_mm, t_season = (climate_on_tile(clim[k], n, margin, clim_margin) for k in ("temp", "precip", "season"))
 
     # Lakes and rivers are cut in on the padded ground, from data that is the same for every
@@ -324,10 +313,10 @@ def bake_tile(gi: int, gj: int, n: int = TILE_PX, worlds_dir: Path = VIEWER_WORL
     world_m_per_px = WORLD_SPAN_M / (n - 1)
     assert margin >= network_reach_px(world_m_per_px), "the margin must cover what a tile's rivers depend on"
     elev, lake_pad, level_pad = real_lakes(
-        elev, gi, gj, n, margin, v_scale=V_SCALE, ice=None if ice is None else ice.ice, relief_at=lambda u, v: relief_at(u, v, V_SCALE),
+        elev, frame, n, margin, v_scale=V_SCALE, ice=None if ice is None else ice.ice, relief_at=lambda lon, lat: frame.relief_at(lon, lat, V_SCALE),
         inland_lake=earth_source.lake_is_inland,
     )
-    courses, rivers_data = network_rivers(elev, lake_pad, level_pad, gi, gj, n, margin, world_m_per_px)
+    courses, rivers_data = network_rivers(elev, lake_pad, level_pad, frame, n, margin, world_m_per_px)
     lake_block = binary_dilation(lake_pad, iterations=1) if lake_pad.any() else None
     elev, wet = carve_channels(elev, courses, world_m_per_px, blocked=lake_block)
 
@@ -339,7 +328,7 @@ def bake_tile(gi: int, gj: int, n: int = TILE_PX, worlds_dir: Path = VIEWER_WORL
         precip_mm,
         world_span_m=WORLD_SPAN_M * pad_n / n,
         seed=DETAIL_SEED,
-        origin_px=(float(gi * (n - 1) - margin), float(gj * (n - 1) - margin)),
+        origin_px=frame.detail_origin_px(n, margin),
         min_weight=0.0,  # a pass any weight at all calls for, or two tiles disagree at their edge
     )
     # ...and leaves rivers, lakes and the ground beside them as they are: a floodplain or a
@@ -390,9 +379,9 @@ def bake_tile(gi: int, gj: int, n: int = TILE_PX, worlds_dir: Path = VIEWER_WORL
     (worlds_dir / f"{world_id}.rivers.json").write_text(json.dumps(rivers_data))
     (worlds_dir / f"{world_id}.lakes.json").write_text(json.dumps(lakes_data))
 
-    lon, lat = tile_centre_lonlat(gi, gj)
+    lon, lat = frame.centre_lonlat()
     where = f"{abs(lat):.0f}°{'N' if lat >= 0 else 'S'} {abs(lon):.0f}°{'E' if lon >= 0 else 'W'}"
-    m_per_px = equator_m_per_px(n) * math.cos(math.radians(lat))
+    m_per_px = frame.real_m_per_px(n)
     meta = {
         "id": world_id,
         "title": f"Earth · {where} ({hydro_prof['biome']})",
@@ -416,10 +405,9 @@ def bake_tile(gi: int, gj: int, n: int = TILE_PX, worlds_dir: Path = VIEWER_WORL
         "lakeCount": len(lakes_data),
         # Marks an Earth tile: the explorer streams its neighbours from static files by grid index
         "earth": {
-            "grid": GRID,
+            "grid": frame.grid,
             "bake": BAKE_VERSION,
-            "gi": gi,
-            "gj": gj,
+            **frame.meta_ids(),
             "latDeg": round(lat, 3),
             "lonDeg": round(lon, 3),
             "vScale": V_SCALE,
@@ -625,7 +613,7 @@ def bake_all(rows: range, min_free_gb: float, force: bool, worlds_dir: Path = VI
                 write_manifest(worlds_dir)
                 raise SystemExit(f"stopped before {wid}: {free_gb:.1f} GB free is under --min-free-gb {min_free_gb}")
             try:
-                meta = bake_tile(gi, gj, worlds_dir=worlds_dir)
+                meta = bake_tile(MercatorFrame(gi, gj), worlds_dir=worlds_dir)
             except Exception as exc:  # one bad tile must not end a day-long run
                 failed += 1
                 print(f"  FAILED {wid}: {type(exc).__name__}: {exc}", flush=True)
@@ -683,7 +671,7 @@ def main() -> None:
             ti = (gi + di) % GRID
             if not args.force and _is_baked(tile_id(ti, tj), args.worlds):
                 continue
-            bake_tile(ti, tj, worlds_dir=args.worlds)
+            bake_tile(MercatorFrame(ti, tj), worlds_dir=args.worlds)
     m = write_manifest(args.worlds)
     print(f"manifest: {len(m['tiles'])} Earth tiles baked")
 
