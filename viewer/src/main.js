@@ -59,6 +59,7 @@ import {
 } from './mapLabels.js';
 import { MINIMAP_WIDTHS_M, clampZoom, createMinimap, loadMinimapSettings, saveMinimapSettings, zoomButtons } from './minimap.js';
 import { earthTileFor, frameOf } from './earthFrame.js';
+import { createPoleMarker, poleMarkerPlacement } from './poleMarker.js';
 import { atPole, carryAcross, switchTarget, trueNorthYaw } from './mapSwitch.js';
 import { groundMetresPerUnit, loadScaleUnits, niceScale, saveScaleUnits } from './scaleBar.js';
 import { formatElevation, formatTemperature, loadChoice, saveChoice } from './units.js';
@@ -1934,6 +1935,37 @@ function installWorld(worldId, data) {
   }
   homeMeanClimate = meanClimateOf(climate);
   tileStream.start(meta, { heights, masks, climate, rock, rivers: splines, lakes });
+  syncPoleMarker(meta);
+}
+
+// ---------- The flags at the poles ----------
+let poleMarker = null;
+let poleMarkerAt = null;
+
+/** (Re)place the pole's flag for a home tile: whenever the world, or the home tile, changes. */
+function syncPoleMarker(meta) {
+  const at = poleMarkerPlacement(meta);
+  const pole = meta?.earth?.polar;
+  if (poleMarker && (!at || poleMarker.userData.pole !== pole)) {
+    scene.remove(poleMarker);
+    poleMarker = null;
+  }
+  poleMarkerAt = at;
+  if (!at) return;
+  if (!poleMarker) {
+    poleMarker = createPoleMarker(pole);
+    poleMarker.userData.pole = pole;
+    scene.add(poleMarker);
+  }
+  poleMarker.position.x = at.x;
+  poleMarker.position.z = at.z;
+}
+
+function updatePoleMarker(t) {
+  if (!poleMarker || !poleMarkerAt) return;
+  // The sea there is world height 0; the south pole's ground comes from whichever tiles are loaded
+  const y = poleMarkerAt.onWater ? 0 : Math.max(sampleHeight(poleMarkerAt.x, poleMarkerAt.z), 0);
+  poleMarker.userData.update(t, y);
 }
 
 /** The page's account of a world: its subtitle, the world list, the side panels. */
@@ -2122,6 +2154,7 @@ function swapWorld(worldId, data, swap) {
   homeMeanClimate = swap.meanClimate;
   tileStream.start(meta, swap.home, swap.staged);
   rebuildChart(swap.stitched, FAR_TILES_PER_FRAME);
+  syncPoleMarker(meta);
 }
 
 /** Move the explorer, camera and vehicle to the same places and true headings on the new map. */
@@ -3043,6 +3076,7 @@ function animate() {
   else if (farPending) topUpFarTiles();
   updateMovement(dt);
   checkMapSwitch();
+  updatePoleMarker(t);
 
   // Follow player with directional shadow frustum & 48K GPU grass ring
   const focus = state.camMode === 'diorama' ? camRig.dioramaCenter : player.pos;

@@ -555,6 +555,8 @@ def create_closeup(title: str, lat: float, lon: float, km: float, red_rock: floa
     name = slug(title)
     if not name:
         raise ValueError("the close-up needs a name with letters or digits in it")
+    if abs(lat) > 85.0:
+        raise ValueError("close-ups stop at 85°")
     if not (-85.0 <= lat <= 85.0 and -180.0 <= lon <= 180.0):
         raise ValueError("that is not a place on the map")
     if not (MIN_KM <= km <= MAX_KM):

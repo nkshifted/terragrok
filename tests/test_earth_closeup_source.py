@@ -195,3 +195,9 @@ def test_relief_refused_over_deep_sea_says_try_a_larger_one():
     # The lowest point on land: the plain wording
     with pytest.raises(ec.ReliefTooGreat, match=r"^relief too great for the packed heights$"):
         ec.check_relief(heights, np.array([[True, False]]))
+
+
+@pytest.mark.parametrize("lat", [85.5, 86.0, -89.0, 90.0])
+def test_closeup_request_beyond_85_degrees_is_refused(lat, tmp_path):
+    with pytest.raises(ValueError, match="^close-ups stop at 85°$"):
+        ec.create_closeup("Pole", lat, 0.0, 45.0, worlds_dir=tmp_path)

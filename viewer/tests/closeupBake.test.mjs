@@ -148,7 +148,9 @@ test('checkRequest gives the id and title, and refuses with Python\'s messages',
   assert.deepEqual(checkRequest({ name: ' Lake Como! ', lat: 46, lon: 9.3, km: 45 }), { id: 'earth_closeup_local_lake_como', title: 'Lake Como!' });
   assert.equal(checkRequest({ name: 'a'.repeat(70), lat: 0, lon: 0, km: 8 }).title.length, 60);
   assert.throws(() => checkRequest({ name: '東京', lat: 35, lon: 139, km: 45 }), /needs a name with letters or digits/);
-  assert.throws(() => checkRequest({ name: 'x', lat: 85.5, lon: 0, km: 45 }), /that is not a place on the map/);
+  assert.throws(() => checkRequest({ name: 'x', lat: 85.5, lon: 0, km: 45 }), /close-ups stop at 85°/);
+  assert.throws(() => checkRequest({ name: 'x', lat: 86, lon: 0, km: 45 }), /^Error: close-ups stop at 85°$/);
+  assert.throws(() => checkRequest({ name: 'x', lat: -89, lon: 0, km: 45 }), /close-ups stop at 85°/);
   assert.throws(() => checkRequest({ name: 'x', lat: 0, lon: NaN, km: 45 }), /not a place on the map/);
   assert.throws(() => checkRequest({ name: 'x', lat: 0, lon: 0, km: 7 }), /a close-up shows between 8 and 400 km/);
   assert.throws(() => checkRequest({ name: 'x', lat: 0, lon: 0, km: 401 }), /between 8 and 400 km/);

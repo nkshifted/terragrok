@@ -83,6 +83,7 @@ function windowAxes(lat, lon, km, n) {
 export function checkRequest({ name, lat, lon, km }, tilePx = TILE_PX) {
   const tail = slug(name);
   if (!tail) throw new Error('the close-up needs a name with letters or digits in it');
+  if (Math.abs(lat) > 85.0) throw new Error('close-ups stop at 85°');
   if (!(lat >= -85.0 && lat <= 85.0 && lon >= -180.0 && lon <= 180.0)) throw new Error('that is not a place on the map');
   if (!(km >= MIN_KM && km <= MAX_KM)) throw new Error(`a close-up shows between ${MIN_KM.toFixed(0)} and ${MAX_KM.toFixed(0)} km`);
   const { cv, padded } = windowOf(lat, lon, km, tilePx);
