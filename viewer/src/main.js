@@ -93,6 +93,9 @@ const tileDecor = new Map();
  * ghosts ahead stay on screen: key -> { sig, mesh, mat, textures, lake, props }.
  */
 const farDecor = new Map();
+/** Far tiles still to build after a capped rebuildChart (topUpFarTiles, a few a frame). */
+let farPending = false;
+const FAR_TILES_PER_FRAME = 4;
 let farGeo = null;
 let homeMeanClimate = [128, 128, 128];
 let subtitleBase = '';
@@ -1148,24 +1151,33 @@ function isEarthIce() {
   return Boolean(world?.meta.earth || world?.meta.closeup);
 }
 
-/** Re-stitch the 3×3 window around the player and rebuild whatever decor it invalidated. */
-function rebuildChart() {
-  atlasDirty = false;
-  if (!world || !tileStream?.isLive() || !terrainMat) return;
-  const t0 = performance.now();
-  const win = tileStream.getWindow();
-  const span = world.meta.worldSpan;
-  const entering = !atlas;
-  atlas = buildSeamAtlas({
+/** Stitch a window of tiles (tileStream.getWindow(), or one prepared ahead) into an atlas. */
+function stitchAtlas(win, span, fallbackClimate) {
+  return buildSeamAtlas({
     centerQi: win.centerQi,
     centerQj: win.centerQj,
     tiles: win.tiles,
     tileN: tileStream.tileN,
     climN: tileStream.climN,
     worldSpan: span,
-    fallbackClimate: homeMeanClimate,
+    fallbackClimate,
     keepClimateAlpha: isEarthIce(),
   });
+}
+
+/**
+ * Re-stitch the 3×3 window around the player and rebuild whatever decor it invalidated.
+ * @param {object} [prebuilt]  the window's atlas, already stitched (the map switch does it ahead)
+ * @param {number} [farLimit]  build at most this many far tiles now; the rest follow, a few a frame
+ */
+function rebuildChart(prebuilt = null, farLimit = Infinity) {
+  atlasDirty = false;
+  if (!world || !tileStream?.isLive() || !terrainMat) return;
+  const t0 = performance.now();
+  const win = tileStream.getWindow();
+  const span = world.meta.worldSpan;
+  const entering = !atlas;
+  atlas = prebuilt || stitchAtlas(win, span, homeMeanClimate);
   const { size: W, climateSize: CW, atlasSpan, centerX, centerZ } = atlas.meta;
 
   if (entering) {
@@ -1225,7 +1237,7 @@ function rebuildChart() {
   }
 
   const built = rebuildTileDecor(win);
-  const farBuilt = rebuildFarTiles();
+  const farBuilt = rebuildFarTiles(farLimit);
   for (const d of tileDecor.values()) {
     if (!d.lake) continue;
     const lu = d.lake.material.uniforms;
@@ -1322,7 +1334,7 @@ function disposeFar(d) {
  * rocks. No rivers (ribbons need the full-resolution bed) and no walking: stepping or
  * teleporting onto one recentres the window, which swaps in the full tile.
  */
-function rebuildFarTiles() {
+function rebuildFarTiles(limit = Infinity) {
   const span = world.meta.worldSpan;
   const hasFloatLinear = renderer.extensions.has('OES_texture_float_linear');
   const want = new Map(tileStream.getFarTiles().map((e) => [e.key, e]));
@@ -1333,9 +1345,13 @@ function rebuildFarTiles() {
     }
   }
   if (!farGeo) farGeo = buildTerrainClipmapGeometry(span, 256, 64);
+  // Nearest the window first, so a capped build (after the map switch) fills in from the middle
+  const { centerQi, centerQj } = tileStream.getWindow();
+  const missing = [...want].filter(([key]) => !farDecor.has(key));
+  missing.sort(([, a], [, b]) => Math.hypot(a.qi - centerQi, a.qj - centerQj) - Math.hypot(b.qi - centerQi, b.qj - centerQj));
+  farPending = missing.length > limit;
   let built = 0;
-  for (const [key, e] of want) {
-    if (farDecor.has(key)) continue;
+  for (const [key, e] of missing.slice(0, limit)) {
     const ox = e.qi * span;
     const oz = e.qj * span;
     const n = e.size;
@@ -1423,6 +1439,24 @@ function rebuildFarTiles() {
     built++;
   }
   return built;
+}
+
+/** A few more of the far tiles a capped rebuildChart left out, with the looks rebuildChart gives. */
+function topUpFarTiles() {
+  if (!world || !atlas) {
+    farPending = false;
+    return;
+  }
+  if (!rebuildFarTiles(FAR_TILES_PER_FRAME)) return;
+  updateSun();
+  syncFogDensity();
+  const hidden = state.styleMode === 2;
+  for (const d of farDecor.values()) {
+    d.mat.uniforms.uStyleMode.value = state.styleMode;
+    if (d.lake) d.lake.mesh.visible = !hidden;
+    if (d.props) d.props.visible = !hidden;
+  }
+  updatePropsTransformAll();
 }
 
 /** Terrain materials of the far tiles (the stitched terrain's own is `terrainMat`). */
@@ -1748,27 +1782,21 @@ async function fetchWorldData(worldId) {
   return { meta, heights, masks, climate, splines, lakes, rockBuf };
 }
 
-/**
- * Put a fetched world on screen. With `swap` (the automatic map switch, mapSwitch.js) the
- * explorer stays where it is in the world (swap.place() moves it into the new map's
- * coordinates) and the tiles around it come preloaded (swap.staged), so nothing is seen to load.
- */
-function installWorld(worldId, data, swap = null) {
+/** The rock raster that came with a world's files, if it is the right size. */
+function rockOf(meta, rockBuf) {
+  const rockN = meta.climateSize || meta.size;
+  return rockBuf && rockBuf.byteLength === rockN * rockN * 4 ? new Uint8Array(rockBuf) : null;
+}
+
+/** Put a fetched world on screen, from scratch: its scene, its place in the page, its stream. */
+function installWorld(worldId, data) {
   const { meta, heights, masks, climate, splines, lakes, rockBuf } = data;
   disposeWorldScene();
 
   const rockN = meta.climateSize || meta.size;
-  const rock = rockBuf && rockBuf.byteLength === rockN * rockN * 4 ? new Uint8Array(rockBuf) : null;
+  const rock = rockOf(meta, rockBuf);
   world = { meta, heights, masks, climate, rock, splines, lakes };
-
-  subtitleBase = `${meta.subtitle} · ${lakes.length} lakes, ${splines.length} rivers`;
-  document.getElementById('world-subtitle').textContent = subtitleBase;
-  const sel = document.getElementById('world-select');
-  if (sel) sel.value = worldId;
-  syncWorldCacheActions();
-  syncCloseupSection();
-  syncGeoPanel();
-  syncNamesSection();
+  syncWorldPanels(worldId, meta, splines, lakes);
 
   const { size, worldSpan, maxElev } = meta;
   const climateSize = meta.climateSize || size;
@@ -1877,21 +1905,72 @@ function installWorld(worldId, data, swap = null) {
 
   updateSun();
   setStyleMode(state.styleMode);
-  if (swap) swap.place();
-  else {
-    teleportTo('plains');
-    // Scale default Diorama framing cleanly to worldSpan (4.8km vs 1.2km drilled sub-regions!)
-    camRig.dioramaDist = THREE.MathUtils.clamp(worldSpan * 0.45, 420, 2200);
-  }
+  teleportTo('plains');
 
+  // Scale default Diorama framing cleanly to worldSpan (4.8km vs 1.2km drilled sub-regions!)
+  camRig.dioramaDist = THREE.MathUtils.clamp(worldSpan * 0.45, 420, 2200);
+
+  syncWorldLinks(worldId, meta);
+
+  // Planet-synthesized worlds grow: stream the tiles around the player from the Stage 2 server.
+  // (Demo worlds and drill-down children are not part of a planet chart; start() ignores them.)
+  if (!tileStream) {
+    tileStream = createTileStreamController({
+      // A generated planet's neighbours come from the server (/api/tiles/stream); Earth's are static files
+      serverTiles: () => appMode.has('planets'),
+      onChange: () => {
+        atlasDirty = true;
+      },
+      // What the tiles gather around. On Earth, in the isometric view, that is the middle of
+      // the view: panning the map loads the map. (The pin stays put, so following it left
+      // the view to run off the loaded tiles.) Tiles of a generated planet are synthesized on
+      // demand, half a minute each: those still follow the pin, or a glance around the map
+      // would queue up minutes of work.
+      getPlayerPos: () =>
+        state.camMode === 'diorama' && world?.meta?.earth
+          ? { x: camRig.dioramaCenter.x, z: camRig.dioramaCenter.z }
+          : { x: player.pos.x, z: player.pos.z },
+    });
+  }
+  homeMeanClimate = meanClimateOf(climate);
+  tileStream.start(meta, { heights, masks, climate, rock, rivers: splines, lakes });
+}
+
+/** The page's account of a world: its subtitle, the world list, the side panels. */
+function syncWorldPanels(worldId, meta, splines, lakes) {
+  subtitleBase = `${meta.subtitle} · ${lakes.length} lakes, ${splines.length} rivers`;
+  document.getElementById('world-subtitle').textContent = subtitleBase;
+  const sel = document.getElementById('world-select');
+  if (sel) {
+    // A map the switch moved to was never in the list (Earth tiles are listed as opened)
+    if (meta.earth && ![...sel.options].some((o) => o.value === worldId)) sel.add(new Option(meta.title || worldId, worldId));
+    sel.value = worldId;
+  }
+  syncWorldCacheActions();
+  syncCloseupSection();
+  syncGeoPanel();
+  syncNamesSection();
+}
+
+/** The average climate of a home tile, for tiles that carry none. */
+function meanClimateOf(climate) {
+  if (!climate) return [128, 128, 128];
+  const sum = [0, 0, 0];
+  const n = climate.length / 4;
+  for (let i = 0; i < climate.length; i += 4) {
+    sum[0] += climate[i];
+    sum[1] += climate[i + 1];
+    sum[2] += climate[i + 2];
+  }
+  return sum.map((v) => Math.round(v / n));
+}
+
+/** The URL, the links out of the world and its overlays. */
+function syncWorldLinks(worldId, meta) {
+  const { size, worldSpan } = meta;
   // Sync URL query so refreshing stays on this exact world
   const curUrl = new URL(window.location.href);
   curUrl.searchParams.set('world', worldId);
-  if (swap) {
-    // ...and on this spot of it: the home tile may be far from the explorer
-    const at = explorerLatLon();
-    curUrl.searchParams.set('at', `${at.lat.toFixed(5)},${at.lon.toFixed(5)}`);
-  }
   window.history.replaceState(null, '', `${curUrl.pathname}?${curUrl.searchParams.toString()}`);
 
   // Update resolution badge & drill-down UI state
@@ -1946,42 +2025,6 @@ function installWorld(worldId, data, swap = null) {
   rebuildDrillChildrenOverlay();
   rebuildDrillBoxOverlay();
   rebuildCloseupBox();
-
-  // Planet-synthesized worlds grow: stream the tiles around the player from the Stage 2 server.
-  // (Demo worlds and drill-down children are not part of a planet chart; start() ignores them.)
-  if (!tileStream) {
-    tileStream = createTileStreamController({
-      // A generated planet's neighbours come from the server (/api/tiles/stream); Earth's are static files
-      serverTiles: () => appMode.has('planets'),
-      onChange: () => {
-        atlasDirty = true;
-      },
-      // What the tiles gather around. On Earth, in the isometric view, that is the middle of
-      // the view: panning the map loads the map. (The pin stays put, so following it left
-      // the view to run off the loaded tiles.) Tiles of a generated planet are synthesized on
-      // demand, half a minute each: those still follow the pin, or a glance around the map
-      // would queue up minutes of work.
-      getPlayerPos: () =>
-        state.camMode === 'diorama' && world?.meta?.earth
-          ? { x: camRig.dioramaCenter.x, z: camRig.dioramaCenter.z }
-          : { x: player.pos.x, z: player.pos.z },
-    });
-  }
-  if (climate) {
-    const sum = [0, 0, 0];
-    const n = climate.length / 4;
-    for (let i = 0; i < climate.length; i += 4) {
-      sum[0] += climate[i];
-      sum[1] += climate[i + 1];
-      sum[2] += climate[i + 2];
-    }
-    homeMeanClimate = sum.map((v) => Math.round(v / n));
-  } else {
-    homeMeanClimate = [128, 128, 128];
-  }
-  tileStream.start(meta, { heights, masks, climate, rock, rivers: splines, lakes }, swap?.staged);
-  // Stitch the preloaded ground now, before a frame can draw (or walk on) the home tile alone
-  if (swap) rebuildChart();
 }
 
 // ---------- The automatic switch between the Mercator map and a polar map ----------
@@ -2024,17 +2067,61 @@ function checkMapSwitch() {
     });
 }
 
+/** Let the browser draw a frame between pieces of preparation. */
+const nextTask = () => new Promise((resolve) => window.setTimeout(resolve, 0));
+
+/**
+ * Get everything ready off the frame the switch happens on: the new home tile, the tiles
+ * around the explorer on the new map, and the stitched atlas. Then swap.
+ */
 async function switchMap(target) {
   const fromMeta = world.meta;
   const t0 = performance.now();
   const data = await fetchWorldData(target.worldId);
-  const staged = await tileStream.prepare(data.meta, { x: target.x, z: target.z });
+  const rock = rockOf(data.meta, data.rockBuf);
+  const home = { heights: data.heights, masks: data.masks, climate: data.climate, rock, rivers: data.splines, lakes: data.lakes };
+  const staged = await tileStream.prepare(data.meta, home, { x: target.x, z: target.z });
+  await nextTask();
+  const meanClimate = meanClimateOf(data.climate);
+  const stitched = stitchAtlas(staged.win, data.meta.worldSpan, meanClimate);
+  await nextTask();
   // Another world was opened meanwhile, or the explorer turned back short of the line
-  if (world?.meta !== fromMeta) return;
+  if (world?.meta !== fromMeta || !atlas) return;
   const f = switchFocus();
   if (!switchTarget(fromMeta, f.x, f.z, 0, { mercBaked })) return;
-  installWorld(target.worldId, data, { staged, place: () => carryExplorer(fromMeta, data.meta) });
-  console.info(`[map-switch] ${fromMeta.id} -> ${target.worldId} in ${(performance.now() - t0).toFixed(0)} ms`);
+  const t1 = performance.now();
+  swapWorld(target.worldId, data, { rock, home, staged, stitched, meanClimate, place: () => carryExplorer(fromMeta, data.meta) });
+  console.info(
+    `[map-switch] ${fromMeta.id} -> ${target.worldId}: ready in ${(t1 - t0).toFixed(0)} ms, swapped in ${(performance.now() - t1).toFixed(0)} ms`
+  );
+}
+
+/**
+ * The switch itself, in one frame and without the loading screen: the scene stays (ground,
+ * sea, grass and their textures are refilled in place from the prepared atlas, as when the
+ * stream recentres), the explorer and vehicle move into the new map's coordinates, and the
+ * far tiles are rebuilt a few a frame, nearest first.
+ */
+function swapWorld(worldId, data, swap) {
+  const { meta, heights, masks, climate, splines, lakes } = data;
+  world = { meta, heights, masks, climate, rock: swap.rock, splines, lakes };
+  syncWorldPanels(worldId, meta, splines, lakes);
+  // The home tile's figures that the ground and grass were made with
+  terrainMat.uniforms.uMaxElev.value = meta.maxElev;
+  if (grassObj) grassObj.material.uniforms.uMaxElev.value = meta.maxElev;
+  swap.place();
+  syncWorldLinks(worldId, meta);
+  // ...but a page reload opens the place itself: the tile underfoot if it is baked (the home
+  // may be many tiles away, and a reload only finds `at` inside the tile it opens)
+  const url = new URL(window.location.href);
+  const at = explorerLatLon();
+  const under = earthTileFor(at.lat, at.lon);
+  if (swap.staged.earth.have.has(`${under.i},${under.j}`)) url.searchParams.set('world', under.id);
+  url.searchParams.set('at', `${at.lat.toFixed(5)},${at.lon.toFixed(5)}`);
+  window.history.replaceState(null, '', `${url.pathname}?${url.searchParams.toString()}`);
+  homeMeanClimate = swap.meanClimate;
+  tileStream.start(meta, swap.home, swap.staged);
+  rebuildChart(swap.stitched, FAR_TILES_PER_FRAME);
 }
 
 /** Move the explorer, camera and vehicle to the same places and true headings on the new map. */
@@ -2953,6 +3040,7 @@ function animate() {
 
   // Tiles landed or the player crossed into a new tile: re-stitch before this frame draws
   if (atlasDirty) rebuildChart();
+  else if (farPending) topUpFarTiles();
   updateMovement(dt);
   checkMapSwitch();
 

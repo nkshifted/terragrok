@@ -39,6 +39,13 @@ test('startWorld: earth opens an Earth tile', () => {
   assert.deepEqual(startWorld('earth_x41_y28', cat, earth), { worldId: 'earth_x41_y28' });
 });
 
+test('startWorld: earth opens a polar map tile (where the automatic switch leaves the URL)', () => {
+  for (const id of ['earth_n_x17_y17', 'earth_s_x03_y30']) {
+    assert.deepEqual(startWorld(id, [{ id }], earth), { worldId: id });
+  }
+  assert.deepEqual(startWorld('earth_q_x17_y17', [{ id: 'earth_q_x17_y17' }], earth), { landing: true });
+});
+
 test('startWorld: earth opens an Earth close-up', () => {
   const cat = [{ id: 'earth_closeup_crater_lake' }];
   assert.deepEqual(startWorld('earth_closeup_crater_lake', cat, earth), { worldId: 'earth_closeup_crater_lake' });

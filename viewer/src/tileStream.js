@@ -3,6 +3,8 @@ import { loadTileRasters } from './tilePack.js';
 import { worldsUrl } from './worldsUrl.js';
 
 const HEARTBEAT_MS = 2000;
+/** Let the browser draw a frame between pieces of work done ahead of the map switch. */
+const nextTask = () => new Promise((resolve) => setTimeout(resolve, 0));
 const ATLAS_TILE_N = 1024;
 const ATLAS_CLIM_N = 512;
 /** Recentre the 3×3 window once the player is this far (in tiles) past the centre tile's middle. */
@@ -380,13 +382,39 @@ export function createTileStreamController({ onChange, getPlayerPos, serverTiles
     return polar ? { polar, i: h.pi, j: h.pj, grid: h.grid || 35, have: null } : { polar: null, i: h.gi, j: h.gj, grid: h.grid, have: null };
   }
 
+  /** The stream's entry for a home tile, from its meta and rasters. */
+  function homeEntry(homeMeta, home) {
+    const size = homeMeta.size;
+    return {
+      key: tileKey(0, 0),
+      qi: 0,
+      qj: 0,
+      tileId: homeMeta.id,
+      rev: 0,
+      quality: String(homeMeta.resolution || '2k').toLowerCase(),
+      ghost: false,
+      walkable: true,
+      meta: homeMeta,
+      rivers: home.rivers,
+      lakes: home.lakes,
+      version: ++version,
+      slot: prepareTileSlot(
+        { heights: home.heights, size, masks: home.masks, climate: home.climate, climateSize: homeMeta.climateSize || size, rock: home.rock },
+        ATLAS_TILE_N,
+        ATLAS_CLIM_N
+      ),
+    };
+  }
+
   /**
    * Load the tiles around `pos` on an Earth home's map before switching to it (mapSwitch.js),
-   * so the ground is all there the moment the explorer arrives: the stitched window in full and
-   * the far rings as far copies. Runs beside the current stream; hand the result to start().
-   * @returns {Promise<{earth: object, centre: {qi: number, qj: number}, window: object[], far: object[]}>}
+   * so the ground is all there the moment the explorer arrives: the home and the stitched
+   * window in full, the far rings as far copies. `win` is what getWindow() will give after
+   * start(), so the caller can stitch the atlas ahead of the switch. Runs beside the current
+   * stream; hand the result to start().
+   * @returns {Promise<{earth: object, centre: {qi: number, qj: number}, home: object, window: object[], far: object[], win: object}>}
    */
-  async function prepare(homeMeta, pos) {
+  async function prepare(homeMeta, home, pos) {
     const span = homeMeta.worldSpan || 4800;
     const e = earthOf(homeMeta);
     e.have = await bakedOf(e);
@@ -406,11 +434,31 @@ export function createTileStreamController({ onChange, getPlayerPos, serverTiles
     const worker = async () => {
       for (let t = queue.shift(); t; t = queue.shift()) {
         const entry = await load(t);
+        await nextTask();
         if (entry) farCopies.push(makeFarCopy(entry));
       }
     };
     await Promise.all([worker(), worker(), worker(), worker()]);
-    return { earth: e, centre: c, window: win, far: farCopies };
+    await nextTask();
+    const homeE = homeEntry(homeMeta, home);
+    const winFar = [];
+    for (const entry of win) {
+      await nextTask();
+      winFar.push(makeFarCopy(entry));
+    }
+    await nextTask();
+    const tilesNear = new Map(win.map((t) => [t.key, t]));
+    if (ring(homeE) <= 1) tilesNear.set(homeE.key, homeE);
+    return {
+      earth: e,
+      centre: c,
+      home: homeE,
+      homeFar: makeFarCopy(homeE),
+      window: win,
+      // Window tiles have far copies too (the stream draws one while a full tile is reloading)
+      far: [...farCopies, ...winFar],
+      win: { centerQi: c.qi, centerQj: c.qj, tiles: tilesNear },
+    };
   }
 
   function stopTimer() {
@@ -437,33 +485,16 @@ export function createTileStreamController({ onChange, getPlayerPos, serverTiles
     } else if (!serverTiles() || !homeMeta?.planetOrigin || homeMeta.drillOrigin || homeMeta.tileOrigin) return;
     homeWorldId = homeMeta.id;
     worldSpan = homeMeta.worldSpan || 4800;
-    const size = homeMeta.size;
-    remember({
-      key: tileKey(0, 0),
-      qi: 0,
-      qj: 0,
-      tileId: homeMeta.id,
-      rev: 0,
-      quality: String(homeMeta.resolution || '2k').toLowerCase(),
-      ghost: false,
-      walkable: true,
-      meta: homeMeta,
-      rivers: home.rivers,
-      lakes: home.lakes,
-      version: ++version,
-      slot: prepareTileSlot(
-        { heights: home.heights, size, masks: home.masks, climate: home.climate, climateSize: homeMeta.climateSize || size, rock: home.rock },
-        ATLAS_TILE_N,
-        ATLAS_CLIM_N
-      ),
-    });
     if (staged) {
-      for (const entry of staged.window) remember(entry);
+      // Everything below was made by prepare(), so starting costs next to nothing
+      tiles.set(staged.home.key, staged.home);
+      far.set(staged.home.key, staged.homeFar);
+      for (const entry of staged.window) tiles.set(entry.key, entry);
       for (const copy of staged.far) far.set(copy.key, copy);
       // Live at once, so the atlas can be stitched before the next frame draws
       live = true;
       lastStatus = earthStatus();
-    }
+    } else remember(homeEntry(homeMeta, home));
     beat();
     timer = window.setInterval(beat, HEARTBEAT_MS);
   }

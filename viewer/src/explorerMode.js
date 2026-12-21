@@ -1,7 +1,7 @@
 // What the explorer (index.html) offers in each app mode (see appMode.js).
 
-/** An Earth tile or an Earth close-up: the only worlds modes earth and closeups open. */
-export const EARTH_WORLD_ID = /^earth_(x\d+_y\d+|closeup_[a-z0-9_]+)$/;
+/** An Earth tile (Mercator or polar) or an Earth close-up: the only worlds modes earth and closeups open. */
+export const EARTH_WORLD_ID = /^earth_((?:[ns]_)?x\d+_y\d+|closeup_[a-z0-9_]+)$/;
 
 /**
  * The worlds listed at start-up. In earth and closeups nothing is: Earth tiles and close-ups
