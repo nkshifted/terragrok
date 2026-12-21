@@ -41,7 +41,17 @@ export function earthTileAt(u, v) {
   };
 }
 
+/** Within this many degrees of latitude (5 m) of a pole, there is no longitude to give. */
+const AT_POLE_DEG = ((5 / (40075017.0 / (2 * Math.PI))) * 180) / Math.PI;
+
+/** "90°N" / "90°S" when (lat) is at a pole, else null. */
+function poleText(lat) {
+  return 90 - Math.abs(lat) <= AT_POLE_DEG ? `90°${lat >= 0 ? 'N' : 'S'}` : null;
+}
+
 export function formatLatLon(lat, lon) {
+  const pole = poleText(lat);
+  if (pole) return pole;
   return `${Math.abs(lat).toFixed(1)}°${lat >= 0 ? 'N' : 'S'} ${Math.abs(lon).toFixed(1)}°${lon >= 0 ? 'E' : 'W'}`;
 }
 
@@ -108,6 +118,8 @@ export function closeupAt(list, lat, lon, margin = 0.06) {
 
 /** "45.9766°N 7.6585°E": four decimals is about ten metres. */
 export function formatLatLonPrecise(lat, lon) {
+  const pole = poleText(lat);
+  if (pole) return pole;
   return `${Math.abs(lat).toFixed(4)}°${lat >= 0 ? 'N' : 'S'} ${Math.abs(lon).toFixed(4)}°${lon >= 0 ? 'E' : 'W'}`;
 }
 

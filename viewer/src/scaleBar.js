@@ -1,22 +1,20 @@
 // The isometric view's scale bar: how far a stretch of the screen is on the ground, as on a paper
 // map. No three.js or DOM here (main.js measures the view and draws the bar): it runs under node.
-import { EARTH_GRID, EARTH_WORLD_SPAN } from './earthGrid.js';
+import { EARTH_WORLD_SPAN } from './earthGrid.js';
+import { frameOf } from './earthFrame.js';
 import { FOOT_M, MILE_M, loadChoice, saveChoice } from './units.js';
-
-const EARTH_CIRCUMFERENCE_M = 40_075_017.0; // earth_grid.EARTH_CIRCUMFERENCE_M
 
 /**
  * Real metres of ground across one world unit, at latitude `lat` (degrees; ignored off Earth).
  * An Earth close-up spans its `km` of true ground (earth_closeup.py), at any latitude; an Earth map
- * tile is a Mercator 80th of the world, so it covers less ground towards the poles; any other
- * world is drawn in world metres.
+ * tile is a Mercator 80th of the world, so it covers less ground towards the poles (a polar map
+ * tile is matched to it at 83 degrees, earthFrame.js); any other world is drawn in world metres.
  */
 export function groundMetresPerUnit(meta, lat) {
   const closeupKm = meta?.closeup?.km;
   if (typeof closeupKm === 'number' && closeupKm > 0) return (closeupKm * 1000) / EARTH_WORLD_SPAN;
-  if (meta?.earth) {
-    return (EARTH_CIRCUMFERENCE_M / (EARTH_GRID * EARTH_WORLD_SPAN)) * Math.cos(((lat ?? 0) * Math.PI) / 180);
-  }
+  const frame = frameOf(meta);
+  if (frame) return frame.groundMPerUnit(lat);
   return 1;
 }
 

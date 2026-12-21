@@ -80,3 +80,17 @@ test('coordinates copy as signed decimal degrees, latitude first', async () => {
   const { parseLatLon } = await import('../src/earthGrid.js');
   assert.deepEqual(parseLatLon(formatLatLonCopy(65.5, -23.25)), { lat: 65.5, lon: -23.25 });
 });
+
+test('at a pole the readout is the pole alone, with no longitude', async () => {
+  const { formatLatLon, formatLatLonPrecise } = await import('../src/earthGrid.js');
+  assert.equal(formatLatLon(-90, 123), '90°S');
+  assert.equal(formatLatLon(90, -45), '90°N');
+  assert.equal(formatLatLonPrecise(-90, 123), '90°S');
+  // Within 5 m of the pole likewise (R = 40075017 / 2π m)
+  const deg5m = ((5 / (40075017 / (2 * Math.PI))) * 180) / Math.PI;
+  assert.equal(formatLatLon(90 - deg5m * 0.99, 10), '90°N');
+  assert.equal(formatLatLonPrecise(-(90 - deg5m * 0.99), 10), '90°S');
+  // ...but not 10 m away
+  assert.notEqual(formatLatLonPrecise(90 - 2 * deg5m, 10), '90°N');
+  assert.equal(formatLatLon(45.5, 7.25), '45.5°N 7.3°E');
+});

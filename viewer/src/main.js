@@ -16,7 +16,6 @@ import { installHelpScreen } from './helpScreen.js';
 import { installSuggestionBox } from './suggestionBox.js';
 import { EARTH_WORLD_ID, startWorld, worldsForMode } from './explorerMode.js';
 import {
-  EARTH_GRID,
   EARTH_WORLD_SPAN,
   closeupAt,
   closeupLatLon,
@@ -25,7 +24,6 @@ import {
   formatLatLonCopy,
   formatLatLonPrecise,
   lonLatToMerc,
-  mercToLonLat,
   parseLatLon,
 } from './earthGrid.js';
 import { CHARACTER_PRESETS, createCharacter } from './character.js';
@@ -60,6 +58,7 @@ import {
   waterBoost,
 } from './mapLabels.js';
 import { MINIMAP_WIDTHS_M, clampZoom, createMinimap, loadMinimapSettings, saveMinimapSettings, zoomButtons } from './minimap.js';
+import { earthTileFor, frameOf } from './earthFrame.js';
 import { groundMetresPerUnit, loadScaleUnits, niceScale, saveScaleUnits } from './scaleBar.js';
 import { formatElevation, formatTemperature, loadChoice, saveChoice } from './units.js';
 
@@ -1892,10 +1891,7 @@ async function loadWorld(worldId) {
       planetLink.href = '/planet.html?earth=1';
       planetLink.textContent = appMode.has('planets') ? '← Earth Map' : '← Earth';
       planetLink.onclick = () => {
-        const { gi, gj } = meta.earth;
-        const u = (gi + 0.5 + player.pos.x / EARTH_WORLD_SPAN) / EARTH_GRID;
-        const v = Math.min(Math.max((gj + 0.5 + player.pos.z / EARTH_WORLD_SPAN) / EARTH_GRID, 0), 1);
-        const { lat, lon } = mercToLonLat(((u % 1) + 1) % 1, v);
+        const { lat, lon } = explorerLatLon();
         planetLink.href = `/planet.html?earth=${lat.toFixed(4)},${lon.toFixed(4)}`;
       };
     } else if (meta.closeup) {
@@ -3314,9 +3310,10 @@ async function init() {
   // An Earth link can name the place inside the tile to start at: &at=lat,lon
   const at = (new URLSearchParams(window.location.search).get('at') || '').split(',').map(Number);
   if (world?.meta?.earth && at.length === 2 && at.every(Number.isFinite)) {
-    const m = lonLatToMerc(at[1], at[0]);
-    const t = earthTileAt(m.u, m.v);
-    if (t.id === world.meta.id) relocateExplorerTo(t.x, t.z);
+    // Inside this tile, whichever map it is on (a Mercator tile reaches past the polar switch)
+    const p = worldXZAt(at[0], at[1]);
+    const half = EARTH_WORLD_SPAN / 2;
+    if (p && Math.abs(p.x) <= half && Math.abs(p.z) <= half) relocateExplorerTo(p.x, p.z);
   } else if (world?.meta?.closeup && at.length === 2 && at.every(Number.isFinite)) {
     const c = world.meta.closeup;
     const p = closeupXZ({ lat: c.latDeg, lon: c.lonDeg, km: c.km }, at[0], at[1]);
@@ -3333,15 +3330,10 @@ async function init() {
 
 /** The latitude and longitude of a point of the world (the explorer's, if none is given), or
  *  null on a world that is not Earth. Exact, not estimated: Earth's tiles and close-ups are
- *  cut from the Mercator map, so position in one is position on the globe. */
+ *  cut from the Mercator or a polar map (earthFrame.js), so position in one is position on the globe. */
 function explorerLatLon(x = player.pos.x, z = player.pos.z) {
   const meta = world?.meta;
-  if (meta?.earth) {
-    const { gi, gj } = meta.earth;
-    const u = (gi + 0.5 + x / EARTH_WORLD_SPAN) / EARTH_GRID;
-    const v = Math.min(Math.max((gj + 0.5 + z / EARTH_WORLD_SPAN) / EARTH_GRID, 0), 1);
-    return mercToLonLat(((u % 1) + 1) % 1, v);
-  }
+  if (meta?.earth) return frameOf(meta).toLatLon(x, z);
   if (meta?.closeup) {
     return closeupLatLon({ lat: meta.closeup.latDeg, lon: meta.closeup.lonDeg, km: meta.closeup.km }, x, z);
   }
@@ -3351,12 +3343,8 @@ function explorerLatLon(x = player.pos.x, z = player.pos.z) {
 /** Where (lat, lon) is in this world's own coordinates, or null on a world that is not Earth. */
 function worldXZAt(lat, lon) {
   const meta = world?.meta;
-  if (meta?.earth) {
-    const m = lonLatToMerc(lon, lat);
-    // East of the home tile the short way round: the map joins up at 180 degrees
-    const east = ((((m.u * EARTH_GRID - meta.earth.gi - 0.5 + EARTH_GRID / 2) % EARTH_GRID) + EARTH_GRID) % EARTH_GRID) - EARTH_GRID / 2;
-    return { x: east * EARTH_WORLD_SPAN, z: (m.v * EARTH_GRID - meta.earth.gj - 0.5) * EARTH_WORLD_SPAN };
-  }
+  // On Mercator, east of the home tile the short way round; on a polar map, null for the other hemisphere
+  if (meta?.earth) return frameOf(meta).toXZ(lat, lon);
   if (meta?.closeup) {
     const p = closeupXZ({ lat: meta.closeup.latDeg, lon: meta.closeup.lonDeg, km: meta.closeup.km }, lat, lon);
     return p.inside ? { x: p.x, z: p.z } : null;
@@ -3379,8 +3367,7 @@ async function goToLatLon(lat, lon) {
     if (state.camMode === 'diorama') camRig.dioramaCenter.set(player.pos.x, getDioramaPlaneY(), player.pos.z);
     return;
   }
-  const m = lonLatToMerc(lon, lat);
-  const tile = earthTileAt(m.u, m.v);
+  const tile = earthTileFor(lat, lon);
   const baked = await fetch(worldsUrl(`${tile.id}.json`), { method: 'HEAD', cache: 'no-store' })
     .then((r) => r.ok && (r.headers.get('content-type') || '').includes('json'))
     .catch(() => false);

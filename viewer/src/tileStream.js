@@ -113,7 +113,7 @@ export function createTileStreamController({ onChange, getPlayerPos, serverTiles
   let version = 0;
   /**
    * Set for an Earth world: its tiles are pre-baked static files on a fixed grid, so the
-   * window is worked out here instead of asked of the server. `have` holds the baked "gi,gj";
+   * window is worked out here instead of asked of the server. `have` holds the baked "i,j";
    * a grid position that is not baked is open sea and gets a flat sea-floor tile made on the spot.
    */
   let earth = null;
@@ -144,20 +144,32 @@ export function createTileStreamController({ onChange, getPlayerPos, serverTiles
   /** What the server's heartbeat answer would be, for an Earth world. */
   function earthStatus() {
     const out = [];
+    const pad = (v) => String(v).padStart(2, '0');
     for (let dj = -FAR_RING; dj <= FAR_RING; dj++) {
       for (let di = -FAR_RING; di <= FAR_RING; di++) {
         const qi = centre.qi + di;
         const qj = centre.qj + dj;
         if (qi === 0 && qj === 0) continue;
-        const gj = earth.gj + qj;
-        if (gj < 0 || gj >= earth.grid) continue; // beyond the map's north or south edge
-        const gi = (((earth.gi + qi) % earth.grid) + earth.grid) % earth.grid; // wraps eastwards
-        const baked = earth.have.has(`${gi},${gj}`);
-        const pad = (v) => String(v).padStart(2, '0');
+        let tileId;
+        let baked;
+        if (earth.polar) {
+          // A polar map is a square around its pole: no wrap, nothing past its edges
+          const i = earth.i + qi;
+          const j = earth.j + qj;
+          if (i < 0 || i >= earth.grid || j < 0 || j >= earth.grid) continue;
+          baked = earth.have.has(`${i},${j}`);
+          tileId = baked ? `earth_${earth.polar}_x${pad(i)}_y${pad(j)}` : `earth_sea_${earth.polar}_${i}_${j}`;
+        } else {
+          const gj = earth.j + qj;
+          if (gj < 0 || gj >= earth.grid) continue; // beyond the map's north or south edge
+          const gi = (((earth.i + qi) % earth.grid) + earth.grid) % earth.grid; // wraps eastwards
+          baked = earth.have.has(`${gi},${gj}`);
+          tileId = baked ? `earth_x${pad(gi)}_y${pad(gj)}` : `earth_sea_${gi}_${gj}`;
+        }
         out.push({
           qi,
           qj,
-          tileId: baked ? `earth_x${pad(gi)}_y${pad(gj)}` : `earth_sea_${gi}_${gj}`,
+          tileId,
           ocean: !baked,
           rev: 1,
           quality: '2k',
@@ -362,12 +374,18 @@ export function createTileStreamController({ onChange, getPlayerPos, serverTiles
   function start(homeMeta, home) {
     stop();
     if (homeMeta?.earth) {
-      const e = { gi: homeMeta.earth.gi, gj: homeMeta.earth.gj, grid: homeMeta.earth.grid, have: null };
+      // A Mercator tile (gi, gj on the 80 x 80 square) or a polar one (pi, pj on its pole's map)
+      const h = homeMeta.earth;
+      const polar = h.polar || null;
+      const e = polar
+        ? { polar, i: h.pi, j: h.pj, grid: h.grid || 35, have: null }
+        : { polar: null, i: h.gi, j: h.gj, grid: h.grid, have: null };
       earth = e;
       fetch(worldsUrl('earth_manifest.json'), { cache: 'no-store' })
         .then((r) => r.json())
         .then((m) => {
-          e.have = new Set((m.tiles || []).map(([gi, gj]) => `${gi},${gj}`));
+          const list = polar ? m.polar?.[polar]?.tiles : m.tiles;
+          e.have = new Set((list || []).map(([i, j]) => `${i},${j}`));
         })
         .catch(() => {
           e.have = new Set();

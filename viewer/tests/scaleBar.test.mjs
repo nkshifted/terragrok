@@ -81,3 +81,13 @@ test('the chosen units are remembered, and anything else reads as metric', () =>
   assert.equal(loadScaleUnits(broken), 'metric');
   saveScaleUnits('imperial', broken); // does not throw
 });
+
+test('a polar map tile matches the Mercator scale at 83 degrees and is finite at the pole', () => {
+  const merc = groundMetresPerUnit({ worldSpan: 4800, earth: { gi: 40, gj: 3 } }, 83);
+  for (const [pole, sign] of [['n', 1], ['s', -1]]) {
+    const meta = { worldSpan: 4800, earth: { polar: pole, grid: 35, pi: 17, pj: 17 } };
+    near(groundMetresPerUnit(meta, sign * 83), merc, 1e-9);
+    const atPole = groundMetresPerUnit(meta, sign * 90);
+    assert.ok(Number.isFinite(atPole) && atPole > merc);
+  }
+});
