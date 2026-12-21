@@ -382,3 +382,71 @@ def test_upload_commands_cover_polar_files_with_content_types(tmp_path):
     assert {"earth_n_x*", "earth_s_x*"} <= set(includes(octet_sync))
     assert {"earth_overview_n.jpg", "earth_overview_s.jpg"} <= set(includes(jpeg_sync))
     assert not any("polar_sea" in a for c in commands for a in c)
+
+
+def _worlds(tmp_path, manifest, names=()):
+    folder = tmp_path / "worlds"
+    folder.mkdir()
+    (folder / "earth_manifest.json").write_text(json.dumps(manifest))
+    (folder / "earth_closeups.json").write_text("[]")
+    for n in ("earth_x40_y30.json", "earth_overview.jpg", *names):
+        (folder / n).write_text("{}")
+    return folder
+
+
+def _run_main(monkeypatch, tmp_path, folder, dry_run):
+    import deploy_tiles
+
+    ids = tmp_path / "ids.txt"
+    ids.write_text("# none\n")
+
+    def boom(*a, **k):
+        raise AssertionError("aws or tofu was called")
+
+    monkeypatch.setattr(deploy_tiles, "CLOSEUP_LIST", ids)
+    monkeypatch.setattr(deploy_tiles.subprocess, "run", boom)
+    monkeypatch.setattr(sys, "argv", ["deploy_tiles.py", "--worlds", str(folder), *(["--dry-run"] if dry_run else [])])
+    deploy_tiles.main()
+
+
+MERC = {"grid": 80, "tiles": [[40, 30]]}
+POLAR_N = {"n": {"grid": 35, "tiles": [[17, 17]]}}
+
+
+@pytest.mark.parametrize("dry_run", [True, False])
+def test_deploy_refuses_a_manifest_with_no_mercator_tiles_before_any_aws_call(tmp_path, monkeypatch, dry_run):
+    folder = _worlds(tmp_path, {"grid": 80, "tiles": [], "polar": POLAR_N}, ["earth_n_x17_y17.json"])
+    with pytest.raises(SystemExit, match="no Mercator tiles"):
+        _run_main(monkeypatch, tmp_path, folder, dry_run)
+
+
+@pytest.mark.parametrize("dry_run", [True, False])
+@pytest.mark.parametrize(
+    ("polar", "files", "pole"),
+    [
+        (None, ["earth_n_x17_y17.json"], "n"),
+        (POLAR_N, ["earth_n_x17_y17.json", "earth_s_x17_y17.height.u16z"], "s"),
+        (POLAR_N, ["earth_overview_s.jpg"], "s"),
+        ({"n": {"grid": 35, "tiles": []}}, ["earth_n_x17_y17.json"], "n"),
+    ],
+)
+def test_deploy_refuses_polar_files_the_manifest_does_not_list(tmp_path, monkeypatch, dry_run, polar, files, pole):
+    manifest = {**MERC, **({"polar": polar} if polar is not None else {})}
+    folder = _worlds(tmp_path, manifest, files)
+    with pytest.raises(SystemExit, match=f"no polar tiles for {pole}"):
+        _run_main(monkeypatch, tmp_path, folder, dry_run)
+
+
+def test_deploy_dry_run_with_mercator_and_listed_polar_files_prints_both(tmp_path, monkeypatch, capsys):
+    folder = _worlds(tmp_path, {**MERC, "polar": POLAR_N}, ["earth_n_x17_y17.json", "earth_overview_n.jpg"])
+    _run_main(monkeypatch, tmp_path, folder, True)
+    out = capsys.readouterr().out
+    assert "earth_x files: 1" in out
+    assert "polar tile files: 1, polar overviews: 1" in out
+    assert "1 Mercator tiles; polar tiles n: 1" in out
+
+
+def test_deploy_without_polar_files_needs_no_polar_key(tmp_path, monkeypatch, capsys):
+    folder = _worlds(tmp_path, MERC)
+    _run_main(monkeypatch, tmp_path, folder, True)
+    assert "polar tiles none" in capsys.readouterr().out

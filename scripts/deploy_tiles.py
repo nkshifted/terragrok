@@ -3,6 +3,11 @@
 Run `just deploy-tiles` after `tofu apply` in infra/cloudflare. `--dry-run` prints what
 would be uploaded and touches neither the network nor tofu.
 
+The Mercator and polar bakes live in separate folders: stage them into one first with
+`scripts/stage_worlds.py MERCATOR_DIR POLAR_DIR STAGE_DIR`, then `--worlds STAGE_DIR`. The upload
+refuses, before any aws call, a manifest that lists no Mercator tiles, and polar files whose pole the
+manifest's "polar" key does not list.
+
 A close-up pieces release (--closeup-pieces) sends what the site reads: the tile pieces, ice/ and
 depth/, each ground set index7.json names (its chunks, its .entries and its index.json), and
 index7.json last, with the five-minute cache. It needs index7.json. Nothing else at the top level
@@ -71,6 +76,27 @@ def select_files(names: list[str], ids: list[str]) -> list[str]:
         if n != "earth_closeups.json"
         and (n.startswith(("earth_x", "earth_overview.", *POLAR_TILES)) or n in POLAR_OVERVIEWS or n == "earth_manifest.json" or n.startswith(prefixes))
     ]
+
+
+def check_manifest(worlds: Path, selected: list[str]) -> dict:
+    """SystemExit, before any aws call, unless worlds/earth_manifest.json lists Mercator tiles and,
+    for each pole whose tiles or overview are among `selected` (file names), a `polar[pole]` with tiles. The live site
+    reads an empty "tiles" as every tile open sea, and polar files without their manifest entry as
+    a polar map of sea. Returns the manifest."""
+    path = worlds / "earth_manifest.json"
+    try:
+        manifest = json.loads(path.read_text())
+    except (OSError, ValueError) as error:
+        raise SystemExit(f"{path} is unreadable: {error}") from error
+    if not manifest.get("tiles"):
+        raise SystemExit(f"{path} lists no Mercator tiles: stage the worlds with scripts/stage_worlds.py first")
+    polar = manifest.get("polar") if isinstance(manifest.get("polar"), dict) else {}
+    # earth_<pole>_xII_yJJ.* and earth_overview_<pole>.jpg
+    poles = sorted({n.split("_")[1] for n in selected if n.startswith(POLAR_TILES)} | {n[-5] for n in selected if n in POLAR_OVERVIEWS})
+    missing = [p for p in poles if not (isinstance(polar.get(p), dict) and polar[p].get("tiles"))]
+    if missing:
+        raise SystemExit(f"{path} has no polar tiles for {', '.join(missing)} but its files are here: stage with scripts/stage_worlds.py, or bake --polar into the manifest")
+    return manifest
 
 
 def upload_commands(bucket: str, endpoint: str, worlds: Path, ids: list[str], staged: Path) -> list[list[str]]:
@@ -368,6 +394,7 @@ def main() -> None:
 
     ids = read_closeup_ids(CLOSEUP_LIST)
     names = sorted(p.name for p in worlds.iterdir() if p.is_file())
+    manifest = check_manifest(worlds, names)
     selected = select_files(names, ids)
     entries = public_closeups(json.loads((worlds / "earth_closeups.json").read_text()), ids)
 
@@ -381,7 +408,8 @@ def main() -> None:
             polar = [n for n in selected if n.startswith(POLAR_TILES)]
             print(f"earth_x files: {len(tiles)}")
             print(f"polar tile files: {len(polar)}, polar overviews: {sum(n in POLAR_OVERVIEWS for n in selected)}")
-            print("manifest: 1, overview: 1")
+            polar_tiles = ", ".join(f"{p}: {len(v.get('tiles', []))}" for p, v in sorted((manifest.get("polar") or {}).items()))
+            print(f"manifest: 1 ({len(manifest['tiles'])} Mercator tiles; polar tiles {polar_tiles or 'none'}), overview: 1")
             print(f"close-up files: {len(closeup_files)} ({len(ids)} close-ups)")
             print(f"earth_closeups.json: {len(entries)} entries: {', '.join(e['id'] for e in entries)}")
             for command in upload_commands("<bucket>", "<r2_endpoint>", worlds, ids, staged):

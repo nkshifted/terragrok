@@ -129,7 +129,7 @@ the Matterhorn stands some 470 units above Zermatt. A close-up has no neighbours
 their list, `earth_closeups.json`, and the Earth map shows them in a **Close-ups** row under its
 places. Exploring an Earth tile inside a close-up's area shows an **Enter close-up** button.
 On Earth the explorer shows your latitude and longitude under the compass (exact: tiles are cut
-from the Mercator map) and takes one to go to (`45.98, 7.66` or `33.9S 18.4E`).
+from the Mercator map, or near a pole from its polar map) and takes one to go to (`45.98, 7.66` or `33.9S 18.4E`).
 New ones are made from the explorer: on an Earth tile, the panel's **Create Close-up** section
 takes a name and a size, shows the square around the pin in the isometric view, and has the
 terrain server bake it (`POST /api/earth/closeup`; real data, no model, about 20 seconds).
@@ -138,6 +138,29 @@ terrain server bake it (`POST /api/earth/closeup`; real data, no model, about 20
 uv run --extra diffusion python experiments/earth_bake.py --place 45.98,7.66 --ring 1
 uv run --extra diffusion python experiments/earth_bake.py --all                # every land tile; safe to stop and rerun
 uv run --extra diffusion python experiments/earth_bake.py --overview           # the map the globe page shows
+uv run --extra diffusion python experiments/earth_bake.py --polar n --worlds out/polar_worlds   # a pole's map (n or s)
+```
+
+**The poles.** Web Mercator stops short of the poles, so each pole has its own map: a polar
+stereographic square of 35 × 35 tiles with the pole in the middle tile
+([`experiments/earth_polar.py`](experiments/earth_polar.py); `earth_n_xII_yJJ` and
+`earth_s_xII_yJJ` tiles). Its scale matches Mercator's at 83°, and the explorer switches between
+the two maps by itself at 83° (Mercator to polar past 83.05°, back below 82.95°), keeping the
+place, the heading and the sun ([`viewer/src/earthFrame.js`](viewer/src/earthFrame.js) reads
+positions on either map, [`viewer/src/mapSwitch.js`](viewer/src/mapSwitch.js) decides the switch).
+The bake reaches a tile's pixels through a frame ([`experiments/earth_frame.py`](experiments/earth_frame.py)),
+so Mercator and polar tiles share every other step. `--polar n|s` bakes the land tiles and the pole
+tile of one map, its `polar` key in `earth_manifest.json` and its overview
+(`earth_overview_n.jpg`, `earth_overview_s.jpg`). The smooth, soft disc about 2° round the South Pole
+is BedMachine's own data there (the satellites' pole hole), not a bake fault.
+
+The polar bake goes into its own folder, so the upload stages the two first: one folder of links
+and one merged manifest (the upload refuses a manifest without Mercator tiles, or polar files
+the manifest does not list).
+
+```bash
+uv run python scripts/stage_worlds.py viewer/public/worlds out/polar_worlds STAGE   # STAGE: a new folder
+uv run python scripts/deploy_tiles.py --worlds STAGE --dry-run
 ```
 
 **The explorer.** [`viewer/src/main.js`](viewer/src/main.js) renders with a geometry clipmap, a
@@ -179,6 +202,8 @@ stand-ins shown while a model loads.
 | `experiments/chart.py`, `tile_stream.py`, `tile_grid.py`, `tile_ghost.py` | Chart parameters, stream planner, tile ids, ghost tiles |
 | `experiments/stage1_patch.mjs` | Node entry point that samples the planet for the server |
 | `experiments/earth_bake.py`, `earth_grid.py`, `earth_hydro.py`, `river_carve.py` | Bakes the real-Earth world's tiles; its Mercator tile grid; real rivers and lakes; cutting river beds along given courses |
+| `experiments/earth_polar.py`, `earth_frame.py`, `viewer/src/earthFrame.js`, `viewer/src/mapSwitch.js` | The polar maps: their projection and grid (Python and JS, kept in step), the bake's tile frames, and the explorer's switch at 83° |
+| `scripts/stage_worlds.py`, `scripts/deploy_tiles.py` | Stage the Mercator and polar bakes into one folder; upload it |
 | `experiments/tile_pack.py`, `viewer/src/tilePack.js` | Writer and reader of the packed tile rasters Earth tiles are stored in (about 8 MB a tile instead of 35) |
 | `experiments/export_viewer_worlds.py` | Hydrology solver; packs the demo worlds |
 | `experiments/world_cache.py`, `paths.py` | Synthesized-world catalog; repo paths |

@@ -139,6 +139,27 @@ A lake's level comes from its HydroLAKES record, not from the tile's ground, so 
 a lake that crosses an edge agree. The solver's `lake_seed` argument and `HOLLOW_FOLLOW_M` were
 written for Earth and no world uses them now; they must stay a no-op for every other world.
 
+Each pole has a polar stereographic map of its own (`earth_polar.py`): 35 × 35 tiles of the
+same 4800 units and 2048 px, node-registered, the pole at the centre of tile (17, 17), ids
+`earth_n_xII_yJJ` / `earth_s_xII_yJJ`, scale matched to Mercator at 83°. The polar grid, its
+projection and its scale are shared by all of that map's tiles, like the Mercator grid: change
+them and every polar tile is baked again. `earth_bake.py --polar n|s` bakes one map; the bake
+reads a tile's pixels only through its frame (`earth_frame.py`: `MercatorFrame`, `PolarFrame`),
+and Mercator tiles must stay byte-identical through it. `viewer/src/earthFrame.js` is the same
+polar maths in JS, and `viewer/src/mapSwitch.js` switches the explorer between the maps at 83°
+(±0.05° either way, so lingering at the line cannot flap), turning the explorer, camera, vehicle
+and sun by the same angle. Python and JS must stay in step: `tests/test_earth_polar.py` and
+`viewer/tests/earthFrame.test.mjs` pin the same numbers, so change both sides together. The
+switch to a polar map happens only when `earth_manifest.json` lists that pole under `polar`.
+The South Pole's smooth disc (about 2° round it) is BedMachine's source (the satellite pole
+hole), not a bug; do not smooth or patch it per tile.
+
+The polar bake writes to its own folder, whose manifest has the `polar` key and no Mercator
+tiles. Deploy through a stage: `scripts/stage_worlds.py MERCATOR_DIR POLAR_DIR STAGE_DIR` links
+both bakes' files into a new folder with one merged manifest, then `scripts/deploy_tiles.py
+--worlds STAGE_DIR`. `deploy_tiles.py` refuses a manifest with no Mercator tiles, and polar files
+whose pole the manifest does not list.
+
 Earth tiles are stored packed (`*.height.u16z`, `*.masks.u8z`, `*.climate.u8z`; `packed` in
 the tile's JSON). `experiments/tile_pack.py` writes them and `viewer/src/tilePack.js` reads
 them; a fixture written by the Python tests is decoded by the node tests, so change both
