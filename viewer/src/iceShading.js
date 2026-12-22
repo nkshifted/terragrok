@@ -42,6 +42,12 @@ float earthIceMask(float alpha01, float summerC, float wobble) {
   return smoothstep(0.38, 0.62, cover + wobble * 0.22);
 }
 
+// 0..1 how much BedMachine says the ground here is free of ice: rock (nunataks, dry valleys, the
+// mountains round Greenland), however cold the climate. 0 where it does not cover the point.
+float earthBareGround(float alpha01, float iceMask) {
+  return iceCoverFromAlpha(alpha01) < 0.0 ? 0.0 : 1.0 - iceMask;
+}
+
 // Crevasses run across the flow, i.e. along the contours: height is their phase (a per-pixel
 // flow direction times world position swirled). The caller passes fwidth() of this.
 float iceCrevassePhase(vec3 wp) {
@@ -122,6 +128,12 @@ float moraineAmount(sampler2D clim, vec2 uv, float uvPerM, float iceHere, float 
   near /= 6.4;
   bandPos = clamp(1.0 - near / 0.5, 0.0, 1.0);
   return smoothstep(0.06, 0.2, near + wobble * 0.05) * (1.0 - iceHere) * land;
+}
+
+// Frost-shattered rubble: the surface of ice-free ground that is not steep
+vec3 rubbleColor(vec2 xz, float macroNoise) {
+  float rub = vnoise(xz * 0.9) * 0.5 + vnoise(xz * 0.23 + 3.0) * 0.5;
+  return mix(vec3(0.33, 0.32, 0.30), vec3(0.58, 0.55, 0.50), rub) * mix(0.72, 1.12, macroNoise);
 }
 
 // Rubble colour: grey, in low ridges along the band, crossed by meltwater channels where the

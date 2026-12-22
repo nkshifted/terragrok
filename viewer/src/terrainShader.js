@@ -427,6 +427,7 @@ ${ICE_GLSL}
         // Earth only (uEarthIce): warmest month, ice from the ice class, and the edge's wobble
         float summerC = 20.0;
         float iceMask = 0.0;
+        float bareGroundEarth = 0.0; // ground BedMachine maps as free of ice
         float edgeWobble = 0.0;
         float iceAlpha = 1.0;
         vec3 grassCol = mix(warmGround, lushGround, smoothstep(0.30, 0.65, effMoist));
@@ -452,6 +453,7 @@ ${ICE_GLSL}
             iceAlpha = clI.a;
             iceMask = earthIceMask(iceAlpha, summerC, edgeWobble);
             glacierMask = iceMask;
+            bareGroundEarth = earthBareGround(iceAlpha, iceMask);
           } else {
             // Polar frozen ice sheet / glacier (right down to sea level!)
             glacierMask = 1.0 - smoothstep(-5.5, -1.8, tempC);
@@ -530,6 +532,12 @@ ${ICE_GLSL}
         // Red rock weathers to red soil: tint thinly covered ground with it
         albedo = mix(albedo, mix(albedo, redMesa * 1.08, 0.45), uRedRock * (1.0 - smoothstep(0.25, 0.7, effMoist)));
         albedo = mix(albedo, rockCol, screeMask);
+        // Ice-free ground among the ice sheets: where summer is too cold for tundra, bare rock
+        float coldRock = bareGroundEarth * (1.0 - smoothstep(1.0, 5.0, summerC)) * smoothstep(2.0, 7.5, elev);
+        if (coldRock > 0.001) {
+          vec3 iceFree = mix(rubbleColor(vWorldPos.xz, macroNoise), rockCol, smoothstep(0.10, 0.30, baseSlope));
+          albedo = mix(albedo, iceFree, coldRock * 0.92);
+        }
         // Salt flat: blinding white crust broken into polygons by darker, damp cracks
         if (saltPan > 0.01) {
           float cell = vnoise(vWorldPos.xz * 0.22) * 0.6 + vnoise(vWorldPos.xz * 0.51 + 9.3) * 0.4;
@@ -551,6 +559,9 @@ ${ICE_GLSL}
         if (uHasClimate == 1) {
           float freezeT = 1.6 + (macroNoise - 0.5) * 2.2 + precipNorm * 1.4 - uSnowShiftC;
           float alpineSnow = (1.0 - smoothstep(freezeT - 2.6, freezeT, tempC)) * smoothstep(14.0, 55.0, elev);
+          // The mean temperature alone would bury the ice-free ground: only drifts lie there
+          float drifts = smoothstep(0.52, 0.72, fbm3(vWorldPos.xz * 0.03 + 9.0)) * 0.55;
+          alpineSnow *= mix(1.0, drifts, bareGroundEarth);
           float polarSnow = glacierMask * smoothstep(0.4, 3.5, elev);
           snowMask = max(alpineSnow, polarSnow);
           snowMask *= (1.0 - smoothstep(0.22, 0.44, baseSlope));

@@ -40,3 +40,11 @@ test('sea foam: the band is measured from the shore, never from the depth', () =
   assert.equal(/depthM/.test(foamBlock), false);
   assert.match(foamBlock, /shoreNear\(/);
 });
+
+test('Earth ice: ground BedMachine maps as ice-free is not buried by the snow rule', () => {
+  assert.match(own, /bareGroundEarth = earthBareGround\(iceAlpha, iceMask\);/);
+  const snow = own.slice(own.indexOf('float alpineSnow'), own.indexOf('albedo = mix(albedo, snowCol, snowMask)'));
+  assert.match(snow, /alpineSnow \*= mix\(1\.0, drifts, bareGroundEarth\)/);
+  // Off Earth it stays 0, so other worlds' snow is untouched
+  assert.match(own, /float bareGroundEarth = 0\.0;/);
+});
