@@ -41,7 +41,7 @@ const RAMP_SECONDS = 6;
 // Ground below this is under open water. It must stay above the shallowest sea bed the bakers
 // leave (SEA_MIN_DEPTH in earth_bake.py puts every bed at least 0.2 down), or the shallows are
 // drawn as sea and yet stop a boat like dry land.
-const SEA_DEPTH = -0.1;
+export const SEA_DEPTH = -0.1;
 const LAKE_MASK = 0.4;
 // The lake mask also carries "this is not sea": a lake's own water, and (at a low value,
 // INLAND_MASK in earth_bake.py) dry ground below sea level, like the Qattara Depression or the

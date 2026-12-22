@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { SEA_DEPTH } from './vehiclePhysics.js';
 
 /**
  * Builds real 3D flowing river ribbon meshes along physically solved
@@ -15,11 +16,20 @@ import * as THREE from 'three';
  *  - Springs fade in gently at their source; coastal estuaries fade smoothly into sea level.
  *  - Water is kept up at sea level only where the sea can be: `notSea(x, z)` marks dry land
  *    below sea level (the Dead Sea's shore), where a river runs on down with its ground.
+ *  - A river ends where the sea is open on every side. The river map (HydroRIVERS) has
+ *    land in places where our ground has sea, down fjords above all, and runs rivers there.
  *
  * Each river entry: { source: 'lake'|'spring', dest: 'sea'|'lake'|'confluence', points: [[x,z,y,w,slope], ...] }
  */
 // How far below the water a ribbon's outer edge may tuck down to meet the ground
 const EDGE_TUCK = 0.65;
+// Open sea: no land this far beyond a river's edge, looking 16 ways. A river fades out
+// between the nearest and the farthest of the rings (each times that distance).
+const OPEN_SEA_CLEAR = 12;
+const OPEN_SEA_RINGS = [1, 1.25, 1.5, 1.75];
+const RING = Array.from({ length: 16 }, (_, i) => [Math.cos((i * Math.PI) / 8), Math.sin((i * Math.PI) / 8)]);
+// Deeper than the bed a river cuts for itself, so water this deep is the sea's own
+const DEEP_SEA = -2;
 
 export function buildRiverSystem(riversData, sampleMeshHeight = null, notSea = null) {
   const positions = [];
@@ -56,6 +66,43 @@ export function buildRiverSystem(riversData, sampleMeshHeight = null, notSea = n
     return maxHalfW;
   }
 
+  /** How much of a river shows at each point: 1 on land and near it, 0 out in the open sea. It goes
+   *  by the place alone, so two tiles agree about a river they share. */
+  function seaFades(pts) {
+    const n = pts.length;
+    const fades = new Array(n).fill(1);
+    if (!sampleMeshHeight) return fades;
+    const isSea = (x, z) => sampleMeshHeight(x, z) < SEA_DEPTH && !notSea?.(x, z);
+    const overSea = pts.map(([x, z]) => isSea(x, z));
+    for (let i = 0; i < n; i++) {
+      if (!overSea[i]) continue;
+      const [x, z, , width] = pts[i];
+      const clear = width * 0.56 + OPEN_SEA_CLEAR;
+      let open = 0;
+      while (open < OPEN_SEA_RINGS.length) {
+        const r = clear * OPEN_SEA_RINGS[open];
+        if (!RING.every(([c, s]) => isSea(x + c * r, z + s * r))) break;
+        open++;
+      }
+      fades[i] = 1 - open / OPEN_SEA_RINGS.length;
+    }
+    // A stretch that touches no land and leads out to open sea is a scrap, not a mouth: one that
+    // passes an island, or starts in deep water at the foot of the ice
+    for (let a = 0; a < n; a++) {
+      if (fades[a] === 0) continue;
+      let b = a;
+      while (b < n && fades[b] > 0) b++;
+      const cutBefore = a > 0;
+      const cutAfter = b < n;
+      if ((cutBefore || cutAfter) && overSea.slice(a, b).every(Boolean)) {
+        const deep = pts.slice(a, b).every(([x, z]) => sampleMeshHeight(x, z) < DEEP_SEA);
+        if ((cutBefore && cutAfter) || deep) fades.fill(0, a, b);
+      }
+      a = b;
+    }
+    return fades;
+  }
+
   function smoothArray(arr, passes = 2) {
     const n = arr.length;
     if (n < 3) return arr;
@@ -79,6 +126,7 @@ export function buildRiverSystem(riversData, sampleMeshHeight = null, notSea = n
     if (!pts || pts.length < 2) continue;
 
     const n = pts.length;
+    const seaFade = seaFades(pts);
     const tangentsX = new Float32Array(n);
     const tangentsZ = new Float32Array(n);
     const waterYs = new Float32Array(n);
@@ -157,7 +205,7 @@ export function buildRiverSystem(riversData, sampleMeshHeight = null, notSea = n
       // Softly fade in alpine spring starts, cross-fade lake spillway exits, & blend river mouths into the ocean
       const headFade = isSpring ? Math.min(i / 6.0, 1.0) : Math.min((i + 1) / 3.0, 1.0);
       const tailFade = isSeaDest && y < 0.8 ? Math.min((n - 1 - i) / 3.5, 1.0) : 1.0;
-      const endFade = Math.min(headFade, tailFade);
+      const endFade = Math.min(headFade, tailFade, seaFade[i]);
 
       for (let k = 0; k < crossU.length; k++) {
         const u = crossU[k];
@@ -184,7 +232,7 @@ export function buildRiverSystem(riversData, sampleMeshHeight = null, notSea = n
         headFades.push(endFade);
       }
 
-      if (i > 0) {
+      if (i > 0 && (seaFade[i - 1] > 0 || seaFade[i] > 0)) {
         const rowA = vertOffset + (i - 1) * 4;
         const rowB = vertOffset + i * 4;
         for (let k = 0; k < 3; k++) {
