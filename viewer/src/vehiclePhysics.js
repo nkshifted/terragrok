@@ -17,6 +17,7 @@
  *   river(x, z)             river mask 0..1 (optional; only small craft use it)
  *   move(x, z, nx, nz)      -> { x, z, blocked }: clamps a step to the loaded, walkable world
  *   obstacle(x, z)          depth inside something a boat may not enter, 0 when clear (optional)
+ *   walled(ax, az, bx, bz)  is there an ice wall between the two points (optional)
  *   footing(x, z, fromX, fromZ)  height(x, z), or height(fromX, fromZ) when an ice wall lies
  *                           between, so that slopes are not read across it (optional)
  */
@@ -78,7 +79,7 @@ function seaGround(terrain, x, z, cfg) {
 // Rivers are a blurred mask: this low a value is the reedy margin of a creek, which a canoe
 // still floats over (walking counts as "in the river" only above 0.42)
 const RIVER_MASK = 0.12;
-const GRAVITY = 58; // the same as the player's jump
+export const GRAVITY = 58; // the same as the player's jump
 // Ground falling away faster than this (m/s) under a moving vehicle leaves it in the air
 const TAKEOFF_RATE = 25;
 
@@ -127,8 +128,8 @@ function swampedInLake(s, cfg, terrain) {
 
 // Forward speed kept on stepping off a glider in the air: air drag that grows with speed, plus a
 // steady part so that it comes to a stop in a few seconds instead of creeping on for ever.
-const CARRY_DRAG = 0.8; // per second, proportional
-const CARRY_BRAKE = 10; // m/s per second, constant
+export const CARRY_DRAG = 0.8; // per second, proportional
+export const CARRY_BRAKE = 10; // m/s per second, constant
 
 /** The carried forward speed after `dt` more seconds of falling; never below zero. */
 export function decayCarry(speed, dt) {
@@ -144,35 +145,61 @@ export function slopeDegAlong(terrain, x, z, heading, reach = 6) {
 }
 
 /** Nearest point of the wanted kind within `radius`, searching outwards; null if none. */
-export function findNearby(terrain, x, z, wantWater, radius = 90, step = 10, rivers = false) {
-  if (isWater(terrain, x, z, rivers) === wantWater) return { x, z };
+export function findNearby(terrain, x, z, wantWater, radius = 90, step = 10, rivers = false, also = () => true) {
+  const fits = (px, pz) => isWater(terrain, px, pz, rivers) === wantWater && also(px, pz);
+  if (fits(x, z)) return { x, z };
   for (let r = step; r <= radius; r += step) {
     for (let i = 0; i < 16; i++) {
       const a = (i / 16) * Math.PI * 2;
       const px = x + Math.sin(a) * r;
       const pz = z + Math.cos(a) * r;
-      if (isWater(terrain, px, pz, rivers) === wantWater) return { x: px, z: pz };
+      if (fits(px, pz)) return { x: px, z: pz };
     }
   }
   return null;
 }
 
+const BOW = 6; // units from a small boat's middle to a little past its bow
+
 /**
- * Where a vehicle summoned by a player at (x, z) appears.
- * @returns {{ok: true, x: number, z: number} | {ok: false, reason: string}}
+ * Where a vehicle summoned by a player at (x, z) appears. A boat keeps clear of obstacles where
+ * it can, and is turned from the way asked for if its bow would be in one.
+ * @returns {{ok: true, x: number, z: number, heading?: number} | {ok: false, reason: string}}
  */
-export function summonSpot(kind, terrain, x, z) {
+export function summonSpot(kind, terrain, x, z, heading = 0) {
   const cfg = VEHICLES[kind];
   if (!cfg) return { ok: false, reason: `Unknown vehicle ${kind}` };
   if (cfg.medium === 'water') {
     // Rivers are narrow: search for them in finer steps
-    const spot = findNearby(terrain, x, z, true, 90, cfg.rivers ? 5 : 10, Boolean(cfg.rivers));
-    if (spot) return { ok: true, ...spot };
+    const clear = (px, pz) => !(terrain.obstacle?.(px, pz) > 0);
+    const find = (also) => findNearby(terrain, x, z, true, 90, cfg.rivers ? 5 : 10, Boolean(cfg.rivers), also);
+    const spot = find(clear) ?? find();
+    if (spot) {
+      const turn = [0, Math.PI / 2, -Math.PI / 2, Math.PI].find((t) =>
+        clear(spot.x + Math.sin(heading + t) * BOW, spot.z + Math.cos(heading + t) * BOW)
+      );
+      return { ok: true, ...spot, heading: heading + (turn ?? 0) };
+    }
     return { ok: false, reason: `A ${cfg.label.toLowerCase()} needs ${cfg.rivers ? 'a river, a lake or the sea' : 'a lake or the sea'}: none within reach` };
   }
   const spot = findNearby(terrain, x, z, false, cfg.medium === 'air' ? 0 : 90);
   if (spot) return { ok: true, ...spot };
   return { ok: false, reason: cfg.medium === 'air' ? 'A glider launches from land' : `A ${cfg.label.toLowerCase()} needs dry land: none within reach` };
+}
+
+/**
+ * Where the rider of a land vehicle gets off: to its left, else to its right if an ice wall is on
+ * the left, else where the vehicle stands.
+ */
+export function stepDownSpot(terrain, s) {
+  for (const side of [Math.PI / 2, -Math.PI / 2]) {
+    const x = s.x + Math.sin(s.heading + side) * 4.5;
+    const z = s.z + Math.cos(s.heading + side) * 4.5;
+    if (terrain.walled?.(s.x, s.z, x, z)) continue;
+    const step = terrain.move(s.x, s.z, x, z);
+    return { x: step.x, z: step.z };
+  }
+  return { x: s.x, z: s.z };
 }
 
 export function createVehicleState(kind, x, z, heading, terrain) {

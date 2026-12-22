@@ -16,7 +16,7 @@
  */
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
-import { VEHICLES, createVehicleState, findNearby, stepVehicle, summonSpot } from './vehiclePhysics.js';
+import { VEHICLES, createVehicleState, findNearby, stepDownSpot, stepVehicle, summonSpot } from './vehiclePhysics.js';
 
 const mat = (color, extra = {}) => new THREE.MeshStandardMaterial({ color, roughness: 0.82, flatShading: true, ...extra });
 
@@ -578,6 +578,10 @@ export function createVehicles({ scene, terrain }) {
     get viewDistance() {
       return riding ? model?.view || 0 : 0;
     },
+    /** How near the camera may be brought, past an ice wall, without being inside what it looks at. */
+    get cameraFloor() {
+      return riding ? model?.view || 12 : 6; // the small craft are up to 10.4 long
+    },
     release,
 
     /** Bring a vehicle to the player and put them on it. */
@@ -589,10 +593,10 @@ export function createVehicles({ scene, terrain }) {
         skinIndex[kind] = ((skinIndex[kind] || 0) + 1) % skins.length;
         swapSkin(kind);
       } else {
-        const spot = summonSpot(kind, terrain, x, z);
+        const spot = summonSpot(kind, terrain, x, z, heading);
         if (!spot.ok) return spot;
         release();
-        state = createVehicleState(kind, spot.x, spot.z, heading, terrain);
+        state = createVehicleState(kind, spot.x, spot.z, spot.heading ?? heading, terrain);
         state.steer = 0;
         // A new vehicle comes at once: its stand-in until its model has downloaded
         const spec = skinOf(kind);
@@ -638,12 +642,7 @@ export function createVehicles({ scene, terrain }) {
         const shore = findNearby(terrain, state.x, state.z, false, 40, 5);
         if (shore) Object.assign(out, shore);
       } else {
-        // Step down on the vehicle's left
-        const lx = state.x + Math.sin(state.heading + Math.PI / 2) * 4.5;
-        const lz = state.z + Math.cos(state.heading + Math.PI / 2) * 4.5;
-        const step = terrain.move(state.x, state.z, lx, lz);
-        out.x = step.x;
-        out.z = step.z;
+        Object.assign(out, stepDownSpot(terrain, state));
       }
       out.y = Math.max(terrain.height(out.x, out.z), -0.4);
       return out;

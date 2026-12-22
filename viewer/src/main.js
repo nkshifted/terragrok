@@ -30,8 +30,8 @@ import {
 } from './earthGrid.js';
 import { CHARACTER_PRESETS, createCharacter } from './character.js';
 import { createVehicles } from './vehicles.js';
-import { LAKE_SWIM_DEPTH, NOT_SEA_MASK, VEHICLES, WALK_SPEED, decayCarry, seaDepthMetres } from './vehiclePhysics.js';
-import { fallsOffIce, stopsAtWall, wallBetween, wallDepth, wallHeight } from './iceFront.js';
+import { LAKE_SWIM_DEPTH, NOT_SEA_MASK, VEHICLES, decayCarry, seaDepthMetres } from './vehiclePhysics.js';
+import { clearSight, fallCarry, fallsOffIce, stopsAtWall, wallBetween, wallDepth } from './iceFront.js';
 import {
   buildSeamAtlas,
   sampleAtlasClimate,
@@ -252,8 +252,9 @@ const groundTerrain = {
   river: (x, z) => sampleMasks(x, z).river,
   move: (x, z, nx, nz) => resolveWalk(x, z, nx, nz),
   seaMetresPerUnit: () => seaMetresPerUnit(world?.meta) / (state.vScale || 1),
-  // By an ice wall: boats stay off its foot, and no slope is read across it
+  // By an ice wall: boats stay off its foot, no slope is read across it, and no rider steps over it
   obstacle: (x, z) => wallDepth(atlas, x, z),
+  walled: (ax, az, bx, bz) => wallBetween(atlas, ax, az, bx, bz),
   footing: (x, z, fromX, fromZ) =>
     wallBetween(atlas, x, z, fromX, fromZ) ? sampleHeight(fromX, fromZ) : sampleHeight(x, z),
 };
@@ -386,6 +387,8 @@ const player = {
   // Forward speed kept from a glider let go of in mid-air, along carryHeading, dying away
   carry: 0,
   carryHeading: 0,
+  // In a jump that left the sea, which does not count as height against an ice wall
+  seaJump: false,
   // Sitting on the ground (X); `swimming` is last frame's, to refuse a sit in deep water
   sitting: false,
   swimming: false,
@@ -2843,19 +2846,18 @@ function updateMovement(dt) {
     camera.lookAt(eye.clone().add(lookDir));
   } else {
     const target = new THREE.Vector3(player.pos.x, player.pos.y + 4.2, player.pos.z);
-    let dist = Math.max(camRig.dist, vehicles.viewDistance); // a ship needs more room than a person
-    // On the sea by an ice wall, come nearer rather than jump to the top of the wall behind. The
-    // whole line of sight is looked along: a camera far inland is past where the wall is known
-    const atSea = wallSideAt(atlas, player.pos.x, player.pos.z) === 'sea';
-    const inWall = () => {
-      for (let d = dist; d > 0; d -= 3) {
-        const x = target.x + Math.sin(camRig.yaw) * Math.cos(camRig.pitch) * d;
-        const z = target.z + Math.cos(camRig.yaw) * Math.cos(camRig.pitch) * d;
-        if (target.y + Math.sin(camRig.pitch) * d < wallHeight(atlas, x, z) * state.vScale) return true;
-      }
-      return false;
-    };
-    while (atSea && dist > 6 && inWall()) dist = Math.max(6, dist - 2);
+    // a ship needs more room than a person, and by an ice wall the camera comes in front of it
+    const dist = clearSight(
+      atlas,
+      target.x,
+      target.y,
+      target.z,
+      camRig.yaw,
+      camRig.pitch,
+      Math.max(camRig.dist, vehicles.viewDistance),
+      vehicles.cameraFloor,
+      state.vScale
+    );
     const hDist = Math.cos(camRig.pitch) * dist;
     const vDist = Math.sin(camRig.pitch) * dist;
     const camPos = new THREE.Vector3(
@@ -2873,15 +2875,14 @@ function updateMovement(dt) {
 /** One step on foot: resolveWalk, but from the water not up an ice wall; along it if one can. */
 function footStep(nextX, nextZ) {
   const { x, z } = player.pos;
-  // The sea's surface is as low as a swimmer is measured from
-  const y = Math.max(player.pos.y, 0);
   for (const [tx, tz] of [[nextX, nextZ], [nextX, z], [x, nextZ]]) {
-    if (!stopsAtWall(atlas, x, z, tx, tz, y, state.vScale)) return resolveWalk(x, z, tx, tz);
+    if (!stopsAtWall(atlas, x, z, tx, tz, player.pos.y, state.vScale, player.seaJump)) return resolveWalk(x, z, tx, tz);
   }
   return { x, z, blocked: false };
 }
 
 function updateOnFoot(dt, forwardInput, rightInput, sprint) {
+  if (player.grounded) player.seaJump = false;
   const fromSide = wallSideAt(atlas, player.pos.x, player.pos.z);
   const slopeDeg = sampleSlopeDeg(player.pos.x, player.pos.z);
   const m = sampleMasks(player.pos.x, player.pos.z);
@@ -2928,8 +2929,9 @@ function updateOnFoot(dt, forwardInput, rightInput, sprint) {
   if (keys.has(' ') && player.grounded && !player.sitting) {
     player.velY = 22;
     player.grounded = false;
+    player.seaJump = fromSide === 'sea';
   }
-  // Off the top of an ice wall: a fall, carried forward clear of the face drawn out to sea
+  // Off the top of an ice wall: a fall, carried clear of the face drawn out to sea
   const drop = {
     fromSide,
     toSide: wallSideAt(atlas, player.pos.x, player.pos.z),
@@ -2939,8 +2941,10 @@ function updateOnFoot(dt, forwardInput, rightInput, sprint) {
   if (player.grounded && fallsOffIce(drop)) {
     player.grounded = false;
     player.velY = 0;
-    player.carry = WALK_SPEED;
-    player.carryHeading = player.yaw;
+    const { x, z } = player.pos;
+    const fall = fallCarry(atlas, x, z, player.yaw, player.pos.y - floorY);
+    player.carry = fall.carry;
+    player.carryHeading = fall.heading;
   }
   // Let go of a glider in the air: still flying forward, slowing until the fall is straight down
   if (!player.grounded && player.carry > 0) {
@@ -3050,6 +3054,7 @@ function leaveVehicle(opts) {
   player.yaw = out.heading;
   player.velY = out.vy;
   player.grounded = !out.airborne;
+  player.seaJump = false;
   player.carry = out.airborne ? out.speed || 0 : 0;
   player.carryHeading = out.heading;
   explorer.visible = state.camMode !== 'first';

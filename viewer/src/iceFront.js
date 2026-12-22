@@ -17,7 +17,7 @@
  */
 import { iceCoverFromAlpha } from './iceShading.js';
 import { ATLAS_TILES, sampleAtlasHeight, sampleAtlasWallTop, wallSideAt } from './seamAtlas.js';
-import { NOT_SEA_MASK, underSea } from './vehiclePhysics.js';
+import { CARRY_BRAKE, CARRY_DRAG, GRAVITY, NOT_SEA_MASK, WALK_SPEED, underSea } from './vehiclePhysics.js';
 
 /** A shore cell is a front when there is ice this many cells around it (a square). The cell at
  *  the water cannot decide alone: its fraction is blended with the sea beside it. Any wider and
@@ -48,6 +48,9 @@ const FACE_REACH = 4; // units out to sea of the line that the face is drawn, ab
 const STOP_RISE = 2.5; // a higher step than this out of the water cannot be taken
 const FALL_DROP = 1.5; // a longer drop than this off the ice is a fall
 const BOAT_STRIP = 8; // units off the line that a boat may not enter
+const FALL_CLEAR = 5.5; // units off the line that a fall off the top is carried to, past the face
+const NEAR_BUCKET = BOAT_STRIP + 2 * POINT_STEP; // no segment within BOAT_STRIP starts further off
+const SIGHT_STEP = 3; // units between the points looked at along the camera's line of sight
 
 // What a cell is
 const SEA = 0;
@@ -660,30 +663,56 @@ export function addIceFronts(atlas) {
   return atlas;
 }
 
-/**
- * The nearest point of a front line to world XZ, if nearer than BOAT_STRIP: how far off it is and
- * the wall's top there. Else {distance: BOAT_STRIP, top: 0}.
- */
-function nearestWall(atlas, x, z) {
-  const reach = BOAT_STRIP + 2 * POINT_STEP; // no segment this near starts further off
-  let least = BOAT_STRIP * BOAT_STRIP;
-  let top = 0;
-  for (const line of atlas.front.lines) {
+const segmentIndexes = new WeakMap();
+const bucketKey = (cx, cz) => (cx + 0x8000) * 0x10000 + (cz + 0x8000);
+
+/** The segments of the front lines, [line, from, to], by the square that their end `from` is in.
+ *  Built once for a front: there are thousands, and the camera asks many times a frame. */
+function segmentsOf(front) {
+  let index = segmentIndexes.get(front);
+  if (index) return index;
+  index = new Map();
+  for (const line of front.lines) {
     const count = line.x.length;
     for (let i = 0, j = line.closed ? count - 1 : 0; i < count; j = i++) {
-      const ax = line.x[i] - x;
-      const az = line.z[i] - z;
-      if (ax > reach || ax < -reach || az > reach || az < -reach) continue;
-      const dx = line.x[j] - line.x[i];
-      const dz = line.z[j] - line.z[i];
-      const t = Math.min(1, Math.max(0, -(ax * dx + az * dz) / (dx * dx + dz * dz || 1)));
-      const square = (ax + dx * t) ** 2 + (az + dz * t) ** 2;
-      if (square >= least) continue;
-      least = square;
-      top = line.top[i] + (line.top[j] - line.top[i]) * t;
+      const key = bucketKey(Math.floor(line.x[i] / NEAR_BUCKET), Math.floor(line.z[i] / NEAR_BUCKET));
+      if (!index.has(key)) index.set(key, []);
+      index.get(key).push([line, i, j]);
     }
   }
-  return { distance: Math.sqrt(least), top };
+  segmentIndexes.set(front, index);
+  return index;
+}
+
+/**
+ * The nearest point of a front line to world XZ, if nearer than BOAT_STRIP: how far off it is,
+ * the wall's top there and the way out to sea. Else {distance: BOAT_STRIP, top: 0, nx: 0, nz: 0}.
+ */
+function nearestWall(atlas, x, z) {
+  const index = segmentsOf(atlas.front);
+  const cx = Math.floor(x / NEAR_BUCKET);
+  const cz = Math.floor(z / NEAR_BUCKET);
+  let least = BOAT_STRIP * BOAT_STRIP;
+  const found = { distance: BOAT_STRIP, top: 0, nx: 0, nz: 0 };
+  for (let dx = -1; dx <= 1; dx++) {
+    for (let dz = -1; dz <= 1; dz++) {
+      for (const [line, i, j] of index.get(bucketKey(cx + dx, cz + dz)) ?? []) {
+        const ax = line.x[i] - x;
+        const az = line.z[i] - z;
+        const sx = line.x[j] - line.x[i];
+        const sz = line.z[j] - line.z[i];
+        const t = Math.min(1, Math.max(0, -(ax * sx + az * sz) / (sx * sx + sz * sz || 1)));
+        const square = (ax + sx * t) ** 2 + (az + sz * t) ** 2;
+        if (square >= least) continue;
+        least = square;
+        found.distance = Math.sqrt(square);
+        found.top = line.top[i] + (line.top[j] - line.top[i]) * t;
+        found.nx = line.nx[i];
+        found.nz = line.nz[i];
+      }
+    }
+  }
+  return found;
 }
 
 /** The raw height of the ice standing at world XZ by a wall: the ground on the land side, and the
@@ -702,10 +731,14 @@ export function wallHeight(atlas, x, z) {
  * such a face.
  *
  * @param {number} y  the walker's height as drawn, which is raw height x vScale
+ * @param {boolean} [seaJump]  in a jump from the sea: measured from the surface until it lands, or
+ *        a jump would take one up a wall, the higher the more the heights are squeezed
  */
-export function stopsAtWall(atlas, x, z, nx, nz, y, vScale) {
+export function stopsAtWall(atlas, x, z, nx, nz, y, vScale, seaJump = false) {
   if (wallSideAt(atlas, x, z) !== 'sea') return false;
-  if (!(wallHeight(atlas, nx, nz) - y / vScale > STOP_RISE)) return false;
+  // A swimmer floats a little under the surface: measured from the surface all the same
+  const from = seaJump ? 0 : Math.max(y, 0) / vScale;
+  if (!(wallHeight(atlas, nx, nz) - from > STOP_RISE)) return false;
   // Under the face already, one may always go further out or along it
   return wallSideAt(atlas, nx, nz) === 'ice' || nearestWall(atlas, nx, nz).distance < nearestWall(atlas, x, z).distance;
 }
@@ -727,4 +760,45 @@ export function wallBetween(atlas, ax, az, bx, bz) {
 export function wallDepth(atlas, x, z) {
   if (wallSideAt(atlas, x, z) !== 'sea') return 0;
   return BOAT_STRIP - nearestWall(atlas, x, z).distance;
+}
+
+/**
+ * How someone who has walked off the top at (x, z) is carried as they fall: on the way they were
+ * walking, with as much more out to sea as it takes to come down clear of the drawn face.
+ *
+ * @param {number} yaw  the way they were walking, atan2(dx, dz)
+ * @param {number} drop  how far there is to fall, as drawn
+ * @returns {{carry: number, heading: number}} for decayCarry
+ */
+export function fallCarry(atlas, x, z, yaw, drop) {
+  const { distance, nx, nz } = nearestWall(atlas, x, z);
+  const time = Math.sqrt((2 * drop) / GRAVITY);
+  // The outward speed that, dragged as decayCarry drags it, gets there in that time
+  const least = (FALL_CLEAR - distance + (CARRY_BRAKE * time * time) / 2) / (time - (CARRY_DRAG * time * time) / 2);
+  const vx = Math.sin(yaw) * WALK_SPEED;
+  const vz = Math.cos(yaw) * WALK_SPEED;
+  const short = least - (vx * nx + vz * nz);
+  if ((nx === 0 && nz === 0) || !(short > 0)) return { carry: WALK_SPEED, heading: yaw };
+  return { carry: Math.hypot(vx + nx * short, vz + nz * short), heading: Math.atan2(vx + nx * short, vz + nz * short) };
+}
+
+/**
+ * How far out the chase camera may go from (tx, ty, tz), for someone on the sea by a wall: it
+ * comes in front of the ice rather than jump to the top of it. The whole line of sight is looked
+ * along, as a camera far inland is past where the wall is known.
+ *
+ * @param {number} dist  where it would like to be
+ * @param {number} floor  the nearest it may come
+ * @returns {number} between the two; `dist` where nothing is in the way
+ */
+export function clearSight(atlas, tx, ty, tz, yaw, pitch, dist, floor, vScale) {
+  if (!(dist > floor) || wallSideAt(atlas, tx, tz) !== 'sea') return dist;
+  const points = Math.ceil(dist / SIGHT_STEP);
+  for (let i = 1; i <= points; i++) {
+    const d = (dist * i) / points;
+    const x = tx + Math.sin(yaw) * Math.cos(pitch) * d;
+    const z = tz + Math.cos(yaw) * Math.cos(pitch) * d;
+    if (ty + Math.sin(pitch) * d < wallHeight(atlas, x, z) * vScale) return Math.max(floor, (dist * (i - 1)) / points);
+  }
+  return dist;
 }

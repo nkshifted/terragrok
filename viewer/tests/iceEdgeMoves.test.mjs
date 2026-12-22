@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { addIceFronts, fallsOffIce, stopsAtWall, wallBetween, wallDepth, wallHeight } from '../src/iceFront.js';
+import { addIceFronts, clearSight, fallCarry, fallsOffIce, stopsAtWall, wallBetween, wallDepth, wallHeight } from '../src/iceFront.js';
 import { buildSeamAtlas, prepareTileSlot, sampleAtlasHeight, tileKey, wallSideAt } from '../src/seamAtlas.js';
-import { createVehicleState, stepVehicle } from '../src/vehiclePhysics.js';
+import { WALK_SPEED, createVehicleState, decayCarry, stepDownSpot, stepVehicle, summonSpot } from '../src/vehiclePhysics.js';
 
 const SPAN = 600;
 const N = 128; // 4.7-unit cells, as Earth's
@@ -44,8 +44,9 @@ const terrain = {
   move: (x, z, nx, nz) => ({ x: nx, z: nz, blocked: false }),
   seaMetresPerUnit: () => 20,
   obstacle: (x, z) => wallDepth(atlas, x, z),
+  walled: (ax, az, bx, bz) => wallBetween(atlas, ax, az, bx, bz),
   footing: (x, z, fromX, fromZ) =>
-    wallBetween(atlas, x, z, fromX, fromZ) ? terrain.height(fromX, fromZ) : terrain.height(x, z),
+    terrain.walled(x, z, fromX, fromZ) ? terrain.height(fromX, fromZ) : terrain.height(x, z),
 };
 
 function run(s, input, seconds) {
@@ -172,4 +173,103 @@ test('a car driven off the top is lost', () => {
   assert.ok(flew, 'it went airborne');
   assert.equal(s.swamped, true);
   assert.ok(s.x > LINE && s.y < 0, `ended ${s.x - LINE} off the line at ${s.y}`);
+});
+
+/** The shelf with its front lowered to 4 raw, as a wall is where it comes down beside rock. */
+function lowShelf() {
+  const low = shelfAtlas();
+  for (let i = 0; i < low.heights.length; i++) if (low.heights[i] > 4) low.heights[i] = 4;
+  for (const line of low.front.lines) line.top.fill(4);
+  return low;
+}
+
+// The explorer's jump from the water (main.js): launched at 22 from 0.4 under, gravity 58
+const APEX = -0.4 + 22 ** 2 / (2 * 58);
+
+test('a jump from the water does not get over a wall, at any vertical scale', () => {
+  for (const [name, wall] of [['lowest', shelfAtlas()], ['low', lowShelf()]]) {
+    for (const vScale of [0.5, 1, 2]) {
+      const what = `${name} wall at ${vScale}`;
+      assert.equal(stopsAtWall(wall, LINE + 4.6, 0, LINE + 3.6, 0, APEX, vScale, true), true, what);
+      assert.equal(stopsAtWall(wall, LINE + 0.3, 0, LINE - 0.3, 0, APEX, vScale, true), true, what);
+    }
+  }
+});
+
+test('what comes down from above a wall is not stopped by it', () => {
+  for (const vScale of [0.5, 1, 2]) {
+    assert.equal(stopsAtWall(atlas, LINE + 0.3, 0, LINE - 0.3, 0, (TOP + 3) * vScale, vScale), false);
+    assert.equal(stopsAtWall(atlas, LINE + 4.6, 0, LINE + 3.6, 0, (TOP + 3) * vScale, vScale), false);
+  }
+});
+
+// heading 0 is south (+z), so a rider's left (heading + 90 degrees) is then east, out to sea
+test('getting off beside the edge steps down on the inland side', () => {
+  const south = stepDownSpot(terrain, createVehicleState('jeep', LINE - 2, 0, 0, terrain));
+  assert.ok(Math.abs(south.x - (LINE - 6.5)) < 1e-6, `at ${south.x - LINE}`);
+  const north = stepDownSpot(terrain, createVehicleState('horse', LINE - 2, 0, Math.PI, terrain));
+  assert.ok(Math.abs(north.x - (LINE - 6.5)) < 1e-6, `left was inland: at ${north.x - LINE}`);
+});
+
+test('with a wall on both sides the rider gets off where the vehicle is', () => {
+  const s = createVehicleState('jeep', LINE - 2, 3, 0, terrain);
+  assert.deepEqual(stepDownSpot({ ...terrain, walled: () => true }, s), { x: s.x, z: s.z });
+});
+
+/** Where a walk off the edge comes down: main.js's fall, with no key held after the edge. */
+function land(yaw, drop, dt) {
+  let x = LINE + 0.3;
+  let z = 0;
+  let { carry, heading } = fallCarry(atlas, x, z, yaw, drop);
+  for (let y = drop, velY = 0; y > 0; ) {
+    const next = decayCarry(carry, dt);
+    x += Math.sin(heading) * ((carry + next) / 2) * dt;
+    z += Math.cos(heading) * ((carry + next) / 2) * dt;
+    carry = next;
+    velY -= 58 * dt;
+    y += velY * dt;
+  }
+  return { out: x - LINE, along: z };
+}
+
+test('a walk off the edge at any angle comes down clear of the face', () => {
+  for (const degrees of [0, 45, 70, 85, 90, -80]) {
+    const yaw = EAST - (degrees * Math.PI) / 180;
+    for (const drop of [1.2, 4, 9.2, 40]) {
+      for (const dt of [1 / 60, 0.05]) {
+        const { out, along } = land(yaw, drop, dt);
+        assert.ok(out > 4.5, `${degrees} degrees, ${drop} down, ${dt}: ${out} out`);
+        if (degrees !== 0) assert.ok(along * Math.sign(degrees) > 0, 'still going the way they walked');
+      }
+    }
+  }
+});
+
+test('a walk straight off a tall wall is left as it is', () => {
+  const { carry, heading } = fallCarry(atlas, LINE + 0.3, 0, EAST, 20);
+  assert.ok(Math.abs(carry - WALK_SPEED) < 1e-6 && Math.abs(heading - EAST) < 1e-6, `${carry} ${heading}`);
+});
+
+test('the camera comes in front of a wall, no nearer than it may', () => {
+  // Swimming 8 off, looking out to sea: the camera is westwards, over the wall
+  const west = -Math.PI / 2;
+  const sight = (out, dist, floor, pitch = 0.02) => clearSight(atlas, LINE + out, 3.8, 0, west, pitch, dist, floor, 1);
+  assert.equal(sight(8, 30, 6), 6);
+  assert.equal(sight(8, 30, 12), 12);
+  assert.ok(sight(20, 30, 6) <= 16 && sight(20, 30, 6) > 10, `${sight(20, 30, 6)}`);
+  assert.ok(sight(12, 120, 6) <= 8, 'a camera far inland, past the marks');
+  assert.equal(sight(8, 30, 6, 1.35), 30, 'looking down over the top');
+  assert.equal(sight(60, 30, 6), 30, 'short of the wall');
+  assert.equal(sight(8, 62, 62), 62, 'never further out than asked');
+  assert.equal(clearSight(null, 0, 3.8, 0, west, 0.02, 30, 6, 1), 30);
+});
+
+test('a boat summoned at the foot of a wall is clear of it and does not point into it', () => {
+  for (const out of [4, -20]) {
+    const spot = summonSpot('boat', terrain, LINE + out, 0, WEST);
+    assert.equal(spot.ok, true);
+    assert.equal(wallDepth(atlas, spot.x, spot.z), 0, `${spot.x - LINE} out`);
+    assert.equal(wallDepth(atlas, spot.x + Math.sin(spot.heading) * 6, spot.z + Math.cos(spot.heading) * 6), 0, 'its bow');
+  }
+  assert.equal(summonSpot('boat', terrain, LINE + 100, 0, WEST).heading, WEST, 'as asked where there is room');
 });
