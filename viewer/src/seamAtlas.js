@@ -503,6 +503,26 @@ function mixOnSide(field, at, front, inland) {
  *  outside the atlas. */
 export function sampleAtlasHeight(atlas, x, z) {
   if (!atlas) return null;
+  if (atlas.front) return heightByFront(atlas, x, z);
+  // Written out, not by cornersAt and mix: this runs many times a frame, on every world
+  const { meta, heights } = atlas;
+  const W = meta.size;
+  const { fx, fz } = atlasCoords(meta, x, z);
+  if (fx < -0.5 || fz < -0.5 || fx > W - 0.5 || fz > W - 0.5) return null;
+  const cx = Math.min(W - 1, Math.max(0, fx));
+  const cz = Math.min(W - 1, Math.max(0, fz));
+  const x0 = Math.floor(cx);
+  const z0 = Math.floor(cz);
+  const x1 = Math.min(W - 1, x0 + 1);
+  const z1 = Math.min(W - 1, z0 + 1);
+  const tx = cx - x0;
+  const tz = cz - z0;
+  const a = heights[z0 * W + x0] * (1 - tx) + heights[z0 * W + x1] * tx;
+  const b = heights[z1 * W + x0] * (1 - tx) + heights[z1 * W + x1] * tx;
+  return a * (1 - tz) + b * tz;
+}
+
+function heightByFront(atlas, x, z) {
   const at = cornersAt(atlas.meta, x, z);
   return at && mixOnSide(atlas.heights, at, atlas.front);
 }
