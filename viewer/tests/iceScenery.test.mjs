@@ -134,3 +134,19 @@ test('a berg is drawn where it is, at its size, its height by the vertical scale
   scenery.setLook({ vScale: 1 });
   assert.equal(ice.scale.y, 1);
 });
+
+test('a berg that has just calved comes up from under the water, and lies still in the end', () => {
+  const scene = new THREE.Scene();
+  const scenery = createIceScenery(scene);
+  const matrix = new THREE.Matrix4();
+  const topAt = (t) => {
+    scenery.setBergs([{ x: 0, z: 0, r: 8, h: 6, seed: 0.3, born: 100, scale: 1 }], t);
+    drawn(scene)[0].getMatrixAt(0, matrix);
+    return new THREE.Vector3(0, 1, 0).applyMatrix4(matrix).y;
+  };
+  assert.ok(topAt(100) < 0, 'hidden at first');
+  let most = 0;
+  for (let t = 100; t < 104; t += 0.05) most = Math.max(most, topAt(t));
+  assert.ok(most > 6.2 && most < 9, `up to ${most}`);
+  assert.ok(Math.abs(topAt(115) - 6) < 0.05);
+});

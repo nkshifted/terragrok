@@ -146,8 +146,34 @@ test('a melting berg is a smaller obstacle, and one that has gone is none', () =
 test('the oldest goes first', () => {
   const field = createBergField({ isSea: open });
   for (let n = 0; n < 30; n += 3) field.add([0, 1, 2].map((k) => calved({ x: (n + k) * 50, born: n + k })));
-  const born = field.list(30).map((b) => b.born);
+  field.step(1, 30);
+  field.step(16, 46);
+  const born = field.list(46).map((b) => b.born);
   assert.deepEqual(born.sort((a, b) => a - b), Array.from({ length: 24 }, (_, i) => i + 6));
+});
+
+test('one too many melts away over 15 seconds, and is a smaller obstacle meanwhile', () => {
+  const field = createBergField({ isSea: open });
+  field.add(Array.from({ length: 24 }, (_, n) => calved({ x: n * 50, born: n })));
+  field.step(1, 100);
+  field.add([calved({ x: 24 * 50, born: 100 })]);
+  const oldest = (now) => {
+    field.step(1, now);
+    return { scale: field.list(now).find((b) => b.born === 0)?.scale, depth: field.obstacle(0, 0) };
+  };
+  assert.equal(field.list(100).length, 25);
+  let before = oldest(100);
+  assert.equal(before.scale, 1);
+  for (let now = 101; now < 115; now++) {
+    const { scale, depth } = oldest(now);
+    assert.ok(scale > 0 && before.scale - scale < 0.1 && scale < before.scale, `${scale} at ${now}`);
+    assert.ok(Math.abs(before.depth - depth - 8 * (before.scale - scale)) < 1, `depth ${depth} at ${now}`);
+    // More calve meanwhile: it does not start again
+    if (now === 105) field.add([calved({ x: 25 * 50, born: 105 })]);
+    before = { scale, depth };
+  }
+  assert.deepEqual(oldest(116), { scale: undefined, depth: 0 });
+  assert.equal(field.list(125).length, 24);
 });
 
 test('a berg does not drift ashore', () => {

@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { VEHICLES, WALK_SPEED, createVehicleState, isWater, seaDepthMetres, stepVehicle, summonSpot } from '../src/vehiclePhysics.js';
+import { VEHICLES, WALK_SPEED, createVehicleState, isWater, pushBoat, seaDepthMetres, stepVehicle, summonSpot } from '../src/vehiclePhysics.js';
 
 /** Terrain from a height function; nothing blocks movement unless `wallX` is set. */
 function world(height, { lake = () => 0, river = () => 0, wallX = Infinity } = {}) {
@@ -461,4 +461,57 @@ test('slopes are read through footing where the terrain has it', () => {
   assert.ok(s.x < -10 && s.blocked === false, `at ${s.x}`);
   const stuck = run(createVehicleState('jeep', -2, 0, -EAST, edge), edge, { throttle: 1 }, 1);
   assert.equal(stuck.blocked, 'terrain');
+});
+
+const PUSH_EAST = { y: 1, tiltX: 0, tiltZ: 0.2, pushX: 3, pushZ: 0.5 };
+
+/** Push a vehicle for `seconds`, and give the most that it was inside an obstacle. */
+function pushed(s, terrain, seconds, swell = PUSH_EAST) {
+  let depth = terrain.obstacle?.(s.x, s.z) ?? 0;
+  for (let i = 0; i < seconds / DT; i++) {
+    pushBoat(s, swell, DT, terrain);
+    assert.ok(isWater(terrain, s.x, s.z, true), `out of the water at ${s.x}`);
+    const now = terrain.obstacle?.(s.x, s.z) ?? 0;
+    assert.ok(now <= depth, `${now} inside at ${s.x}, after ${depth}`);
+    depth = now;
+  }
+  return s;
+}
+
+test('swell nudges a boat but never ashore', () => {
+  const shore = world((x) => (x < 20 ? -5 : 5));
+  for (const kind of ['boat', 'canoe']) {
+    const free = pushed(createVehicleState(kind, 0, 0, 0, shore), shore, 1);
+    assert.ok(Math.abs(free.x - 3) < 1e-6 && Math.abs(free.z - 0.5) < 1e-6, `${kind} to ${free.x}, ${free.z}`);
+    assert.deepEqual([free.y, free.speed, free.heading], [0, 0, 0]);
+    // Toward a shore, a wall and the end of the loaded world, for a minute
+    for (const terrain of [shore, FOOTED, world(() => -5, { wallX: 20 })]) {
+      const s = pushed(createVehicleState(kind, 0, 0, 0, terrain), terrain, 60);
+      assert.ok(s.x > 19 && s.x <= 20, `${kind} at ${s.x}`);
+    }
+    // Inside an obstacle already, as when a berg has come up under it: out, but not further in
+    assert.equal(pushed(createVehicleState(kind, 25, 0, 0, FOOTED), FOOTED, 5).x, 25);
+    const out = pushed(createVehicleState(kind, 25, 0, 0, FOOTED), FOOTED, 5, { ...PUSH_EAST, pushX: -3 });
+    assert.ok(out.x < 11, `${kind} at ${out.x}`);
+  }
+});
+
+test('swell does not move a land vehicle or a glider', () => {
+  for (const kind of ['jeep', 'horse', 'glider']) {
+    for (const terrain of [FLAT, world(() => -5)]) {
+      const s = createVehicleState(kind, 0, 0, 0, terrain);
+      const before = { ...s };
+      pushBoat(s, PUSH_EAST, 1, terrain);
+      assert.deepEqual(s, before);
+    }
+  }
+});
+
+test('no swell function, no change', () => {
+  const s = createVehicleState('boat', 0, 0, 0, FOOTED);
+  const before = { ...s };
+  pushBoat(s, undefined, 1, FOOTED);
+  pushBoat(s, { ...PUSH_EAST, pushX: 0, pushZ: 0 }, 1, FOOTED);
+  pushBoat(s, PUSH_EAST, 0, FOOTED);
+  assert.deepEqual(s, before);
 });

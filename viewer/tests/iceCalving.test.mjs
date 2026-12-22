@@ -235,24 +235,48 @@ test('the swell pushes outwards, tilts with the water, and is gone after 30 s', 
   for (let r = 0; r < 800; r += 1) assert.equal(calving.swellAt(slab.x, slab.z - r).y, 0);
 });
 
-test('swell is bounded', () => {
-  // The widest slab, at its splash. Slabs are at least 45 s apart and a ring lasts 30, so no two
-  // rings are ever on the water at once; one alone is steeper and faster than the limits.
-  const calving = createCalving({ random: () => 0.999 });
-  const { slab } = until(calving, 'splash', context());
-  assert.ok(slab.width > 39);
+/** The most that the water tilts and pushes off a straight front in the `seconds` to come. */
+function worstSwell(calving, seconds) {
   let tilt = 0;
   let push = 0;
-  for (let t = 0; t < 1; t += DT) {
+  for (let t = 0; t < seconds; t += DT) {
     calving.step(DT, context({ active: false }));
-    for (let r = 0; r < 40; r += 0.25) {
-      const s = calving.swellAt(slab.x + r * 0.6, slab.z - r * 0.8);
-      tilt = Math.max(tilt, Math.hypot(s.tiltX, s.tiltZ));
-      push = Math.max(push, Math.hypot(s.pushX, s.pushZ));
+    for (let x = 0; x <= 1000; x += 4) {
+      for (const z of [-2, -20, -50]) {
+        const s = calving.swellAt(x, z);
+        tilt = Math.max(tilt, Math.hypot(s.tiltX, s.tiltZ));
+        push = Math.max(push, Math.hypot(s.pushX, s.pushZ));
+      }
     }
   }
-  assert.ok(tilt <= 0.35 + 1e-9 && tilt > 0.34, `tilt ${tilt}`);
-  assert.ok(push <= 3 + 1e-9 && push > 2.9, `push ${push}`);
+  return { tilt, push };
+}
+
+test('swell is bounded, where rings overlap too', () => {
+  // Left alone, slabs are at least 45 s apart and a ring lasts 30: only when made to do several
+  // overlap. Every slab here is of the widest.
+  const make = () => createCalving({ random: () => 0.999 });
+  const one = make();
+  assert.ok(until(one, 'splash', context()).slab.width > 39);
+  const alone = worstSwell(one, 6);
+  const three = make();
+  for (let n = 0; n < 3; n++) {
+    three.breakSoon();
+    assert.deepEqual(three.step(DT, context()).map((e) => e.type), ['crack']);
+  }
+  run(three, 3, context({ active: false }));
+  assert.equal(three.rings.length, 3);
+  const together = worstSwell(three, 6);
+  assert.ok(alone.tilt < 0.35 && alone.push > 2, `alone ${alone.tilt}, ${alone.push}`);
+  assert.ok(together.tilt <= 0.35 + 1e-9 && together.tilt > 0.349, `tilt ${together.tilt}`);
+  assert.ok(together.push <= 3 + 1e-9 && together.push > 2.999, `push ${together.push}`);
+});
+
+test('made to break, a slab does at once, and the next is not brought nearer', () => {
+  const calving = make();
+  calving.breakSoon();
+  assert.equal(cracks(calving.step(DT, context())).length, 1);
+  assert.equal(cracks(run(calving, 44, context())).length, 0);
 });
 
 test('a notch closes only out of view', () => {

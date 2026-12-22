@@ -14,7 +14,7 @@
 
 /** Rows of a face, from FOOT to the ground's height. */
 export const FACE_ROWS = 7;
-const FOOT = -1.5; // height of the lowest row: under the swell
+export const FOOT = -1.5; // height of the lowest row: under the swell
 const NEAREST = 1; // units from the line out to the face
 const FARTHEST = 4.5;
 const FULL_DEPTH_TOP = 6; // a lower wall than this is less rugged, and so keeps to its line
@@ -56,7 +56,7 @@ export function periodicNoise(x, z, cell, span) {
 }
 
 /** How far out to sea of the line the face stands, in row r of the column off (x, z). */
-function faceOut(x, z, r, top, span) {
+export function faceOut(x, z, r, top, span) {
   const bays = periodicNoise(x, z, 40, span) * 0.4 + periodicNoise(x, z, 12, span) * 0.3;
   const pillars = periodicNoise(x, z, 4, span) * 0.3;
   // Each row its own ledges, a little
@@ -72,7 +72,7 @@ function faceOut(x, z, r, top, span) {
  * @param {number} opts.span  a tile's width: noise repeats after it
  * @returns {{position: Float32Array, normal: Float32Array, face: Float32Array, along: Float32Array, index: Uint32Array, faceCount: number}}
  *        `face`, two numbers a vertex: height above the water as a share of the wall (on the cap, 1
- *        at its edge and 0 from the line inland), then 1 on the face and the blocks, 0 on the cap.
+ *        at its edge and 0 from the line inland), then 1 on the face, 2 on the blocks, 0 on the cap.
  *        `along`: x, z of the front point the vertex belongs to. The first `faceCount` of `index`
  *        are the faces and blocks, the rest the caps.
  */
@@ -254,7 +254,7 @@ function addBlocks({ lines, heightAt, span, vertex, index }) {
         const angle = turn + ((k & 3) * Math.PI) / 2;
         const r = half * (up ? 0.75 : 1.15) * (0.75 + 0.5 * random(10 + k));
         const y = up ? height * (0.6 + 0.6 * random(20 + k)) : -1;
-        corner.push(vertex(bx + Math.cos(angle) * r, y, bz + Math.sin(angle) * r, up, 1, bx, bz));
+        corner.push(vertex(bx + Math.cos(angle) * r, y, bz + Math.sin(angle) * r, up, 2, bx, bz));
       }
       for (let k = 0; k < 4; k++) {
         const m = (k + 1) & 3;

@@ -16,7 +16,7 @@
  */
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
-import { VEHICLES, createVehicleState, findNearby, stepDownSpot, stepVehicle, summonSpot } from './vehiclePhysics.js';
+import { VEHICLES, createVehicleState, findNearby, pushBoat, stepDownSpot, stepVehicle, summonSpot } from './vehiclePhysics.js';
 
 const mat = (color, extra = {}) => new THREE.MeshStandardMaterial({ color, roughness: 0.82, flatShading: true, ...extra });
 
@@ -497,14 +497,26 @@ const MOUNT_RANGE = 14;
  * @param {object} opts
  * @param {THREE.Scene} opts.scene
  * @param {{height: Function, lake: Function, move: Function}} opts.terrain  see vehiclePhysics.js
+ * @param {(x: number, z: number) => object} [opts.swell]  what a calving's swell does to the water
+ *        there, as iceCalving.js's swellAt: boats ride on it, and are nudged along
  */
-export function createVehicles({ scene, terrain }) {
+export function createVehicles({ scene, terrain, swell }) {
   let model = null;
   let state = null;
   let riding = false;
   const seatWorld = new THREE.Vector3();
+  const tiltAxis = new THREE.Vector3();
+  const tilt = new THREE.Quaternion();
 
-  function pose(t = 0, dt = 0) {
+  /** Have the swell carry a boat along, and give what it does to the water there; else null. */
+  function rideSwell(dt) {
+    if (!swell || VEHICLES[state.kind].medium !== 'water') return null;
+    pushBoat(state, swell(state.x, state.z), dt, terrain);
+    return swell(state.x, state.z);
+  }
+
+  /** Put the drawn vehicle where its state is, on the water as `water` has it (see rideSwell). */
+  function pose(t = 0, dt = 0, water = null) {
     const g = model.group;
     g.position.set(state.x, state.y, state.z);
     // A model whose jump clip tips its own body does not also take the physics' tilt in the air
@@ -515,6 +527,12 @@ export function createVehicles({ scene, terrain }) {
     }
     g.rotation.set(pitch, state.heading + Math.PI, -state.roll, 'YXZ');
     model.animate(state, dt, t);
+    if (water) {
+      g.position.y += water.y;
+      const angle = Math.hypot(water.tiltX, water.tiltZ);
+      // The tilt is about the world's axes, whichever way the boat faces
+      if (angle > 0) g.quaternion.premultiply(tilt.setFromAxisAngle(tiltAxis.set(water.tiltX, 0, water.tiltZ).divideScalar(angle), angle));
+    }
     g.updateMatrixWorld(true);
   }
 
@@ -655,13 +673,18 @@ export function createVehicles({ scene, terrain }) {
     update(dt, input, t) {
       if (!state) return null;
       if (!riding) {
-        pose(t, dt); // a parked boat keeps bobbing
+        pose(t, dt, rideSwell(dt)); // a parked boat keeps bobbing
         return null;
       }
       state.steer = input.steer;
       const turned = stepVehicle(state, input, dt, terrain);
-      pose(t, dt);
+      pose(t, dt, rideSwell(dt));
       return { turned, landed: state.landed, swamped: state.swamped };
+    },
+
+    /** Out of the swell: for a view that does not update it, or a boat would stay tipped there. */
+    settle() {
+      if (state) pose();
     },
 
     /** The same place on another map (mapSwitch.js): move to (x, z) and turn, keeping the speed. */

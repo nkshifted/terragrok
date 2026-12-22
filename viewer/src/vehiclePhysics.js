@@ -271,6 +271,22 @@ function stoppedByObstacle(s, terrain, nx, nz) {
   return !s.held;
 }
 
+/**
+ * Push a boat along with the swell (iceCalving.js's swellAt, or nothing), but never out of the
+ * water, off the loaded world, or into an obstacle. Its speed and heading are its own.
+ */
+export function pushBoat(s, swell, dt, terrain) {
+  const cfg = VEHICLES[s.kind];
+  if (cfg.medium !== 'water' || !swell || !(dt > 0) || (swell.pushX === 0 && swell.pushZ === 0)) return;
+  const x = s.x + swell.pushX * dt;
+  const z = s.z + swell.pushZ * dt;
+  if (!isWater(terrain, x, z, cfg.rivers) || terrain.move(s.x, s.z, x, z).blocked) return;
+  const depth = terrain.obstacle?.(x, z) ?? 0;
+  if (depth > 0 && depth > terrain.obstacle(s.x, s.z)) return;
+  s.x = x;
+  s.z = z;
+}
+
 function stepWater(s, cfg, input, dt, terrain) {
   if (s.speed !== 0) {
     const dist = s.speed * dt;

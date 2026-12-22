@@ -37,7 +37,7 @@ function vertices({ position, face, along }) {
     y: position[i * 3 + 1],
     z: position[i * 3 + 2],
     share: face[i * 2],
-    onFace: face[i * 2 + 1] === 1,
+    onFace: face[i * 2 + 1] > 0,
     ax: along[i * 2],
     az: along[i * 2 + 1],
   }));

@@ -32,6 +32,7 @@ import { CHARACTER_PRESETS, createCharacter } from './character.js';
 import { createVehicles } from './vehicles.js';
 import { LAKE_SWIM_DEPTH, NOT_SEA_MASK, VEHICLES, WALK_SPEED, decayCarry, seaDepthMetres, underSea } from './vehiclePhysics.js';
 import { createBergField } from './icebergs.js';
+import { createCalving } from './iceCalving.js';
 import { clearSight, fallCarry, fallsOffIce, stopsAtWall, wallBetween, wallDepth } from './iceFront.js';
 import {
   buildSeamAtlas,
@@ -86,7 +87,11 @@ const volcanoFx = createVolcanoFx(scene);
 // The walls at the ice fronts (iceFront.js), when the atlas has any
 const iceScenery = createIceScenery(scene);
 // The icebergs off them
-const bergs = createBergField({ isSea: (x, z) => underSea(groundTerrain, x, z) });
+const isOpenSea = (x, z) => underSea(groundTerrain, x, z);
+const bergs = createBergField({ isSea: isOpenSea });
+// The slabs that break off the walls, and the swell they send
+const calving = createCalving();
+if (import.meta.env.DEV) window.__calveNow = () => calving.breakSoon();
 const camera = new THREE.PerspectiveCamera(56, window.innerWidth / window.innerHeight, 0.4, 20000);
 
 // ---------- Streamed chart tiles ----------
@@ -262,7 +267,7 @@ const groundTerrain = {
   footing: (x, z, fromX, fromZ) =>
     wallBetween(atlas, x, z, fromX, fromZ) ? sampleHeight(fromX, fromZ) : sampleHeight(x, z),
 };
-const vehicles = createVehicles({ scene, terrain: groundTerrain });
+const vehicles = createVehicles({ scene, terrain: groundTerrain, swell: calving.swellAt });
 
 
 function setCharacter(index) {
@@ -1351,6 +1356,7 @@ function showIceFront() {
 function dropIceFront() {
   iceScenery.setFront(null);
   bergs.setStanding([]);
+  calving.clear();
   for (const { uniforms } of [terrainMat, waterMat]) {
     uniforms.uEdge.value = blankEdgeTexture();
     uniforms.uHasEdge.value = 0;
@@ -1797,6 +1803,7 @@ function disposeWorldScene() {
   iceScenery.dispose();
   bergs.setStanding([]);
   bergs.clear();
+  calving.clear();
   edgeTex?.dispose();
   edgeTex = null;
   if (terrainMesh) {
@@ -2315,7 +2322,8 @@ function swapWorld(worldId, data, swap) {
   window.history.replaceState(null, '', `${url.pathname}?${url.searchParams.toString()}`);
   homeMeanClimate = swap.meanClimate;
   chartIceFronts.cancel(); // what it is raising is the old map
-  bergs.clear(); // and so are the places of the calved bergs
+  bergs.clear(); // and so are the places of the calved bergs, and of what is breaking off
+  calving.clear();
   tileStream.start(meta, swap.home, swap.staged);
   atlasDirty = false;
   rebuildChart(swap.stitched, swap.win, { farLimit: FAR_TILES_PER_FRAME });
@@ -2423,6 +2431,7 @@ function setCameraMode(mode) {
   } else if (state.camMode !== 'diorama' && mode === 'diorama') {
     camRig.dioramaYaw = camRig.yaw;
     setAutoWalk(false);
+    vehicles.settle();
   }
   // A rider stays aboard while looking at the map: the vehicle waits where it is, and coming
   // back carries on from there. Moving the pin leaves it behind (relocateExplorerTo).
@@ -2756,6 +2765,43 @@ installUnitToggle(
 const elCompassRose = document.getElementById('compass-rose');
 const elCompassHeading = document.getElementById('compass-heading');
 
+const calvingView = new THREE.Vector3();
+
+/** What breaks off the ice walls, and what it leaves. Only by a front, and none in the isometric view. */
+function updateCalving(dt, t) {
+  if (!atlas?.front) return;
+  const { lines } = atlas.front;
+  const view = camera.getWorldDirection(calvingView);
+  const flat = Math.hypot(view.x, view.z) || 1;
+  const happened = calving.step(dt, {
+    player: player.pos,
+    viewX: view.x / flat,
+    viewZ: view.z / flat,
+    lines,
+    active: state.camMode !== 'diorama' && state.styleMode !== 2,
+    now: t,
+  });
+  for (const event of happened) {
+    // The pieces are strewn without looking: some would lie on a shore
+    if (event.type === 'bergs') bergs.add(event.bergs.filter(({ x, z }) => isOpenSea(x, z)));
+  }
+  iceScenery.setCalving(calving, { lines, near: state.camMode === 'diorama' ? camRig.dioramaCenter : player.pos, dt });
+}
+
+const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
+const swellAxis = new THREE.Vector3();
+const swellTurn = new THREE.Quaternion();
+
+/** Aboard a boat in a calving's swell the camera tilts with it, by half as much, and in first person
+ *  rises with it too. Not for those who have asked their system for less motion. */
+function swayCamera() {
+  if (!vehicles.riding || VEHICLES[vehicles.kind].medium !== 'water' || reducedMotion.matches) return;
+  const { y, tiltX, tiltZ } = calving.swellAt(vehicles.state.x, vehicles.state.z);
+  if (state.camMode === 'first') camera.position.y += y;
+  const tilt = Math.hypot(tiltX, tiltZ);
+  if (tilt > 0) camera.quaternion.premultiply(swellTurn.setFromAxisAngle(swellAxis.set(tiltX, 0, tiltZ).divideScalar(tilt), tilt / 2));
+}
+
 function updateMovement(dt) {
   if (!world) return;
   const bounds = worldBounds();
@@ -2883,6 +2929,7 @@ function updateMovement(dt) {
     camera.position.copy(camPos);
     camera.lookAt(target);
   }
+  swayCamera();
 }
 
 const SWIM_ROOM = 1; // units that a swimmer's middle stays off an iceberg
@@ -3018,7 +3065,10 @@ function updateOnFoot(dt, forwardInput, rightInput, sprint) {
   // only 0.4 world units down, yet it is still 8 m of sea)
   const swimming = player.grounded && (inLake || seaDeep);
   player.swimming = swimming;
-  if (swimming) player.sitting = false; // the tide came in
+  if (swimming) {
+    player.sitting = false; // the tide came in
+    explorer.position.y += calving.swellAt(player.pos.x, player.pos.z).y;
+  }
   if (!player.grounded) character.setMotion('jump');
   else if (player.sitting) character.setMotion('sitGround');
   else if (swimming) character.setMotion(moving ? 'swim' : 'tread', sprint ? 1.5 : 1.0);
@@ -3320,6 +3370,7 @@ function animate() {
   if (atlasDirty && !chartLifting) restitchChart();
   else if (farPending) topUpFarTiles();
   bergs.step(dt, t);
+  updateCalving(dt, t);
   updateMovement(dt);
   checkMapSwitch();
   updatePoleMarker(t);

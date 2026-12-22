@@ -2,7 +2,7 @@
  * Calving: when and where a slab breaks off an ice front, the swell that its splash sends out, the
  * bergs it leaves, and when the notch in the wall closes again.
  *
- * Pure JS (no three.js, no DOM) so it is unit-testable under node. iceScenery.js draws it.
+ * Pure JS (no three.js, no DOM) so it is unit-testable under node. calvingScenery.js draws it.
  * Everything is held by place, never by a number of a line or a point: the lines are traced anew
  * when the window of loaded tiles moves.
  *
@@ -12,6 +12,8 @@
  * @typedef {{type: 'crack' | 'fall' | 'splash' | 'bergs', slab: Slab, bergs?: import('./icebergs.js').Berg[]}} CalvingEvent
  * @typedef {{x: number, z: number, width: number, depth: number, age: number, closing: boolean}} Notch
  *        the gap a slab left: depth 1 when fresh, going to 0 once it is closing; age in seconds.
+ * @typedef {{x: number, z: number, width: number, age: number, slab: Slab}} Ring
+ *        the ring of swell that a slab's splash sends out; age in seconds since the splash.
  */
 
 const HEAR = 600; // units from the player to a front: the clock runs, and slabs break, only so near
@@ -37,12 +39,16 @@ const PIECE_STEEPNESS = [0.5, 1.1]; // height as a share of the radius, as the s
 const PIECE_OUT = [15, 40]; // units out to sea of the line
 const PIECE_DRIFT = [0.6, 1.2]; // units a second
 
-const SWELL_SPEED = 22; // units a second
-const PACKET = 18; // units from the front of the ring to its back
-const WAVES = 2; // in the packet
-const SWELL_HEIGHT = 1.6; // off the widest slab, at the splash
-const SWELL_FADE = 250; // units over which the height falls by 1/e
-const SWELL_LIFE = 30; // seconds
+/** The shape of the swell, for whoever draws it as swellAt has it. */
+export const SWELL = {
+  speed: 22, // units a second
+  packet: 44, // units from the front of the ring to its back
+  waves: 2, // in the packet: each takes a second to pass, so that a boat rocks and does not shake
+  height: 1.6, // off a slab `widest` wide, at the splash
+  widest: WIDTH[1],
+  fade: 250, // units over which the height falls by 1/e
+  life: 30, // seconds
+};
 const PUSH = 2; // units a second of push for each unit of swell height
 const MOST_TILT = 0.35; // radians
 const MOST_PUSH = 3; // units a second
@@ -52,8 +58,8 @@ const NOTCH_CLOSES = 30; // seconds it takes
 const NOTCH_VIEW = 0.5; // cosine of 60 degrees: further off the view than this is out of it
 const NOTCH_FAR = 900; // units: further off than this is out of it too
 
-/** When a slab under a top this high reaches the water, in seconds after its crack. */
-function splashAt(top) {
+/** When a slab from under a top this high splashes, in seconds after its crack. */
+export function splashAt(top) {
   return FALL_AT + Math.sqrt((2 * top) / FALL_GRAVITY);
 }
 
@@ -80,7 +86,7 @@ export function createCalving({ random = Math.random } = {}) {
   const events = [];
   /** @type {Notch[]} */
   const notches = [];
-  /** @type {{x: number, z: number, width: number, age: number}[]} rings of swell */
+  /** @type {Ring[]} */
   const rings = [];
   const nothing = Object.freeze([]);
   const water = { y: 0, tiltX: 0, tiltZ: 0, pushX: 0, pushZ: 0 };
@@ -189,7 +195,7 @@ export function createCalving({ random = Math.random } = {}) {
     }
     if (events[n].type === 'fall' && slab.age >= splash) {
       reach(n, 'splash');
-      rings.push({ x: slab.x, z: slab.z, width: slab.width, age: slab.age - splash });
+      rings.push({ x: slab.x, z: slab.z, width: slab.width, age: slab.age - splash, slab });
     }
     if (events[n].type === 'splash' && slab.age >= splash + BERGS_AFTER) {
       reach(n, 'bergs', { bergs: pieces(slab, now) });
@@ -200,7 +206,7 @@ export function createCalving({ random = Math.random } = {}) {
   function ageRings(dt) {
     for (let n = rings.length - 1; n >= 0; n--) {
       rings[n].age += dt;
-      if (rings[n].age >= SWELL_LIFE) rings.splice(n, 1);
+      if (rings[n].age >= SWELL.life) rings.splice(n, 1);
     }
   }
 
@@ -223,7 +229,13 @@ export function createCalving({ random = Math.random } = {}) {
   return {
     events,
     notches,
+    rings,
     clear,
+
+    /** Have the next slab break as soon as there is a place for it, for looking at one. */
+    breakSoon() {
+      wait = 0;
+    },
 
     /**
      * Move everything on by `dt` seconds, and give what happened, in order.
@@ -286,17 +298,19 @@ export function createCalving({ random = Math.random } = {}) {
         const dx = x - ring.x;
         const dz = z - ring.z;
         const r = Math.hypot(dx, dz);
-        const behind = SWELL_SPEED * ring.age - r; // units behind the front of the ring
-        if (behind <= 0 || behind >= PACKET) continue;
-        const height = SWELL_HEIGHT * (ring.width / WIDTH[1]) * Math.exp(-r / SWELL_FADE);
-        const k = (2 * Math.PI * WAVES) / PACKET;
-        const swelling = Math.sin((Math.PI * behind) / PACKET);
-        const wave = Math.sin(k * behind);
+        const behind = SWELL.speed * ring.age - r; // units behind the front of the ring
+        if (behind <= 0 || behind >= SWELL.packet) continue;
+        const height = SWELL.height * (ring.width / SWELL.widest) * Math.exp(-r / SWELL.fade);
+        const k = (2 * Math.PI * SWELL.waves) / SWELL.packet;
+        const swelling = Math.sin((Math.PI * behind) / SWELL.packet);
+        // The water rises in waves and is never drawn down: the sea is drawn flat, and would cover a
+        // boat in a trough
+        const wave = (1 + Math.sin(k * behind)) / 2;
         y += height * swelling * wave;
         if (r === 0) continue;
         // How the water rises going outwards, which is towards the front of the ring
-        const envelopeRises = (Math.PI / PACKET) * Math.cos((Math.PI * behind) / PACKET);
-        const slope = -height * (envelopeRises * wave + swelling * k * Math.cos(k * behind));
+        const envelopeRises = (Math.PI / SWELL.packet) * Math.cos((Math.PI * behind) / SWELL.packet);
+        const slope = -height * (envelopeRises * wave + swelling * (k / 2) * Math.cos(k * behind));
         slopeX += (slope * dx) / r;
         slopeZ += (slope * dz) / r;
         // Always outwards, so that a boat is nudged along and not only rocked

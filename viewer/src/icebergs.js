@@ -36,7 +36,8 @@ const SHELF_TOP = 12; // a front no higher than this is a floating shelf's
 const SWAY = 3; // units each way that a standing berg wanders
 const MELT_START = 480; // seconds after calving
 const GONE = 600;
-const MAX_CALVED = 24;
+const MAX_CALVED = 24; // when there are more, the oldest melt at once,
+const CROWDED_OUT = 15; // over this many seconds
 const BOAT_ROOM = 5; // units from a berg's side to a boat's middle
 
 /** Which of BERG_KINDS a berg is. */
@@ -161,9 +162,11 @@ function placeAt({ x, z, seed, born }, now) {
 }
 
 /** How much of a berg is left at time `now`: 1, going to 0 as a calved one melts. */
-function scaleAt({ born }, now) {
+function scaleAt({ born, crowded = Infinity }, now) {
   if (born === null) return 1;
-  return Math.min(1, Math.max(0, (GONE - (now - born)) / (GONE - MELT_START)));
+  const ofAge = (GONE - (now - born)) / (GONE - MELT_START);
+  const ofCrowd = 1 - (now - crowded) / CROWDED_OUT;
+  return Math.min(1, Math.max(0, Math.min(ofAge, ofCrowd)));
 }
 
 /**
@@ -175,7 +178,7 @@ function scaleAt({ born }, now) {
 export function createBergField({ isSea }) {
   /** @type {Berg[]} */
   let standing = [];
-  /** @type {Berg[]} oldest first */
+  /** @type {(Berg & {crowded?: number})[]} oldest first; `crowded`, the time when there came to be too many */
   let calved = [];
   let time = 0;
 
@@ -202,9 +205,11 @@ export function createBergField({ isSea }) {
       standing = bergs;
     },
 
-    /** Add calved bergs, `born` now; the oldest go when there are too many. */
+    /** Add calved bergs, `born` now; the oldest melt away when there are too many. */
     add(bergs) {
-      calved = [...calved, ...bergs.map((b) => ({ ...b }))].sort((a, b) => a.born - b.born).slice(-MAX_CALVED);
+      calved = [...calved, ...bergs.map((b) => ({ ...b }))].sort((a, b) => a.born - b.born);
+      const now = Math.max(time, calved.at(-1)?.born ?? 0);
+      for (const berg of calved.slice(0, -MAX_CALVED)) berg.crowded ??= now;
     },
 
     step(dt, now) {
