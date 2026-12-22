@@ -22,6 +22,8 @@
  *  the ground they sit on.
  */
 
+import { iceCoverFromAlpha } from './iceShading.js';
+
 export const ATLAS_TILES = 3;
 const HALF = (ATLAS_TILES - 1) / 2;
 const GHOST_WEIGHT = 1e-3;
@@ -91,6 +93,7 @@ export function prepareTileSlot(tile, tileN = 1024, climN = 512) {
   }
 
   let climate = null;
+  let hasIce = false; // on Earth: is at least half of any cell ice (see iceShading.js)
   if (tile.climate) {
     const cs = tile.climateSize || size;
     climate = new Uint8Array(climN * climN * 4);
@@ -105,6 +108,7 @@ export function prepareTileSlot(tile, tileN = 1024, climN = 512) {
         climate[di + 2] = tile.climate[si + 2];
         // Earth's ice class (see iceShading.js); buildSeamAtlas decides whether it is used
         climate[di + 3] = tile.climate[si + 3];
+        if (iceCoverFromAlpha(climate[di + 3]) >= 0.5) hasIce = true;
       }
     }
   }
@@ -139,7 +143,7 @@ export function prepareTileSlot(tile, tileN = 1024, climN = 512) {
     SW: heights[last * size],
     SE: heights[last * size + last],
   };
-  return { grid, masks, climate, rock, edges, corners, tileN, climN };
+  return { grid, masks, climate, rock, edges, corners, tileN, climN, hasIce };
 }
 
 /** Box-blur `src` (edge-clamped) with the given radius, in two passes (≈ triangle filter). */
@@ -232,6 +236,9 @@ export function buildSeamAtlas({
   // Bedrock weights; all zero (plain sediment) where a tile has no rock raster
   const rock = new Uint8Array(CW * CW * 4);
   let hasRock = false;
+  // Which of the nine slots, row by row, hold ground that is really there (iceFront.js)
+  const known = new Uint8Array(ATLAS_TILES * ATLAS_TILES);
+  let hasIce = false;
 
   const pxPerM = tileN / worldSpan;
   const bandPx = Math.min(tileN * 0.5, Math.max(2, bandM * pxPerM));
@@ -291,6 +298,10 @@ export function buildSeamAtlas({
       }
 
       const own = t.slot;
+      if (!t.ghost) {
+        known[sj * ATLAS_TILES + si] = 1;
+        if (keepClimateAlpha && own.hasIce) hasIce = true;
+      }
       const wOwn = tileWeight(t);
       // Corner offsets (0 where nothing else touches the corner)
       const cOff = {};
@@ -381,6 +392,8 @@ export function buildSeamAtlas({
     centerZ: centerQj * worldSpan,
     bandPx,
     detailPx,
+    known,
+    hasIce,
   };
   return { heights, masks, climate, rock, hasRock, meta, slots };
 }

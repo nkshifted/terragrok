@@ -1,0 +1,175 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { findFronts } from '../src/iceFront.js';
+import { buildSeamAtlas, prepareTileSlot, tileKey } from '../src/seamAtlas.js';
+
+const N = 128; // atlas texels per tile
+const SPAN = 600; // so a cell is 4.7 units, as on Earth
+const CELL = SPAN / N;
+const OPTS = { tileN: N, climN: 64, worldSpan: SPAN, keepClimateAlpha: true };
+
+/** A tile from functions of world XZ: ground height, ice fraction (null: not covered), lake mask. */
+function iceTile(qi, qj, { height, ice = () => 1, lake = () => 0, ghost = false, meta } = {}) {
+  const size = N + 1;
+  const heights = new Float32Array(size * size);
+  const masks = new Uint8Array(size * size * 4);
+  const climate = new Uint8Array(size * size * 4);
+  for (let r = 0; r < size; r++) {
+    for (let c = 0; c < size; c++) {
+      const i = r * size + c;
+      const x = (qi + c / N - 0.5) * SPAN;
+      const z = (qj + r / N - 0.5) * SPAN;
+      heights[i] = height(x, z);
+      masks[i * 4 + 1] = lake(x, z);
+      const f = ice(x, z);
+      climate[i * 4 + 3] = f === null ? 255 : 254 - Math.round(254 * f);
+    }
+  }
+  const slot = prepareTileSlot({ heights, size, masks, climate, climateSize: size }, N, 64);
+  return { qi, qj, ghost, meta, slot };
+}
+
+function atlasOf(...tiles) {
+  return buildSeamAtlas({ ...OPTS, tiles: new Map(tiles.map((t) => [tileKey(t.qi, t.qj), t])) });
+}
+
+function frontsOf(...tiles) {
+  return findFronts(atlasOf(...tiles));
+}
+
+/** Land west of x = 0, sea east of it. */
+const westCoast = (x) => (x < 0 ? 5 : -5);
+
+/** Distances between neighbouring points of a line. */
+function gaps(line) {
+  const out = [];
+  for (let i = 1; i < line.x.length; i++) out.push(Math.hypot(line.x[i] - line.x[i - 1], line.z[i] - line.z[i - 1]));
+  if (line.closed) out.push(Math.hypot(line.x[0] - line.x.at(-1), line.z[0] - line.z.at(-1)));
+  return out;
+}
+
+test('a straight ice coast gives one line along it', () => {
+  const { lines } = frontsOf(iceTile(0, 0, { height: westCoast }));
+  assert.equal(lines.length, 1);
+  const [line] = lines;
+  assert.equal(line.closed, false);
+  for (let i = 0; i < line.x.length; i++) {
+    assert.ok(Math.abs(line.x[i]) < CELL, `x ${line.x[i]} at z ${line.z[i]}`);
+    assert.ok(line.nx[i] > 0.95, `normal ${line.nx[i]},${line.nz[i]} at z ${line.z[i]} points out to sea`);
+    assert.ok(Math.abs(Math.hypot(line.nx[i], line.nz[i]) - 1) < 1e-5, 'unit normal');
+  }
+  for (const g of gaps(line)) assert.ok(g >= 3 && g <= 6, `points ${g} apart`);
+});
+
+test('the side and the wall marks follow the front', () => {
+  // A long coast, and far out to sea a speck of ice that must leave no mark
+  const speck = (x, z) => Math.hypot(x - 230, z) < 15;
+  const tile = iceTile(0, 0, { height: (x, z) => (x < -100 || speck(x, z) ? 5 : -5) });
+  const atlas = atlasOf(tile);
+  const { edge } = findFronts(atlas);
+  const W = atlas.meta.size;
+  assert.equal(edge.length, W * W * 2);
+  const at = (x, z) => {
+    const c = Math.floor((x / atlas.meta.atlasSpan + 0.5) * W);
+    const r = Math.floor((z / atlas.meta.atlasSpan + 0.5) * W);
+    return [edge[(r * W + c) * 2], edge[(r * W + c) * 2 + 1]];
+  };
+  assert.deepEqual(at(-200, 0), [255, 0], 'far inland');
+  assert.deepEqual(at(-110, 0), [255, 255], 'land within 3 cells of the front');
+  assert.ok(at(-102, 0)[0] >= 128 && at(-102, 0)[0] < 255, 'the last land cell is blurred but still inland');
+  assert.ok(at(-98, 0)[0] > 0 && at(-98, 0)[0] < 128, 'the first sea cell is blurred but still sea');
+  assert.deepEqual(at(20, 0), [0, 255], 'sea within 150 units of the front');
+  assert.deepEqual(at(80, 0), [0, 0], 'sea further out');
+  assert.equal(at(230, 0)[1], 0, 'the speck has no wall');
+  assert.equal(at(215, 0)[1], 0, 'nor has the sea beside it');
+  assert.equal(at(400, 0)[1], 0, 'a missing tile is never marked');
+});
+
+test('sea nearer to rock than to ice is not marked', () => {
+  const tile = iceTile(0, 0, { height: westCoast, ice: (x, z) => (z < 0 ? 1 : 0) });
+  const atlas = atlasOf(tile);
+  const { edge } = findFronts(atlas);
+  const W = atlas.meta.size;
+  const nearAt = (x, z) => edge[(Math.floor((z / atlas.meta.atlasSpan + 0.5) * W) * W + Math.floor((x / atlas.meta.atlasSpan + 0.5) * W)) * 2 + 1];
+  assert.equal(nearAt(50, -150), 255, 'off the ice');
+  assert.equal(nearAt(50, 150), 0, 'off the rock');
+  assert.equal(nearAt(-7, 150), 0, 'the rock itself');
+});
+
+test('a blended fraction at the water still makes a front', () => {
+  const tile = iceTile(0, 0, { height: westCoast, ice: (x) => (x > -2 * CELL ? 0.2 : 1) });
+  const { lines } = frontsOf(tile);
+  assert.equal(lines.length, 1);
+  const [{ z }] = lines;
+  assert.ok(Math.min(...z) < -SPAN / 2 + CELL && Math.max(...z) > SPAN / 2 - CELL, 'from the north edge to the south edge');
+  for (const g of gaps(lines[0])) assert.ok(g < 6, `gap ${g}`);
+});
+
+test('rock at the shore gets no wall', () => {
+  assert.equal(frontsOf(iceTile(0, 0, { height: westCoast, ice: (x) => (x > -30 ? 0 : 1) })), null);
+});
+
+test('uncovered ground gets no wall', () => {
+  assert.equal(frontsOf(iceTile(0, 0, { height: westCoast, ice: () => null })), null);
+});
+
+test('the line crosses a tile join without a gap', () => {
+  const coast = (x, z) => (x < 60 * Math.sin(z / 200) ? 5 : -5);
+  const { lines } = frontsOf(...[-1, 0, 1].map((qj) => iceTile(0, qj, { height: coast })));
+  assert.equal(lines.length, 1);
+  const [line] = lines;
+  assert.ok(Math.min(...line.z) < -1.4 * SPAN && Math.max(...line.z) > 1.4 * SPAN, 'runs through all three');
+  for (const g of gaps(line)) assert.ok(g < 6, `gap ${g}`);
+});
+
+test('a missing neighbour is not sea', () => {
+  assert.equal(frontsOf(iceTile(0, 0, { height: () => 0 })), null);
+});
+
+test('an ocean placeholder tile is sea', () => {
+  // The placeholder is bent up to meet the ice at the join, so the water starts some way into
+  // it. It is given ice here: the front it shows is the placeholder's own sea.
+  const fronts = frontsOf(iceTile(0, 0, { height: () => 5 }), iceTile(1, 0, { height: () => -55, meta: { ocean: true } }));
+  assert.equal(fronts.lines.length, 1);
+  for (const x of fronts.lines[0].x) assert.ok(x > SPAN / 2 && x < SPAN, `x ${x}`);
+});
+
+test('a speck of ice is skipped', () => {
+  assert.equal(frontsOf(iceTile(0, 0, { height: (x, z) => (Math.hypot(x, z) < 15 ? 5 : -5) })), null);
+});
+
+test('a larger island of ice is walled all the way round', () => {
+  const { lines } = frontsOf(iceTile(0, 0, { height: (x, z) => (Math.hypot(x, z) < 40 ? 5 : -5) }));
+  assert.equal(lines.length, 1);
+  const [line] = lines;
+  assert.equal(line.closed, true);
+  for (let i = 0; i < line.x.length; i++) {
+    const out = (line.x[i] * line.nx[i] + line.z[i] * line.nz[i]) / Math.hypot(line.x[i], line.z[i]);
+    assert.ok(out > 0.9, `normal ${i} points away from the island`);
+  }
+  for (const g of gaps(line)) assert.ok(g >= 3 && g <= 6, `points ${g} apart`);
+});
+
+test('dry ground below sea level is not sea', () => {
+  const tile = iceTile(0, 0, { height: westCoast, lake: (x) => (x < 0 ? 0 : 20) });
+  assert.equal(frontsOf(tile), null);
+});
+
+test('atlas says where ice and known tiles are', () => {
+  const ice = iceTile(0, 0, { height: () => 5 });
+  const bare = iceTile(1, 0, { height: () => 5, ice: () => 0 });
+  const ghost = iceTile(0, 1, { height: () => 5, ghost: true });
+  assert.equal(ice.slot.hasIce, true);
+  assert.equal(bare.slot.hasIce, false);
+
+  const { meta } = atlasOf(ice, bare, ghost, iceTile(-1, -1, { height: () => -55, ice: () => null, meta: { ocean: true } }));
+  assert.equal(meta.hasIce, true);
+  assert.deepEqual(meta.known, Uint8Array.of(1, 0, 0, 0, 1, 1, 0, 0, 0));
+
+  const ghostOnly = atlasOf(iceTile(0, 0, { height: () => 5, ghost: true }));
+  assert.equal(ghostOnly.meta.hasIce, false);
+  assert.deepEqual(ghostOnly.meta.known, new Uint8Array(9));
+
+  const generated = buildSeamAtlas({ ...OPTS, keepClimateAlpha: false, tiles: new Map([[tileKey(0, 0), ice]]) });
+  assert.equal(generated.meta.hasIce, false);
+});
