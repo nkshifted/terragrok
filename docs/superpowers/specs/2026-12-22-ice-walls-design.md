@@ -31,6 +31,8 @@ Today an ice front is a steep slope with pale blue streaks painted on it (`iceCl
 ## Non-goals
 
 - Glaciers outside Greenland and Antarctica (stage 2).
+- Close-ups. They draw one tile with no atlas, so they would need a second way of doing all of
+  this. They keep today's painted slope.
 - Permanent sea ice on open water (`terragrok-fty`).
 - Sound: the explorer has none.
 - Losing the boat, or being hurt, by a calving. It rocks and pushes only.
@@ -74,30 +76,44 @@ Everything below is our call unless it says the user asked for it.
 
 ### 1. Where the walls are (new pure module, `iceFront.js`)
 
-- A front is the line between sea (`underSea`) and ground whose ice fraction is at least 0.5.
-  Ground that is not covered by the ice-sheet data (alpha 255) gets no wall in this stage.
+- A front is a shoreline (`underSea` on one side) with ice behind it: ice fraction at least 0.5
+  within a few cells inland. The cell at the water cannot decide alone, because its fraction is
+  blended with the sea beside it (on the Ronne tile x26 y66 nearly half the shore cells read
+  0.1 to 0.5, though all are ice).
+- Where that is in doubt, a short gap in a wall is better than a wall on rock or beach. Check
+  both errors at Ross (x79 y68), Ronne (x26 y66), Helheim (x31 y20) and Jakobshavn (x28 y18).
+- Ground that is not covered by the ice-sheet data (alpha 255) gets no wall in this stage.
 - The line is traced on the stitched 3 x 3 atlas, not tile by tile, so it runs unbroken over
   tile joins. It is smoothed so the 4.7-unit cells do not show as stairs.
 - Very short fronts and tiny islands of ice are skipped, so a speck does not become a tower.
 - The jaggedness, height variation and cracks come from noise on world position, so a wall
-  looks the same when you leave and come back.
+  looks the same when you leave and come back, and after a reload: the noise uses planet-wide
+  tile coordinates, not the scene's, whose origin moves. Switching between the Mercator and
+  polar maps may change the details and clears calved icebergs and notches.
 
 ### 2. How tall
 
-- On the map, wall height grows with the real height of the ice just behind the front: from
-  about 8 units (over twice the character) for the lowest shelf edge to about 30 for the
-  tallest fronts. These are starting values, to be tuned by eye from the boat.
-- In a close-up, where the ground is nearer true scale, the wall is the ice's own drawn height,
-  with a minimum that still makes it read as a wall.
+- Wall height grows with the real height of the ice just behind the front: from about 8 units
+  (over twice the character) for the lowest shelf edge to about 30 for the tallest fronts. These
+  are starting values, to be tuned by eye from the boat.
 
 ### 3. The ground behind the wall
 
-- The ice behind a front is raised to meet the wall's top, and the lift fades to nothing inland
-  over about 200 units, so the top is a plateau and not a fence.
-- The lift is added to the atlas heights once, when the atlas is built. The drawn ground, walking,
-  vehicles and the camera then all agree without knowing about it.
+- Ice behind a front is raised to at least the wall top's height, and never lowered. That minimum
+  sinks to nothing over about 1,500 units inland. Where ice climbs inland, as on most outlet
+  glaciers, it soon passes the minimum and is untouched. On a flat shelf the top stays a
+  plateau, sloping too gently to notice or to set off the crevasse pattern (which starts at a
+  slope of 0.008).
+- Towards rock at the sides the lift tapers to nothing over about 40 units of ice, and the wall
+  comes down with it. Rock is never lifted, so no new step appears beside it. Helheim's front
+  is only 100 to 150 units wide, so the taper must stay short.
+- The lift is added to the atlas heights when the atlas is built, so the drawn ground, walking,
+  vehicles, props and the camera agree. The lift is also kept as its own field, for whatever
+  needs the true height:
+  - the elevation readout subtracts it, so a 50 m shelf edge still reads 50 m;
+  - rivers and lakes near a front add it (`seamOffsetAt` does not include it by itself).
 - It fades out before the atlas's outer edge, where the far tiles (which have no lift) begin.
-- Rock, sea and lakes are never lifted. Rivers, lakes and props move with the ground they sit on.
+- Sea and lakes are never lifted.
 
 ### 4. How it looks
 
@@ -132,7 +148,10 @@ Everything below is our call unless it says the user asked for it.
 - From the water you cannot swim or climb up a wall; you are stopped at its foot.
 - Stepping off a boat at a wall puts you on top of the ice, as stepping off at a shore does today.
   Otherwise the ice edge could only be reached from inland.
-- Walking or driving off the top drops you into the sea under the existing rules for falls.
+- Walking off the top is a proper fall into the water. This is new: on foot there is no fall rule
+  today, and the explorer would act as if swimming on the way down.
+- A car or horse driven off the top is lost in the sea, under the existing rule for vehicles.
+- The rule that stops you climbing a wall must not stop you going down it.
 - Icebergs cannot be stood on in this stage.
 
 ### 7. Cost
@@ -151,9 +170,10 @@ Everything below is our call unless it says the user asked for it.
   splash, a rocking boat and new icebergs.
 - Walls show no gap or step at tile joins, and leaving and returning gives the same wall.
 - You can walk on top up to the edge, and the character's feet are on the drawn ice.
+- The elevation readout on top of a shelf shows its true height.
 - The coast at Ilulissat town, a generated planet and a demo world look as before.
 - Tests cover the front tracing (rock, uncovered ground, joins), the lift (fade, no lift on sea or
-  rock, equal heights drawn and sampled), and the calving timing and swell.
+  rock, a flat shelf stays a plateau, equal heights drawn and sampled), falling off the edge, and the calving timing and swell.
 
 ## Left to the builder
 
