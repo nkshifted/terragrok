@@ -161,6 +161,21 @@ function placeAt({ x, z, seed, born }, now) {
   ];
 }
 
+/** How far under its place a calved berg is drawn, as a share of its height, `age` seconds after it
+ *  calved: it comes up from below, a little too far, and bobs until it lies still. Each in its own time. */
+export function sunkShare(age, seed) {
+  const up = Math.max(0, age - 1.2 * seed);
+  return 1.25 * Math.exp(-1.1 * up) * Math.cos(2.2 * up);
+}
+
+/** How wide a berg is at time `now` for whoever runs into it, as a share of its radius: what is out
+ *  of the water of a calved one that is coming up, and what is left of one that melts. */
+function breadthAt(berg, now) {
+  if (berg.born === null) return 1;
+  const out = Math.min(1, Math.max(0, 1 - sunkShare(now - berg.born, berg.seed)));
+  return out * scaleAt(berg, now);
+}
+
 /** How much of a berg is left at time `now`: 1, going to 0 as a calved one melts. */
 function scaleAt({ born, crowded = Infinity }, now) {
   if (born === null) return 1;
@@ -240,10 +255,10 @@ export function createBergField({ isSea }) {
         for (const berg of bergs) {
           const near = berg.r + room + SWAY;
           if (Math.abs(x - berg.x) > near || Math.abs(z - berg.z) > near) continue;
-          const scale = scaleAt(berg, time);
-          if (scale === 0) continue;
+          const breadth = breadthAt(berg, time);
+          if (breadth === 0) continue;
           const [bx, bz] = placeAt(berg, time);
-          depth = Math.max(depth, berg.r * scale + room - Math.hypot(x - bx, z - bz));
+          depth = Math.max(depth, berg.r * breadth + room - Math.hypot(x - bx, z - bz));
         }
       }
       return depth;

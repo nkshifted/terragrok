@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { VEHICLES, WALK_SPEED, createVehicleState, isWater, pushBoat, seaDepthMetres, stepVehicle, summonSpot } from '../src/vehiclePhysics.js';
+import { VEHICLES, WALK_SPEED, createVehicleState, isWater, pushBoat, seaDepthMetres, seaSwell, stepVehicle, summonSpot } from '../src/vehiclePhysics.js';
 
 /** Terrain from a height function; nothing blocks movement unless `wallX` is set. */
 function world(height, { lake = () => 0, river = () => 0, wallX = Infinity } = {}) {
@@ -505,6 +505,12 @@ test('swell does not move a land vehicle or a glider', () => {
       assert.deepEqual(s, before);
     }
   }
+});
+
+test('the swell of the sea does not reach lakes and rivers', () => {
+  const water = seaSwell(world((x) => (x < 0 ? -5 : 5), { lake: (x) => (x < -100 ? 1 : 0), river: (x) => (x > 0 ? 1 : 0) }), () => PUSH_EAST);
+  assert.equal(water(-50, 0), PUSH_EAST);
+  for (const x of [-150, 50]) assert.deepEqual(water(x, 0), { y: 0, tiltX: 0, tiltZ: 0, pushX: 0, pushZ: 0 });
 });
 
 test('no swell function, no change', () => {

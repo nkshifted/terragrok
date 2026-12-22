@@ -77,7 +77,7 @@ void main() {
 
 // Three kinds of points: chips that fall from the cracks, jets of water thrown up along the foot,
 // and the mist that hangs after them.
-const CHIPS = 50;
+const CHIPS = 90;
 const JETS = 170;
 const MISTS = 40;
 const SPRAY_VERTEX = /* glsl */ `
@@ -111,7 +111,7 @@ void main() {
     a = rand.x < 0.45 ? sign(a) * (0.5 - 0.06 * rand2.x) : a;
     float from = H * (0.35 + 0.65 * sqrt(rand.z));
     q = vec3(a * uWidth, from - 0.5 * G * t * t, 4.0 + 1.5 * rand.w + (1.0 + 4.0 * rand2.y) * t);
-    size = 0.35 + 1.1 * rand2.z * rand2.z;
+    size = 0.3 + 1.5 * rand2.z * rand2.z * rand2.z; // mostly crumbs, and a few lumps
     vAlpha = t > 0.0 && q.y > -0.3 ? 1.0 : 0.0;
   } else if (kind < 1.5) {
     // The foot goes under first: the water rises all the way down, and most of it at the end
@@ -162,9 +162,20 @@ void main() {
   float light = 0.5 - c.y; // from above
   // (the noise wraps round uSpan: any place on it will do)
   if (vKind < 0.5) {
-    float turn = vSeed;
-    vec2 e = abs(mat2(cos(turn), sin(turn), -sin(turn), cos(turn)) * c);
-    alpha = 1.0 - step(0.36, max(e.x, e.y * 1.4));
+    // A shard with five uneven sides, that spins, and tumbles: narrow as it comes edge on, and
+    // now its bright side to one, now its dark one
+    float spin = vSeed + (fract(vSeed * 3.7) - 0.5) * 9.0 * vAge;
+    float tumble = vSeed * 2.3 + (2.0 + 5.0 * fract(vSeed * 5.3)) * vAge;
+    vec2 e = mat2(cos(spin), sin(spin), -sin(spin), cos(spin)) * c * 2.0;
+    e.y /= max(abs(cos(tumble)), 0.3);
+    float edge = 0.0;
+    for (int i = 0; i < 5; i++) {
+      float n = float(i);
+      float turn = (n + 0.7 * fract(vSeed * (1.3 + n))) * 1.2566;
+      edge = max(edge, dot(e, vec2(cos(turn), sin(turn))) / (0.28 + 0.5 * fract(vSeed * (2.1 + 1.7 * n))));
+    }
+    alpha = 1.0 - step(1.0, edge);
+    light = 0.5 + 0.5 * cos(tumble + 0.8);
   } else if (vKind < 1.5) {
     // Drops drawn out up and down, that come apart as they go
     float d = length(c * vec2(2.5, 2.0));
@@ -346,17 +357,22 @@ export function createNotchSlots() {
       }
       return slots;
     },
+
+    clear() {
+      slots = [];
+    },
   };
 }
 
 export function createCalvingScenery(scene) {
   /** For the wall's material: iceShaders.js's NOTCH_GLSL, and the crack. */
   const wallUniforms = {
-    uNotches: { value: Array.from({ length: MOST_NOTCHES }, () => new THREE.Vector4()) },
-    uCrack: { value: new THREE.Vector4() },
+    uNotches: { value: Array.from({ length: MOST_NOTCHES }, () => new THREE.Vector4(0, 0, 0, 0)) },
+    uCrack: { value: new THREE.Vector4(0, 0, 0, 0) },
+    uCrackWay: { value: new THREE.Vector2() },
   };
   /** SEA_GLSL's uRing, for all that floats. */
-  const ring = { value: new THREE.Vector4() };
+  const ring = { value: new THREE.Vector4(0, 0, 0, 0) }; // (a new Vector4 has a w of 1)
   const own = {
     uSlab: { value: new THREE.Vector4() },
     uOut: { value: new THREE.Vector2() },
@@ -370,6 +386,7 @@ export function createCalvingScenery(scene) {
   /** @type {null | {slab: THREE.Mesh, spray: THREE.Points, water: THREE.Mesh}} */
   let meshes = null;
   let built = null; // the slab whose shape the slab mesh has
+  let hidden = true; // nothing of a calving is drawn
   const notchSlots = createNotchSlots();
   const drawnSize = new THREE.Vector2();
 
@@ -429,9 +446,20 @@ export function createCalvingScenery(scene) {
     geometry.setIndex(new THREE.BufferAttribute(shape.index, 1));
   }
 
+  /** Draw nothing of any calving, and no notches. */
+  function hide() {
+    hidden = true;
+    notchSlots.clear();
+    for (const v of wallUniforms.uNotches.value) v.set(0, 0, 0, 0);
+    wallUniforms.uCrack.value.w = 0;
+    ring.value.set(0, 0, 0, 0);
+    for (const m of Object.values(meshes ?? {})) m.visible = false;
+  }
+
   return {
     wallUniforms,
     ring,
+    hide,
 
     /** The uniforms of the wall and of the sea (iceScenery.js), before anything else. */
     shareUniforms(uniforms) {
@@ -448,7 +476,12 @@ export function createCalvingScenery(scene) {
       return Object.values(meshes);
     },
 
-    set({ events, rings, notches }, { lines, near, dt, vScale }) {
+    set({ events, rings, notches }, { lines, near, dt }, vScale) {
+      if (!events.length && !rings.length && !notches.length) {
+        if (!hidden) hide();
+        return;
+      }
+      hidden = false;
       const event = events.at(-1);
       const splash = rings.at(-1);
       const cracking = events.filter((e) => e.type === 'crack').map((e) => e.slab);
@@ -458,8 +491,11 @@ export function createCalvingScenery(scene) {
         if (slot) v.set(slot.notch.x, slot.notch.z, slot.notch.width / 2, slot.notch.depth * slot.drawn);
         else v.set(0, 0, 0, 0);
       });
-      if (event?.type === 'crack') wallUniforms.uCrack.value.set(event.slab.x, event.slab.z, event.slab.width / 2, Math.min(1, event.slab.age / FALL_AT + 0.05));
-      else wallUniforms.uCrack.value.w = 0;
+      if (event?.type === 'crack') {
+        const { x, z, width, age, nx, nz } = event.slab;
+        wallUniforms.uCrack.value.set(x, z, width / 2, Math.min(1, age / FALL_AT + 0.05));
+        wallUniforms.uCrackWay.value.set(-nz, nx);
+      } else wallUniforms.uCrack.value.w = 0;
       if (splash) ring.value.set(splash.x, splash.z, SWELL.height * (splash.width / SWELL.widest), splash.age);
       else ring.value.set(0, 0, 0, 0);
       if (!meshes) return;
@@ -482,6 +518,7 @@ export function createCalvingScenery(scene) {
     },
 
     dispose() {
+      hide();
       removeMeshes();
       ground = null;
     },

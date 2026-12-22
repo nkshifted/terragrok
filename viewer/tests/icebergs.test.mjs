@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { BERG_KINDS, bergKind, createBergField, placeBergs } from '../src/icebergs.js';
+import { BERG_KINDS, bergKind, createBergField, placeBergs, sunkShare } from '../src/icebergs.js';
 import { createVehicleState, stepVehicle } from '../src/vehiclePhysics.js';
 
 const SPAN = 4800;
@@ -198,9 +198,30 @@ function sail(s, throttle, seconds, terrain) {
   return s;
 }
 
+test('a berg that comes up is an obstacle as wide as what is out of the water', () => {
+  for (const seed of [0, 0.5, 0.99]) {
+    const field = createBergField({ isSea: open });
+    field.add([calved({ seed })]);
+    let before = 0;
+    let up = false;
+    for (let now = 0; now < 20; now += 0.05) {
+      field.step(0.05, now);
+      const depth = field.obstacle(0, 0, 0);
+      const out = Math.min(1, Math.max(0, 1 - sunkShare(now, seed)));
+      assert.ok(Math.abs(depth - 8 * out) < 1e-9, `${depth} deep at ${now}, ${out} of it out`);
+      if (out === 0) assert.equal(field.obstacle(0, 0), 0, 'no room round it either while it is hidden');
+      assert.ok(depth - before < 1.2, 'no jump');
+      up ||= depth === 8;
+      before = depth;
+    }
+    assert.ok(up && before > 7.99);
+  }
+});
+
 test('a boat stops at a berg', () => {
   const field = createBergField({ isSea: open });
   field.add([calved()]);
+  field.step(1, 20);
   const terrain = seaWith(field.obstacle);
   const s = sail(createVehicleState('boat', 0, 80, Math.PI, terrain), 1, 6, terrain);
   assert.equal(s.blocked, 'terrain');
@@ -212,6 +233,7 @@ test('a boat stops at a berg', () => {
 test('a swimmer may come closer than a boat, but not into it', () => {
   const field = createBergField({ isSea: open });
   field.add([calved()]);
+  field.step(1, 20);
   assert.ok(field.obstacle(11, 0) > 0);
   assert.equal(field.obstacle(11, 0, 1), 0);
   assert.ok(field.obstacle(8, 0, 1) > 0);
@@ -223,6 +245,7 @@ test('a berg that surfaces on a boat lets it leave', () => {
     const terrain = seaWith(field.obstacle);
     const s = createVehicleState('boat', x, z, 0, terrain);
     field.add([calved()]);
+    field.step(1, 20);
     const ahead = sail({ ...s }, 1, 5, terrain);
     const back = sail({ ...s }, -1, 5, terrain);
     assert.ok(Math.max(ahead.z, -back.z) > 20, `from ${x}, ${z}: ahead to ${ahead.z}, back to ${back.z}`);

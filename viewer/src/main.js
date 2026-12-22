@@ -30,7 +30,7 @@ import {
 } from './earthGrid.js';
 import { CHARACTER_PRESETS, createCharacter } from './character.js';
 import { createVehicles } from './vehicles.js';
-import { LAKE_SWIM_DEPTH, NOT_SEA_MASK, VEHICLES, WALK_SPEED, decayCarry, seaDepthMetres, underSea } from './vehiclePhysics.js';
+import { LAKE_SWIM_DEPTH, NOT_SEA_MASK, VEHICLES, WALK_SPEED, decayCarry, seaDepthMetres, seaSwell, underSea } from './vehiclePhysics.js';
 import { createBergField } from './icebergs.js';
 import { createCalving } from './iceCalving.js';
 import { clearSight, fallCarry, fallsOffIce, stopsAtWall, wallBetween, wallDepth } from './iceFront.js';
@@ -267,7 +267,8 @@ const groundTerrain = {
   footing: (x, z, fromX, fromZ) =>
     wallBetween(atlas, x, z, fromX, fromZ) ? sampleHeight(fromX, fromZ) : sampleHeight(x, z),
 };
-const vehicles = createVehicles({ scene, terrain: groundTerrain, swell: calving.swellAt });
+const swellAt = seaSwell(groundTerrain, calving.swellAt);
+const vehicles = createVehicles({ scene, terrain: groundTerrain, swell: swellAt });
 
 
 function setCharacter(index) {
@@ -2766,6 +2767,8 @@ const elCompassRose = document.getElementById('compass-rose');
 const elCompassHeading = document.getElementById('compass-heading');
 
 const calvingView = new THREE.Vector3();
+const calvingCtx = { player: player.pos, viewX: 0, viewZ: 0, lines: null, active: false, now: 0 };
+const calvingLook = { lines: null, near: null, dt: 0 };
 
 /** What breaks off the ice walls, and what it leaves. Only by a front, and none in the isometric view. */
 function updateCalving(dt, t) {
@@ -2773,19 +2776,20 @@ function updateCalving(dt, t) {
   const { lines } = atlas.front;
   const view = camera.getWorldDirection(calvingView);
   const flat = Math.hypot(view.x, view.z) || 1;
-  const happened = calving.step(dt, {
-    player: player.pos,
-    viewX: view.x / flat,
-    viewZ: view.z / flat,
-    lines,
-    active: state.camMode !== 'diorama' && state.styleMode !== 2,
-    now: t,
-  });
-  for (const event of happened) {
+  calvingCtx.player = player.pos;
+  calvingCtx.viewX = view.x / flat;
+  calvingCtx.viewZ = view.z / flat;
+  calvingCtx.lines = lines;
+  calvingCtx.active = state.camMode !== 'diorama' && state.styleMode !== 2;
+  calvingCtx.now = t;
+  for (const event of calving.step(dt, calvingCtx)) {
     // The pieces are strewn without looking: some would lie on a shore
     if (event.type === 'bergs') bergs.add(event.bergs.filter(({ x, z }) => isOpenSea(x, z)));
   }
-  iceScenery.setCalving(calving, { lines, near: state.camMode === 'diorama' ? camRig.dioramaCenter : player.pos, dt });
+  calvingLook.lines = lines;
+  calvingLook.near = state.camMode === 'diorama' ? camRig.dioramaCenter : player.pos;
+  calvingLook.dt = dt;
+  iceScenery.setCalving(calving, calvingLook);
 }
 
 const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
@@ -2796,7 +2800,7 @@ const swellTurn = new THREE.Quaternion();
  *  rises with it too. Not for those who have asked their system for less motion. */
 function swayCamera() {
   if (!vehicles.riding || VEHICLES[vehicles.kind].medium !== 'water' || reducedMotion.matches) return;
-  const { y, tiltX, tiltZ } = calving.swellAt(vehicles.state.x, vehicles.state.z);
+  const { y, tiltX, tiltZ } = swellAt(vehicles.state.x, vehicles.state.z);
   if (state.camMode === 'first') camera.position.y += y;
   const tilt = Math.hypot(tiltX, tiltZ);
   if (tilt > 0) camera.quaternion.premultiply(swellTurn.setFromAxisAngle(swellAxis.set(tiltX, 0, tiltZ).divideScalar(tilt), tilt / 2));
@@ -3067,7 +3071,7 @@ function updateOnFoot(dt, forwardInput, rightInput, sprint) {
   player.swimming = swimming;
   if (swimming) {
     player.sitting = false; // the tide came in
-    explorer.position.y += calving.swellAt(player.pos.x, player.pos.z).y;
+    explorer.position.y += swellAt(player.pos.x, player.pos.z).y;
   }
   if (!player.grounded) character.setMotion('jump');
   else if (player.sitting) character.setMotion('sitGround');

@@ -271,8 +271,19 @@ function stoppedByObstacle(s, terrain, nx, nz) {
   return !s.held;
 }
 
+const CALM = Object.freeze({ y: 0, tiltX: 0, tiltZ: 0, pushX: 0, pushZ: 0 });
+
+/** The swell of a calving (iceCalving.js's swellAt) where there is sea, and flat water elsewhere: a
+ *  river or a lake near a front lies still. */
+export function seaSwell(terrain, swellAt) {
+  return (x, z) => {
+    const water = swellAt(x, z);
+    return water.y !== 0 && underSea(terrain, x, z) ? water : CALM;
+  };
+}
+
 /**
- * Push a boat along with the swell (iceCalving.js's swellAt, or nothing), but never out of the
+ * Push a boat along with the swell (from seaSwell, or nothing), but never out of the
  * water, off the loaded world, or into an obstacle. Its speed and heading are its own.
  */
 export function pushBoat(s, swell, dt, terrain) {

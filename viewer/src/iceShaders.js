@@ -96,6 +96,53 @@ varying vec3 vIcePos; // where its markings are read: its place in the world, be
 ${CREST_GLSL}
 #ifdef WALL
 uniform vec4 uCrack; // where a slab is about to break: x and z, half its width, and how far open, 0 to 1
+uniform vec2 uCrackWay; // along the front there
+
+// A line of straight pieces, each "piece" high: how far it is to the side at y
+float zigzag(float y, float piece, float reach, float seed) {
+  float i = floor(y / piece);
+  float a = phash(vec2(i + 50.0, seed));
+  float b = phash(vec2(i + 51.0, seed));
+  return (mix(a, b, y / piece - i) - 0.5) * reach;
+}
+
+// 1 inside a split, "off" to the side of its line and "wide" to each side
+float split(float off, float wide, float px) {
+  return (1.0 - smoothstep(wide, wide + 0.05 + px * 0.8, abs(off))) * smoothstep(0.0, 0.06, wide);
+}
+
+// The cracks a slab breaks at: at its two ends, and finer ones between. Each runs down from the
+// crest in jagged steps, thinning as it goes, and forks on its way.
+float breaking(vec2 front, float y, float share, float px) {
+  vec2 off = front - uCrack.xy;
+  float at = dot(off, uCrackWay) < 0.0 ? -length(off) : length(off);
+  float top = y / max(share, 0.05);
+  float most = 0.0;
+  for (int i = 0; i < 4; i++) {
+    float k = float(i);
+    bool end = i < 2;
+    float middle = uCrack.z * (i == 0 ? -1.0 : i == 1 ? 1.0 : i == 2 ? -0.38 : 0.3);
+    if (abs(at - middle) > 7.0) continue;
+    float open = end ? uCrack.w : max(uCrack.w * 1.3 - 0.3 - 0.12 * k, 0.0); // the ends go first
+    float tip = 1.0 - 1.12 * pow(open, 0.8); // the share of the wall it has come down to
+    float seed = floor(mod(abs(uCrack.x) + abs(uCrack.y), 89.0)) + k * 17.0;
+    float line = middle + zigzag(y, 2.7, 2.8, seed) + zigzag(y + 0.7, 0.8, 0.7, seed + 5.0);
+    float down = clamp((share - tip) / max(1.0 - tip, 0.01), 0.0, 1.2);
+    float wide = (end ? 0.60 : 0.26) * open * pow(down, 1.3);
+    most = max(most, split(at - line, wide, px));
+    for (int j = 0; j < 2; j++) {
+      float b = float(j);
+      float fork = 0.86 - 0.34 * b - 0.18 * phash(vec2(seed, 3.0 + b));
+      float past = (fork - share) * top; // units under the fork
+      float reach = (0.22 + 0.16 * phash(vec2(seed, 7.0 + b))) * top;
+      if (past < 0.0 || past > reach || share < tip) continue;
+      float way = mod(k + b, 2.0) < 0.5 ? 1.0 : -1.0;
+      float branch = line + way * past * 0.6 + zigzag(y, 1.1, 1.0, seed + 11.0 + b) * min(past, 1.0);
+      most = max(most, split(at - branch, (end ? 0.26 : 0.14) * open * (1.0 - past / reach), px));
+    }
+  }
+  return most;
+}
 #endif
 
 // 1 in a crack, 0 outside: cracks run where noise crosses its middle, so they stand upright.
@@ -215,14 +262,7 @@ void main() {
   col = mix(col, vec3(0.95, 0.97, 1.0), brow * 0.9 * (1.0 - 0.7 * vFresh));
   #ifdef WALL
     if (uCrack.w > 0.0) {
-      // It opens from the top down, at both ends of the slab and more finely between them
-      float bend = (onWall(p + 40.0, side, 8.0) - 0.5) * 7.0 + (onWallTurned(p, side, 2.5) - 0.5) * 1.2;
-      float off = distance(vFront, uCrack.xy) + bend;
-      float open = smoothstep(0.0, 0.25, uCrack.w * 1.3 - (1.0 - vShare));
-      float wide = (0.05 + 0.32 * vShare) * uCrack.w;
-      float split = 1.0 - smoothstep(wide, wide + 0.1 + px, abs(off - uCrack.z));
-      split = max(split, 0.7 * (1.0 - smoothstep(wide * 0.4, wide * 0.4 + 0.1 + px, abs(off - uCrack.z * 0.4))));
-      col = mix(col, vec3(0.03, 0.12, 0.24), split * open * 0.92);
+      col = mix(col, vec3(0.03, 0.12, 0.24), 0.93 * breaking(vFront, y, vShare, px));
     }
   #endif
   // Dark and wet where the sea reaches

@@ -498,7 +498,7 @@ const MOUNT_RANGE = 14;
  * @param {THREE.Scene} opts.scene
  * @param {{height: Function, lake: Function, move: Function}} opts.terrain  see vehiclePhysics.js
  * @param {(x: number, z: number) => object} [opts.swell]  what a calving's swell does to the water
- *        there, as iceCalving.js's swellAt: boats ride on it, and are nudged along
+ *        there, from vehiclePhysics.js's seaSwell: boats ride on it, and are nudged along
  */
 export function createVehicles({ scene, terrain, swell }) {
   let model = null;

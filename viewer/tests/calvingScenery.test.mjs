@@ -82,7 +82,9 @@ function atFront() {
   };
   /** What of the calving is on the screen. */
   const seen = () => scene.children.slice(1).filter((m) => m.visible);
-  return { scene, scenery, calving, run, seen };
+  /** The uniforms that the wall and the bergs are drawn with. */
+  const uniforms = scene.children[0].material[0].uniforms;
+  return { scene, scenery, calving, run, seen, uniforms, ctx, player, stand: () => scenery.setFront(wall, { meta: { worldSpan: SPAN } }, ground) };
 }
 
 test('each stage is drawn in its time, and nothing is left of it', () => {
@@ -109,6 +111,56 @@ test('each stage is drawn in its time, and nothing is left of it', () => {
   assert.equal(notches[0].w, 1);
   scenery.dispose();
   assert.equal(scene.children.length, 0);
+});
+
+/** Nothing of a calving in what the wall and the sea are drawn with. */
+function assertStill(uniforms) {
+  assert.equal(uniforms.uCrack.value.w, 0);
+  assert.ok(uniforms.uNotches.value.every((v) => v.w === 0));
+}
+
+test('a front that goes away takes its calving with it, at any stage', () => {
+  for (const age of [1, 2, 3, 6]) {
+    const { scenery, calving, run, seen, uniforms, stand } = atFront();
+    calving.breakSoon();
+    run(age);
+    assert.ok(seen().length > 0, `something to see after ${age} s`);
+    const water = seen().find((m) => m.material.uniforms.uRing);
+    // As main.js does when the front is dropped: nothing is stepped or drawn after it
+    scenery.setFront(null);
+    calving.clear();
+    assert.equal(seen().length, 0, `after ${age} s`);
+    assertStill(uniforms);
+    assert.equal(water.material.uniforms.uRing.value.z, 0);
+    // And the next front has its own
+    stand();
+    run(1);
+    assertStill(uniforms);
+    calving.breakSoon();
+    run(1);
+    assert.ok(uniforms.uCrack.value.w > 0.5 && seen().length === 1);
+  }
+});
+
+test('a wall stood in place of another does not stop a calving', () => {
+  const { calving, run, seen, stand } = atFront();
+  calving.breakSoon();
+  run(3);
+  const before = seen().length;
+  stand();
+  assert.ok(before > 0);
+  assert.equal(seen().length, before);
+});
+
+test('nothing is worked out while nothing breaks', () => {
+  const { scenery, calving, run, uniforms, ctx, player } = atFront();
+  run(1);
+  uniforms.uCrack.value.w = 0.5; // would be put right by any work done
+  scenery.setCalving(calving, { lines: ctx.lines, near: player, dt: 0.05 });
+  assert.equal(uniforms.uCrack.value.w, 0.5);
+  calving.breakSoon();
+  run(2);
+  assert.equal(uniforms.uCrack.value.w, 0);
 });
 
 test('one calving after another leaves no buffers behind', () => {

@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { BERG_KINDS, bergKind } from './icebergs.js';
+import { BERG_KINDS, bergKind, sunkShare } from './icebergs.js';
 import { buildBergShape } from './icebergShape.js';
 import { createCalvingScenery } from './calvingScenery.js';
 import { CREST_GLSL, FACE_FRAGMENT, NOTCH_GLSL, SEA_GLSL } from './iceShaders.js';
@@ -145,13 +145,6 @@ void main() {
 
 const ROCK = 0.02; // radians that a berg tips as it floats
 
-/** How far under its place a berg is, as a share of its height, `age` seconds after it calved: it
- *  comes up from below, a little too far, and bobs until it lies still. Each in its own time. */
-function under(age, seed) {
-  const up = Math.max(0, age - 1.2 * seed);
-  return 1.25 * Math.exp(-1.1 * up) * Math.cos(2.2 * up);
-}
-
 /**
  * What stands at the ice fronts: the walls (iceWallShape.js), and the icebergs off them.
  */
@@ -245,7 +238,7 @@ export function createIceScenery(scene) {
   function placeBerg([ice], n, { x, z, r, h, seed, scale, born }, t) {
     // Each its own way round, tipping slowly; more so while it comes up
     const phase = seed * 2 * Math.PI;
-    const down = born === null ? 0 : under(t - born, seed);
+    const down = born === null ? 0 : sunkShare(t - born, seed);
     angles.set(ROCK * Math.sin(t * 0.45 + phase * 5) + 0.35 * down, phase * 13, ROCK * Math.sin(t * 0.37 + phase * 3));
     matrix.compose(spot.set(x, -h * scale * down, z), turn.setFromEuler(angles), size.set(r * scale, h * scale, r * scale));
     ice.setMatrixAt(n, matrix);
@@ -292,14 +285,17 @@ export function createIceScenery(scene) {
 
     /**
      * Stand the walls of an atlas in the scene, in place of the last ones.
-     * @param {object | null} wall  from buildWall; null for none
+     * @param {object | null} wall  from buildWall; null for none, and for no calving either
      * @param {object} atlas  the atlas it was built on
      * @param {THREE.ShaderMaterial} groundMat  the ground's material: the caps are drawn with its
      *        shader and share its uniforms, so they need no setLook
      */
     setFront(wall, atlas, groundMat) {
       removeWall();
-      if (!wall) return;
+      if (!wall) {
+        calving.hide(); // nothing will call setCalving without a front
+        return;
+      }
       calving.meshesFor(groundMat);
       span.value = atlas.meta.worldSpan;
       const geometry = new THREE.BufferGeometry();
@@ -356,7 +352,7 @@ export function createIceScenery(scene) {
      * @param {number} opts.dt  seconds since the last time
      */
     setCalving(state, opts) {
-      calving.set(state, { ...opts, vScale });
+      calving.set(state, opts, vScale);
     },
 
     update(t) {
