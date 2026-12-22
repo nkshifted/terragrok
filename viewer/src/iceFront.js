@@ -18,8 +18,10 @@ import { ATLAS_TILES } from './seamAtlas.js';
 import { underSea } from './vehiclePhysics.js';
 
 /** A shore cell is a front when there is ice this many cells around it (a square). The cell at
- *  the water cannot decide alone: its fraction is blended with the sea beside it. */
-export const ICE_REACH = 3;
+ *  the water cannot decide alone: its fraction is blended with the sea beside it. Any wider and
+ *  walls stand on the strips of rock between water and ice on a broken coast (at 3, 12 % of
+ *  the line at Helheim had no ice by it). */
+export const ICE_REACH = 2;
 /** Shorter fronts (world units) are left alone, so that a speck does not become a tower. */
 export const MIN_FRONT = 60;
 /** The same for a front that closes on itself: an island of ice. */
