@@ -49,6 +49,7 @@ const STOP_RISE = 2.5; // a higher step than this out of the water cannot be tak
 const FALL_DROP = 1.5; // a longer drop than this off the ice is a fall
 const BOAT_STRIP = 8; // units off the line that a boat may not enter
 const FALL_CLEAR = 5.5; // units off the line that a fall off the top is carried to, past the face
+const MOST_PUSH = 60; // units a second outwards, at most, to get someone clear as they come down
 const NEAR_BUCKET = BOAT_STRIP + 2 * POINT_STEP; // no segment within BOAT_STRIP starts further off
 const SIGHT_STEP = 3; // units between the points looked at along the camera's line of sight
 
@@ -763,22 +764,25 @@ export function wallDepth(atlas, x, z) {
 }
 
 /**
- * How someone who has walked off the top at (x, z) is carried as they fall: on the way they were
- * walking, with as much more out to sea as it takes to come down clear of the drawn face.
+ * How someone who has walked or jumped off the top at (x, z) is carried as they fall: on the way
+ * they were going, with as much more out to sea as it takes to come down clear of the drawn face.
  *
- * @param {number} yaw  the way they were walking, atan2(dx, dz)
+ * @param {number} yaw  the way they were going, atan2(dx, dz)
  * @param {number} drop  how far there is to fall, as drawn
+ * @param {number} [velY]  how fast they are going up already, in a jump
+ * @param {number} [speed]  how fast they were going
  * @returns {{carry: number, heading: number}} for decayCarry
  */
-export function fallCarry(atlas, x, z, yaw, drop) {
+export function fallCarry(atlas, x, z, yaw, drop, velY = 0, speed = WALK_SPEED) {
   const { distance, nx, nz } = nearestWall(atlas, x, z);
-  const time = Math.sqrt((2 * drop) / GRAVITY);
+  const time = (velY + Math.sqrt(velY * velY + 2 * drop * GRAVITY)) / GRAVITY;
   // The outward speed that, dragged as decayCarry drags it, gets there in that time
-  const least = (FALL_CLEAR - distance + (CARRY_BRAKE * time * time) / 2) / (time - (CARRY_DRAG * time * time) / 2);
-  const vx = Math.sin(yaw) * WALK_SPEED;
-  const vz = Math.cos(yaw) * WALK_SPEED;
-  const short = least - (vx * nx + vz * nz);
-  if ((nx === 0 && nz === 0) || !(short > 0)) return { carry: WALK_SPEED, heading: yaw };
+  const brake = CARRY_BRAKE / CARRY_DRAG;
+  const least = ((FALL_CLEAR - distance + brake * time) * CARRY_DRAG) / (1 - Math.exp(-CARRY_DRAG * time)) - brake;
+  const vx = Math.sin(yaw) * speed;
+  const vz = Math.cos(yaw) * speed;
+  const short = Math.min(least, MOST_PUSH) - (vx * nx + vz * nz);
+  if ((nx === 0 && nz === 0) || !(short > 0)) return { carry: speed, heading: yaw };
   return { carry: Math.hypot(vx + nx * short, vz + nz * short), heading: Math.atan2(vx + nx * short, vz + nz * short) };
 }
 

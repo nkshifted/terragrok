@@ -1,4 +1,7 @@
 import * as THREE from 'three';
+import { BERG_KINDS, bergKind } from './icebergs.js';
+import { buildBergShape } from './icebergShape.js';
+import { SWELL_GLSL } from './terrainShader.js';
 
 // The edge of the ice stands up in blocks and is broken down between them, so that the skyline is
 // jagged. Only what is out beyond the front line moves, and nobody can stand there. The face and
@@ -36,6 +39,7 @@ varying vec3 vNormalW;
 varying float vShare;
 varying float vRaw;
 varying vec2 vFront;
+varying vec3 vIcePos;
 ${CREST_GLSL}
 void main() {
   vec3 pos = position;
@@ -47,7 +51,92 @@ void main() {
   vNormalW = normal;
   vec4 wp = modelMatrix * vec4(pos, 1.0);
   vWorldPos = wp.xyz;
+  vIcePos = vec3(wp.x, vRaw, wp.z);
   gl_Position = projectionMatrix * viewMatrix * wp;
+}
+`;
+
+// The sea under a berg. seaLevel(at): its height at world XZ
+const SEA_GLSL = /* glsl */ `
+uniform float uTime;
+uniform float uLandCut;
+uniform vec3 uSea; // middle x and z of the water mesh, and its scale
+${SWELL_GLSL}
+float seaLevel(vec2 at) {
+  return swell((at - uSea.xy) / uSea.z, uTime) * (1.0 - uLandCut);
+}
+`;
+
+// An iceberg: an instance of one of the shapes of icebergShape.js, riding on the swell
+const BERG_VERTEX = /* glsl */ `
+attribute vec2 instancePlace; // where the markings of its ice are read, as they go with it
+varying vec3 vWorldPos;
+varying vec3 vNormalW;
+varying float vShare;
+varying float vRaw;
+varying vec2 vFront;
+varying vec3 vIcePos;
+${SEA_GLSL}
+void main() {
+  vec4 ice = instanceMatrix * vec4(position, 1.0);
+  vec2 middle = instanceMatrix[3].xz;
+  vShare = clamp(position.y, 0.0, 1.0);
+  vRaw = ice.y;
+  vFront = ice.xz - middle + instancePlace;
+  vIcePos = vec3(vFront.x, vRaw, vFront.y);
+  mat3 turn = mat3(instanceMatrix);
+  vNormalW = turn * (normal / vec3(dot(turn[0], turn[0]), dot(turn[1], turn[1]), dot(turn[2], turn[2])));
+  vec4 wp = modelMatrix * ice;
+  wp.y += seaLevel(middle);
+  vWorldPos = wp.xyz;
+  gl_Position = projectionMatrix * viewMatrix * wp;
+}
+`;
+
+// The part of a berg under the water, seen as a pale glow round its foot. The sea itself is nearly
+// opaque, so this lies on it.
+const GLOW_VERTEX = /* glsl */ `
+attribute vec2 instancePlace;
+varying vec3 vWorldPos;
+varying float vOut;
+varying vec2 vPlace;
+${SEA_GLSL}
+void main() {
+  vec4 ice = instanceMatrix * vec4(position.x, 0.0, position.z, 1.0);
+  vec2 middle = instanceMatrix[3].xz;
+  vOut = position.y;
+  vPlace = ice.xz - middle + instancePlace;
+  vWorldPos = vec3(ice.x, seaLevel(middle) + 0.05, ice.z);
+  gl_Position = projectionMatrix * viewMatrix * vec4(vWorldPos, 1.0);
+}
+`;
+
+const GLOW_FRAGMENT = /* glsl */ `
+uniform vec3 uSunDir;
+uniform vec3 uFogColor;
+uniform float uFogDensity;
+uniform int uStyleMode;
+uniform float uTime;
+varying vec3 vWorldPos;
+varying float vOut; // 0 at the berg's own edge, 1 at the rim
+varying vec2 vPlace;
+${CREST_GLSL}
+void main() {
+  // The ice goes down unevenly, and the ripples bend what is seen of it
+  vec2 at = vPlace + vec2(sin(uTime * 0.7 + vPlace.y * 0.9), cos(uTime * 0.6 + vPlace.x * 0.8)) * 0.35;
+  float lumps = pnoise(at, 4.0) * 0.6 + pnoise(at, 1.5) * 0.4;
+  float depth = clamp(vOut * (1.25 - 0.5 * lumps) + (lumps - 0.5) * 0.25, 0.0, 1.0);
+  vec3 color = mix(vec3(0.50, 0.82, 0.86), vec3(0.12, 0.50, 0.62), smoothstep(0.0, 0.7, depth));
+  color *= 0.55 + 0.45 * smoothstep(0.0, 0.5, uSunDir.y);
+  float alpha = 0.78 * pow(1.0 - depth, 1.5) * (1.0 - smoothstep(0.75, 1.0, vOut));
+  // From low down one sees the sky in the water, not into it
+  vec3 V = normalize(cameraPosition - vWorldPos);
+  alpha *= 1.0 - 0.65 * pow(1.0 - max(V.y, 0.0), 4.0);
+  // The sea's fog
+  float dist = length(cameraPosition - vWorldPos);
+  float density = uFogDensity * (uStyleMode == 0 ? 1.0 : 0.35);
+  color = mix(color, uFogColor, clamp(1.0 - exp(-pow(dist * density, 1.5)), 0.0, 0.90));
+  gl_FragColor = vec4(color, alpha);
 }
 `;
 
@@ -63,6 +152,7 @@ varying vec3 vNormalW;
 varying float vShare; // height as a share of the wall
 varying float vRaw; // height above the water, before the vertical scale
 varying vec2 vFront; // the point of the front line it belongs to
+varying vec3 vIcePos; // where its markings are read: its place in the world, before the vertical scale
 ${CREST_GLSL}
 
 // 1 in a crack, 0 outside: cracks run where noise crosses its middle, so they stand upright.
@@ -90,9 +180,9 @@ float onWallTurned(vec3 p, vec2 side, float cell) {
 }
 
 void main() {
-  vec2 xz = vWorldPos.xz;
+  vec3 p = vIcePos;
+  vec2 xz = p.xz;
   float y = vRaw;
-  vec3 p = vec3(xz.x, y, xz.y);
   // Derivatives first, before any branch
   vec3 fw = fwidth(vWorldPos);
   float px = max(length(fw.xz), fw.y);
@@ -104,7 +194,11 @@ void main() {
   vec3 smoothN = normalize(vNormalW);
   if (dot(smoothN, flatN) < 0.0) smoothN = -smoothN;
   // Rounded a good deal, so that the mesh's own triangles do not show
-  vec3 baseN = normalize(mix(flatN, smoothN, 0.75));
+  #ifdef BERG
+    vec3 baseN = normalize(mix(flatN, smoothN, 0.45)); // a berg's flat faces and edges are its own
+  #else
+    vec3 baseN = normalize(mix(flatN, smoothN, 0.75));
+  #endif
 
   vec2 side = smoothstep(0.3, 0.7, abs(baseN.xz) / max(abs(baseN.x) + abs(baseN.z), 0.001));
   side /= side.x + side.y;
@@ -138,6 +232,12 @@ void main() {
   vec3 grad = sign(det) * (dFdx(bump) * r1 + dFdy(bump) * r2);
   vec3 N = normalize(abs(det) * baseN - grad * (1.0 - smoothstep(0.4, 2.0, px)));
 
+  #ifdef BERG
+    // What looks up has snow on it, that smooths the ice over
+    float snow = smoothstep(0.35, 0.7, baseN.y + (slab - 0.5) * 0.3);
+    N = normalize(mix(N, baseN, snow * 0.65));
+  #endif
+
   // Pale at the top, blue below
   vec3 pale = vec3(0.85, 0.93, 0.97);
   vec3 blue = vec3(0.30, 0.55, 0.74);
@@ -158,6 +258,9 @@ void main() {
   run = pow(run, 5.0) * smoothstep(0.2, 0.8, pnoise(xz, 6.0));
   float low = 0.91 - 0.34 * run;
   float brow = smoothstep(low, low + 0.07 + 0.22 * run, vShare);
+  #ifdef BERG
+    brow = snow;
+  #endif
   col = mix(col, vec3(0.95, 0.97, 1.0), brow * 0.9);
   // Dark and wet where the sea reaches
   float reach = 1.2 + (flute - 0.5) * 0.9 + sin(uTime * 0.6 + xz.x * 0.05 + xz.y * 0.05) * 0.12;
@@ -227,8 +330,10 @@ void main() {
 }
 `;
 
+const ROCK = 0.02; // radians that a berg tips as it floats
+
 /**
- * What stands at the ice fronts: so far, the walls (iceWallShape.js).
+ * What stands at the ice fronts: the walls (iceWallShape.js), and the icebergs off them.
  */
 export function createIceScenery(scene) {
   const span = { value: 1 };
@@ -249,6 +354,78 @@ export function createIceScenery(scene) {
   let capMat = null;
   let mesh = null;
   let vScale = 1;
+
+  const { uTime, uSunDir, uFogColor, uFogDensity, uStyleMode } = faceMat.uniforms;
+  // Where the water is, for the bergs to float on it; from setFront
+  const sea = { uSea: { value: new THREE.Vector3(0, 0, 1) }, uLandCut: { value: 0 } };
+  const bergMat = new THREE.ShaderMaterial({
+    defines: { BERG: 1 },
+    uniforms: { ...faceMat.uniforms, ...sea },
+    vertexShader: BERG_VERTEX,
+    fragmentShader: FACE_FRAGMENT,
+  });
+  const glowMat = new THREE.ShaderMaterial({
+    transparent: true,
+    depthWrite: false,
+    uniforms: { uSpan: span, uTime, uSunDir, uFogColor, uFogDensity, uStyleMode, ...sea },
+    vertexShader: GLOW_VERTEX,
+    fragmentShader: GLOW_FRAGMENT,
+  });
+  /** The meshes that draw the bergs, two for each kind: the ice and the glow. Null until needed. */
+  let bergMeshes = null;
+  let bergRoom = 64; // how many of one kind they have room for
+
+  function makeBergMeshes() {
+    bergMeshes = BERG_KINDS.map((_, kind) => {
+      const shape = buildBergShape(kind);
+      const ice = new THREE.BufferGeometry();
+      ice.setAttribute('position', new THREE.BufferAttribute(shape.position, 3));
+      ice.setAttribute('normal', new THREE.BufferAttribute(shape.normal, 3));
+      ice.setIndex(new THREE.BufferAttribute(shape.index, 1));
+      const glow = new THREE.BufferGeometry();
+      glow.setAttribute('position', new THREE.BufferAttribute(shape.glow.position, 3));
+      glow.setIndex(new THREE.BufferAttribute(shape.glow.index, 1));
+      const places = new THREE.InstancedBufferAttribute(new Float32Array(bergRoom * 2), 2);
+      places.setUsage(THREE.DynamicDrawUsage);
+      ice.setAttribute('instancePlace', places);
+      glow.setAttribute('instancePlace', places);
+      const meshes = [new THREE.InstancedMesh(ice, bergMat, bergRoom), new THREE.InstancedMesh(glow, glowMat, bergRoom)];
+      meshes[0].instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+      meshes[1].instanceMatrix = meshes[0].instanceMatrix; // both are drawn in the same places
+      meshes[0].scale.y = vScale;
+      meshes[1].renderOrder = 1; // over the sea
+      for (const m of meshes) {
+        m.frustumCulled = false; // they are all round
+        m.visible = false;
+      }
+      return meshes;
+    });
+  }
+
+  function removeBergs() {
+    for (const m of (bergMeshes ?? []).flat()) {
+      m.removeFromParent();
+      m.dispose();
+      m.geometry.dispose();
+    }
+    bergMeshes = null;
+  }
+
+  const matrix = new THREE.Matrix4();
+  const spot = new THREE.Vector3();
+  const turn = new THREE.Quaternion();
+  const angles = new THREE.Euler();
+  const size = new THREE.Vector3();
+
+  /** Put a berg into place `n` of the meshes of its kind. */
+  function placeBerg([ice], n, { x, z, r, h, seed, scale }, t) {
+    // Each its own way round, tipping slowly
+    const phase = seed * 2 * Math.PI;
+    angles.set(ROCK * Math.sin(t * 0.45 + phase * 5), phase * 13, ROCK * Math.sin(t * 0.37 + phase * 3));
+    matrix.compose(spot.set(x, 0, z), turn.setFromEuler(angles), size.set(r * scale, h * scale, r * scale));
+    ice.setMatrixAt(n, matrix);
+    ice.geometry.attributes.instancePlace.setXY(n, seed * span.value, ((seed * 97) % 1) * span.value);
+  }
 
   /** The face's and the cap's material. The cap's is made anew for another ground. */
   function materialsFor(groundMat) {
@@ -279,7 +456,12 @@ export function createIceScenery(scene) {
      */
     warmUp(groundMat, renderer, camera) {
       if (capMat?.userData.groundMat === groundMat) return;
-      renderer.compile(new THREE.Mesh(new THREE.BufferGeometry(), materialsFor(groundMat)), camera, scene);
+      const all = new THREE.Mesh(new THREE.BufferGeometry(), materialsFor(groundMat));
+      if (!bergMeshes) {
+        makeBergMeshes();
+        all.add(...bergMeshes[0]);
+      }
+      renderer.compile(all, camera, scene);
     },
 
     /**
@@ -307,11 +489,45 @@ export function createIceScenery(scene) {
       scene.add(mesh);
     },
 
+    /**
+     * Draw these icebergs and no others.
+     * @param {object[]} list  from createBergField's list: each a Berg with `scale`
+     * @param {number} t  the time in seconds, for how they tip
+     */
+    setBergs(list, t) {
+      if (!bergMeshes && !list.length) return;
+      const counts = BERG_KINDS.map(() => 0);
+      for (const berg of list) counts[bergKind(berg)]++;
+      const most = Math.max(...counts);
+      if (most > bergRoom) {
+        removeBergs();
+        while (most > bergRoom) bergRoom *= 2;
+      }
+      if (!bergMeshes) makeBergMeshes();
+      const placed = counts.map(() => 0);
+      for (const berg of list) {
+        const kind = bergKind(berg);
+        placeBerg(bergMeshes[kind], placed[kind]++, berg, t);
+      }
+      bergMeshes.forEach((meshes, kind) => {
+        for (const m of meshes) {
+          if (m.parent !== scene) scene.add(m);
+          m.count = counts[kind];
+          m.visible = counts[kind] > 0;
+        }
+        meshes[0].instanceMatrix.needsUpdate = true;
+        meshes[0].geometry.attributes.instancePlace.needsUpdate = true;
+      });
+    },
+
     update(t) {
       faceMat.uniforms.uTime.value = t;
     },
 
-    /** Change any of the sun, fog, drawing style and vertical scale. */
+    /**
+     * Change any of the sun, fog, drawing style and vertical scale; and `sea`, the water mesh, that
+     * the bergs float on, with `landCut`, 1 where it lies still (terrainShader.js).
+     */
     setLook(look) {
       const u = faceMat.uniforms;
       if (look.sunDir) u.uSunDir.value.copy(look.sunDir);
@@ -322,12 +538,18 @@ export function createIceScenery(scene) {
       if (look.vScale !== undefined) {
         vScale = look.vScale;
         if (mesh) mesh.scale.y = vScale;
+        for (const [ice] of bergMeshes ?? []) ice.scale.y = vScale;
       }
+      if (look.sea) sea.uSea.value.set(look.sea.position.x, look.sea.position.z, look.sea.scale.x);
+      if (look.landCut !== undefined) sea.uLandCut.value = look.landCut;
     },
 
-    /** Take the walls away; a later setFront brings new ones. */
+    /** Take the walls and the bergs away; a later setFront and setBergs bring new ones. */
     dispose() {
       removeWall();
+      removeBergs();
+      bergMat.dispose();
+      glowMat.dispose();
       capMat?.dispose();
       capMat = null;
       faceMat.dispose();

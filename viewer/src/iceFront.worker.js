@@ -1,10 +1,28 @@
 // addIceFronts in a Web Worker: {id, heights, masks, climate, rock, meta} in, and the same rasters
-// back as {id, heights, masks, climate, rock, front}, the ice in `heights` raised and `front.wall`
-// the mesh to draw at the fronts (buildWall). The buffers are moved both ways, not copied. See
-// iceFrontClient.js.
+// back as {id, heights, masks, climate, rock, front}, the ice in `heights` raised, `front.wall` the
+// mesh to draw at the fronts (buildWall) and `front.bergs` the icebergs standing off them
+// (placeBergs). The buffers are moved both ways, not copied. See iceFrontClient.js.
 import { addIceFronts } from './iceFront.js';
 import { buildWall } from './iceWallShape.js';
-import { sampleAtlasHeight } from './seamAtlas.js';
+import { placeBergs } from './icebergs.js';
+import { ATLAS_TILES, sampleAtlasHeight, sampleAtlasMasks, tileAt } from './seamAtlas.js';
+import { underSea } from './vehiclePhysics.js';
+
+/** Is there sea at world XZ? Not where no tile is loaded: there may be land. */
+function seaIn(atlas) {
+  const { worldSpan, centerQi, centerQj, known } = atlas.meta;
+  const ground = {
+    height: (x, z) => sampleAtlasHeight(atlas, x, z),
+    lake: (x, z) => sampleAtlasMasks(atlas, x, z)[1] / 255,
+  };
+  return (x, z) => {
+    const { qi, qj } = tileAt(worldSpan, x, z);
+    const column = qi - centerQi + 1;
+    const row = qj - centerQj + 1;
+    if (column < 0 || row < 0 || column >= ATLAS_TILES || row >= ATLAS_TILES) return false;
+    return known[row * ATLAS_TILES + column] === 1 && underSea(ground, x, z);
+  };
+}
 
 /** The answer to one message, and the buffers to move with it. */
 export function liftMessage({ id, ...atlas }) {
@@ -16,6 +34,7 @@ export function liftMessage({ id, ...atlas }) {
       heightAt: (x, z) => sampleAtlasHeight(atlas, x, z),
       span: atlas.meta.worldSpan,
     });
+    front.bergs = placeBergs({ lines: front.lines, isSea: seaIn(atlas), span: atlas.meta.worldSpan });
     const { position, normal, face, along, index } = front.wall;
     for (const array of [front.edge, front.lift, position, normal, face, along, index]) transfer.push(array.buffer);
   }

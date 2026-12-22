@@ -81,3 +81,56 @@ test('the shaders are compiled before there is a wall, once, and are the ones it
   assert.deepEqual(scene.children[0].material, compiled[0]);
   scene.children[0].material.forEach((m, i) => assert.equal(m, compiled[0][i]));
 });
+
+/** Bergs of every kind, `count` of them, as createBergField lists them. */
+const bergList = (count) =>
+  Array.from({ length: count }, (_, i) => ({ x: i * 50, z: -40, r: 8, h: 8 * [0.55, 0.7, 0.85, 1][i % 4], seed: i / count, born: null, scale: 1 }));
+
+const drawn = (scene) => scene.children.filter((m) => m.isInstancedMesh && m.visible);
+
+test('the bergs are drawn from the same meshes time after time', () => {
+  const scene = new THREE.Scene();
+  const scenery = createIceScenery(scene);
+  scenery.setBergs([], 0);
+  assert.equal(scene.children.length, 0, 'nothing where there are none');
+  scenery.setBergs(bergList(40), 0);
+  const meshes = [...scene.children];
+  assert.equal(drawn(scene).length, 8, 'ice and glow of each of 4 kinds');
+  for (const m of meshes) assert.equal(m.count, 10);
+  scenery.setBergs(bergList(20), 1);
+  assert.deepEqual(scene.children, meshes);
+  for (const m of meshes) assert.equal(m.count, 5);
+  scenery.setBergs([], 2);
+  assert.equal(drawn(scene).length, 0);
+});
+
+test('meshes that are outgrown or put away are freed', () => {
+  const scene = new THREE.Scene();
+  const scenery = createIceScenery(scene);
+  scenery.setBergs(bergList(8), 0);
+  const freed = [];
+  for (const m of scene.children) m.geometry.addEventListener('dispose', () => freed.push(m));
+  const first = [...scene.children];
+  scenery.setBergs(bergList(1000), 0);
+  assert.deepEqual(freed, first);
+  assert.equal(scene.children.length, 8);
+  assert.equal(drawn(scene).reduce((sum, m) => sum + m.count, 0), 2000);
+  scenery.dispose();
+  assert.equal(scene.children.length, 0);
+});
+
+test('a berg is drawn where it is, at its size, its height by the vertical scale', () => {
+  const scene = new THREE.Scene();
+  const scenery = createIceScenery(scene);
+  scenery.setLook({ vScale: 2 });
+  scenery.setBergs([{ x: 100, z: -30, r: 10, h: 6, seed: 0.3, born: 5, scale: 0.5 }], 50);
+  const [ice] = drawn(scene);
+  scene.updateMatrixWorld();
+  const matrix = new THREE.Matrix4();
+  ice.getMatrixAt(0, matrix);
+  const top = new THREE.Vector3(0, 1, 0).applyMatrix4(matrix).applyMatrix4(ice.matrixWorld);
+  assert.ok(Math.abs(top.x - 100) < 0.2 && Math.abs(top.z + 30) < 0.2, `at ${top.x}, ${top.z}`);
+  assert.ok(Math.abs(top.y - 6) < 0.05, `${top.y} high`);
+  scenery.setLook({ vScale: 1 });
+  assert.equal(ice.scale.y, 1);
+});

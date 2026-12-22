@@ -216,12 +216,13 @@ test('with a wall on both sides the rider gets off where the vehicle is', () => 
   assert.deepEqual(stepDownSpot({ ...terrain, walled: () => true }, s), { x: s.x, z: s.z });
 });
 
-/** Where a walk off the edge comes down: main.js's fall, with no key held after the edge. */
-function land(yaw, drop, dt) {
+/** Where a walk off the edge, or a jump over it, comes down: main.js's fall, with no key held after
+ *  the edge. `rising`: the speed upwards as they cross it. */
+function land(yaw, drop, dt, rising = 0) {
   let x = LINE + 0.3;
   let z = 0;
-  let { carry, heading } = fallCarry(atlas, x, z, yaw, drop);
-  for (let y = drop, velY = 0; y > 0; ) {
+  let { carry, heading } = fallCarry(atlas, x, z, yaw, drop, rising);
+  for (let y = drop, velY = rising; y > 0; ) {
     const next = decayCarry(carry, dt);
     x += Math.sin(heading) * ((carry + next) / 2) * dt;
     z += Math.cos(heading) * ((carry + next) / 2) * dt;
@@ -243,6 +244,44 @@ test('a walk off the edge at any angle comes down clear of the face', () => {
       }
     }
   }
+});
+
+test('a jump over the edge comes down clear of the face, on its way up or down', () => {
+  for (const degrees of [0, 45, 85, 90, -80]) {
+    const yaw = EAST - (degrees * Math.PI) / 180;
+    for (const [drop, rising] of [[4, 22], [9, 0], [12, 10], [8, -20], [5, -26], [62, 22]]) {
+      for (const dt of [1 / 60, 0.05]) {
+        const { out } = land(yaw, drop, dt, rising);
+        assert.ok(out > 4.5 && out < 45, `${degrees} degrees, ${drop} down at ${rising}, ${dt}: ${out} out`);
+      }
+    }
+  }
+});
+
+test('someone who goes along a wall as they fall is kept off it where it comes out', () => {
+  const bulge = shelfAtlas((x, z) => x < 60 * Math.exp(-((z / 20) ** 2)));
+  const { x: lx, z: lz } = bulge.front.lines.reduce((a, b) => (a.x.length > b.x.length ? a : b));
+  const off = (x, z) => Math.min(...Array.from(lx, (v, i) => Math.hypot(v - x, lz[i] - z)));
+  for (const start of [-55, -45, -35, -25]) {
+    const i = lz.reduce((best, z, k) => (Math.abs(z - start) < Math.abs(lz[best] - start) ? k : best), 0);
+    let [x, z, y, velY] = [lx[i] + 0.3, lz[i], 24, 12];
+    let fall = { carry: WALK_SPEED, heading: 0.1 }; // south, along the wall
+    while (y > 0) {
+      fall = fallCarry(bulge, x, z, fall.heading, y, velY, fall.carry);
+      const next = decayCarry(fall.carry, DT);
+      x += Math.sin(fall.heading) * ((fall.carry + next) / 2) * DT;
+      z += Math.cos(fall.heading) * ((fall.carry + next) / 2) * DT;
+      fall.carry = next;
+      velY -= 58 * DT;
+      y += velY * DT;
+    }
+    assert.ok(off(x, z) > 4.5, `from ${start}: ${off(x, z)} off`);
+  }
+});
+
+test('a long fall needs little push', () => {
+  const { carry } = fallCarry(atlas, LINE + 0.3, 0, 0, 62, 22);
+  assert.ok(carry < 40, `${carry}`);
 });
 
 test('a walk straight off a tall wall is left as it is', () => {
@@ -272,4 +311,42 @@ test('a boat summoned at the foot of a wall is clear of it and does not point in
     assert.equal(wallDepth(atlas, spot.x + Math.sin(spot.heading) * 6, spot.z + Math.cos(spot.heading) * 6), 0, 'its bow');
   }
   assert.equal(summonSpot('boat', terrain, LINE + 100, 0, WEST).heading, WEST, 'as asked where there is room');
+});
+
+test('a ship summoned by a wall is clear of it from end to end', () => {
+  for (const half of [17, 27.5]) {
+    for (const heading of [WEST, EAST, 0, 0.6]) {
+      const spot = summonSpot('boat', terrain, LINE + 12, 0, heading, half);
+      assert.equal(spot.ok, true);
+      for (let d = -half; d <= half; d += 0.5) {
+        const depth = wallDepth(atlas, spot.x + Math.sin(spot.heading) * d, spot.z + Math.cos(spot.heading) * d);
+        assert.equal(depth, 0, `${half} long each way, asked for ${heading}: ${d} along it`);
+        assert.equal(wallSideAt(atlas, spot.x + Math.sin(spot.heading) * d, spot.z + Math.cos(spot.heading) * d) === 'ice', false);
+      }
+    }
+  }
+});
+
+test('a ship is not summoned with something between its middle and its bow', () => {
+  const post = (x, z) => Math.max(0, 5 - Math.hypot(x - 1000, z - 12));
+  const spot = summonSpot('boat', { ...terrain, obstacle: post }, 1000, 0, 0, 27.5);
+  assert.equal(spot.ok, true);
+  for (let d = -27.5; d <= 27.5; d += 1) assert.equal(post(spot.x + Math.sin(spot.heading) * d, spot.z + Math.cos(spot.heading) * d), 0, `${d}`);
+});
+
+test('a boat held between two obstacles gets out', () => {
+  // A wall to the west and a berg come up to the east: along its heading either way is deeper into one
+  const berg = (x, z) => Math.max(0, 13 - Math.hypot(x - (LINE + 18), z));
+  const held = { ...terrain, obstacle: (x, z) => Math.max(wallDepth(atlas, x, z), berg(x, z)) };
+  for (const out of [6, 6.6, 8, 10]) {
+    const s = createVehicleState('boat', LINE + out, 0, WEST, held);
+    const drive = (throttle, seconds) => {
+      for (let i = 0; i < seconds / DT; i++) stepVehicle(s, { throttle, steer: 0, boost: false, action: false }, DT, held);
+    };
+    drive(1, 2);
+    drive(-1, 6);
+    assert.equal(held.obstacle(s.x, s.z), 0, `from ${out} off the line: at ${s.x - LINE}`);
+    drive(1, 6);
+    assert.ok(berg(s.x, s.z) < 0.5, 'and then it is stopped again');
+  }
 });

@@ -593,13 +593,13 @@ export function createVehicles({ scene, terrain }) {
         skinIndex[kind] = ((skinIndex[kind] || 0) + 1) % skins.length;
         swapSkin(kind);
       } else {
-        const spot = summonSpot(kind, terrain, x, z, heading);
+        const spec = skinOf(kind);
+        const spot = summonSpot(kind, terrain, x, z, heading, spec?.fit?.length / 2 || undefined);
         if (!spot.ok) return spot;
         release();
         state = createVehicleState(kind, spot.x, spot.z, spot.heading ?? heading, terrain);
         state.steer = 0;
         // A new vehicle comes at once: its stand-in until its model has downloaded
-        const spec = skinOf(kind);
         const built = (spec?.build || BUILDERS[kind])();
         model = built;
         scene.add(model.group);

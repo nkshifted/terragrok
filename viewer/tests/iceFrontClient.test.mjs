@@ -174,3 +174,16 @@ test('no answer in time gives plain ground', async (t) => {
   assert.equal(workers[0].terminated, true);
   assert.equal(warnings.callCount(), 1);
 });
+
+test('the bergs off the front come with the answer, none on ground that is not loaded', () => {
+  const whole = liftMessage({ id: 1, ...shelfAtlas() }).message.front.bergs;
+  assert.ok(whole.length > 5, `${whole.length} bergs`);
+  for (const { x, r } of whole) assert.ok(x > 15 + r && x < 505, `at ${x}`); // the line is up to a cell from x = 0
+  const northern = ({ z }) => z < -SPAN / 2;
+  assert.ok(whole.some(northern));
+  const part = shelfAtlas();
+  part.meta.known[1] = 0; // the tile north of the middle one
+  const rest = liftMessage({ id: 1, ...part }).message.front.bergs;
+  assert.ok(rest.length > 0);
+  assert.ok(!rest.some(northern));
+});

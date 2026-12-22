@@ -5,6 +5,7 @@
  * `pitch` is nose-up positive and `roll` is right-side-down positive, both in radians. `heading`
  * is the direction of travel as atan2(dx, dz): forward is (sin h, cos h), the same convention as
  * `player.yaw`. Steering right DEcreases it (x is east, z is south, seen from above).
+ * `held` is set while a boat makes its way out from between two obstacles.
  * `blocked` is false, 'terrain' (too steep, no water), 'deep' (sea too deep to wade) or 'edge'
  * (the loaded world ends).
  * `swamped` is set when a land vehicle comes down in water too deep for it, or drives into a
@@ -159,27 +160,34 @@ export function findNearby(terrain, x, z, wantWater, radius = 90, step = 10, riv
   return null;
 }
 
-const BOW = 6; // units from a small boat's middle to a little past its bow
+const BOW = 6; // units from a small boat's middle to a little past its bow, and between the points
+// looked at along a longer one
 
 /**
  * Where a vehicle summoned by a player at (x, z) appears. A boat keeps clear of obstacles where
- * it can, and is turned from the way asked for if its bow would be in one.
+ * it can, and is turned from the way asked for if its bow would be in one, or either end of a
+ * longer one.
+ * @param {number} [halfLength]  from the middle of the vehicle to its bow, for a boat
  * @returns {{ok: true, x: number, z: number, heading?: number} | {ok: false, reason: string}}
  */
-export function summonSpot(kind, terrain, x, z, heading = 0) {
+export function summonSpot(kind, terrain, x, z, heading = 0, halfLength = BOW) {
   const cfg = VEHICLES[kind];
   if (!cfg) return { ok: false, reason: `Unknown vehicle ${kind}` };
   if (cfg.medium === 'water') {
     // Rivers are narrow: search for them in finer steps
     const clear = (px, pz) => !(terrain.obstacle?.(px, pz) > 0);
     const find = (also) => findNearby(terrain, x, z, true, 90, cfg.rivers ? 5 : 10, Boolean(cfg.rivers), also);
-    const spot = find(clear) ?? find();
-    if (spot) {
-      const turn = [0, Math.PI / 2, -Math.PI / 2, Math.PI].find((t) =>
-        clear(spot.x + Math.sin(heading + t) * BOW, spot.z + Math.cos(heading + t) * BOW)
+    // How far from the middle, along the boat, there may be nothing in the way
+    const along = [];
+    for (let d = BOW; d < halfLength; d += BOW) along.push(d, -d);
+    along.push(Math.max(halfLength, BOW));
+    if (halfLength > BOW) along.push(-halfLength);
+    const turnAt = (px, pz) =>
+      [0, Math.PI / 2, -Math.PI / 2, Math.PI].find((t) =>
+        along.every((d) => clear(px + Math.sin(heading + t) * d, pz + Math.cos(heading + t) * d))
       );
-      return { ok: true, ...spot, heading: heading + (turn ?? 0) };
-    }
+    const spot = find((px, pz) => clear(px, pz) && turnAt(px, pz) !== undefined) ?? find(clear) ?? find();
+    if (spot) return { ok: true, ...spot, heading: heading + (turnAt(spot.x, spot.z) ?? 0) };
     return { ok: false, reason: `A ${cfg.label.toLowerCase()} needs ${cfg.rivers ? 'a river, a lake or the sea' : 'a lake or the sea'}: none within reach` };
   }
   const spot = findNearby(terrain, x, z, false, cfg.medium === 'air' ? 0 : 90);
@@ -205,7 +213,7 @@ export function stepDownSpot(terrain, s) {
 export function createVehicleState(kind, x, z, heading, terrain) {
   const cfg = VEHICLES[kind];
   const ground = terrain.height(x, z);
-  const s = { kind, x, z, y: ground, heading, speed: 0, vy: 0, vyGround: 0, bent: 0, pitch: 0, roll: 0, age: 0, air: false, lifting: false, blocked: false, landed: false, swamped: false };
+  const s = { kind, x, z, y: ground, heading, speed: 0, vy: 0, vyGround: 0, bent: 0, pitch: 0, roll: 0, age: 0, air: false, lifting: false, blocked: false, landed: false, swamped: false, held: false };
   if (cfg.medium === 'water') s.y = waterLevel(terrain, x, z);
   if (cfg.medium === 'air') {
     // A launch kick, so a glider is usable from flat ground as well as from a summit
@@ -244,14 +252,31 @@ function waterAhead(terrain, x, z, heading, reach, rivers) {
   return false;
 }
 
+const HELD_PROBE = 1; // units ahead and astern looked at to tell whether a boat is held
+
+/**
+ * Is a boat's step into an obstacle, or further into one? One already inside can still back out.
+ * Held between two, as when an iceberg comes up beside it by a wall, it would go deeper into one or
+ * the other either way: then nothing stops it until it is clear of them all.
+ */
+function stoppedByObstacle(s, terrain, nx, nz) {
+  if (!terrain.obstacle) return false;
+  const here = terrain.obstacle(s.x, s.z);
+  if (here === 0) s.held = false;
+  const depth = terrain.obstacle(nx, nz);
+  if (depth === 0 || depth <= here || s.held) return false;
+  const dx = Math.sin(s.heading) * HELD_PROBE;
+  const dz = Math.cos(s.heading) * HELD_PROBE;
+  s.held = here > 0 && terrain.obstacle(s.x + dx, s.z + dz) > here && terrain.obstacle(s.x - dx, s.z - dz) > here;
+  return !s.held;
+}
+
 function stepWater(s, cfg, input, dt, terrain) {
   if (s.speed !== 0) {
     const dist = s.speed * dt;
     const nx = s.x + Math.sin(s.heading) * dist;
     const nz = s.z + Math.cos(s.heading) * dist;
-    // Into an obstacle, or further into one: a boat already inside can still back out
-    const depth = terrain.obstacle ? terrain.obstacle(nx, nz) : 0;
-    if (depth > 0 && depth > terrain.obstacle(s.x, s.z)) {
+    if (stoppedByObstacle(s, terrain, nx, nz)) {
       s.blocked = 'terrain';
       s.speed = 0;
     } else if (isWater(terrain, nx, nz, cfg.rivers)) advance(s, terrain, nx, nz);

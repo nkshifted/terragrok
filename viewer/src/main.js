@@ -30,7 +30,8 @@ import {
 } from './earthGrid.js';
 import { CHARACTER_PRESETS, createCharacter } from './character.js';
 import { createVehicles } from './vehicles.js';
-import { LAKE_SWIM_DEPTH, NOT_SEA_MASK, VEHICLES, decayCarry, seaDepthMetres } from './vehiclePhysics.js';
+import { LAKE_SWIM_DEPTH, NOT_SEA_MASK, VEHICLES, WALK_SPEED, decayCarry, seaDepthMetres, underSea } from './vehiclePhysics.js';
+import { createBergField } from './icebergs.js';
 import { clearSight, fallCarry, fallsOffIce, stopsAtWall, wallBetween, wallDepth } from './iceFront.js';
 import {
   buildSeamAtlas,
@@ -84,6 +85,8 @@ const scene = new THREE.Scene();
 const volcanoFx = createVolcanoFx(scene);
 // The walls at the ice fronts (iceFront.js), when the atlas has any
 const iceScenery = createIceScenery(scene);
+// The icebergs off them
+const bergs = createBergField({ isSea: (x, z) => underSea(groundTerrain, x, z) });
 const camera = new THREE.PerspectiveCamera(56, window.innerWidth / window.innerHeight, 0.4, 20000);
 
 // ---------- Streamed chart tiles ----------
@@ -252,8 +255,9 @@ const groundTerrain = {
   river: (x, z) => sampleMasks(x, z).river,
   move: (x, z, nx, nz) => resolveWalk(x, z, nx, nz),
   seaMetresPerUnit: () => seaMetresPerUnit(world?.meta) / (state.vScale || 1),
-  // By an ice wall: boats stay off its foot, no slope is read across it, and no rider steps over it
-  obstacle: (x, z) => wallDepth(atlas, x, z),
+  // By an ice wall: boats stay off its foot, no slope is read across it, and no rider steps over it.
+  // Boats stay off the icebergs too
+  obstacle: (x, z) => Math.max(wallDepth(atlas, x, z), bergs.obstacle(x, z)),
   walled: (ax, az, bx, bz) => wallBetween(atlas, ax, az, bx, bz),
   footing: (x, z, fromX, fromZ) =>
     wallBetween(atlas, x, z, fromX, fromZ) ? sampleHeight(fromX, fromZ) : sampleHeight(x, z),
@@ -389,6 +393,8 @@ const player = {
   carryHeading: 0,
   // In a jump that left the sea, which does not count as height against an ice wall
   seaJump: false,
+  // Falling, having walked or jumped off the top of an ice wall
+  offIce: false,
   // Sitting on the ground (X); `swimming` is last frame's, to refuse a sit in deep water
   sitting: false,
   swimming: false,
@@ -1285,11 +1291,11 @@ function rebuildChart(stitched, win, { farLimit = Infinity, t0 = performance.now
   wu.uGridSize.value = W;
   wu.uCellReg.value = 1;
   wu.uTexOrigin.value.set(centerX, centerZ);
-  showIceFront();
   waterMesh.position.set(centerX, 0, centerZ);
   // One sea for everything on screen, far tiles included
   waterMesh.scale.setScalar(((2 * tileStream.farRing + 1.5) * span) / (span * 1.6));
   waterMesh.scale.y = 1;
+  showIceFront();
 
   if (grassObj) {
     const gu = grassObj.material.uniforms;
@@ -1338,10 +1344,13 @@ function showIceFront() {
     uniforms.uHasEdge.value = 1;
   }
   iceScenery.setFront(front.wall, atlas, terrainMat);
+  iceScenery.setLook({ sea: waterMesh });
+  bergs.setStanding(front.bergs);
 }
 
 function dropIceFront() {
   iceScenery.setFront(null);
+  bergs.setStanding([]);
   for (const { uniforms } of [terrainMat, waterMat]) {
     uniforms.uEdge.value = blankEdgeTexture();
     uniforms.uHasEdge.value = 0;
@@ -1786,6 +1795,8 @@ function disposeWorldScene() {
   atlasDirty = false;
   clearTileDecor();
   iceScenery.dispose();
+  bergs.setStanding([]);
+  bergs.clear();
   edgeTex?.dispose();
   edgeTex = null;
   if (terrainMesh) {
@@ -2304,6 +2315,7 @@ function swapWorld(worldId, data, swap) {
   window.history.replaceState(null, '', `${url.pathname}?${url.searchParams.toString()}`);
   homeMeanClimate = swap.meanClimate;
   chartIceFronts.cancel(); // what it is raising is the old map
+  bergs.clear(); // and so are the places of the calved bergs
   tileStream.start(meta, swap.home, swap.staged);
   atlasDirty = false;
   rebuildChart(swap.stitched, swap.win, { farLimit: FAR_TILES_PER_FRAME });
@@ -2417,6 +2429,7 @@ function setCameraMode(mode) {
   const aboard = vehicles.riding;
   state.camMode = mode;
   if (waterMat) waterMat.uniforms.uLandCut.value = mode === 'diorama' ? 1 : 0;
+  iceScenery.setLook({ landCut: mode === 'diorama' ? 1 : 0 });
   if (mode !== 'diorama') setCameraNear(CAMERA_NEAR);
   document.querySelectorAll('[data-cam]').forEach((b) => b.classList.toggle('active', b.dataset.cam === mode));
 
@@ -2872,17 +2885,32 @@ function updateMovement(dt) {
   }
 }
 
-/** One step on foot: resolveWalk, but from the water not up an ice wall; along it if one can. */
+const SWIM_ROOM = 1; // units that a swimmer's middle stays off an iceberg
+
+/** Would a step from the water go into an iceberg, or further into one? Not in a fall from above:
+ *  one may come down on a berg, and then swims out. */
+function stopsAtBerg(x, z, nx, nz) {
+  if ((!player.grounded && !player.seaJump) || wallSideAt(atlas, x, z) === 'ice') return false;
+  const depth = bergs.obstacle(nx, nz, SWIM_ROOM);
+  return depth > 0 && depth > bergs.obstacle(x, z, SWIM_ROOM);
+}
+
+/** One step on foot: resolveWalk, but from the water not up an ice wall nor into an iceberg; along
+ *  it if one can. */
 function footStep(nextX, nextZ) {
   const { x, z } = player.pos;
   for (const [tx, tz] of [[nextX, nextZ], [nextX, z], [x, nextZ]]) {
+    if (stopsAtBerg(x, z, tx, tz)) continue;
     if (!stopsAtWall(atlas, x, z, tx, tz, player.pos.y, state.vScale, player.seaJump)) return resolveWalk(x, z, tx, tz);
   }
   return { x, z, blocked: false };
 }
 
 function updateOnFoot(dt, forwardInput, rightInput, sprint) {
-  if (player.grounded) player.seaJump = false;
+  if (player.grounded) {
+    player.seaJump = false;
+    player.offIce = false;
+  }
   const fromSide = wallSideAt(atlas, player.pos.x, player.pos.z);
   const slopeDeg = sampleSlopeDeg(player.pos.x, player.pos.z);
   const m = sampleMasks(player.pos.x, player.pos.z);
@@ -2929,7 +2957,7 @@ function updateOnFoot(dt, forwardInput, rightInput, sprint) {
   if (keys.has(' ') && player.grounded && !player.sitting) {
     player.velY = 22;
     player.grounded = false;
-    player.seaJump = fromSide === 'sea';
+    player.seaJump = fromSide === 'sea' || seaDeep;
   }
   // Off the top of an ice wall: a fall, carried clear of the face drawn out to sea
   const drop = {
@@ -2938,11 +2966,18 @@ function updateOnFoot(dt, forwardInput, rightInput, sprint) {
     y: player.pos.y / state.vScale,
     floorY: Math.max(floorY, 0) / state.vScale,
   };
-  if (player.grounded && fallsOffIce(drop)) {
+  // (someone let go of a glider keeps the speed they came with, while it is more than a walk)
+  if (player.carry < WALK_SPEED && fallsOffIce(drop)) {
+    if (player.grounded) player.velY = 0;
     player.grounded = false;
-    player.velY = 0;
+    player.offIce = true;
+    player.carry = WALK_SPEED;
+    player.carryHeading = player.yaw;
+  }
+  // Seen to all the way down: the wall may come out where they are going
+  if (player.offIce && drop.toSide === 'sea') {
     const { x, z } = player.pos;
-    const fall = fallCarry(atlas, x, z, player.yaw, player.pos.y - floorY);
+    const fall = fallCarry(atlas, x, z, player.carryHeading, player.pos.y - floorY, player.velY, player.carry);
     player.carry = fall.carry;
     player.carryHeading = fall.heading;
   }
@@ -3055,6 +3090,7 @@ function leaveVehicle(opts) {
   player.velY = out.vy;
   player.grounded = !out.airborne;
   player.seaJump = false;
+  player.offIce = false;
   player.carry = out.airborne ? out.speed || 0 : 0;
   player.carryHeading = out.heading;
   explorer.visible = state.camMode !== 'first';
@@ -3283,6 +3319,7 @@ function animate() {
   // Tiles landed or the player crossed into a new tile: re-stitch before this frame draws
   if (atlasDirty && !chartLifting) restitchChart();
   else if (farPending) topUpFarTiles();
+  bergs.step(dt, t);
   updateMovement(dt);
   checkMapSwitch();
   updatePoleMarker(t);
@@ -3307,6 +3344,7 @@ function animate() {
   }
   if (waterMat) waterMat.uniforms.uTime.value = t;
   iceScenery.update(t, dt);
+  iceScenery.setBergs(bergs.list(t), t);
   for (const r of allRivers()) r.material.uniforms.uTime.value = t;
   for (const l of allLakes()) l.material.uniforms.uTime.value = t;
   if (grassObj) {

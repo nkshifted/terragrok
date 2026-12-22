@@ -28,14 +28,14 @@ const BLOCK_CELL = 4; // at most one block in a square this wide
 const BLOCK_OUT = 7; // units from the line out to the squares that may hold one
 
 /** A random number 0..1 for a lattice point. */
-function hash(ix, iz, salt = 0) {
+export function hash(ix, iz, salt = 0) {
   let h = Math.imul(ix, 374761393) + Math.imul(iz, 668265263) + Math.imul(salt, 1274126177);
   h = Math.imul(h ^ (h >>> 13), 1103515245);
   h = Math.imul(h ^ (h >>> 16), 2246822519);
   return ((h ^ (h >>> 15)) >>> 0) / 4294967296;
 }
 
-const wrap = (i, n) => ((i % n) + n) % n;
+export const wrap = (i, n) => ((i % n) + n) % n;
 const smooth = (t) => t * t * (3 - 2 * t);
 const clamp01 = (v) => Math.min(1, Math.max(0, v));
 
@@ -266,7 +266,7 @@ function addBlocks({ lines, heightAt, span, vertex, index }) {
 }
 
 /** Smooth unit normals: each vertex the mean of its triangles', the larger counting for more. */
-function normals(position, index) {
+export function normals(position, index) {
   const normal = new Float32Array(position.length);
   for (let t = 0; t < index.length; t += 3) {
     const [a, b, c] = [index[t] * 3, index[t + 1] * 3, index[t + 2] * 3];

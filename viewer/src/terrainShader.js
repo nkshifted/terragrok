@@ -754,6 +754,14 @@ ${ICE_GLSL}
   });
 }
 
+/** How high the sea's swell stands at `p`, a place on the water mesh before it is scaled. */
+export const SWELL_GLSL = /* glsl */ `
+float swell(vec2 p, float t) {
+  // A slow swell (9 to 12 s per wave): faster reads as the whole sea sloshing in and out
+  return sin(p.x * 0.045 + t * 0.68) * 0.24 + cos(p.y * 0.055 - t * 0.54) * 0.20;
+}
+`;
+
 /**
  * Animated Ocean Water Plane with exact Float32 depth-based turquoise shallows,
  * moving wave ripples, Fresnel sky reflection, and shoreline foam.
@@ -786,11 +794,10 @@ export function createWaterMaterial(heightFloatTex, maskTex, worldSpan, gridSize
       uniform float uTime;
       uniform float uLandCut;
       varying vec3 vWorldPos;
-
+      ${SWELL_GLSL}
       void main() {
         vec3 pos = position;
-        // A slow swell (9 to 12 s per wave): faster reads as the whole sea sloshing in and out
-        pos.y += (sin(pos.x * 0.045 + uTime * 0.68) * 0.24 + cos(pos.z * 0.055 - uTime * 0.54) * 0.20) * (1.0 - uLandCut);
+        pos.y += swell(pos.xz, uTime) * (1.0 - uLandCut);
         vec4 wp = modelMatrix * vec4(pos, 1.0);
         vWorldPos = wp.xyz;
         gl_Position = projectionMatrix * viewMatrix * wp;
