@@ -32,6 +32,7 @@ import ground_pieces as gp
 from paths import OUT_DIR
 
 PIECES_DIR = OUT_DIR / "closeup_pieces"
+PX_DEG = {"30": 1.0 / 3600.0, "90": 3.0 / 3600.0}  # each ground set's row spacing
 LAND_FRAC = 0.5  # a box with at least this fraction of sea (or no ground) is sea
 LAND_MIN_M = 0.01  # land that averages below this (and not below 0) is lifted to it
 SEA_CEILING_M = -1.0  # the sea is never shallower than this
@@ -96,6 +97,11 @@ class GroundSet:
     def asked(self) -> list:
         """The inclusive floor rectangles `[la0, la1, lo0, lo1]` that were cut (lo0 > lo1: wraps the 180 line)."""
         return self._load()["asked"]
+
+    @property
+    def px_deg(self) -> float:
+        """The set's row spacing in degrees."""
+        return PX_DEG[next(which for which, name in gp.GROUND_FOLDERS.items() if name == self.folder.name)]
 
     def tile(self, la: int, lo: int) -> tuple[np.ndarray, np.ndarray, Affine] | None:
         """`(heights float32 with sea as 0.0, sea float32 0/1, transform)`, or None where there is no tile."""
@@ -225,9 +231,12 @@ def sample(
     depth: DepthSet,
     det: bool = False,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """`(elev float32, land bool)` at flat arrays of positions."""
+    """`(elev float32, land bool)` at flat arrays of positions. `det` is the close-ups' read: det_math's
+    cosine, and boxes no smaller than a pixel of the ground (earth_dateline.box_half). The map tiles
+    keep the box to the footprint."""
     lon = np.asarray(lon_deg, dtype=np.float64)
     lat = np.asarray(lat_deg, dtype=np.float64)
+    px_deg = ground.px_deg if det else 0.0
     skipped: set[tuple[int, int]] = set()  # floors box_mean asked for that were never cut
 
     def reader(pick):
@@ -243,14 +252,13 @@ def sample(
 
         return read
 
-    cover = edl.box_mean(lon, lat, footprint_m, reader(lambda h, s: np.ones_like(h)), det)
-    hsum = edl.box_mean(lon, lat, footprint_m, reader(lambda h, s: h), det)
-    seaf = edl.box_mean(lon, lat, footprint_m, reader(lambda h, s: s), det)
+    cover = edl.box_mean(lon, lat, footprint_m, reader(lambda h, s: np.ones_like(h)), det, px_deg)
+    hsum = edl.box_mean(lon, lat, footprint_m, reader(lambda h, s: h), det, px_deg)
+    seaf = edl.box_mean(lon, lat, footprint_m, reader(lambda h, s: s), det, px_deg)
 
     if skipped:
         # A floor that was not cut is only a problem for a box that overlaps it and is not fully covered
-        half_lat = np.broadcast_to(np.asarray(footprint_m, dtype=np.float64), lat.shape) / 2.0 / edl.M_PER_DEG
-        half_lon = edl.half_lon_deg(half_lat, lat, det)
+        half_lat, half_lon = edl.box_half(lat, footprint_m, det, px_deg)
         short = cover < 1.0 - 1e-9
         for la, lo in skipped:
             d = (lon - lo + 180.0) % 360.0 - 180.0  # east of the floor's west edge
@@ -322,7 +330,7 @@ def ensure_cut(which: str, lon: np.ndarray, lat: np.ndarray, footprint_m: float)
     it crosses 180 degrees); the set is forgotten afterwards so the next `ground(which)` reads the new index."""
     lon = np.asarray(lon, dtype=np.float64).ravel()
     lat = np.asarray(lat, dtype=np.float64).ravel()
-    la0, la1, lo_lo, lo_hi = edl.box_floors(lon, lat, footprint_m, det=True)
+    la0, la1, lo_lo, lo_hi = edl.box_floors(lon, lat, footprint_m, det=True, px_deg=PX_DEG[which])
     if lo_hi - lo_lo >= 359:
         lo0, lo1 = -180, 179
     else:

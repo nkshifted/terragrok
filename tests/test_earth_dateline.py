@@ -305,3 +305,30 @@ def test_box_floors_at_the_pole_ask_for_360_longitudes():
     lon = np.array([-180.0, -90.0, 0.0, 90.0, 179.9])
     lat = np.full(5, 89.9)
     assert edl.box_floors(lon, lat, 22.0, det=True) == (89, 89, -181, 178)
+
+
+def test_a_box_under_a_pixel_reads_a_slope_as_a_slope():
+    """Boxes smaller than a source pixel read it as flat steps, so an even slope came out as a
+    staircase (terragrok-xcc). With px_deg the box is at least a pixel, and the slope is even."""
+    side = 1200
+    for lat0, cols in ((10, side), (55, side * 2 // 3)):  # pixels are 1.5 times wider from 50 degrees
+        tr = Affine(1.0 / cols, 0.0, 20.0 - 0.5 / cols, 0.0, -1.0 / side, lat0 + 1 + 0.5 / side)
+        rr, cc = np.mgrid[0:side, 0:cols]
+        plane = (3.0 * rr + 2.0 * cc).astype(np.float32)
+
+        def reader(la, lo):
+            return (plane, tr) if (la, lo) == (lat0, 20) else None
+
+        k = np.arange(200) * 0.31  # in source pixels
+        lon, lat = 20.4 + k / cols, lat0 + 0.6 - k / side
+        want = 3.0 * ((lat - tr.f) / tr.e - 0.5) + 2.0 * ((lon - tr.c) / tr.a - 0.5)
+        fp = 0.3 / side * edl.M_PER_DEG
+        for det in (False, True):
+            got = edl.box_mean(lon, lat, fp, reader, det, px_deg=1.0 / side)
+            np.testing.assert_allclose(got, want, atol=1e-3)
+            steps = edl.box_mean(lon, lat, fp, reader, det)
+            assert np.abs(steps - want).max() > 0.5
+    # A box already over a pixel across is left as it is
+    lat = np.array([10.5, 55.5])
+    for a, b in zip(edl.box_half(lat, 400.0, px_deg=1.0 / side), edl.box_half(lat, 400.0)):
+        np.testing.assert_array_equal(a, b)

@@ -123,6 +123,27 @@ def half_lon_deg(half_lat: np.ndarray, lat_deg: np.ndarray, det: bool = False) -
     return np.minimum(half_lat / np.maximum(c, 1e-12), 180.0)
 
 
+def px_width(lat_deg: np.ndarray) -> np.ndarray:
+    """How many times wider in degrees than it is tall a Copernicus pixel is at a latitude (the DEM's
+    own bands, the same in GLO-30 and GLO-90)."""
+    a = np.abs(np.asarray(lat_deg, dtype=np.float64))
+    return np.select([a < 50.0, a < 60.0, a < 70.0, a < 80.0, a < 85.0], [1.0, 1.5, 2.0, 3.0, 5.0], 10.0)
+
+
+def box_half(lat_deg: np.ndarray, footprint_m: float | np.ndarray, det: bool = False, px_deg: float = 0.0) -> tuple[np.ndarray, np.ndarray]:
+    """box_mean's box half sizes, `(half_lat, half_lon)` in degrees. `px_deg`: the source's row spacing;
+    the box is then never smaller than one source pixel either way. A smaller box reads the pixels
+    as flat steps, and the slope between them comes and goes (a hatch over the ground); one exactly
+    a pixel across is bilinear interpolation between their centres."""
+    lat = np.asarray(lat_deg, dtype=np.float64)
+    half_lat = np.broadcast_to(np.asarray(footprint_m, dtype=np.float64), lat.shape) / 2.0 / M_PER_DEG
+    half_lon = half_lon_deg(half_lat, lat, det)
+    if px_deg > 0.0:
+        half_lat = np.maximum(half_lat, px_deg / 2.0)
+        half_lon = np.maximum(half_lon, px_width(lat) * px_deg / 2.0)
+    return half_lat, half_lon
+
+
 def _sat_at(sat: np.ndarray, y: np.ndarray, x: np.ndarray) -> np.ndarray:
     """The summed-area table at fractional corner positions. The integral of piecewise-constant
     pixels is bilinear within each pixel, so this is exact."""
@@ -135,16 +156,14 @@ def _sat_at(sat: np.ndarray, y: np.ndarray, x: np.ndarray) -> np.ndarray:
     return top * (1 - fy) + bot * fy
 
 
-def box_floors(lon_deg: np.ndarray, lat_deg: np.ndarray, footprint_m: float | np.ndarray, det: bool = False) -> tuple[int, int, int, int]:
+def box_floors(lon_deg: np.ndarray, lat_deg: np.ndarray, footprint_m: float | np.ndarray, det: bool = False, px_deg: float = 0.0) -> tuple[int, int, int, int]:
     """The inclusive floor ranges `(la_lo, la_hi, lo_lo, lo_hi)` box_mean asks its tile reader for: every
     box widened by TILE_SLACK_DEG, latitudes clipped to -90..89 and at most 360 longitude floors
     (every tile once). The longitudes are continuous around
     the middle position's (lo_lo may be under -180 or lo_hi over 179 near 180 degrees); a floor is
     `(lo + 180) % 360 - 180`."""
     lat = np.asarray(lat_deg, dtype=np.float64)
-    footprint = np.broadcast_to(np.asarray(footprint_m, dtype=np.float64), lat.shape)
-    half_lat = footprint / 2.0 / M_PER_DEG
-    half_lon = half_lon_deg(half_lat, lat, det)
+    half_lat, half_lon = box_half(lat, footprint_m, det, px_deg)
     lon = _unwrap(lon_deg)  # only to choose the tiles: positions within them come from the caller's longitudes
     la_lo = max(int(math.floor((lat - half_lat).min() - TILE_SLACK_DEG)), -90)
     la_hi = min(int(math.floor((lat + half_lat).max() + TILE_SLACK_DEG)), 89)
@@ -159,16 +178,16 @@ def box_mean(
     footprint_m: float | np.ndarray,
     tile_reader: TileReader,
     det: bool = False,
+    px_deg: float = 0.0,
 ) -> np.ndarray:
     """For each position, the sum of `tile_reader`'s pixels over the box `footprint_m` of ground
     across, divided by the whole box's area (float64). A missing tile adds nothing. `footprint_m`
     is one value, or one per position, and must be positive. `det`: the box half-width from det_math.
+    `px_deg`: the source's row spacing, under which the box does not shrink (box_half).
     """
     lon_in = np.asarray(lon_deg, dtype=np.float64)
     lat = np.asarray(lat_deg, dtype=np.float64)
-    footprint = np.broadcast_to(np.asarray(footprint_m, dtype=np.float64), lat.shape)
-    half_lat = footprint / 2.0 / M_PER_DEG
-    half_lon = half_lon_deg(half_lat, lat, det)
+    half_lat, half_lon = box_half(lat, footprint_m, det, px_deg)
     lat0, lat1 = lat - half_lat, lat + half_lat
     # A box reaching past a pole stops at it, and its area shrinks to match
     past_pole = (lat0 < -90.0) | (lat1 > 90.0)
@@ -177,7 +196,7 @@ def box_mean(
     half_lat_in_box = np.where(past_pole, (lat1 - lat0) / 2.0, half_lat)
 
     total = np.zeros(lon_in.shape, dtype=np.float64)
-    la_lo, la_hi, lo_lo, lo_hi = box_floors(lon_in, lat, footprint_m, det)
+    la_lo, la_hi, lo_lo, lo_hi = box_floors(lon_in, lat, footprint_m, det, px_deg)
     for la in range(la_lo, la_hi + 1):
         for lo in range(lo_lo, lo_hi + 1):
             got = tile_reader(la, (lo + 180) % 360 - 180)

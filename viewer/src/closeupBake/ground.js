@@ -12,6 +12,8 @@ export const M_PER_DEG = 111_320.0; // earth_dateline.M_PER_DEG
 const TILE_SLACK_DEG = 0.002; // earth_dateline.TILE_SLACK_DEG: GLO-30 tiles are offset from whole degrees by half a pixel
 export const LAND_MIN_M = 0.01; // earth_source.LAND_MIN_M: land that averages below this (and not below 0) is lifted to it
 export const SEA_CEILING_M = -1.0; // earth_source.SEA_CEILING_M: the sea is never shallower than this
+/** A ground set's row spacing in degrees by the set's cog (earth_source.PX_DEG): 10 is GLO-30, 30 GLO-90. */
+const PX_DEG = { 10: 1.0 / 3600.0, 30: 3.0 / 3600.0 };
 const NO_GROUND = 'the ground data for this place could not be fetched';
 const NO_DEPTH = 'the depth data for this place could not be fetched';
 
@@ -92,6 +94,7 @@ export function groundSource(set, getPiece) {
   }
 
   const source = {
+    pxDeg: PX_DEG[cog],
     entry(la, lo) {
       const key = `${la},${lo}`;
       if (!entries.has(key)) {
@@ -236,6 +239,12 @@ export function depthSource(index, folder, getPiece) {
   };
 }
 
+/** earth_dateline.px_width: how many times wider than tall, in degrees, a Copernicus pixel is. */
+function pxWidth(lat) {
+  const a = Math.abs(lat);
+  return a < 50 ? 1.0 : a < 60 ? 1.5 : a < 70 ? 2.0 : a < 80 ? 3.0 : a < 85 ? 5.0 : 10.0;
+}
+
 /**
  * earth_dateline.box_floors (det=True): the inclusive floor ranges box_mean asks for, every box
  * `footprintM` across widened by TILE_SLACK_DEG, latitudes clipped to -90..89. The longitudes are
@@ -244,8 +253,10 @@ export function depthSource(index, folder, getPiece) {
  * @param {ArrayLike<number>} lonIn
  * @param {ArrayLike<number>} lat
  * @param {number | ArrayLike<number>} footprintM one value, or one per position
+ * @param {number} [pxDeg] the ground's row spacing, under which a box does not shrink
+ *   (earth_dateline.box_half: a smaller box reads the pixels as steps, a hatch over the ground)
  */
-export function boxFloors(lonIn, lat, footprintM) {
+export function boxFloors(lonIn, lat, footprintM, pxDeg = 0) {
   const n = lat.length;
   const fpAt = typeof footprintM === 'number' ? () => footprintM : (p) => footprintM[p];
   const halfLat = new Float64Array(n), halfLon = new Float64Array(n), lat0 = new Float64Array(n), lat1 = new Float64Array(n);
@@ -254,6 +265,10 @@ export function boxFloors(lonIn, lat, footprintM) {
     if (!(fp > 0)) throw new Error('footprint_m must be positive');
     halfLat[p] = fp / 2.0 / M_PER_DEG;
     halfLon[p] = halfLat[p] / Math.max(detCos(lat[p] * RAD), 1e-6); // earth_dateline.half_lon_deg, det=True
+    if (pxDeg > 0) {
+      halfLat[p] = Math.max(halfLat[p], pxDeg / 2.0);
+      halfLon[p] = Math.max(halfLon[p], (pxWidth(lat[p]) * pxDeg) / 2.0);
+    }
     lat0[p] = lat[p] - halfLat[p];
     lat1[p] = lat[p] + halfLat[p];
   }
@@ -275,7 +290,7 @@ export function boxFloors(lonIn, lat, footprintM) {
  */
 async function plan(lonIn, lat, footprintM, ground) {
   const n = lat.length;
-  const { laLo, laHi, loLo, loHi, halfLat, halfLon, lat0, lat1 } = boxFloors(lonIn, lat, footprintM);
+  const { laLo, laHi, loLo, loHi, halfLat, halfLon, lat0, lat1 } = boxFloors(lonIn, lat, footprintM, ground.pxDeg);
   // box_mean's loop order: south to north, then west to east (the entries fetched side by side)
   const floors = [];
   for (let la = laLo; la <= laHi; la++) for (let lo = loLo; lo <= loHi; lo++) floors.push([la, pyMod(lo + 180, 360) - 180]);

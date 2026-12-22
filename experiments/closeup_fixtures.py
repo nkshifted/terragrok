@@ -898,7 +898,7 @@ def write_ground():
 
                 return got[0].view(Rec), got[2]
 
-            edl.box_mean(lons, lats, footprint, reader, det=True)
+            edl.box_mean(lons, lats, footprint, reader, det=True, px_deg=es.PX_DEG["30"])
             total = 0
             for name, k in seen:
                 entry = index["tiles"][name]
@@ -939,7 +939,7 @@ def write_ground():
             lons, lats = lon2.ravel(), lat2.ravel()
             elev, land = es.sample(lons, lats, footprint, ground, depth, det=True)
             # The three box means sample takes (float64, before the float32 the elevation is rounded to)
-            means = {k: enc(edl.box_mean(lons, lats, footprint, box_reader(pick), det=True))
+            means = {k: enc(edl.box_mean(lons, lats, footprint, box_reader(pick), det=True, px_deg=es.PX_DEG["30"]))
                      for k, pick in (("cover", lambda h, s: np.ones_like(h)), ("height", lambda h, s: h), ("sea", lambda h, s: s))}
             windows.append({"name": key, "lons": enc(lons), "lats": enc(lats), "footprint": footprint, "elev": enc(elev),
                             "land": enc(land.astype(np.uint8)), "means": means,
