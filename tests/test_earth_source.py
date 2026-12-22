@@ -191,3 +191,16 @@ def test_sets_that_were_never_cut_are_reported_not_raised(tmp_path):
 def test_rounding_noise_under_zero_is_land_at_zero_not_land_below_the_sea():
     got = src.lifted(np.array([-1.6e-9, 0.0, 0.004, -0.25, 3.0]))
     np.testing.assert_allclose(got, [src.LAND_MIN_M, src.LAND_MIN_M, src.LAND_MIN_M, -0.25, 3.0])
+
+
+def test_no_box_is_smaller_than_a_source_pixel(tmp_path):
+    """Map tiles and close-ups alike (terragrok-xcc, terragrok-vvl)."""
+    h, mask = _tile(100.0, slice(0, 0))
+    h[:, N // 2 :] = 200.0  # a step at 20.5 E
+    g, d = _sets(tmp_path, {(10, 20): (h, mask)}, (10, 10, 20, 20))
+    lon, lat = np.array([20.5 + 1.0 / 3600.0]), np.array([10.5])  # a third of a 3 second pixel past it
+    for det in (False, True):
+        for footprint in (1.0, 20.0):
+            elev, _ = src.sample(lon, lat, footprint, g, d, det)
+            assert elev[0] == pytest.approx(100.0 + 100.0 * 2.5 / 3.0, abs=0.01)
+            assert src.sample(lon, lat, footprint, g, d, det, min_px=False)[0][0] == pytest.approx(200.0)

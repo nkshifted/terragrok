@@ -230,13 +230,14 @@ def sample(
     ground: GroundSet,
     depth: DepthSet,
     det: bool = False,
+    min_px: bool = True,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """`(elev float32, land bool)` at flat arrays of positions. `det` is the close-ups' read: det_math's
-    cosine, and boxes no smaller than a pixel of the ground (earth_dateline.box_half). The map tiles
-    keep the box to the footprint."""
+    """`(elev float32, land bool)` at flat arrays of positions. `det`: det_math's cosine, for the
+    close-ups. `min_px`: boxes no smaller than a pixel of the ground (earth_dateline.box_half); off only
+    to read as map tiles up to bake 16 did."""
     lon = np.asarray(lon_deg, dtype=np.float64)
     lat = np.asarray(lat_deg, dtype=np.float64)
-    px_deg = ground.px_deg if det else 0.0
+    px_deg = ground.px_deg if min_px else 0.0
     skipped: set[tuple[int, int]] = set()  # floors box_mean asked for that were never cut
 
     def reader(pick):

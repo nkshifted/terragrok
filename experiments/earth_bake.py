@@ -71,7 +71,7 @@ MAX_SLOPE_DEG = 72.0
 MANIFEST_NAME = "earth_manifest.json"
 # Raised whenever a change here or in the steps a tile goes through alters what is baked. A tile
 # of an older version is baked again by the next run, so a planet is never left half and half.
-BAKE_VERSION = 17  # 11: flat sea from the old source's coarse soundings (since removed), rivers stamped segment by segment; 12: those stamps rounded alike in every tile; 13: river slopes, climate and refinement alike in neighbouring tiles; 14: rivers and lakes cut before the desert dunes, which keep away from them; lake strips too thin to draw left to the river; 15: ground, sea and land from the Copernicus and GEBCO chunk sets, the sea floor's whole depth, heights packed over a wider range; 16: no river where its line runs between two visits to one lake (over an island or a headland); 17: slopes relaxed pixel by pixel, not by a test over the whole window; no river cut where the ice lasts
+BAKE_VERSION = 17  # 11: flat sea from the old source's coarse soundings (since removed), rivers stamped segment by segment; 12: those stamps rounded alike in every tile; 13: river slopes, climate and refinement alike in neighbouring tiles; 14: rivers and lakes cut before the desert dunes, which keep away from them; lake strips too thin to draw left to the river; 15: ground, sea and land from the Copernicus and GEBCO chunk sets, the sea floor's whole depth, heights packed over a wider range; 16: no river where its line runs between two visits to one lake (over an island or a headland); 17: slopes relaxed pixel by pixel, not by a test over the whole window; no river cut where the ice lasts; ground never read finer than a source pixel (near the poles)
 # The map tile's height file spans the deepest trench (-10935 m is -547 here) to above the highest
 # ice (448): 1/64 m a step. Close-ups pack with tile_pack's own, narrower range.
 MAP_HEIGHT_OFFSET = -576.0
@@ -99,6 +99,9 @@ def _relax_as_bake16(elev: np.ndarray, cell_size_m: float) -> np.ndarray:
     return out
 
 
+FINEST_SOURCE_M = 100.0  # a GLO-90 pixel is at most 95 m across either way, at any latitude: wider pixels read as before
+
+
 def frame_of(earth: dict) -> TileFrame:
     """The frame of a baked tile, from its meta's "earth" block."""
     return PolarFrame(earth["polar"], earth["pi"], earth["pj"]) if "polar" in earth else MercatorFrame(earth["gi"], earth["gj"])
@@ -106,7 +109,8 @@ def frame_of(earth: dict) -> TileFrame:
 
 def changed_since_16(frame: TileFrame, n: int = TILE_PX, margin: int = MARGIN_PX) -> bool:
     """May bake 17 draw this tile differently from bake 16? It changed the slope relaxation, and
-    where a river meets lasting ice. Errs toward yes."""
+    where a river meets lasting ice, and the ground where a pixel is finer than the source's. Errs
+    toward yes."""
     from earth_hydro import CARVE_MAX_ICE, _hits, load_rivers
     from stage2_server import _relax_angle_of_repose
 
@@ -115,6 +119,11 @@ def changed_since_16(frame: TileFrame, n: int = TILE_PX, margin: int = MARGIN_PX
     if ice is not None and (np.nan_to_num(ice.ice, nan=0.0) >= CARVE_MAX_ICE).any() and len(_hits(load_rivers()["bbox"], frame.bounds(n, margin))):
         return True
     elev_m, ice_land = apply_ice(elev_m, ice)
+    _, lat2 = frame.lonlat(n, margin)
+    if frame.footprint_m(n, lat2).min() < FINEST_SOURCE_M:
+        old_m, old_land = read_ground(frame, n, margin, min_px=False)
+        if not (np.array_equal(src_land, old_land) and np.array_equal(elev_m, apply_ice(old_m, ice)[0])):
+            return True
     elev = to_world_heights(elev_m, final_land(src_land, ice, ice_land), relief=frame.relief(ice, n, margin, V_SCALE))
     now = _relax_angle_of_repose(elev, cell_size_m=WORLD_SPAN_M / n, max_slope_deg=MAX_SLOPE_DEG, iterations=6)
     return not np.array_equal(now, _relax_as_bake16(elev, WORLD_SPAN_M / n))
@@ -178,13 +187,13 @@ def upgrade_touched(min_free_gb: float = 15.0, worlds_dir: Path = VIEWER_WORLDS_
 SEA_MIN_DEPTH = 0.2  # world metres
 
 
-def read_ground(frame: TileFrame, n: int = TILE_PX, margin: int = MARGIN_PX) -> tuple[np.ndarray, np.ndarray]:
+def read_ground(frame: TileFrame, n: int = TILE_PX, margin: int = MARGIN_PX, min_px: bool = True) -> tuple[np.ndarray, np.ndarray]:
     """`(elev_m float32, land bool)` at the tile's samples plus `margin` around, from the prepared
     ground and depth sets (earth_source.sample): each sample averages the ground under its own
     pixel, so the source's resolution never shows through, and land is decided there, not by height."""
     lon2, lat2 = frame.lonlat(n, margin)
     foot2 = frame.footprint_m(n, lat2)
-    elev, land = earth_source.sample(lon2.ravel(), lat2.ravel(), foot2.ravel(), earth_source.ground("90"), earth_source.depth())
+    elev, land = earth_source.sample(lon2.ravel(), lat2.ravel(), foot2.ravel(), earth_source.ground("90"), earth_source.depth(), min_px=min_px)
     return elev.reshape(lon2.shape), land.reshape(lon2.shape)
 
 
