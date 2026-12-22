@@ -62,6 +62,81 @@ test('the noise on a wall repeats after a tile', () => {
   }
 });
 
+/** Every shader that is drawn at a front: the walls', the bergs', the slabs' and what goes with them. */
+function allShaders() {
+  const scene = new THREE.Scene();
+  const sources = new Set();
+  const compile = (all) =>
+    all.traverse(({ material }) => {
+      for (const m of [material].flat()) sources.add(m.vertexShader).add(m.fragmentShader);
+    });
+  createIceScenery(scene).warmUp(newGround(), { compile }, new THREE.PerspectiveCamera());
+  return [...sources];
+}
+
+// The noise of iceShaders.js
+const fract = (v) => v - Math.floor(v);
+const mix = (a, b, t) => a + (b - a) * t;
+const mod = (v, n) => v - n * Math.floor(v / n);
+
+function phash(ix, iy) {
+  let x = fract(ix * 0.1031);
+  let y = fract(iy * 0.103);
+  const d = x * (y + 33.33) + y * (x + 33.33);
+  x += d;
+  y += d;
+  return fract((x + y) * x * 7.13);
+}
+
+function pnoise([x, y], cell) {
+  const n = Math.floor(SPAN / cell + 0.5);
+  const [px, py] = [x / cell, y / cell];
+  const [ix, iy] = [mod(Math.floor(px), n), mod(Math.floor(py), n)];
+  const [jx, jy] = [mod(ix + 1, n), mod(iy + 1, n)];
+  const [fx, fy] = [px, py].map(fract).map((f) => f * f * (3 - 2 * f));
+  return mix(mix(phash(ix, iy), phash(jx, iy), fx), mix(phash(ix, jy), phash(jx, jy), fx), fy);
+}
+
+test('no noise at a front changes when the place it is read from moves by a tile', () => {
+  const [face] = allShaders().filter((source) => source.includes('float onWallTurned'));
+  // GLSL gives a matrix by its columns
+  const [a, b, c, d] = face.match(/mat2 turn = mat2\(([^)]*)\)/)[1].split(',').map(Number);
+  const turned = ([x, y]) => [a * x + c * y, b * x + d * y];
+  const plain = (q) => q;
+  // A place on the ice as each kind of call reads it; what is added to it (the height, a constant,
+  // other noise) does not move with the tile
+  const reads = {
+    pnoise: [({ x, z }) => [x, z], plain],
+    cracks: [({ x, z }) => [x, z], plain],
+    onWall: [({ y, z }) => [z, y], plain],
+    onWallTurned: [({ y, z }) => [z, y], turned],
+  };
+  const reads2 = { ...reads, onWall: [({ x, y }) => [x, y], plain], onWallTurned: [({ x, y }) => [x, y], turned] };
+  const seen = { pnoise: 0, cracks: 0, onWall: 0, onWallTurned: 0 };
+  for (const source of allShaders()) {
+    for (const [name, place] of [['pnoise', 1], ['cracks', 1], ['onWall', 2], ['onWallTurned', 2]]) {
+      for (const args of callsOf(name, source)) {
+        if (!/^[\d.]+$/.test(args[place])) continue; // the definitions, tested through their calls
+        if (/^c \*|^vec2\(bed/.test(args[0])) continue; // a spray point's own middle, and the height alone
+        assert.match(args[0], /^(xz|at|front|bent|wander|p)\b/, `${name}(${args}) reads a place this test does not know`);
+        seen[name]++;
+        for (const kind of [reads, reads2]) {
+          const [axes, turn] = kind[name];
+          const at = (x, z) => pnoise(turn(axes({ x, y: 7.3, z })), Number(args[place]));
+          for (let i = 0; i < 20; i++) {
+            const [x, z] = [((i * 617.31) % SPAN) - SPAN / 2, ((i * 283.77) % SPAN) - SPAN / 2];
+            for (const [dx, dz] of [[SPAN, 0], [0, SPAN], [-SPAN, SPAN]]) {
+              const change = Math.abs(at(x + dx, z + dz) - at(x, z));
+              assert.ok(change < 1e-6, `${name}(${args}) changes by ${change}`);
+            }
+          }
+        }
+      }
+    }
+  }
+  assert.ok(Object.values(seen).every((n) => n > 0), JSON.stringify(seen));
+});
+
 test('the ice is as smooth far from the middle of the map as near it', () => {
   // A float at 46,000 goes in steps of 0.004: too coarse for the slopes that a shader reads off it
   const scene = new THREE.Scene();

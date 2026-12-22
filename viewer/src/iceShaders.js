@@ -163,10 +163,11 @@ float onWall(vec3 p, vec2 side, float cell) {
   return pnoise(p.zy, cell) * side.x + pnoise(p.xy, cell) * side.y;
 }
 
-// The same turned by 37 degrees, so that small pieces do not line up in rows. (0.75 of a span is
-// a whole number of cells too, so it still repeats.)
+// The same turned by 37 degrees, so that small pieces do not line up in rows. The turn also makes
+// it five times as large, so what is drawn is a fifth of the cell. Its entries are whole numbers:
+// then a step of one span is a whole number of spans after it too, and the noise still repeats.
 float onWallTurned(vec3 p, vec2 side, float cell) {
-  mat2 turn = mat2(1.0, -0.75, 0.75, 1.0);
+  mat2 turn = mat2(4.0, -3.0, 3.0, 4.0);
   return pnoise(turn * p.zy, cell) * side.x + pnoise(turn * p.xy, cell) * side.y;
 }
 
@@ -205,8 +206,8 @@ void main() {
   float pillar = abs(pnoise(xz + 0.10 * y, 5.0) - 0.5) * 2.0;
   float rib = abs(pnoise(xz - 0.07 * y, 1.6) - 0.5) * 2.0;
   float flute = mix(0.45, smoothstep(0.0, 0.7, pillar) * 0.6 + smoothstep(0.0, 0.7, rib) * 0.4, fineFade);
-  float chip = mix(0.5, abs(onWallTurned(p, side, 2.5) * 0.65 + onWall(p, side, 1.0) * 0.35 - 0.5) * 2.0, fineFade);
-  float grain = mix(0.5, onWallTurned(p, side, 0.4) * 0.5 + onWall(p, side, 0.25) * 0.5, nearFade);
+  float chip = mix(0.5, abs(onWallTurned(p, side, 10.0) * 0.65 + onWall(p, side, 1.0) * 0.35 - 0.5) * 2.0, fineFade);
+  float grain = mix(0.5, onWallTurned(p, side, 1.6) * 0.5 + onWall(p, side, 0.25) * 0.5, nearFade);
   // Cracks open upwards, and end part of the way down
   float runs = smoothstep(0.25, 0.55, onWall(p + 700.0, side, 12.0) + vShare * 0.35);
   vec2 bent = vFront + (onWall(p + 300.0, side, 5.0) - 0.5) * 0.9;

@@ -23,11 +23,11 @@ import { CARRY_BRAKE, CARRY_DRAG, GRAVITY, NOT_SEA_MASK, WALK_SPEED, underSea } 
  *  the water cannot decide alone: its fraction is blended with the sea beside it. Any wider and
  *  walls stand on the strips of rock between water and ice on a broken coast (at 3, 12 % of
  *  the line at Helheim had no ice by it). */
-export const ICE_REACH = 2;
+const ICE_REACH = 2;
 /** Shorter fronts (world units) are left alone, so that a speck does not become a tower. */
-export const MIN_FRONT = 60;
+const MIN_FRONT = 60;
 /** The same for a front that closes on itself: an island of ice. */
-export const MIN_ISLAND = 150;
+const MIN_ISLAND = 150;
 
 const BLUR_REACH = 4; // cells round a front cell where the side is blurred
 const WALL_LAND = 3; // cells of land round a front cell marked "wall is near"

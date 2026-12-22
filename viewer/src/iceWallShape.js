@@ -17,7 +17,7 @@ export const FACE_ROWS = 7;
 export const FOOT = -1.5; // height of the lowest row: under the swell
 const NEAREST = 1; // units from the line out to the face
 const FARTHEST = 4.5;
-const FULL_DEPTH_TOP = 6; // a lower wall than this is less rugged, and so keeps to its line
+const FULL_RUGGED_TOP = 6; // a lower wall than this is less rugged, and so keeps to its line
 const CAP_LIFT = 0.03; // the cap lies this far over the ground
 const CELL = 4.69; // a cell of the height map: the ground may rise and fall from one to the next
 const CAP_ROWS = [2.5, 6.5, 11, 15.6, 20.2, 24.8, 29.4, 34, 38.6, 43.3, 48]; // units inland of the line
@@ -61,7 +61,7 @@ export function faceOut(x, z, r, top, span) {
   const pillars = periodicNoise(x, z, 4, span) * 0.3;
   // Each row its own ledges, a little
   const ledge = (periodicNoise(x + r * 131, z + r * 57, 12, span) - 0.5) * 0.3;
-  const depth = clamp01((bays + pillars + ledge - 0.5) * 1.7 + 0.5) * clamp01(top / FULL_DEPTH_TOP);
+  const depth = clamp01((bays + pillars + ledge - 0.5) * 1.7 + 0.5) * clamp01(top / FULL_RUGGED_TOP);
   return NEAREST + (FARTHEST - NEAREST) * depth;
 }
 
@@ -235,7 +235,7 @@ function addBlocks({ lines, heightAt, span, vertex, index }) {
   const tried = new Set();
   for (const { x, z, nx, nz, top } of lines) {
     for (let i = 0; i < x.length; i++) {
-      if (top[i] < FULL_DEPTH_TOP || periodicNoise(x[i], z[i], 60, span) < 0.7) continue;
+      if (top[i] < FULL_RUGGED_TOP || periodicNoise(x[i], z[i], 60, span) < 0.7) continue;
       const cx = Math.floor((x[i] + nx[i] * BLOCK_OUT) / BLOCK_CELL);
       const cz = Math.floor((z[i] + nz[i] * BLOCK_OUT) / BLOCK_CELL);
       const key = `${cx},${cz}`;

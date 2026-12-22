@@ -349,7 +349,7 @@ export function createNotchSlots() {
     step(notches, cracking, near, dt) {
       const off = (n) => Math.hypot(n.x - near.x, n.z - near.z);
       const room = MOST_NOTCHES - cracking.length;
-      const wanted = new Set(notches.length <= room ? notches : notches.toSorted((a, b) => off(a) - off(b)).slice(0, room));
+      const wanted = new Set(notches.length <= room ? notches : [...notches].sort((a, b) => off(a) - off(b)).slice(0, room));
       const ease = dt / NOTCH_EASE;
       for (const slot of slots) slot.drawn = Math.max(0, Math.min(1, slot.drawn + (wanted.has(slot.notch) ? ease : -ease)));
       slots = slots.filter((slot) => notches.includes(slot.notch) && (slot.drawn > 0 || wanted.has(slot.notch)));

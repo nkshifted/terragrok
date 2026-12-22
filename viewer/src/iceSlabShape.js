@@ -12,7 +12,7 @@ const BLOCK_WIDTH = 11; // units along the front, about
 const JAG = 0.9; // units that a block's side wanders off straight, each way
 const ROOT = -7; // height of the underside: hidden, also when a block tips
 const BACK = [1, 3.2]; // units from the line in to the back of a block
-const FULL_DEPTH_TOP = 12; // under a lower top than this the blocks are thinner
+const FULL_BLOCK_TOP = 12; // under a lower top than this the blocks are thinner
 const BACK_DROP = 0.4; // the back edge of the top lies this far under the ground, not in it
 const LEVEL_SHARE = 0.4; // the shader's crest raises only what is higher up the wall than this
 
@@ -141,10 +141,10 @@ export function buildSlab({ lines, slab, span }) {
         })
       );
     const onLine = inwards(() => 0, 0);
-    const back = inwards(() => (BACK[0] + (BACK[1] - BACK[0]) * random()) * Math.min(1, slab.top / FULL_DEPTH_TOP), BACK_DROP);
+    const back = inwards(() => (BACK[0] + (BACK[1] - BACK[0]) * random()) * Math.min(1, slab.top / FULL_BLOCK_TOP), BACK_DROP);
     const last = front[0].length - 1;
     sheet(front, 0);
-    sheet(back.map((row) => row.toReversed()), 1);
+    sheet(back.map((row) => [...row].reverse()), 1);
     sheet(front.map((row, n) => [back[n][0], onLine[n][0], row[0]]), 1);
     sheet(front.map((row, n) => [row[last], onLine[n][last], back[n][last]]), 1);
     sheet([front.at(-1), onLine.at(-1), back.at(-1)], 0);
