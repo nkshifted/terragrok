@@ -180,6 +180,29 @@ test('land is marked only close to a kept line', () => {
   assert.ok(marked > 100);
 });
 
+test('the marks end where the line does', () => {
+  // Rock south of z = 0: marked past its end, the ground there would be cut with no wall before it
+  const atlas = atlasOf(iceTile(0, 0, { height: westCoast, ice: (x, z) => (z < 0 ? 1 : 0) }));
+  const { edge, lines } = findFronts(atlas);
+  assert.equal(lines.length, 1);
+  const end = Math.max(...lines[0].z);
+  const { size: W, atlasSpan } = atlas.meta;
+  const marks = { before: [], past: [] };
+  for (let r = 0; r < W; r++) {
+    for (let c = 0; c < W; c++) {
+      const x = ((c + 0.5) / W - 0.5) * atlasSpan;
+      const z = ((r + 0.5) / W - 0.5) * atlasSpan - end;
+      if (Math.abs(x) > 2 * CELL || Math.abs(z) > 5 * CELL || (z < 0 && z > -3 * CELL)) continue;
+      marks[z < 0 ? 'before' : 'past'].push(edge[(r * W + c) * 2 + 1]);
+    }
+  }
+  assert.ok(marks.before.length > 0 && marks.before.every((v) => v === 255));
+  assert.ok(marks.past.length > 0 && marks.past.every((v) => v === 0));
+  // The shader reads between the cells, so the last cell before the end is left unmarked too
+  const row = Math.floor((end / atlasSpan + 0.5) * W - 0.5);
+  assert.equal(edge[(row * W + W / 2) * 2 + 1], 0);
+});
+
 test('a larger island of ice is walled all the way round', () => {
   const { lines } = frontsOf(iceTile(0, 0, { height: (x, z) => (Math.hypot(x, z) < 40 ? 5 : -5) }));
   assert.equal(lines.length, 1);

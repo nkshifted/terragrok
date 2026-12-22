@@ -48,3 +48,15 @@ test('Earth ice: ground BedMachine maps as ice-free is not buried by the snow ru
   // Off Earth it stays 0, so other worlds' snow is untouched
   assert.match(own, /float bareGroundEarth = 0\.0;/);
 });
+
+test('ground and sea shaders know the wall', () => {
+  for (const mat of [createTerrainMaterial(null, null, 1, 1, 1), createWaterMaterial(null, null, 1)]) {
+    assert.equal(mat.uniforms.uHasEdge.value, 0);
+    assert.equal(mat.uniforms.uEdge.value.image.width, 1);
+    assert.match(mat.fragmentShader, /uniform sampler2D uEdge;/);
+    // Every read of the edge is behind the switch, so worlds without a front draw as before
+    const main = mat.fragmentShader.slice(mat.fragmentShader.indexOf('void main()'));
+    assert.equal(main.match(/texture2D\(uEdge/g).length, 1);
+    assert.match(main, /if \(uHasEdge == 1\) \{[^}]*texture2D\(uEdge/);
+  }
+});

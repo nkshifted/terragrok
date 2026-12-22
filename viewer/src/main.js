@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import './style.css';
-import { createSkyDome, createTerrainMaterial, createWaterMaterial } from './terrainShader.js';
+import { blankEdgeTexture, createSkyDome, createTerrainMaterial, createWaterMaterial } from './terrainShader.js';
 import { buildLakeSystem, buildRiverSystem } from './rivers.js';
 import { createGrassField } from './grass.js';
 import { buildWorldProps, updatePropsTransform } from './props.js';
@@ -9,6 +9,7 @@ import { buildTerrainClipmapGeometry } from './clipmap.js';
 import { createTileStreamController } from './tileStream.js';
 import { loadTileRasters } from './tilePack.js';
 import { createIceFrontClient } from './iceFrontClient.js';
+import { createIceScenery } from './iceScenery.js';
 import { worldsUrl } from './worldsUrl.js';
 import { coastBelow, coastSearchPoints, heightOverLake, isCoast, isSeaCell, landMetresPerUnit, seaMetresPerUnit, seaZone, wadingInSea } from './zones.js';
 import { deleteLocal, getLocalFile, hasLocal, isLocalId, listLocal, mergeCloseupLists, saveLocal } from './localCloseups.js';
@@ -79,6 +80,8 @@ renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 const scene = new THREE.Scene();
 // Smoke, glow and lava for the active volcanoes in view (see refreshVolcanoFx)
 const volcanoFx = createVolcanoFx(scene);
+// The walls at the ice fronts (iceFront.js), when the atlas has any
+const iceScenery = createIceScenery(scene);
 const camera = new THREE.PerspectiveCamera(56, window.innerWidth / window.innerHeight, 0.4, 20000);
 
 // ---------- Streamed chart tiles ----------
@@ -150,6 +153,8 @@ let maskTex = null;
 let climateTex = null;
 // Bedrock weights for the terrain shader; null when the world has no rock map
 let rockTex = null;
+// Where the atlas's ice walls stand; null when it has none
+let edgeTex = null;
 
 // ---------- Settings ----------
 const state = {
@@ -1270,6 +1275,7 @@ function rebuildChart(stitched, win, { farLimit = Infinity, t0 = performance.now
   wu.uGridSize.value = W;
   wu.uCellReg.value = 1;
   wu.uTexOrigin.value.set(centerX, centerZ);
+  showIceFront();
   waterMesh.position.set(centerX, 0, centerZ);
   // One sea for everything on screen, far tiles included
   waterMesh.scale.setScalar(((2 * tileStream.farRing + 1.5) * span) / (span * 1.6));
@@ -1306,6 +1312,32 @@ function rebuildChart(stitched, win, { farLimit = Infinity, t0 = performance.now
     `[seam-atlas] centre ${win.centerQi},${win.centerQj} · ${win.tiles.size} tiles · ` +
       `${built} decor rebuilt · ${farDecor.size} far tiles (${farBuilt} new) · ${(performance.now() - t0).toFixed(0)} ms`
   );
+}
+
+/** The atlas's ice walls: the wall itself, and where the ground stops at it and the sea begins. */
+function showIceFront() {
+  const { front, meta } = atlas;
+  if (!front) {
+    dropIceFront();
+    return;
+  }
+  if (edgeTex) replaceTextureData(edgeTex, front.edge);
+  else edgeTex = makeAtlasTexture(front.edge, meta.size, THREE.RGFormat, THREE.UnsignedByteType, true);
+  for (const { uniforms } of [terrainMat, waterMat]) {
+    uniforms.uEdge.value = edgeTex;
+    uniforms.uHasEdge.value = 1;
+  }
+  iceScenery.setFront(front.wall, atlas, terrainMat);
+}
+
+function dropIceFront() {
+  iceScenery.setFront(null);
+  for (const { uniforms } of [terrainMat, waterMat]) {
+    uniforms.uEdge.value = blankEdgeTexture();
+    uniforms.uHasEdge.value = 0;
+  }
+  edgeTex?.dispose();
+  edgeTex = null;
 }
 
 /** Point the volcano effects at every active volcano on the tiles now loaded. */
@@ -1742,6 +1774,9 @@ function disposeWorldScene() {
   atlasWin = null;
   atlasDirty = false;
   clearTileDecor();
+  iceScenery.dispose();
+  edgeTex?.dispose();
+  edgeTex = null;
   if (terrainMesh) {
     scene.remove(terrainMesh);
     terrainMesh.geometry.dispose();
@@ -2342,6 +2377,7 @@ function setFogDensity(fogVal) {
   if (terrainMat) terrainMat.uniforms.uFogDensity.value = fogVal;
   for (const m of farMats()) m.uniforms.uFogDensity.value = fogVal;
   if (waterMat) waterMat.uniforms.uFogDensity.value = fogVal;
+  iceScenery.setLook({ fogDensity: fogVal });
   for (const r of allRivers()) r.material.uniforms.uFogDensity.value = fogVal;
   for (const l of allLakes()) l.material.uniforms.uFogDensity.value = fogVal;
 }
@@ -2421,6 +2457,7 @@ function setStyleMode(styleIdx) {
   if (terrainMat) terrainMat.uniforms.uStyleMode.value = styleIdx;
   for (const m of farMats()) m.uniforms.uStyleMode.value = styleIdx;
   if (waterMat) waterMat.uniforms.uStyleMode.value = styleIdx;
+  iceScenery.setLook({ styleMode: styleIdx });
   for (const r of allRivers()) {
     r.material.uniforms.uStyleMode.value = styleIdx;
     r.mesh.visible = styleIdx !== 2;
@@ -2468,6 +2505,7 @@ function updateSun() {
     waterMat.uniforms.uSunDir.value.copy(dir);
     waterMat.uniforms.uFogColor.value.copy(fogCol);
   }
+  iceScenery.setLook({ sunDir: dir, fogColor: fogCol, mistColor: mistCol });
   for (const o of [...allRivers(), ...allLakes()]) {
     o.material.uniforms.uSunDir.value.copy(dir);
     o.material.uniforms.uFogColor.value.copy(fogCol);
@@ -2516,6 +2554,7 @@ document.getElementById('vscale-slider').addEventListener('input', (e) => {
   if (terrainMat) terrainMat.uniforms.uVScale.value = state.vScale;
   for (const m of farMats()) m.uniforms.uVScale.value = state.vScale;
   if (waterMat) waterMat.uniforms.uVScale.value = state.vScale;
+  iceScenery.setLook({ vScale: state.vScale });
   for (const r of allRivers()) r.mesh.scale.y = state.vScale;
   for (const l of allLakes()) {
     l.mesh.scale.y = state.vScale;
@@ -3219,6 +3258,7 @@ function animate() {
     m.uniforms.uFocusPos.value.copy(focus);
   }
   if (waterMat) waterMat.uniforms.uTime.value = t;
+  iceScenery.update(t, dt);
   for (const r of allRivers()) r.material.uniforms.uTime.value = t;
   for (const l of allLakes()) l.material.uniforms.uTime.value = t;
   if (grassObj) {

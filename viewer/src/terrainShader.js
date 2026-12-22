@@ -11,6 +11,16 @@ export function blankRockTexture() {
   return blankRock;
 }
 
+let blankEdge = null;
+/** A 1×1 edge map with no wall in it, for ground that has no ice front (iceFront.js). */
+export function blankEdgeTexture() {
+  if (!blankEdge) {
+    blankEdge = new THREE.DataTexture(new Uint8Array([255, 0]), 1, 1, THREE.RGFormat, THREE.UnsignedByteType);
+    blankEdge.needsUpdate = true;
+  }
+  return blankEdge;
+}
+
 /**
  * High-Detail Stylized-Realistic GLSL Terrain Shader:
  *   - Real heightmap ray-marched mountain self-shadowing across valleys (soft penumbra)
@@ -46,6 +56,10 @@ export function createTerrainMaterial(
       // grid; set by the caller when the world has a rock map
       uRock: { value: blankRockTexture() },
       uHasRock: { value: 0 },
+      // Where ice walls stand (iceFront.js's edge, on the height grid): r is the side (under 0.5
+      // sea, over it land), g is 1 near a wall
+      uEdge: { value: blankEdgeTexture() },
+      uHasEdge: { value: 0 },
       // Degrees the snow line sits colder than the planet's rule. On a planet tile snow stands for
       // "high and cold"; a close-up shows valleys a person walks in, which are bare in summer.
       uSnowShiftC: { value: 0.0 },
@@ -166,6 +180,8 @@ export function createTerrainMaterial(
       uniform int uHasClimate;
       uniform sampler2D uRock;
       uniform int uHasRock;
+      uniform sampler2D uEdge;
+      uniform int uHasEdge;
       uniform float uSnowShiftC;
       uniform float uRedRock;
       uniform int uEarthIce;
@@ -188,6 +204,9 @@ export function createTerrainMaterial(
       varying vec3 vWorldPos;
       varying vec3 vNormalW;
       varying float vElevRaw;
+#ifdef ICE_CAP
+      varying float vRim; // 1 at the edge of the ice, 0 from the front line inland
+#endif
 
       vec2 fragAtlasSpan() {
         return vec2(uWorldSpan);
@@ -327,6 +346,20 @@ ${ICE_GLSL}
       }
 
       void main() {
+        // By an ice wall the ground ends at the front line: the grid's triangles go on down to the
+        // sea bed, and would stand before the wall as ramps. iceScenery.js draws the wall, and the
+        // ground at its top with this same shader (ICE_CAP), which reaches out over the line.
+        float byWall = 0.0; // 1 within a few cells of a wall
+        float atEdge = 0.0; // 1 on the last cells of ice, where the height map falls to the sea bed
+        if (uHasEdge == 1) {
+          vec2 edge = texture2D(uEdge, vUv).rg;
+#ifndef ICE_CAP
+          if (edge.g > 0.5 && edge.r < 0.5 && vWorldPos.y > 0.0) discard;
+#endif
+          byWall = step(0.5, edge.g);
+          atEdge = byWall * (1.0 - smoothstep(0.94, 1.0, edge.r));
+        }
+
         vec4 m = texture2D(uMasks, vUv);
         float riverWet = m.r;
         float lake = m.g;
@@ -335,6 +368,8 @@ ${ICE_GLSL}
 
         vec3 nTex = computeHeightTexNormal(vWorldPos.xz);
         vec3 nSmooth = normalize(mix(normalize(vNormalW), nTex, 0.88));
+        // The drop to the sea bed is the wall's: the ice at its top is level
+        if (atEdge > 0.0) nSmooth = normalize(mix(nSmooth, vec3(0.0, 1.0, 0.0), atEdge));
         vec3 nFlat = normalize(cross(dFdx(vWorldPos), dFdy(vWorldPos)));
         vec3 baseN = (uStyleMode == 1) ? nFlat : nSmooth;
 
@@ -452,6 +487,11 @@ ${ICE_GLSL}
             edgeWobble = iceEdgeWobble(macroNoise, midNoise);
             iceAlpha = clI.a;
             iceMask = earthIceMask(iceAlpha, summerC, edgeWobble);
+            // At the water the ice class is blended with the sea's: some ice there is ice
+            if (byWall > 0.0) iceMask = max(iceMask, smoothstep(0.0, 0.1, iceCoverFromAlpha(iceAlpha)));
+#ifdef ICE_CAP
+            iceMask = max(iceMask, vRim);
+#endif
             glacierMask = iceMask;
             bareGroundEarth = earthBareGround(iceAlpha, iceMask);
           } else {
@@ -583,6 +623,9 @@ ${ICE_GLSL}
           // Nunataks: steep rock pokes through the ice (not the calving face)
           float cliffFace = iceCliffFace(baseSlope, elev);
           float nunatak = smoothstep(0.30, 0.48, baseSlope) * (1.0 - cliffFace);
+#ifdef ICE_CAP
+          if (vRim > 0.0) nunatak = 0.0; // the broken edge is steep too, but it is ice
+#endif
           // The surface's noise only where there is ice (most of Earth has none)
           if (iceMask > 0.001) {
             vec3 iceCol = iceSurfaceColor(vWorldPos, iceFw, crevPhase, crevFw, baseN,
@@ -735,6 +778,9 @@ export function createWaterMaterial(heightFloatTex, maskTex, worldSpan, gridSize
       uVScale: { value: 1.0 },
       // 1 in the isometric view: no sea over ground at or above sea level, nor in river channels
       uLandCut: { value: 0.0 },
+      // Where ice walls stand: as the ground's
+      uEdge: { value: blankEdgeTexture() },
+      uHasEdge: { value: 0 },
     },
     vertexShader: /* glsl */ `
       uniform float uTime;
@@ -764,6 +810,8 @@ export function createWaterMaterial(heightFloatTex, maskTex, worldSpan, gridSize
       uniform int uStyleMode;
       uniform float uVScale;
       uniform float uLandCut;
+      uniform sampler2D uEdge;
+      uniform int uHasEdge;
 
       varying vec3 vWorldPos;
 
@@ -815,6 +863,19 @@ export function createWaterMaterial(heightFloatTex, maskTex, worldSpan, gridSize
           ? texture2D(uHeightTex, texUv).r * uVScale
           : -30.0;
 
+        // Off an ice wall there is water right up to the face, though the height map is still on
+        // its way down from the ice there
+        bool offWall = false;
+        float cutGround = 0.0; // 1 where the ground is cut away under the water
+        if (uHasEdge == 1) {
+          vec2 edge = texture2D(uEdge, texUv).rg;
+          offWall = inMap && edge.g > 0.5 && edge.r < 0.5;
+          if (offWall) {
+            cutGround = smoothstep(-0.6, 0.0, terrainH);
+            terrainH = min(terrainH, -0.6);
+          }
+        }
+
         float depthM = max(-terrainH, 0.0);
 
         // In the isometric view the sheet lies still (uLandCut: no swell to wash over low plains)
@@ -823,7 +884,7 @@ export function createWaterMaterial(heightFloatTex, maskTex, worldSpan, gridSize
         // what lets the depth buffer tell the sheet from a bed just below it: shallows used to be
         // left dry instead, and river mouths and fjords with them.
         float seaKeep = 1.0;
-        if (uLandCut > 0.5 && inMap) {
+        if (uLandCut > 0.5 && inMap && !offWall) {
           seaKeep = 1.0 - smoothstep(-0.10, -0.02, terrainH);
           if (seaKeep < 0.004) discard;
         }
@@ -840,8 +901,9 @@ export function createWaterMaterial(heightFloatTex, maskTex, worldSpan, gridSize
         vec3 baseCol = mix(shallowCol, deepCol, smoothstep(0.0, 16.0, depthM));
 
         // Shoreline foam: animated bands along the coast. Measured from the shore, not by depth: a
-        // shelf a few metres deep can be tens of kilometres wide, and a map draws depth at 1/20
-        float shoreMask = inMap ? shoreNear(uv) : 0.0;
+        // shelf a few metres deep can be tens of kilometres wide, and a map draws depth at 1/20.
+        // An ice wall has its own wet foot instead (iceScenery.js)
+        float shoreMask = inMap && !offWall ? shoreNear(uv) : 0.0;
         float foamRipple = sin(shoreMask * 9.0 - uTime * 1.1 + w1 * 3.0) * 0.5 + 0.5;
         float foam = smoothstep(0.42, 0.72, shoreMask + foamRipple * shoreMask * 0.5);
         baseCol = mix(baseCol, vec3(0.92, 0.97, 1.0), foam * 0.85);
@@ -861,6 +923,8 @@ export function createWaterMaterial(heightFloatTex, maskTex, worldSpan, gridSize
         baseCol = mix(baseCol, uFogColor, clamp(fogFactor, 0.0, 0.90));
 
         float alpha = mix(0.65, 0.95, smoothstep(0.0, 4.0, depthM));
+        // With no bed below, the sky behind it would show through
+        if (offWall) alpha = max(alpha, cutGround);
         gl_FragColor = vec4(baseCol, alpha * seaKeep);
       }
     `,
