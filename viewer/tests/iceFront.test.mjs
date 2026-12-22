@@ -203,6 +203,20 @@ test('the marks end where the line does', () => {
   assert.equal(edge[(row * W + W / 2) * 2 + 1], 0);
 });
 
+test('a line keeps its marks beside the end of another', () => {
+  // Rock between two fronts, their ends 4 cells apart: nearer than marks are cleared past an end
+  const atlas = atlasOf(iceTile(0, 0, { height: westCoast, ice: (x, z) => (Math.abs(z) < 18 ? 0 : 1) }));
+  const { edge, lines } = findFronts(atlas);
+  assert.equal(lines.length, 2);
+  const { size: W, atlasSpan } = atlas.meta;
+  const cell = (v) => Math.round((v / atlasSpan + 0.5) * W - 0.5);
+  for (const { x, z } of lines) {
+    for (let i = 2; i < x.length - 2; i++) {
+      assert.equal(edge[(cell(z[i]) * W + cell(x[i])) * 2 + 1], 255, `point ${i} of ${x.length}, z ${z[i]}`);
+    }
+  }
+});
+
 test('a larger island of ice is walled all the way round', () => {
   const { lines } = frontsOf(iceTile(0, 0, { height: (x, z) => (Math.hypot(x, z) < 40 ? 5 : -5) }));
   assert.equal(lines.length, 1);

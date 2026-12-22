@@ -1211,6 +1211,7 @@ function restitchChart() {
     return;
   }
   chartLifting = true;
+  iceScenery.warmUp(terrainMat, renderer, camera);
   chartIceFronts
     .run(win, stitched)
     .finally(() => {

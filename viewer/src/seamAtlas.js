@@ -467,9 +467,12 @@ function mix(field, { nw, ne, sw, se, tx, tz }, stride = 1) {
   return a * (1 - tz) + b * tz;
 }
 
-/** Is any of the corners marked "a wall is near" (byte 1 of iceFront.js's edge)? */
-function wallNear(edge, { nw, ne, sw, se }) {
-  return (edge[nw * 2 + 1] | edge[ne * 2 + 1] | edge[sw * 2 + 1] | edge[se * 2 + 1]) !== 0;
+/** Is a wall near a point between the corners (byte 1 of iceFront.js's edge)? The rule by which the
+ *  ground's shader cuts it at the front line: it reads the marks between the cells too. */
+function wallNear(edge, { nw, ne, sw, se, tx, tz }) {
+  const a = edge[nw * 2 + 1] * (1 - tx) + edge[ne * 2 + 1] * tx;
+  const b = edge[sw * 2 + 1] * (1 - tx) + edge[se * 2 + 1] * tx;
+  return a * (1 - tz) + b * tz > 127.5;
 }
 
 /** Is a point between the corners on the land side of the front line? */

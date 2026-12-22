@@ -3,7 +3,8 @@
  *  - a face, a column of FACE_ROWS vertices off every point, standing a little out to sea;
  *  - a cap, a strip of ground from the face's top to CAP_REACH inland. The drawn ground is a grid,
  *    so at the edge it slopes down to the sea bed, over 75 units where its triangles are largest;
- *    the cap hides that;
+ *    the cap hides that. It follows the ground, in smaller pieces where that is uneven, and is
+ *    left out over water;
  *  - in places, broken blocks in the water at the foot.
  *
  * Pure JS (no three.js, no DOM): the iceFront worker builds it. Everything irregular comes from
@@ -18,7 +19,11 @@ const NEAREST = 1; // units from the line out to the face
 const FARTHEST = 4.5;
 const FULL_DEPTH_TOP = 6; // a lower wall than this is less rugged, and so keeps to its line
 const CAP_LIFT = 0.03; // the cap lies this far over the ground
-const CAP_ROWS = [2.5, 6, 11, 18, 26, 36, 48]; // units inland of the line
+const CELL = 4.69; // a cell of the height map: the ground may rise and fall from one to the next
+const CAP_ROWS = [2.5, 6.5, 11, 15.6, 20.2, 24.8, 29.4, 34, 38.6, 43.3, 48]; // units inland of the line
+const CAP_FLOAT = 0.7; // a piece of cap further over the ground than this is laid in smaller ones,
+const SMALL_PIECE = 2.4; // no wider than this
+const THIRDS = [1 / 3, 2 / 3]; // how far up a piece of cap the middles of its two triangles are
 const BLOCK_CELL = 4; // at most one block in a square this wide
 const BLOCK_OUT = 7; // units from the line out to the squares that may hold one
 
@@ -104,6 +109,56 @@ export function buildWall({ lines, heightAt, span }) {
     }
   };
 
+  /** Coordinate o of a point in a piece of cap, `t` of the way from a to b and `up` of the way up it. */
+  const within = (o, t, up, a, aUp, b, bUp) =>
+    (position[a * 3 + o] * (1 - up) + position[aUp * 3 + o] * up) * (1 - t) +
+    (position[b * 3 + o] * (1 - up) + position[bUp * 3 + o] * up) * t;
+
+  /** How far apart two vertices are on the map. */
+  const apart = (i, j) => Math.hypot(position[j * 3] - position[i * 3], position[j * 3 + 2] - position[i * 3 + 2]);
+
+  /** Does a piece of cap lie on the ground, or no more than `float` over it? Its corners do, but
+   *  there may be a hollow or an inlet between them. Looks at points up to half a cell apart, as far
+   *  up it as each of `ups`. */
+  const onGround = (float, ups, ...corners) => {
+    const [a, aUp, b, bUp] = corners;
+    const steps = 3 * Math.ceil(Math.max(apart(a, b), apart(aUp, bUp), 0.01) / (1.5 * CELL));
+    for (const up of ups) {
+      for (let s = 1; s < steps; s++) {
+        const ground = heightAt(within(0, s / steps, up, ...corners), within(2, s / steps, up, ...corners));
+        if (!(ground > 0 && within(1, s / steps, up, ...corners) - ground <= float)) return false;
+      }
+    }
+    return true;
+  };
+
+  /** Lay a piece of cap over uneven ground, in small pieces that go down with it. Only what lies over
+   *  water is left out: by the line the drawn ground is a slope to the sea bed, and with no cap over
+   *  it there would be a hole. onLine: does it begin at the line? */
+  const layFine = (onLine, ax, az, ...corners) => {
+    const [a, aUp, b, bUp] = corners;
+    const across = Math.ceil(Math.max(apart(a, b), apart(aUp, bUp), 0.01) / SMALL_PIECE);
+    const rows = Math.ceil(Math.max(apart(a, aUp), apart(b, bUp)) / SMALL_PIECE);
+    const grid = [];
+    for (let s = 0; s <= across; s++) {
+      for (let k = 0; k <= rows; k++) {
+        const px = within(0, s / across, k / rows, ...corners);
+        const pz = within(2, s / across, k / rows, ...corners);
+        // Just on the line the ground may come out as sea: there the cap has the line's height
+        const ground = onLine && k === 0 ? within(1, s / across, 0, ...corners) - CAP_LIFT : heightAt(px, pz);
+        grid.push(ground > 0 ? vertex(px, ground + CAP_LIFT, pz, 0, 0, ax, az) : -1);
+      }
+    }
+    for (let s = 0; s < across; s++) {
+      for (let k = 0; k < rows; k++) {
+        const from = s * (rows + 1) + k;
+        const piece = [grid[from], grid[from + 1], grid[from + rows + 1], grid[from + rows + 2]];
+        if (piece.includes(-1)) continue;
+        if (onGround(Infinity, onLine && k === 0 ? [2 / 3] : THIRDS, ...piece)) quad(...piece);
+      }
+    }
+  };
+
   const crowns = lines.map((line) => {
     const { x, z, nx, nz, top } = line;
     const first = position.length / 3;
@@ -155,7 +210,12 @@ export function buildWall({ lines, heightAt, span }) {
     pairs(line, (i, j) => {
       const a = columns[i];
       const b = columns[j];
-      for (let k = 0; k < Math.min(a.length, b.length) - 1; k++) quad(a[k], a[k + 1], b[k], b[k + 1]);
+      for (let k = 0; k < Math.min(a.length, b.length) - 1; k++) {
+        const piece = [a[k], a[k + 1], b[k], b[k + 1]];
+        // Between the face and the line the ground is cut, and there is always cap
+        if (k === 0 || onGround(CAP_FLOAT, THIRDS, ...piece)) quad(...piece);
+        else layFine(k === 1, x[i], z[i], ...piece);
+      }
     });
   });
 

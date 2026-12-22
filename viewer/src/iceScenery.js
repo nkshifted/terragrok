@@ -14,7 +14,7 @@ float phash(vec2 i) {
 }
 float pnoise(vec2 xz, float cell) {
   vec2 p = xz / cell;
-  vec2 n = vec2(uSpan / cell);
+  vec2 n = vec2(floor(uSpan / cell + 0.5));
   vec2 i = mod(floor(p), n);
   vec2 j = mod(i + 1.0, n);
   vec2 f = fract(p);
@@ -115,7 +115,7 @@ void main() {
   float nearFade = 1.0 - smoothstep(0.03, 0.15, px);
   // Folded noise: rounded pillars with a sharp groove between them
   float pillar = abs(pnoise(xz + 0.10 * y, 5.0) - 0.5) * 2.0;
-  float rib = abs(pnoise(xz - 0.07 * y, 1.7) - 0.5) * 2.0;
+  float rib = abs(pnoise(xz - 0.07 * y, 1.6) - 0.5) * 2.0;
   float flute = mix(0.45, smoothstep(0.0, 0.7, pillar) * 0.6 + smoothstep(0.0, 0.7, rib) * 0.4, fineFade);
   float chip = mix(0.5, abs(onWallTurned(p, side, 2.5) * 0.65 + onWall(p, side, 1.0) * 0.35 - 0.5) * 2.0, fineFade);
   float grain = mix(0.5, onWallTurned(p, side, 0.4) * 0.5 + onWall(p, side, 0.25) * 0.5, nearFade);
@@ -124,7 +124,11 @@ void main() {
   vec2 bent = vFront + (onWall(p + 300.0, side, 5.0) - 0.5) * 0.9;
   vec2 tangent = normalize(vec2(baseN.z, -baseN.x) + 0.0001);
   float major = cracks(bent, 20.0, 0.06 + 0.34 * vShare * vShare, px, tangent) * runs;
-  float minor = cracks(vFront + 0.05 * y, 7.5, 0.09, px, tangent) * smoothstep(0.45, 0.65, onWall(p + 100.0, side, 16.0));
+  // Hairlines wander, and swell and fade as they go
+  vec2 wander = vFront + 0.05 * y + (onWall(p + 900.0, side, 5.0) - 0.5) * 0.9;
+  float swell = onWall(p + 1100.0, side, 4.0);
+  float minor = cracks(wander, 7.5, 0.04 + 0.30 * swell * swell, px, tangent) * smoothstep(0.25, 0.7, swell)
+    * smoothstep(0.45, 0.65, onWall(p + 100.0, side, 16.0));
   float bump = slab * 1.2 + flute * 0.9 + chip * 0.24 + grain * 0.03 - major * 0.5;
 
   // The slope of the bump across the face (Mikkelsen's surface gradient)
@@ -148,9 +152,12 @@ void main() {
   col = mix(col, vec3(0.24, 0.54, 0.76), fresh * 0.5);
   // Hollows are bluer and darker than what stands out
   col *= mix(vec3(0.62, 0.76, 0.86), vec3(1.10, 1.08, 1.06), flute) * (0.97 + 0.06 * grain);
-  col = mix(col, vec3(0.08, 0.27, 0.47), max(major * 0.85, minor * 0.5));
-  // Snow lies on the brow
-  float brow = smoothstep(0.88, 0.95, vShare + (flute - 0.5) * 0.14);
+  col = mix(col, vec3(0.08, 0.27, 0.47), max(major * 0.85, minor * 0.38));
+  // Snow lies on the brow, and has run down from it in narrow points, long and short
+  float run = 1.0 - abs(pnoise(xz, 2.5) * 0.7 + pnoise(xz, 1.0) * 0.3 - 0.5) * 2.0;
+  run = pow(run, 5.0) * smoothstep(0.2, 0.8, pnoise(xz, 6.0));
+  float low = 0.91 - 0.34 * run;
+  float brow = smoothstep(low, low + 0.07 + 0.22 * run, vShare);
   col = mix(col, vec3(0.95, 0.97, 1.0), brow * 0.9);
   // Dark and wet where the sea reaches
   float reach = 1.2 + (flute - 0.5) * 0.9 + sin(uTime * 0.6 + xz.x * 0.05 + xz.y * 0.05) * 0.12;
@@ -243,6 +250,21 @@ export function createIceScenery(scene) {
   let mesh = null;
   let vScale = 1;
 
+  /** The face's and the cap's material. The cap's is made anew for another ground. */
+  function materialsFor(groundMat) {
+    if (capMat?.userData.groundMat !== groundMat) {
+      capMat?.dispose();
+      capMat = new THREE.ShaderMaterial({
+        uniforms: { ...groundMat.uniforms, uSpan: span },
+        defines: { ICE_CAP: 1 },
+        vertexShader: CAP_VERTEX,
+        fragmentShader: groundMat.fragmentShader,
+      });
+      capMat.userData.groundMat = groundMat;
+    }
+    return [faceMat, capMat];
+  }
+
   function removeWall() {
     if (!mesh) return;
     scene.remove(mesh);
@@ -251,6 +273,15 @@ export function createIceScenery(scene) {
   }
 
   return {
+    /**
+     * Have the graphics driver compile the shaders in the background, when a wall may be on its way:
+     * left to the first frame with a wall, that frame would take a third of a second longer.
+     */
+    warmUp(groundMat, renderer, camera) {
+      if (capMat?.userData.groundMat === groundMat) return;
+      renderer.compile(new THREE.Mesh(new THREE.BufferGeometry(), materialsFor(groundMat)), camera, scene);
+    },
+
     /**
      * Stand the walls of an atlas in the scene, in place of the last ones.
      * @param {object | null} wall  from buildWall; null for none
@@ -262,16 +293,6 @@ export function createIceScenery(scene) {
       removeWall();
       if (!wall) return;
       span.value = atlas.meta.worldSpan;
-      if (capMat?.userData.groundMat !== groundMat) {
-        capMat?.dispose();
-        capMat = new THREE.ShaderMaterial({
-          uniforms: { ...groundMat.uniforms, uSpan: span },
-          defines: { ICE_CAP: 1 },
-          vertexShader: CAP_VERTEX,
-          fragmentShader: groundMat.fragmentShader,
-        });
-        capMat.userData.groundMat = groundMat;
-      }
       const geometry = new THREE.BufferGeometry();
       geometry.setAttribute('position', new THREE.BufferAttribute(wall.position, 3));
       geometry.setAttribute('normal', new THREE.BufferAttribute(wall.normal, 3));
@@ -280,7 +301,7 @@ export function createIceScenery(scene) {
       geometry.setIndex(new THREE.BufferAttribute(wall.index, 1));
       geometry.addGroup(0, wall.faceCount, 0);
       geometry.addGroup(wall.faceCount, wall.index.length - wall.faceCount, 1);
-      mesh = new THREE.Mesh(geometry, [faceMat, capMat]);
+      mesh = new THREE.Mesh(geometry, materialsFor(groundMat));
       mesh.frustumCulled = false; // it runs all round the loaded ground
       mesh.scale.y = vScale;
       scene.add(mesh);

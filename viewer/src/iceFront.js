@@ -33,6 +33,7 @@ const BLUR_REACH = 4; // cells round a front cell where the side is blurred
 const WALL_LAND = 3; // cells of land round a front cell marked "wall is near"
 const WALL_SEA = 150; // units of sea off a front marked the same
 const PAST_END = 6; // cells past a line's end where no mark is left
+const OWN_END = 4; // points at a line's end that keep no mark from being cleared there
 const POINT_STEP = 4.5; // units between the points of a line
 const LINE_REACH = 1.5; // cells from a line to the front cells that belong to it
 
@@ -380,28 +381,29 @@ function writeWallNear(edge, kind, walled, kept, nearest, meta) {
 /** Take the marks away just past the ends of the lines, where ice gives way to rock: the ground
  *  is cut at the front line wherever it is marked, and there no wall would fill the gap. */
 function clearPastEnds(edge, kept, W) {
-  // Cells that some line runs between, but for the last points at its own ends
-  const held = new Set();
-  for (const { points, closed } of kept) {
-    for (const [c, r] of closed ? points : points.slice(4, -4)) {
-      around(Math.round(r) * W + Math.round(c), 1, W, (i) => held.add(i));
-    }
-  }
+  // How many points of the lines each cell lies beside
+  const beside = new Uint16Array(W * W);
+  const count = (points, by) => {
+    for (const [c, r] of points) around(Math.round(r) * W + Math.round(c), 1, W, (i) => (beside[i] += by));
+  };
+  for (const { points } of kept) count(points, 1);
   for (const { points, closed } of kept) {
     if (closed) continue;
-    for (const [end, before] of [
-      [points[0], points[Math.min(3, points.length - 1)]],
-      [points.at(-1), points.at(-Math.min(4, points.length))],
-    ]) {
-      const [c, r] = end;
-      const dc = c - before[0];
-      const dr = r - before[1];
-      const cell = Math.hypot(dc, dr); // from the last cell on: the shader reads between the cells
+    for (const last of [points.slice(0, OWN_END), points.slice(-OWN_END).reverse()]) {
+      const [c, r] = last[0];
+      const [bc, br] = last.at(-1);
+      const length = Math.hypot(c - bc, r - br) || 1;
+      const dc = (c - bc) / length;
+      const dr = (r - br) / length;
+      // Marks beside any other point stay, on this line or another
+      count(last, -1);
       around(Math.round(r) * W + Math.round(c), PAST_END, W, (i) => {
         const x = i % W;
-        const past = (x - c) * dc + ((i - x) / W - r) * dr > -cell;
-        if (past && !held.has(i)) edge[i * 2 + 1] = 0;
+        // From one cell before the end: the shader reads between the cells
+        const past = (x - c) * dc + ((i - x) / W - r) * dr > -1;
+        if (past && beside[i] === 0) edge[i * 2 + 1] = 0;
       });
+      count(last, 1);
     }
   }
 }

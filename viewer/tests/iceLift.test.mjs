@@ -171,6 +171,37 @@ test('the ground is a cliff at the line', () => {
   assert.equal(sampleAtlasLift(atlas, 5000, 0), 0);
 });
 
+test('at the end of a line the ground is a cliff just where the shader cuts it', () => {
+  const atlas = addIceFronts(atlasOf(SMALL, ALL, { ...shelf, ice: (x, z) => (z < 0 ? 1 : 0) }));
+  const { front, heights, meta } = atlas;
+  const { size: W, atlasSpan } = meta;
+  const [line] = front.lines;
+  const end = line.z[0] > line.z.at(-1) ? 0 : line.z.length - 1;
+  const seen = { ice: 0, sea: 0, ramp: 0 };
+  for (let dz = -30; dz <= 30; dz += 0.7) {
+    for (let dx = -12; dx <= 12; dx += 0.7) {
+      const [x, z] = [line.x[end] + dx, line.z[end] + dz];
+      // As the graphics card reads a texture between its texels
+      const u = (x / atlasSpan + 0.5) * W - 0.5;
+      const v = (z / atlasSpan + 0.5) * W - 0.5;
+      const [c, r] = [Math.floor(u), Math.floor(v)];
+      const read = (of) =>
+        (of(r * W + c) * (1 - u + c) + of(r * W + c + 1) * (u - c)) * (1 - v + r) +
+        (of((r + 1) * W + c) * (1 - u + c) + of((r + 1) * W + c + 1) * (u - c)) * (v - r);
+      const mark = read((i) => front.edge[i * 2 + 1] / 255);
+      const side = read((i) => front.edge[i * 2] / 255);
+      if (Math.abs(mark - 0.5) < 1e-6 || Math.abs(side - 0.5) < 1e-6) continue;
+      const kind = mark > 0.5 ? (side < 0.5 ? 'sea' : 'ice') : 'ramp';
+      seen[kind]++;
+      assert.equal(wallSideAt(atlas, x, z), kind === 'ramp' ? null : kind, `at ${x}, ${z}`);
+      const height = sampleAtlasHeight(atlas, x, z);
+      if (kind === 'ramp') assert.ok(Math.abs(height - read((i) => heights[i])) < 1e-3, `no cliff at ${x}, ${z}`);
+      else assert.equal(height < 0, kind === 'sea', `height ${height} on the ${kind} side`);
+    }
+  }
+  assert.ok(seen.ice > 100 && seen.sea > 100 && seen.ramp > 100, JSON.stringify(seen));
+});
+
 test('by a wall every cell is what its side says', () => {
   // A spit and a short bay, each one cell wide: the smoothed line cuts off the one and closes the other
   const cell = SMALL.span / SMALL.n;

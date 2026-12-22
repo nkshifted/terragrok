@@ -192,6 +192,66 @@ test('the cap of a narrow tongue stops at its other shore', () => {
   assert.ok(cap.some((v) => v.z > 10));
 });
 
+/** Height of the cap over (x, z), the highest where it folds; null where there is none. */
+function capOver(wall) {
+  const flat = triangles(wall, wall.faceCount);
+  return (x, z) => {
+    let top = null;
+    for (const [a, b, c] of flat) {
+      const all = (b[0] - a[0]) * (c[2] - a[2]) - (c[0] - a[0]) * (b[2] - a[2]);
+      const v = ((x - a[0]) * (c[2] - a[2]) - (c[0] - a[0]) * (z - a[2])) / all;
+      const w = ((b[0] - a[0]) * (z - a[2]) - (x - a[0]) * (b[2] - a[2])) / all;
+      if (v < 0 || w < 0 || v + w > 1) continue;
+      top = Math.max(top ?? -Infinity, a[1] + v * (b[1] - a[1]) + w * (c[1] - a[1]));
+    }
+    return top;
+  };
+}
+
+test('no cap over an inlet between two columns', () => {
+  const line = straightLine({ count: 40 }); // columns at x = 99 and 103.5
+  const inlet = (x, z) => (z < 0 || (x > 100 && x < 102.5) ? -0.6 : 12);
+  const cap = capOver(buildWall({ lines: [line], heightAt: inlet, span: SPAN }));
+  for (let z = 0.5; z < 47; z += 1.5) {
+    assert.equal(cap(101.2, z), null, `over the inlet, ${z} inland`);
+    near(cap(97, z), 12.03, 1e-4, `beside it, ${z} inland`);
+  }
+  // The ground is cut from the line out to the face, so there it stays
+  near(cap(101.2, -0.5), 12.03, 1e-4, 'in front of the inlet');
+});
+
+test('the cap goes down into a hollow between two rows', () => {
+  for (const middle of [3.5, 9, 14.5, 22, 31, 42]) {
+    // One cell of the height map 6 lower than those round it. On the line itself the ground may
+    // come out as either side's
+    const hollow = (x, z) => (z < 0.1 ? -0.6 : 12 - 6 * Math.max(0, 1 - Math.abs(z - middle) / 4.69));
+    const line = straightLine({ count: 40, top: () => hollow(0, 0.1) });
+    const cap = capOver(buildWall({ lines: [line], heightAt: hollow, span: SPAN }));
+    for (let z = 0.2; z < 47.5; z += 0.4) {
+      const over = cap(71, z) - hollow(71, z);
+      // With no cap there would be a hole: by the line the drawn ground is down under the water
+      assert.ok(cap(71, z) !== null, `no cap ${z} inland, hollow at ${middle}`);
+      assert.ok(over < 1.5, `${over} over the ground at ${z}, hollow at ${middle}`);
+    }
+  }
+});
+
+test('no cap over an inlet where columns spread', () => {
+  // The shore of a round bay: 48 inland, neighbouring columns are three times as far apart
+  const bay = roundLine({ count: 36, radius: 26 });
+  bay.nx = bay.nx.map((v) => -v);
+  bay.nz = bay.nz.map((v) => -v);
+  const at = ((2 * Math.PI) / 36) * 5.25; // a quarter of the way between two columns
+  const inlet = (x, z) => {
+    const out = Math.hypot(x, z);
+    const off = Math.abs(Math.atan2(z, x) - at) * out;
+    return out < 26 || (off < 1.4 && out > 50) ? -0.6 : 12;
+  };
+  const cap = capOver(buildWall({ lines: [bay], heightAt: inlet, span: SPAN }));
+  for (let r = 53; r < 73; r += 2) assert.equal(cap(r * Math.cos(at), r * Math.sin(at)), null, `${r} out`);
+  assert.ok(cap(40 * Math.cos(at), 40 * Math.sin(at)) > 12);
+});
+
 test('points that fall together make no spike', () => {
   const line = straightLine({ count: 6 });
   line.x[3] = line.x[2]; // the same point twice, facing two ways
