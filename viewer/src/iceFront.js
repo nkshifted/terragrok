@@ -1,6 +1,7 @@
 /**
  * Ice fronts: where the ice of Greenland and Antarctica meets the sea, found in the stitched
- * ground of the seam atlas, so that a wall can stand there.
+ * ground of the seam atlas, so that a wall can stand there; and the ice behind them raised to the
+ * wall's top, as a real 50 m ice cliff is 1.5 units high on this map.
  *
  * Pure JS (no three.js, no DOM) so it is unit-testable under node and can run in a worker. It
  * sees the whole 3x3 atlas, so it keeps to typed arrays and makes nothing per cell.
@@ -10,12 +11,13 @@
  *  - front cell: a shore cell with ice behind it, which gets a wall.
  *  - side: the land indicator, blurred near front cells. Its 0.5 contour is the front line, so
  *    the drawn wall and the ground behind it follow one curve, not the stairs of the cells.
+ *  - walled cell: a front cell by a line that was kept (the shortest are dropped).
  *  - unknown cell: in a slot with no tile, or only a ghost. It counts as land, so that nothing
  *    is taken for sea that may not be (its side is land), and it is never a shore or front cell.
  */
 import { iceCoverFromAlpha } from './iceShading.js';
-import { ATLAS_TILES } from './seamAtlas.js';
-import { underSea } from './vehiclePhysics.js';
+import { ATLAS_TILES, sampleAtlasWallTop } from './seamAtlas.js';
+import { NOT_SEA_MASK, underSea } from './vehiclePhysics.js';
 
 /** A shore cell is a front when there is ice this many cells around it (a square). The cell at
  *  the water cannot decide alone: its fraction is blended with the sea beside it. Any wider and
@@ -31,6 +33,13 @@ const BLUR_REACH = 4; // cells round a front cell where the side is blurred
 const WALL_LAND = 3; // cells of land round a front cell marked "wall is near"
 const WALL_SEA = 150; // units of sea off a front marked the same
 const POINT_STEP = 4.5; // units between the points of a line
+const LINE_REACH = 1.5; // cells from a line to the front cells that belong to it
+
+const LIFT_REACH = 1500; // units inland over which the least height sinks to nothing
+const ICE_MEAN = 6; // cells round a front cell whose ice gives the wall its height
+const ROCK_TAPER = 40; // units of ice over which the lift grows from nothing at rock
+const EDGE_FADE = 600; // units over which it goes before the atlas's outer edge
+const SEA_BED = -0.6; // height of a land cell on the sea side of a line
 
 // What a cell is
 const SEA = 0;
@@ -98,14 +107,16 @@ function findShores(kind, climate, meta) {
 }
 
 /**
- * The nearest shore cell of every cell (-1 where there is no shore), by a two-pass chamfer
+ * The nearest marked cell of every cell (-1 where there is none), by a two-pass chamfer
  * transform (3 a step, 4 a diagonal) that carries the cell's number along with the distance.
+ * `scratch`, an earlier result, is overwritten: these are the biggest arrays here.
  */
-function nearestShore(shore, W) {
-  const nearest = new Int32Array(W * W).fill(-1);
-  const dist = new Uint16Array(W * W).fill(65535);
+function nearestCells(marked, W, scratch) {
+  const { nearest, dist } = scratch ?? { nearest: new Int32Array(W * W), dist: new Uint16Array(W * W) };
+  nearest.fill(-1);
+  dist.fill(65535);
   for (let i = 0; i < W * W; i++) {
-    if (!shore[i]) continue;
+    if (!marked[i]) continue;
     nearest[i] = i;
     dist[i] = 0;
   }
@@ -134,7 +145,7 @@ function nearestShore(shore, W) {
       if (c > 0) take(i, i + W - 1, 4);
     }
   }
-  return nearest;
+  return { nearest, dist };
 }
 
 /** Call f(i) for every cell within `reach` cells (a square) of cell `centre`. */
@@ -182,7 +193,7 @@ function writeSide(edge, kind, fronts, W) {
  * runs between two cell-grid lines (2i: from cell i eastwards, 2i + 1: southwards) with land on
  * one hand and sea on the other, always the same way round, so that pieces chain head to tail.
  *
- * @returns {Map<number, {to: number, shore: number}>} by the grid line a piece starts on
+ * @returns {Map<number, number>} the grid line a piece ends on, by the one it starts on
  */
 function contourPieces(edge, kind, blurred, shore, nearest, W) {
   const pieces = new Map();
@@ -225,7 +236,7 @@ function contourPieces(edge, kind, blurred, shore, nearest, W) {
         const b = crossing(edge, lines[end], W);
         const at = Math.round((a[1] + b[1]) / 2) * W + Math.round((a[0] + b[0]) / 2);
         const near = nearest[at];
-        if (near >= 0 && shore[near] === FRONT) pieces.set(lines[k], { to: lines[end], shore: near });
+        if (near >= 0 && shore[near] === FRONT) pieces.set(lines[k], lines[end]);
       }
     }
   }
@@ -244,25 +255,22 @@ function crossing(edge, line, W) {
   return south ? [c, r + t] : [c + t, r];
 }
 
-/** Join pieces head to tail: [{points, shores, closed}], open chains first. */
+/** Join pieces head to tail: [{points, closed, start, end}], open chains first. */
 function chainPieces(pieces, edge, W) {
-  const ends = new Set();
-  for (const { to } of pieces.values()) ends.add(to);
+  const ends = new Set(pieces.values());
   const starts = [...pieces.keys()].filter((from) => !ends.has(from)).concat([...pieces.keys()]);
   const chains = [];
   for (const start of starts) {
     if (!pieces.has(start)) continue; // already in a chain
     const points = [crossing(edge, start, W)];
-    const shores = [];
     let at = start;
     while (pieces.has(at)) {
-      const { to, shore } = pieces.get(at);
+      const to = pieces.get(at);
       pieces.delete(at);
       points.push(crossing(edge, to, W));
-      shores.push(shore);
       at = to;
     }
-    chains.push({ points, shores, closed: at === start, start, end: at });
+    chains.push({ points, closed: at === start, start, end: at });
   }
   return chains;
 }
@@ -324,30 +332,37 @@ function toLine({ points, closed }, meta) {
   return { x, z, nx, nz, closed };
 }
 
-/**
- * The front cells that belong to a kept line: those joined (8 neighbours) to one of the line's
- * shore cells. The rest had their lines dropped, and are to leave no mark.
- */
+/** The walled cells: the front cells within LINE_REACH of a kept line, and no others. */
 function walledCells(kept, shore, W) {
   const walled = new Set();
-  const queue = [];
-  const add = (i) => {
-    if (shore[i] !== FRONT || walled.has(i)) return;
-    walled.add(i);
-    queue.push(i);
-  };
-  for (const { shores } of kept) shores.forEach(add);
-  while (queue.length) around(queue.pop(), 1, W, add);
+  for (const { points } of kept) {
+    for (const [c, r] of points) {
+      around(Math.round(r) * W + Math.round(c), Math.ceil(LINE_REACH + 0.5), W, (i) => {
+        if (shore[i] !== FRONT) return;
+        const dc = (i % W) - c;
+        const dr = Math.floor(i / W) - r;
+        if (dc * dc + dr * dr <= LINE_REACH * LINE_REACH) walled.add(i);
+      });
+    }
+  }
   return walled;
 }
 
-/** "A wall is near" (255) into byte 1 of `edge`: land by a front cell, and the sea off it. */
-function writeWallNear(edge, kind, walled, nearest, meta) {
+/** "A wall is near" (255) into byte 1 of `edge`: land by a walled cell, the sea off it, and
+ *  everything the line itself runs between. */
+function writeWallNear(edge, kind, walled, kept, nearest, meta) {
   const W = meta.size;
   for (const f of walled) {
     around(f, WALL_LAND, W, (i) => {
       if (kind[i] === LAND) edge[i * 2 + 1] = 255;
     });
+  }
+  for (const { points } of kept) {
+    for (const [c, r] of points) {
+      around(Math.round(r) * W + Math.round(c), 1, W, (i) => {
+        if (kind[i] !== UNKNOWN) edge[i * 2 + 1] = 255;
+      });
+    }
   }
   const reach = WALL_SEA / (meta.atlasSpan / W); // in cells
   for (let r = 0, i = 0; r < W; r++) {
@@ -360,19 +375,8 @@ function writeWallNear(edge, kind, walled, nearest, meta) {
   }
 }
 
-/**
- * Find the ice fronts of an Earth atlas.
- *
- * @param {{heights: Float32Array, masks: Uint8Array, climate: Uint8Array, meta: object}} atlas
- *        from buildSeamAtlas with keepClimateAlpha.
- * @returns {null | {edge: Uint8Array, lines: FrontLine[]}} null where there is no front.
- *        `edge` has two bytes a height cell: the side (0 sea .. 255 land, 128 or more inland),
- *        then 255 where a wall is near, else 0.
- *
- * @typedef {{x: Float32Array, z: Float32Array, nx: Float32Array, nz: Float32Array, closed: boolean}} FrontLine
- *        world XZ, unit normals pointing out to sea, points 3 to 6 units apart.
- */
-export function findFronts({ heights, masks, climate, meta }) {
+/** Everything findFronts finds, with what it worked out on the way; null where there is no front. */
+function traceFronts({ heights, masks, climate, meta }) {
   if (!meta.hasIce) return null;
   const W = meta.size;
   const kind = cellKinds(heights, masks, meta);
@@ -381,8 +385,8 @@ export function findFronts({ heights, masks, climate, meta }) {
 
   const edge = new Uint8Array(W * W * 2);
   const blurred = writeSide(edge, kind, fronts, W);
-  const nearest = nearestShore(shore, W);
-  const chains = chainPieces(contourPieces(edge, kind, blurred, shore, nearest, W), edge, W);
+  const shores = nearestCells(shore, W);
+  const chains = chainPieces(contourPieces(edge, kind, blurred, shore, shores.nearest, W), edge, W);
 
   const cellSize = meta.atlasSpan / W;
   const kept = chains.filter(({ points, closed, start, end }) => {
@@ -393,6 +397,226 @@ export function findFronts({ heights, masks, climate, meta }) {
   });
   if (!kept.length) return null;
 
-  writeWallNear(edge, kind, walledCells(kept, shore, W), nearest, meta);
-  return { edge, lines: kept.map((chain) => toLine(chain, meta)) };
+  const walled = walledCells(kept, shore, W);
+  writeWallNear(edge, kind, walled, kept, shores.nearest, meta);
+  return { edge, lines: kept.map((chain) => toLine(chain, meta)), kind, shore, shores, fronts, walled };
+}
+
+/**
+ * Find the ice fronts of an Earth atlas.
+ *
+ * @param {{heights: Float32Array, masks: Uint8Array, climate: Uint8Array, meta: object}} atlas
+ *        from buildSeamAtlas with keepClimateAlpha.
+ * @returns {null | {edge: Uint8Array, lines: FrontLine[]}} null where there is no front.
+ *        `edge` has two bytes a height cell: the side (0 sea .. 255 land, 128 or more inland),
+ *        then 255 where a wall is near, else 0.
+ *
+ * @typedef {{x: Float32Array, z: Float32Array, nx: Float32Array, nz: Float32Array, closed: boolean}} FrontLine
+ *        world XZ, unit normals pointing out to sea, points about 4.5 units apart (closer at a
+ *        sharp bend).
+ */
+export function findFronts(atlas) {
+  const found = traceFronts(atlas);
+  return found && { edge: found.edge, lines: found.lines };
+}
+
+/** Height of a wall's top, from the real height of the ice behind it: 8 for the lowest shelf
+ *  edge, 30 from a real height of 15, and never less than the ice. */
+export function wallTop(realHeight) {
+  return Math.max(realHeight, 8 + 22 * Math.min(1, Math.max(0, (realHeight - 1) / 14)));
+}
+
+/** Mean height of the ice within ICE_MEAN cells of a front cell. */
+function iceHeightBy(front, { heights, climate, meta }, kind) {
+  const W = meta.size;
+  const fc = front % W;
+  const fr = (front - fc) / W;
+  let sum = 0;
+  let count = 0;
+  around(front, ICE_MEAN, W, (i) => {
+    if (kind[i] !== LAND) return;
+    const c = i % W;
+    const r = (i - c) / W;
+    if ((c - fc) ** 2 + (r - fr) ** 2 > ICE_MEAN * ICE_MEAN) return;
+    if (!(iceCoverFromAlpha(alphaAt(climate, meta, c, r)) >= 0.5)) return;
+    sum += heights[i];
+    count++;
+  });
+  return sum / count; // a front cell has ice within ICE_REACH, so there is some
+}
+
+/**
+ * The least height of the ice on a grid of half the atlas's resolution: the largest, over the
+ * walled cells, of the wall's top there less its share of the distance over LIFT_REACH.
+ * Two passes hand each cell's best front on to its neighbours, as nearestCells does with the
+ * nearest one.
+ */
+function leastHeights(atlas, kind, walled) {
+  const { size: W, atlasSpan } = atlas.meta;
+  const H = Math.ceil(W / 2);
+  const perCell = atlasSpan / W / LIFT_REACH;
+  const cells = Uint32Array.from(walled);
+  const tops = Float32Array.from(cells, (i) => wallTop(iceHeightBy(i, atlas, kind)));
+  const least = new Float32Array(H * H);
+  const best = new Int32Array(H * H).fill(-1); // the front each cell has its height from
+  const offer = (i, c, r, front) => {
+    if (front < 0 || front === best[i]) return;
+    const fc = cells[front] % W;
+    const dc = 2 * c + 0.5 - fc; // a half-resolution cell's centre lies between four cells
+    const dr = 2 * r + 0.5 - (cells[front] - fc) / W;
+    const height = tops[front] * (1 - Math.sqrt(dc * dc + dr * dr) * perCell);
+    if (height > least[i]) {
+      least[i] = height;
+      best[i] = front;
+    }
+  };
+  cells.forEach((cell, front) => {
+    const c = (cell % W) >> 1;
+    const r = Math.floor(cell / W) >> 1;
+    offer(r * H + c, c, r, front);
+  });
+  for (let r = 0, i = 0; r < H; r++) {
+    for (let c = 0; c < H; c++, i++) {
+      if (c > 0) offer(i, c, r, best[i - 1]);
+      if (r === 0) continue;
+      offer(i, c, r, best[i - H]);
+      if (c > 0) offer(i, c, r, best[i - H - 1]);
+      if (c < H - 1) offer(i, c, r, best[i - H + 1]);
+    }
+  }
+  for (let r = H - 1, i = H * H - 1; r >= 0; r--) {
+    for (let c = H - 1; c >= 0; c--, i--) {
+      if (c < H - 1) offer(i, c, r, best[i + 1]);
+      if (r === H - 1) continue;
+      offer(i, c, r, best[i + H]);
+      if (c < H - 1) offer(i, c, r, best[i + H + 1]);
+      if (c > 0) offer(i, c, r, best[i + H - 1]);
+    }
+  }
+  return { least, H };
+}
+
+/** Is there sea within ICE_REACH cells of (c, r)? */
+function seaNear(kind, W, c, r) {
+  for (let y = Math.max(0, r - ICE_REACH); y <= Math.min(W - 1, r + ICE_REACH); y++) {
+    for (let x = Math.max(0, c - ICE_REACH); x <= Math.min(W - 1, c + ICE_REACH); x++) {
+      if (kind[y * W + x] === SEA) return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Mark the ground that is never raised, and that the lift tapers to: rock, uncovered or unknown
+ * ground, lakes, and front cells whose line was dropped (raised, they would be a wall's height
+ * of slope with no wall).
+ */
+function fixedGround({ masks, climate, meta }, { kind, fronts, walled }) {
+  const W = meta.size;
+  const fixed = new Uint8Array(W * W);
+  for (let r = 0, i = 0; r < W; r++) {
+    for (let c = 0; c < W; c++, i++) {
+      if (kind[i] === SEA) continue;
+      if (kind[i] === UNKNOWN || masks[i * 4 + 1] / 255 > NOT_SEA_MASK) {
+        fixed[i] = 1;
+        continue;
+      }
+      const ice = iceCoverFromAlpha(alphaAt(climate, meta, c, r));
+      if (ice >= 0.5) continue;
+      // At the water a fraction is blended with the sea: some ice there, with more behind it, is ice
+      const blended = ice > 0 && seaNear(kind, W, c, r) && iceBehind(kind, climate, meta, c, r);
+      if (!blended) fixed[i] = 1;
+    }
+  }
+  for (const f of fronts) if (!walled.has(f)) fixed[f] = 1;
+  return fixed;
+}
+
+/**
+ * By a wall, make every cell what its side says, so that the ground's edge is the line and not
+ * the stairs of the cells: sea inland of it becomes land as high as the nearest land, and land
+ * off it becomes sea bed. Changes `heights`, `kind` and `fixed`.
+ */
+function followSide(heights, fixed, { edge, kind, shores }) {
+  const cells = [];
+  const values = [];
+  for (let i = 0; i < kind.length; i++) {
+    if (!edge[i * 2 + 1] || kind[i] === UNKNOWN) continue;
+    const inland = edge[i * 2] >= 128;
+    if (inland === (kind[i] === LAND)) continue;
+    cells.push(i);
+    values.push(inland ? heights[shores.nearest[i]] : SEA_BED);
+  }
+  cells.forEach((i, k) => {
+    const wasSea = kind[i] === SEA;
+    heights[i] = values[k];
+    kind[i] = wasSea ? LAND : SEA;
+    if (wasSea) fixed[i] = fixed[shores.nearest[i]];
+  });
+}
+
+function smooth01(t) {
+  const x = Math.min(1, Math.max(0, t));
+  return x * x * (3 - 2 * x);
+}
+
+/** Raise the ice to its least height, in `heights`; returns by how much, for every cell. */
+function raiseIce(heights, kind, { least, H }, fixed, { nearest }, meta) {
+  const W = meta.size;
+  const cellSize = meta.atlasSpan / W;
+  const lift = new Float32Array(W * W);
+  for (let r = 0, i = 0; r < W; r++) {
+    const v = Math.min(H - 1, Math.max(0, r / 2 - 0.25)); // in half-resolution cells
+    const r0 = Math.floor(v);
+    const row0 = r0 * H;
+    const row1 = Math.min(H - 1, r0 + 1) * H;
+    const tr = v - r0;
+    for (let c = 0; c < W; c++, i++) {
+      if (kind[i] !== LAND || fixed[i]) continue;
+      const u = Math.min(H - 1, Math.max(0, c / 2 - 0.25));
+      const c0 = Math.floor(u);
+      const c1 = Math.min(H - 1, c0 + 1);
+      const tc = u - c0;
+      const a = least[row0 + c0] * (1 - tc) + least[row0 + c1] * tc;
+      const b = least[row1 + c0] * (1 - tc) + least[row1 + c1] * tc;
+      const short = a * (1 - tr) + b * tr - heights[i];
+      // Ground more than LIFT_REACH from every front has no least height, however low it lies
+      if (short <= 0 || (a === 0 && b === 0)) continue;
+      let taper = 1;
+      if (nearest[i] >= 0) {
+        const nc = nearest[i] % W;
+        const nr = (nearest[i] - nc) / W;
+        taper = smooth01((Math.hypot(c - nc, r - nr) * cellSize) / ROCK_TAPER);
+      }
+      const out = Math.min(c, r, W - 1 - c, W - 1 - r) * cellSize;
+      lift[i] = short * taper * smooth01(out / EDGE_FADE);
+      heights[i] += lift[i];
+    }
+  }
+  return lift;
+}
+
+/**
+ * Find an Earth atlas's ice fronts and raise the ice behind them, in place.
+ *
+ * @param {object} atlas  from buildSeamAtlas with keepClimateAlpha
+ * @returns the same atlas, its `heights` raised and with `front`: null where there is none, or
+ *        {edge, lift, lines}: `edge` as from findFronts, `lift` how much each cell was raised, and
+ *        each line with `top`, the raised ground's height at its points.
+ */
+export function addIceFronts(atlas) {
+  atlas.front = null;
+  const found = traceFronts(atlas);
+  if (!found) return atlas;
+  const { heights, meta } = atlas;
+  const least = leastHeights(atlas, found.kind, found.walled);
+  const fixed = fixedGround(atlas, found);
+  followSide(heights, fixed, found);
+  const nearestFixed = nearestCells(fixed, meta.size, found.shores);
+  const lift = raiseIce(heights, found.kind, least, fixed, nearestFixed, meta);
+  atlas.front = { edge: found.edge, lift, lines: found.lines };
+  for (const line of found.lines) {
+    line.top = Float32Array.from(line.x, (x, n) => sampleAtlasWallTop(atlas, x, line.z[n]));
+  }
+  return atlas;
 }

@@ -1,10 +1,11 @@
-// Checks viewer/src/iceFront.js on real Earth tiles, for its two errors: ice shore with no wall,
-// and wall with no ice behind it. Each place is a tile and its eight neighbours, stitched as the
+// Checks viewer/src/iceFront.js on real Earth tiles: ice shore with no wall, wall with no ice
+// behind it, ground marked "a wall is near" with no wall there, rock raised with the ice, and the
+// time it takes. Each place is a tile and its eight neighbours, stitched as the
 // explorer stitches them. Reads tiles only. Exits 1 if a threshold is missed.
 //   node experiments/check_ice_fronts.mjs <worlds dir>
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
-import { findFronts, ICE_REACH } from '../viewer/src/iceFront.js';
+import { addIceFronts } from '../viewer/src/iceFront.js';
 import { iceCoverFromAlpha } from '../viewer/src/iceShading.js';
 import { buildSeamAtlas, prepareTileSlot, tileKey } from '../viewer/src/seamAtlas.js';
 import { loadTileRasters } from '../viewer/src/tilePack.js';
@@ -20,8 +21,12 @@ const PLACES = [
 ];
 const MIN_SHORE_WALLED = 0.95; // share of icy shore within NEAR_LINE of a line, on the shelves
 const MAX_BARE_POINTS = 0.02; // share of line points with no ice within NEAR_ICE, everywhere
+const MAX_ROCK_LIFT = 0.01; // units, everywhere
+const MAX_MS = 1500; // for addIceFronts, everywhere
 const NEAR_LINE = 10; // units
+const NEAR_MARK = 30; // units: no land further from a line than this may be marked
 const NEAR_ICE = 15; // units
+const SHORE_REACH = 2; // cells from a shore cell to the ice that makes it icy shore
 
 const worlds = process.argv[2];
 if (!worlds) {
@@ -49,7 +54,7 @@ async function loadTile(qi, qj) {
   return { qi, qj, ghost: false, meta, slot };
 }
 
-/** The atlas's sea, shore and ice, worked out here afresh so as not to take iceFront.js's word. */
+/** The atlas's sea, shore, ice and rock, worked out here afresh so as not to take iceFront.js's word. */
 function survey({ heights, masks, climate, meta }) {
   const { size: W, climateSize: CW, tileN, known } = meta;
   const ground = { height: (i) => heights[i], lake: (i) => masks[i * 4 + 1] / 255 };
@@ -61,55 +66,87 @@ function survey({ heights, masks, climate, meta }) {
   const cover = (c, r) =>
     iceCoverFromAlpha(climate[(Math.floor((r * CW) / W) * CW + Math.floor((c * CW) / W)) * 4 + 3]);
   const shore = (c, r) => land(c, r) && (sea(c - 1, r) || sea(c + 1, r) || sea(c, r - 1) || sea(c, r + 1));
-  return { land, cover, shore };
+  const near = (c, r, is) => {
+    for (let y = r - SHORE_REACH; y <= r + SHORE_REACH; y++) {
+      for (let x = c - SHORE_REACH; x <= c + SHORE_REACH; x++) if (is(x, y)) return true;
+    }
+    return false;
+  };
+  const iceNear = (c, r) => near(c, r, (x, y) => land(x, y) && cover(x, y) >= 0.5);
+  /** Land less than half ice, or not covered. By the water a fraction is blended with the sea's,
+   *  so there a cell with some ice, and more within reach, is not rock. */
+  const rock = (c, r) => {
+    if (!land(c, r) || cover(c, r) >= 0.5) return false;
+    return !(cover(c, r) > 0 && near(c, r, sea) && iceNear(c, r));
+  };
+  return { land, cover, shore, iceNear, rock };
 }
 
-/** Covered shore cells with land at least half ice within ICE_REACH cells: [c, r]. */
-function icyShore({ land, cover, shore }, W) {
+/** Covered shore cells with land at least half ice within SHORE_REACH cells: [c, r]. */
+function icyShore({ cover, shore, iceNear }, W) {
   const out = [];
   for (let r = 0; r < W; r++) {
     for (let c = 0; c < W; c++) {
-      if (!shore(c, r) || cover(c, r) === null) continue;
-      let ice = false;
-      for (let y = r - ICE_REACH; y <= r + ICE_REACH && !ice; y++) {
-        for (let x = c - ICE_REACH; x <= c + ICE_REACH && !ice; x++) ice = land(x, y) && cover(x, y) >= 0.5;
-      }
-      if (ice) out.push([c, r]);
+      if (shore(c, r) && cover(c, r) !== null && iceNear(c, r)) out.push([c, r]);
     }
   }
   return out;
 }
 
-/** Share of the icy shore cells within NEAR_LINE of a line. */
-function shareWalled(cells, lines, meta) {
+/** A function telling whether a cell [c, r] is within `reach` units of a line. */
+function nearLines(lines, meta, reach) {
   const { size: W, atlasSpan, centerX, centerZ } = meta;
-  const bucket = (x, z) => `${Math.floor(x / NEAR_LINE)},${Math.floor(z / NEAR_LINE)}`;
+  const bucket = (x, z) => `${Math.floor(x / reach)},${Math.floor(z / reach)}`;
   const segments = new Map(); // by the buckets round each segment's start
   for (const { x, z, closed } of lines) {
     for (let i = 0; i < x.length - (closed ? 0 : 1); i++) {
       const j = (i + 1) % x.length;
       const s = [x[i], z[i], x[j], z[j]];
-      // A segment is at most 6 long, so these cover everything within NEAR_LINE of it
+      // A segment is at most 6 long, so these cover everything within reach (10 or more) of it
       for (let dx = -2; dx <= 2; dx++) {
         for (let dz = -2; dz <= 2; dz++) {
-          const key = bucket(x[i] + dx * NEAR_LINE, z[i] + dz * NEAR_LINE);
+          const key = bucket(x[i] + dx * reach, z[i] + dz * reach);
           if (!segments.has(key)) segments.set(key, []);
           segments.get(key).push(s);
         }
       }
     }
   }
-  const near = ([c, r]) => {
+  return ([c, r]) => {
     const px = centerX + ((c + 0.5) / W - 0.5) * atlasSpan;
     const pz = centerZ + ((r + 0.5) / W - 0.5) * atlasSpan;
     return (segments.get(bucket(px, pz)) || []).some(([ax, az, bx, bz]) => {
       const dx = bx - ax;
       const dz = bz - az;
       const t = Math.min(1, Math.max(0, ((px - ax) * dx + (pz - az) * dz) / (dx * dx + dz * dz || 1)));
-      return Math.hypot(px - ax - dx * t, pz - az - dz * t) <= NEAR_LINE;
+      return Math.hypot(px - ax - dx * t, pz - az - dz * t) <= reach;
     });
   };
-  return cells.length ? cells.filter(near).length / cells.length : 0;
+}
+
+/** Land marked "a wall is near" further than NEAR_MARK from any line, in cells. */
+function strayMarks({ land }, { edge, lines }, meta) {
+  const W = meta.size;
+  const near = nearLines(lines, meta, NEAR_MARK);
+  let stray = 0;
+  for (let r = 0; r < W; r++) {
+    for (let c = 0; c < W; c++) {
+      if (edge[(r * W + c) * 2 + 1] && land(c, r) && !near([c, r])) stray++;
+    }
+  }
+  return stray;
+}
+
+/** The most that any rock cell was raised. */
+function rockLift({ rock }, { lift }, W) {
+  let most = 0;
+  for (let r = 0; r < W; r++) {
+    for (let c = 0; c < W; c++) {
+      const v = lift[r * W + c];
+      if (v > most && rock(c, r)) most = v;
+    }
+  }
+  return most;
 }
 
 /** Share of line points with no ground at least half ice within NEAR_ICE. */
@@ -142,14 +179,19 @@ for (const { name, x, y, needsShore } of PLACES) {
     for (let di = -1; di <= 1; di++) tiles.set(tileKey(x + di, y + dj), await loadTile(x + di, y + dj));
   }
   const atlas = buildSeamAtlas({ centerQi: x, centerQj: y, tiles, worldSpan: SPAN, keepClimateAlpha: true });
+  const ground = survey({ ...atlas, heights: atlas.heights.slice() }); // as it was before the lift
   const t0 = performance.now();
-  const lines = findFronts(atlas)?.lines ?? [];
+  const front = addIceFronts(atlas).front ?? { edge: [], lift: [], lines: [] };
   const ms = performance.now() - t0;
 
-  const ground = survey(atlas);
+  const { lines } = front;
   const cells = icyShore(ground, atlas.meta.size);
-  const walled = shareWalled(cells, lines, atlas.meta);
+  const walled = cells.length ? cells.filter(nearLines(lines, atlas.meta, NEAR_LINE)).length / cells.length : 0;
   const bare = shareBare(ground, lines, atlas.meta);
+  const stray = strayMarks(ground, front, atlas.meta);
+  const rock = rockLift(ground, front, atlas.meta.size);
+  const tops = Float32Array.from(lines.flatMap((l) => [...l.top])).sort();
+  const heights = [0.1, 0.5, 0.9].map((q) => tops[Math.floor(q * (tops.length - 1))]?.toFixed(1)).join('/');
   let length = 0;
   for (const l of lines) {
     for (let i = 0; i < l.x.length - (l.closed ? 0 : 1); i++) {
@@ -157,11 +199,17 @@ for (const { name, x, y, needsShore } of PLACES) {
       length += Math.hypot(l.x[j] - l.x[i], l.z[j] - l.z[i]);
     }
   }
-  const bad = (needsShore && walled < MIN_SHORE_WALLED) || bare > MAX_BARE_POINTS;
+  const bad =
+    (needsShore && walled < MIN_SHORE_WALLED) ||
+    bare > MAX_BARE_POINTS ||
+    stray > 0 ||
+    rock > MAX_ROCK_LIFT ||
+    ms > MAX_MS;
   failed ||= bad;
   console.log(
     `${name.padEnd(10)} x${pad(x)} y${pad(y)}  lines ${lines.length}  length ${Math.round(length)}  ` +
       `icy shore walled ${percent(walled)} of ${cells.length}  points without ice ${percent(bare)}  ` +
+      `stray marks ${stray}  wall height p10/50/90 ${heights}  rock raised ${rock.toFixed(3)}  ` +
       `${Math.round(ms)} ms${bad ? '  FAIL' : ''}`,
   );
 }

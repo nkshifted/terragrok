@@ -109,6 +109,15 @@ test('rock at the shore gets no wall', () => {
   assert.equal(frontsOf(iceTile(0, 0, { height: westCoast, ice: (x) => (x > -30 ? 0 : 1) })), null);
 });
 
+test('ice that starts 3 cells behind the shore cell gets no wall', () => {
+  // The climate's cells are two height cells wide, so the coast moves by one between the cases:
+  // the shore cell is the second or the first from x = 0, and the ice starts at the fifth or third
+  const coastAt = (cells, iceCells) =>
+    iceTile(0, 0, { height: (x) => (x < -cells * CELL ? 5 : -5), ice: (x) => (x < -(iceCells + 0.5) * CELL ? 1 : 0) });
+  assert.ok(frontsOf(coastAt(1, 4)) === null, 'no front');
+  assert.equal(frontsOf(coastAt(0, 2)).lines.length, 1, '2 cells behind it does');
+});
+
 test('uncovered ground gets no wall', () => {
   assert.equal(frontsOf(iceTile(0, 0, { height: westCoast, ice: () => null })), null);
 });
@@ -136,6 +145,39 @@ test('an ocean placeholder tile is sea', () => {
 
 test('a speck of ice is skipped', () => {
   assert.equal(frontsOf(iceTile(0, 0, { height: (x, z) => (Math.hypot(x, z) < 15 ? 5 : -5) })), null);
+});
+
+test('a short line is kept where it reaches the edge of the known ground', () => {
+  // The same 40-unit headland of ice, on the tile's edge and in the middle of the tile
+  const headland = (x0) => iceTile(0, 0, { height: (x, z) => (Math.hypot(x - x0, z) < 15 ? 5 : -5) });
+  const { lines } = frontsOf(headland(SPAN / 2));
+  assert.equal(lines.length, 1);
+  assert.equal(lines[0].closed, false);
+  assert.ok(gaps(lines[0]).reduce((a, b) => a + b, 0) < 60, 'shorter than the least length');
+  assert.equal(frontsOf(headland(0)), null);
+});
+
+test('land is marked only close to a kept line', () => {
+  // A long ice coast and, 80 units off it, an islet too small for a wall. A causeway one cell
+  // wide joins them: too thin for a line of its own, but front cells all the way
+  const islet = (x, z) => Math.hypot(x - 95, z) < 15;
+  const causeway = (x, z) => x < 95 && Math.abs(z - CELL / 2) < CELL; // two rows of nodes, so one of cells
+  const atlas = atlasOf(iceTile(0, 0, { height: (x, z) => (x < 0 || islet(x, z) || causeway(x, z) ? 5 : -20) }));
+  const { edge, lines } = findFronts(atlas);
+  const { size: W, atlasSpan } = atlas.meta;
+  let marked = 0;
+  for (let r = 0; r < W; r++) {
+    for (let c = 0; c < W; c++) {
+      const x = ((c + 0.5) / W - 0.5) * atlasSpan;
+      const z = ((r + 0.5) / W - 0.5) * atlasSpan;
+      const i = r * W + c;
+      if (atlas.heights[i] < 0 || !edge[i * 2 + 1]) continue;
+      marked++;
+      const away = Math.min(...lines.flatMap((l) => Array.from(l.x, (lx, i) => Math.hypot(lx - x, l.z[i] - z))));
+      assert.ok(away <= 30, `marked land at ${x}, ${z} is ${away} from a line`);
+    }
+  }
+  assert.ok(marked > 100);
 });
 
 test('a larger island of ice is walled all the way round', () => {

@@ -446,10 +446,8 @@ function atlasCoords(meta, x, z) {
   };
 }
 
-/** Bilinear stitched height (raw metres) at world XZ; null outside the atlas. */
-export function sampleAtlasHeight(atlas, x, z) {
-  if (!atlas) return null;
-  const { meta, heights } = atlas;
+/** The four cells round world XZ and the weights between them; null outside the atlas. */
+function cornersAt(meta, x, z) {
   const W = meta.size;
   const { fx, fz } = atlasCoords(meta, x, z);
   if (fx < -0.5 || fz < -0.5 || fx > W - 0.5 || fz > W - 0.5) return null;
@@ -459,11 +457,75 @@ export function sampleAtlasHeight(atlas, x, z) {
   const z0 = Math.floor(cz);
   const x1 = Math.min(W - 1, x0 + 1);
   const z1 = Math.min(W - 1, z0 + 1);
-  const tx = cx - x0;
-  const tz = cz - z0;
-  const a = heights[z0 * W + x0] * (1 - tx) + heights[z0 * W + x1] * tx;
-  const b = heights[z1 * W + x0] * (1 - tx) + heights[z1 * W + x1] * tx;
+  return { nw: z0 * W + x0, ne: z0 * W + x1, sw: z1 * W + x0, se: z1 * W + x1, tx: cx - x0, tz: cz - z0 };
+}
+
+/** Bilinear value between four corners, of a field with `stride` numbers a cell. */
+function mix(field, { nw, ne, sw, se, tx, tz }, stride = 1) {
+  const a = field[nw * stride] * (1 - tx) + field[ne * stride] * tx;
+  const b = field[sw * stride] * (1 - tx) + field[se * stride] * tx;
   return a * (1 - tz) + b * tz;
+}
+
+/** Is any of the corners marked "a wall is near" (byte 1 of iceFront.js's edge)? */
+function wallNear(edge, { nw, ne, sw, se }) {
+  return (edge[nw * 2 + 1] | edge[ne * 2 + 1] | edge[sw * 2 + 1] | edge[se * 2 + 1]) !== 0;
+}
+
+/** Is a point between the corners on the land side of the front line? */
+function isInland(edge, at) {
+  return mix(edge, at, 2) >= 127.5;
+}
+
+/**
+ * `mix`, but by an ice wall only the corners on one side of it count, so that the ground is a
+ * cliff there and not a ramp from the ice down to the sea bed.
+ *
+ * @param {boolean} [inland]  the side to take; the point's own if not given
+ */
+function mixOnSide(field, at, front, inland) {
+  if (!front || !wallNear(front.edge, at)) return mix(field, at);
+  const { edge } = front;
+  const { nw, ne, sw, se, tx, tz } = at;
+  const lands = (edge[nw * 2] >> 7) + (edge[ne * 2] >> 7) + (edge[sw * 2] >> 7) + (edge[se * 2] >> 7);
+  if (lands === 0 || lands === 4) return mix(field, at);
+  const side = (inland ?? isInland(edge, at)) ? 1 : 0;
+  const a = edge[nw * 2] >> 7 === side ? (1 - tx) * (1 - tz) : 0;
+  const b = edge[ne * 2] >> 7 === side ? tx * (1 - tz) : 0;
+  const c = edge[sw * 2] >> 7 === side ? (1 - tx) * tz : 0;
+  const d = edge[se * 2] >> 7 === side ? tx * tz : 0;
+  const all = a + b + c + d;
+  if (all === 0) return mix(field, at); // asked for the side that the point is not on
+  return (field[nw] * a + field[ne] * b + field[sw] * c + field[se] * d) / all;
+}
+
+/** Stitched height (raw metres) at world XZ, bilinear but for a true edge at an ice wall; null
+ *  outside the atlas. */
+export function sampleAtlasHeight(atlas, x, z) {
+  if (!atlas) return null;
+  const at = cornersAt(atlas.meta, x, z);
+  return at && mixOnSide(atlas.heights, at, atlas.front);
+}
+
+/** Height of the land by an ice wall, for a point on the wall's line; null outside the atlas. */
+export function sampleAtlasWallTop(atlas, x, z) {
+  const at = cornersAt(atlas.meta, x, z);
+  return at && mixOnSide(atlas.heights, at, atlas.front, true);
+}
+
+/** How far iceFront.js raised the ground at world XZ; 0 without a front or outside the atlas. */
+export function sampleAtlasLift(atlas, x, z) {
+  if (!atlas?.front) return 0;
+  const at = cornersAt(atlas.meta, x, z);
+  return at ? mixOnSide(atlas.front.lift, at, atlas.front) : 0;
+}
+
+/** Which side of an ice wall world XZ is on: 'ice', 'sea', or null where no wall is near. */
+export function wallSideAt(atlas, x, z) {
+  if (!atlas?.front) return null;
+  const at = cornersAt(atlas.meta, x, z);
+  if (!at || !wallNear(atlas.front.edge, at)) return null;
+  return isInland(atlas.front.edge, at) ? 'ice' : 'sea';
 }
 
 /** Nearest masks [river, lake, curvature, moisture] (0..255) at world XZ; null outside. */
