@@ -408,7 +408,7 @@ def bake_tile(frame: TileFrame, n: int = TILE_PX, worlds_dir: Path = VIEWER_WORL
         elev, frame, n, margin, v_scale=V_SCALE, ice=None if ice is None else ice.ice, relief_at=lambda lon, lat: frame.relief_at(lon, lat, V_SCALE),
         inland_lake=earth_source.lake_is_inland,
     )
-    courses, rivers_data = network_rivers(elev, lake_pad, level_pad, frame, n, margin, world_m_per_px)
+    courses, rivers_data = network_rivers(elev, lake_pad, level_pad, frame, n, margin, world_m_per_px, ice=None if ice is None else ice.ice)
     elev, wet = carve_channels(elev, courses, world_m_per_px, blocked=carve_block(lake_pad, None if ice is None else ice.ice))
 
     # The refinement smooths ground colder than -2.5 C into snowfields, which suits invented

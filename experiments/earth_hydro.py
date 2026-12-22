@@ -669,6 +669,11 @@ def real_lakes(
 # is global) and the ground within NETWORK_REACH_PX of it. A tile bakes with a margin wider than
 # that, so two tiles work out the same river where they meet.
 
+def _lasting_ice(ice: np.ndarray) -> np.ndarray:
+    """Pixels under lasting ice, from BedMachine's fraction (NaN, where it does not speak, is none)."""
+    return np.nan_to_num(ice, nan=0.0) >= CARVE_MAX_ICE
+
+
 def carve_block(lake: np.ndarray, ice: np.ndarray | None) -> np.ndarray | None:
     """Pixels no river bed is cut into (river_carve.carve_channels): lakes with a pixel around them,
     and lasting ice. A reach is drawn or not by the ice at its head, so one that starts on open ground
@@ -676,7 +681,7 @@ def carve_block(lake: np.ndarray, ice: np.ndarray | None) -> np.ndarray | None:
     `ice` is BedMachine's fraction per pixel (NaN or None where it does not speak), so tiles agree."""
     block = binary_dilation(lake, iterations=1) if lake.any() else np.zeros(lake.shape, dtype=bool)
     if ice is not None:
-        block = block | (np.nan_to_num(ice, nan=0.0) >= CARVE_MAX_ICE)
+        block = block | _lasting_ice(ice)
     return block if block.any() else None
 
 
@@ -719,12 +724,15 @@ def network_rivers(
     n: int,
     margin: int,
     world_m_per_px: float,
+    ice: np.ndarray | None = None,
 ) -> tuple[list[tuple[np.ndarray, np.ndarray, np.ndarray]], list[dict]]:
     """The rivers of a padded tile placed on the globe by `frame` (earth_frame.TileFrame), from
     the global network.
 
     Returns (courses for river_carve.carve_channels, smallest first; the tile's rivers for the
     explorer to draw as water, in tile world coordinates).
+    `ice`: BedMachine's fraction per pixel. No water is drawn on lasting ice, as no bed is cut there
+    (carve_block): a river that runs onto a glacier ends at its edge.
     """
     net = load_rivers()
     off, xy, q, down, up_off, up_idx = (net[k] for k in ("off", "xy", "q", "down", "up_off", "up_idx"))
@@ -961,6 +969,7 @@ def network_rivers(
     continued = {carries_on(r) for r in in_tile}
     lo, hi = margin - 1.0, margin + n
     span = world_m_per_px * (n - 1)
+    iced = None if ice is None else _lasting_ice(ice)
     rivers: list[dict] = []
     for start in sorted(in_tile - continued, key=lambda r: (-float(q[r]), int(net["id"][r]))):
         chain, r = [], start
@@ -974,6 +983,8 @@ def network_rivers(
         ir = np.clip(np.rint(rc[:, 0]).astype(np.int64), 0, pad_n - 1)
         ic = np.clip(np.rint(rc[:, 1]).astype(np.int64), 0, pad_n - 1)
         inside = (rc[:, 0] >= lo) & (rc[:, 0] <= hi) & (rc[:, 1] >= lo) & (rc[:, 1] <= hi) & np.isfinite(wy)
+        if iced is not None:
+            inside &= ~iced[ir, ic]
         in_lake = inside & lake_mask[ir, ic]
         show = inside & ~in_lake
         y = np.where(in_lake, lake_level[ir, ic], wy - RIVER_RECESS_M)

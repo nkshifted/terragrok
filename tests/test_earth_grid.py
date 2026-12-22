@@ -85,10 +85,10 @@ def test_a_river_is_not_cut_to_the_floor_of_a_hollow_it_crosses():
     assert cut.max() < 3.0, f"river cut {cut.max():.1f} m below the ground downstream of the hollow"
 
 
-def _toy_world(monkeypatch, reaches, ground_at=None):
+def _toy_world(monkeypatch, reaches, ground_at=None, ice_at=None):
     """A made-up river network and ground that is a function of global position, so any tile's
     padded ground can be produced (`ground_at(xx, yy)`, global pixels, or the winding valley
-    below). Returns bake(gi, gj) -> (carved, wet, rivers), cropped."""
+    below; `ice_at(xx, yy)`, the lasting ice, 0..1). Returns bake(gi, gj) -> (carved, wet, rivers, ground), cropped."""
     import earth_hydro
     from earth_grid import GRID, merc_to_lonlat
     from river_carve import carve_channels
@@ -117,8 +117,13 @@ def _toy_world(monkeypatch, reaches, ground_at=None):
     def bake(gi, gj):
         g = ground(gi, gj)
         no_lake = np.zeros(g.shape, dtype=bool)
-        courses, rivers = earth_hydro.network_rivers(g, no_lake, np.zeros(g.shape, np.float32), MercatorFrame(gi, gj), n, margin, 2.34)
-        carved, wet = carve_channels(g, courses, 2.34)
+        ice = None
+        if ice_at is not None:
+            k = np.arange(-margin, n + margin, dtype=np.float64)
+            yy, xx = np.meshgrid(gj * (n - 1) + k, gi * (n - 1) + k, indexing="ij")
+            ice = ice_at(xx, yy).astype(np.float32)
+        courses, rivers = earth_hydro.network_rivers(g, no_lake, np.zeros(g.shape, np.float32), MercatorFrame(gi, gj), n, margin, 2.34, ice=ice)
+        carved, wet = carve_channels(g, courses, 2.34, blocked=earth_hydro.carve_block(no_lake, ice))
         crop = slice(margin, margin + n)
         return carved[crop, crop], wet[crop, crop], rivers, g[crop, crop]
 
@@ -154,6 +159,24 @@ def test_two_tiles_cut_a_shared_river_identically(monkeypatch):
     start_e = [r["points"][0] for r in rivers_e if r["source"] == "inflow"]
     assert end_w and start_e
     assert any(abs(a[1] - b[1]) < 12 and abs(a[2] - b[2]) < 0.5 for a in end_w for b in start_e)
+
+
+def test_no_river_water_is_drawn_on_lasting_ice(monkeypatch):
+    x0 = 40 * 256
+    # A tongue of ice across the river from 200 to 300 pixels east of the tile's corner (its edge is
+    # at 256), and no ice sheet model at all east of 340
+    tongue = lambda xx, yy: np.where(xx - x0 > 340, np.nan, ((xx - x0 >= 200) & (xx - x0 <= 300)) * 1.0)  # noqa: E731
+    with_ice, n = _toy_world(monkeypatch, _toy_river(257), ice_at=tongue)
+    without, _ = _toy_world(monkeypatch, _toy_river(257))
+    span = 2.34 * (n - 1)
+    for gi in (40, 41):
+        points = lambda rivers: {tuple(p) for r in rivers for p in r["points"]}  # noqa: E731
+        _, wet, rivers, _ = with_ice(gi, 40)
+        drawn, all_of_it = points(rivers), points(without(gi, 40)[2])
+        east = lambda p: np.rint((p[0] / span + 0.5) * (n - 1)) + (gi - 40) * 256  # noqa: E731
+        assert drawn == {p for p in all_of_it if not 200 <= east(p) <= 300}, "only the water on the ice goes"
+        assert 0 < len(drawn) < len(all_of_it)
+        assert not wet[:, [x for x in range(n) if 200 <= x + (gi - 40) * 256 <= 300]].any()
 
 
 def test_a_long_reach_is_as_wide_in_both_tiles_whatever_its_far_end_does(monkeypatch):
