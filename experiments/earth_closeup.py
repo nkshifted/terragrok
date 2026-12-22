@@ -122,7 +122,24 @@ def check_relief(carved: np.ndarray, land: np.ndarray | None = None) -> float:
     return height_offset
 
 
+def _read_wrapped(ds, win) -> tuple[np.ndarray, int]:
+    """Band 1 in a window that may leave the raster: `(values, first row)`. The columns past the -180
+    or +180 edge are read from the other side, where the raster goes round the globe; rows past its
+    top or bottom are left out (CHELSA stops at 84 N), so the first row may be below the window's."""
+    from rasterio.windows import Window
+
+    row0 = min(max(int(win.row_off), 0), ds.height - 1)
+    row1 = max(min(int(win.row_off + win.height), ds.height), row0 + 1)
+    cols = np.arange(int(win.col_off), int(win.col_off + win.width))
+    cols = cols % ds.width if round(ds.width * ds.transform.a) == 360 else np.clip(cols, 0, ds.width - 1)
+    cut = np.flatnonzero(np.diff(cols) < 0) + 1  # where the window crosses the join
+    parts = [ds.read(1, window=Window(int(c[0]), row0, int(c[-1] - c[0]) + 1, row1 - row0))[:, c - c[0]] for c in np.split(cols, cut)]
+    return np.concatenate(parts, axis=1), row0
+
+
 def read_climate(u: np.ndarray, v: np.ndarray) -> dict[str, np.ndarray]:
+    """CHELSA temperature, precipitation and seasonality at Mercator positions u (columns) x v (rows),
+    bilinear. North of the raster's top (84 N) its top row is held."""
     import rasterio
     from rasterio.windows import from_bounds
 
@@ -135,9 +152,11 @@ def read_climate(u: np.ndarray, v: np.ndarray) -> dict[str, np.ndarray]:
         with rasterio.open(str(local) if local.exists() else "/vsicurl/" + url) as ds:
             west, east, south, north = lons[0] - 0.1, lons[-1] + 0.1, lats[-1] - 0.1, lats[0] + 0.1
             win = from_bounds(west, south, east, north, ds.transform).round_offsets().round_lengths()
-            val = ds.read(1, window=win).astype(np.float32) * float(ds.scales[0]) + float(ds.offsets[0])
+            raw, row0 = _read_wrapped(ds, win)
+            val = raw.astype(np.float32) * float(ds.scales[0]) + float(ds.offsets[0])
             tr = ds.window_transform(win)
-            rr, cc = np.meshgrid((lats - tr.f) / tr.e - 0.5, (lons - tr.c) / tr.a - 0.5, indexing="ij")
+            top = tr.f + (row0 - win.row_off) * tr.e  # of the first row read
+            rr, cc = np.meshgrid((lats - top) / tr.e - 0.5, (lons - tr.c) / tr.a - 0.5, indexing="ij")
             out[key] = map_coordinates(val, [rr, cc], order=1, mode="nearest").astype(np.float32)
     return out
 

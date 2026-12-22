@@ -27,9 +27,8 @@ it fetches one tile's <folder>.entries/<tile name>.json ({"shape", "transform", 
 or {"missing": true}).
 
 `climateGrid` is the CHELSA raster's own grid (its transform's corner and cell size, and its size):
-read_climate's window is clipped to it by rasterio, which keeps the window's unclipped corner as its
-transform, so a reader needs the raster's edges to read as Python does (the top edge, 83.99986 N,
-and the -180 / +180 join). --climate-grid writes only this key into an existing index7.json.
+read_climate's window goes round the globe past its -180 / +180 join and stops at its top edge
+(83.99986 N), so a reader needs the raster's edges to read as Python does. --climate-grid writes only this key into an existing index7.json.
 
 `pieces` lists the files that exist. Climate pieces are also written for tiles with no land, lake
 or river wherever CHELSA has cells (fill_climate; --climate-fill alone): read_climate reads CHELSA

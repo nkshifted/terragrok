@@ -62,6 +62,23 @@ test('readClimate fills cells no piece covers from the nearest ones, and refuses
   assert.throws(() => readClimate(fx.u, fx.v, []), /no climate pieces/);
 });
 
+test('readClimate reads round the 180 degree join and holds the top row north of 84 N, as Python does', async () => {
+  const { grid, pieces, windows } = fx.climateJoin;
+  for (const name of ['w', 'e']) served[`${name}.climate.binz`] = pieces[name === 'w' ? 0 : 1];
+  const { climate } = await loadPieces({ climate: ['w', 'e'], hydro: [] }, get);
+  assert.equal(climate.length, 2);
+  for (const win of windows) {
+    for (const order of [climate, [...climate].reverse()]) { // either side's piece may come first
+      const out = readClimate(win.u, win.v, order, grid);
+      for (const key of ['temp', 'precip', 'season']) {
+        let differ = 0;
+        for (let i = 0; i < out[key].data.length; i++) if (out[key].data[i] !== win.climate[key][i]) differ++;
+        assert.equal(differ, 0, `${key}: ${differ} values differ`);
+      }
+    }
+  }
+});
+
 test('fillPolygon covers exactly the pixels ImageDraw.polygon does, dense and half-pixel snapped ones included', () => {
   assert.ok(fx.polygons.some(({ pts }) => pts.length / 2 >= 300), 'the fixture has dense polygons');
   for (const { pts, mask } of fx.polygons) {

@@ -202,6 +202,31 @@ def write_sources():
         earth_closeup.CACHE_DIR = Path(tmp)
         earth_closeup.CHELSA_URL = "https://example.invalid/{name}.tif"
         climate = earth_closeup.read_climate(u, v)
+
+        # The 180 degree join and the raster's top at 84 N: a raster round the globe, in 0.05 degree
+        # cells, read from both sides of the join, with the pieces of the tiles on either side
+        gd, gw, gh = 0.05, 7200, 40  # 84 N down to 82 N
+        rng2 = np.random.default_rng(12)
+        world = {name: (rng2.integers(20000, 40000, (gh, gw)).astype(np.uint16), s, o) for name, (_, s, o) in raster.items()}
+
+        def read_world(name, w_, s_, e_, n_):
+            c0, c1 = max(0, int(np.floor((w_ + 180.0) / gd))), min(gw, int(np.ceil((e_ + 180.0) / gd)))
+            r0, r1 = max(0, int(np.floor((84.0 - n_) / gd))), min(gh, int(np.ceil((84.0 - s_) / gd)))
+            return world[name][0][r0:r1, c0:c1], -180.0 + c0 * gd, 84.0 - r0 * gd, gd, gd, world[name][1], world[name][2]
+
+        for name, (raw, scale, offset) in world.items():
+            with rasterio.open(Path(tmp) / "chelsa" / f"{name}.tif", "w", driver="GTiff", height=gh, width=gw, count=1,
+                               dtype="uint16", crs="EPSG:4326", transform=from_origin(-180.0, 84.0, gd, gd)) as dst:
+                dst.write(raw, 1)
+                dst.scales, dst.offsets = (scale,), (offset,)
+        join = {"grid": {"west": -180.0, "north": 84.0, "dLon": gd, "dLat": gd, "cols": gw, "rows": gh},
+                "pieces": [enc(np.frombuffer(cp.pack_climate(read_world, b), np.uint8)) for b in ((178.0, 82.5, 180.0, 85.0), (-180.0, 82.5, -178.0, 85.0))],
+                "windows": []}
+        for lon_, lat_ in ((-179.7, 83.4), (179.7, 83.4), (-179.9, 83.9), (179.0, 84.6)):
+            uc_, vc_ = lonlat_to_merc(lon_, lat_)
+            k_ = (np.arange(48) - 23.5) * 0.003 / 48
+            got = earth_closeup.read_climate(uc_ + k_, vc_ + k_)
+            join["windows"].append({"u": enc(uc_ + k_), "v": enc(vc_ + k_), "climate": {k: enc(a) for k, a in got.items()}})
     earth_closeup.load_lakes = lambda: lakes
     earth_closeup.load_rivers = lambda: rivers
 
@@ -237,6 +262,7 @@ def write_sources():
         "u": enc(u), "v": enc(v), "elevIn": enc(elev_in),
         "pieces": {k: enc(np.frombuffer(b, np.uint8)) for k, b in pieces.items()},
         "climate": {k: enc(a) for k, a in climate.items()},
+        "climateJoin": join,
         "lakeElev": enc(elev_out), "lakeMask": enc(mask.astype(np.uint8)), "lakeLevel": enc(level),
         "arriving": arriving,
         "polygons": [{"pts": enc(p), "mask": enc(m.astype(np.uint8))} for p, m in zip(polys, masks)],
