@@ -36,7 +36,8 @@ function wrapLon(lam) {
 }
 
 /**
- * det_math.polar_stereographic (PROJ's stere, lat_0 = +-90 with lat_ts), operation for operation, split into its per-latitude and per-longitude halves. A point's x is a * (k(lat) * sin
+ * det_math.polar_stereographic (PROJ's stere, lat_0 = +-90 with lat_ts), operation for operation,
+ * split into its per-latitude and per-longitude halves. A point's x is a * (k(lat) * sin
  * lam), its y a * (-k(lat) * cos lam), where k is `rowK` and (sin lam, cos lam) is `colSinCos`.
  * @param {{lat0: number, latTs: number, lon0: number}} proj
  */

@@ -40,14 +40,14 @@ FILES = (
     ("EPSG:3413", "BedMachineGreenland-*.nc", "NSIDC-0645 (BedMachine Greenland, v7)"),
     ("EPSG:3031", "*BedMachineAntarctica*.nc", "NSIDC-0756 (BedMachine Antarctica, v4)"),
 )
+# Each grid's `stere` parameters, for det_math.polar_stereographic (closeup_pieces checks them against the CRS)
+STERE = {"EPSG:3413": {"lat0": 90, "lat_ts": 70, "lon0": -45}, "EPSG:3031": {"lat0": -90, "lat_ts": -71, "lon0": 0}}
 # The Greenland grid's rectangle also maps part of Ellesmere Island. It speaks for Greenland (its
 # islands included) and the sea, not for Ellesmere: where its rim crossed land, the off-grid summer
 # rule said ice beside BedMachine's ice-free land, a long straight line. Its rim now runs along
 # Ellesmere's coast, and there it covers a point (cover >= 0.5) only through sea cells, so a covered
 # point is baked as sea and the land beside it is the summer rule's. (Its sea stays covered, so the
 # source's sea-ice slabs in Nares Strait are still made sea.)
-# Each grid's `stere` parameters, for det_math.polar_stereographic (closeup_pieces checks them against the CRS)
-STERE = {"EPSG:3413": {"lat0": 90, "lat_ts": 70, "lon0": -45}, "EPSG:3031": {"lat0": -90, "lat_ts": -71, "lon0": 0}}
 GREENLAND_HOME = ((-40.0, 72.0),)  # (lon, lat) on Greenland: the ice sheet
 
 MASK_OCEAN = 0

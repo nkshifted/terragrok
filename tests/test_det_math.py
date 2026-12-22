@@ -47,3 +47,18 @@ def test_box_widths_tiles_keep_numpy_closeups_use_det_math():
     lat = np.asarray(LATS)
     assert np.array_equal(edl.half_lon_deg(0.01, lat), 0.01 / np.maximum(np.cos(np.radians(lat)), 1e-6))
     assert np.array_equal(edl.half_lon_deg(0.01, lat, det=True), 0.01 / np.maximum(det_math.cos(lat * det_math.RAD), 1e-6))
+
+
+def test_polar_stereographic_is_projs_to_a_micrometre():
+    from rasterio.warp import transform
+
+    import earth_ice
+
+    rng = np.random.default_rng(5)
+    for crs, sign in (("EPSG:3413", 1.0), ("EPSG:3031", -1.0)):
+        lon, lat = rng.uniform(-180.0, 180.0, 4000), sign * rng.uniform(55.0, 90.0, 4000)
+        lon[:4], lat[:4] = [180.0, -180.0, 0.0, -45.0], sign * np.array([70.0, 70.0, 90.0, 60.0])
+        x, y = det_math.polar_stereographic(lon, lat, **earth_ice.STERE[crs])
+        px, py = transform("EPSG:4326", crs, lon.tolist(), lat.tolist())
+        assert max(np.abs(x - px).max(), np.abs(y - py).max()) < 1e-6
+        assert np.isnan(det_math.polar_stereographic(np.array([10.0]), np.array([-sign * 60.0]), **earth_ice.STERE[crs])[0]).all()

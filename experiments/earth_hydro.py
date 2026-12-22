@@ -490,14 +490,15 @@ def stream_reaches(full: dict[str, np.ndarray], drawn_ids: np.ndarray, frozen: n
 
 def load_streams() -> dict[str, np.ndarray]:
     """The streams as a network like `load_rivers` (a stream that flows into a drawn river ends
-    with `down` -1), without lake gaps. Cached; changing _STREAM_RULES rebuilds it."""
+    with `down` -1), without lake gaps. Cached; changing _STREAM_RULES or _DRAWN_RULES rebuilds it."""
     global _STREAMS
     if _STREAMS is not None:
         return _STREAMS
     cache = HYDRO_DIR / "rivers_streams.npz"
     if cache.exists():
         with np.load(cache) as z:
-            if np.array_equal(z["stream_rules"], _STREAM_RULES):
+            # The drawn rules too: they say which reaches are the map's, and the streams are the others
+            if np.array_equal(z["stream_rules"], _STREAM_RULES) and "drawn_rules" in z.files and np.array_equal(z["drawn_rules"], _DRAWN_RULES):
                 _STREAMS = {k: z[k] for k in z.files}
                 return _STREAMS
     full = _full_network()
@@ -508,6 +509,7 @@ def load_streams() -> dict[str, np.ndarray]:
     keep = stream_reaches(full, full["id"][drawn], _frozen(full), STREAMS_MIN_CMS)
     out = _subset(full, keep)
     out["stream_rules"] = _STREAM_RULES
+    out["drawn_rules"] = _DRAWN_RULES
     print(f"  streams: {int(keep.sum())} of {len(keep)} reaches", flush=True)
     np.savez(cache, **out)
     _STREAMS = out
