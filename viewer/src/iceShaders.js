@@ -86,13 +86,14 @@ uniform vec3 uMistColor;
 uniform float uFogDensity;
 uniform int uStyleMode;
 uniform float uTime;
-varying vec3 vWorldPos;
+uniform vec2 uHome; // whole tiles to near here: see vFront and vIcePos
+varying vec3 vFromEye; // from the camera, in the world: a slope read off large numbers would be all grain
 varying vec3 vNormalW;
 varying float vShare; // height as a share of the wall
 varying float vRaw; // height above the water, before the vertical scale
-varying vec2 vFront; // the point of the front line it belongs to
+varying vec2 vFront; // the point of the front line it belongs to, from uHome
 varying float vFresh; // 1 where a slab has just broken off, and on the sides of the slab
-varying vec3 vIcePos; // where its markings are read: its place in the world, before the vertical scale
+varying vec3 vIcePos; // where its markings are read: its place from uHome, before the vertical scale
 ${CREST_GLSL}
 #ifdef WALL
 uniform vec4 uCrack; // where a slab is about to break: x and z, half its width, and how far open, 0 to 1
@@ -114,7 +115,7 @@ float split(float off, float wide, float px) {
 // The cracks a slab breaks at: at its two ends, and finer ones between. Each runs down from the
 // crest in jagged steps, thinning as it goes, and forks on its way.
 float breaking(vec2 front, float y, float share, float px) {
-  vec2 off = front - uCrack.xy;
+  vec2 off = front - (uCrack.xy - uHome);
   float at = dot(off, uCrackWay) < 0.0 ? -length(off) : length(off);
   float top = y / max(share, 0.05);
   float most = 0.0;
@@ -174,15 +175,15 @@ void main() {
   vec2 xz = p.xz;
   float y = vRaw;
   // Derivatives first, before any branch
-  vec3 fw = fwidth(vWorldPos);
+  vec3 fw = fwidth(vFromEye);
   float px = max(length(fw.xz), fw.y);
-  vec3 dx = dFdx(vWorldPos);
-  vec3 dy = dFdy(vWorldPos);
-  vec3 V = normalize(cameraPosition - vWorldPos);
+  vec3 dx = dFdx(vFromEye);
+  vec3 dy = dFdy(vFromEye);
+  vec3 V = normalize(-vFromEye);
   vec3 flatN = normalize(cross(dx, dy));
   if (dot(flatN, V) < 0.0) flatN = -flatN;
   #ifdef SLAB
-    if (vWorldPos.y < -2.5) discard; // gone under: the sea is not quite opaque
+    if (vFromEye.y + cameraPosition.y < -2.5) discard; // gone under: the sea is not quite opaque
   #endif
   vec3 smoothN = normalize(vNormalW);
   if (dot(smoothN, flatN) < 0.0) smoothN = -smoothN;
@@ -266,7 +267,7 @@ void main() {
     }
   #endif
   // Dark and wet where the sea reaches
-  float reach = 1.2 + (flute - 0.5) * 0.9 + sin(uTime * 0.6 + xz.x * 0.05 + xz.y * 0.05) * 0.12;
+  float reach = 1.2 + (flute - 0.5) * 0.9 + sin(uTime * 0.6 + (xz.x + xz.y) * ${glf(2 * Math.PI * 38)} / uSpan) * 0.12;
   float wet = 1.0 - smoothstep(reach - 0.45, reach + 0.25, y);
   col = mix(col, vec3(0.10, 0.26, 0.36), wet * 0.78);
 
@@ -275,7 +276,7 @@ void main() {
   float NdotL = dot(N, sunDir);
   vec3 sunColor = mix(vec3(1.0, 0.72, 0.46), vec3(1.0, 0.96, 0.89), smoothstep(0.10, 0.52, sunDir.y));
   vec3 skyAmbient = mix(vec3(0.28, 0.36, 0.52), vec3(0.42, 0.58, 0.80), smoothstep(0.10, 0.52, sunDir.y));
-  float dist = length(cameraPosition - vWorldPos);
+  float dist = length(vFromEye);
   vec3 color;
   if (uStyleMode == 2) {
     color = vec3(0.70, 0.85, 0.94);
@@ -295,7 +296,7 @@ void main() {
 
   // The ground's mist and fog
   if (uStyleMode == 0) {
-    float mist = (1.0 - exp(-dist * 0.00065)) * exp(-max(vWorldPos.y, 0.0) * 0.014) * 0.48;
+    float mist = (1.0 - exp(-dist * 0.00065)) * exp(-max(vFromEye.y + cameraPosition.y, 0.0) * 0.014) * 0.48;
     color = mix(color, uMistColor, clamp(mist, 0.0, 0.55));
     color = mix(color, uFogColor, clamp(1.0 - exp(-pow(dist * uFogDensity, 1.5)), 0.0, 0.90));
   } else {

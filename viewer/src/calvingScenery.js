@@ -31,7 +31,8 @@ uniform vec4 uSlab; // x, z, height of the top as drawn, and seconds since it ca
 uniform vec2 uOut; // the way out to sea
 uniform float uFall; // seconds that it falls
 uniform float uVScale;
-varying vec3 vWorldPos;
+uniform vec2 uHome;
+varying vec3 vFromEye;
 varying vec3 vNormalW;
 varying float vShare;
 varying float vRaw;
@@ -42,12 +43,12 @@ ${CREST_GLSL}
 void main() {
   // Its markings stay where they were on it
   vShare = share;
-  vFront = along;
+  vFront = along - uHome;
   vFresh = fresh;
   vec3 pos = position;
   pos.y += crest(along, share, share > 0.01 ? position.y / share : 0.0);
   vRaw = pos.y;
-  vIcePos = pos;
+  vIcePos = vec3(pos.x - uHome.x, pos.y, pos.z - uHome.y);
   pos.y *= uVScale;
 
   // The blocks go one after the other, slowly at first
@@ -70,8 +71,9 @@ void main() {
   q.z += 2.5 * start;
   q.y -= drop;
   vNormalW = vec3(beside.x * n.x + uOut.x * n.z, n.y, beside.y * n.x + uOut.y * n.z);
-  vWorldPos = vec3(block.x + beside.x * q.x + uOut.x * q.z, q.y, block.y + beside.y * q.x + uOut.y * q.z);
-  gl_Position = projectionMatrix * viewMatrix * vec4(vWorldPos, 1.0);
+  vec3 at = vec3(block.x + beside.x * q.x + uOut.x * q.z, q.y, block.y + beside.y * q.x + uOut.y * q.z);
+  vFromEye = at - cameraPosition;
+  gl_Position = projectionMatrix * viewMatrix * vec4(at, 1.0);
 }
 `;
 

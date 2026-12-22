@@ -62,6 +62,32 @@ test('the noise on a wall repeats after a tile', () => {
   }
 });
 
+test('the ice is as smooth far from the middle of the map as near it', () => {
+  // A float at 46,000 goes in steps of 0.004: too coarse for the slopes that a shader reads off it
+  const scene = new THREE.Scene();
+  const scenery = createIceScenery(scene);
+  const ground = newGround();
+  ground.uniforms.uTileOrigin = { value: new THREE.Vector2(-38400, 48000) };
+  scenery.setFront(shortWall(), { meta: { worldSpan: SPAN } }, ground);
+  scenery.setBergs([{ x: 0, z: 0, r: 8, h: 6, seed: 0.3, born: null, scale: 1 }], 0);
+  const [face] = scene.children[0].material;
+  assert.deepEqual(face.uniforms.uHome.value.toArray(), [-38400, 48000]);
+  // Whole tiles, or the markings would jump: the noise repeats after one
+  ground.uniforms.uTileOrigin.value.set(-38400 + 1000, 48000 - 1000);
+  scenery.setFront(shortWall(), { meta: { worldSpan: SPAN } }, ground);
+  assert.deepEqual(face.uniforms.uHome.value.toArray(), [-38400, 48000]);
+
+  const berg = drawn(scene).find((m) => m.material.defines?.BERG).material;
+  for (const { vertexShader, fragmentShader } of [face, berg]) {
+    for (const name of ['dFdx', 'dFdy', 'fwidth']) {
+      for (const [of] of callsOf(name, fragmentShader)) assert.match(of, /^(vFromEye|bump)$/, `${name}(${of})`);
+    }
+    assert.match(vertexShader, /vFromEye = wp\.xyz - cameraPosition;/);
+  }
+  assert.match(face.vertexShader, /vFront = along - uHome;/);
+  assert.match(face.vertexShader, /vIcePos = vec3\(wp\.x - uHome\.x, vRaw, wp\.z - uHome\.y\);/);
+});
+
 test('the shaders are compiled before there is a wall, once, and are the ones it gets', () => {
   const scene = new THREE.Scene();
   const compiled = [];

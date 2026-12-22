@@ -7,7 +7,8 @@ import { CREST_GLSL, FACE_FRAGMENT, NOTCH_GLSL, SEA_GLSL } from './iceShaders.js
 const FACE_VERTEX = /* glsl */ `
 attribute vec2 face;
 attribute vec2 along;
-varying vec3 vWorldPos;
+uniform vec2 uHome;
+varying vec3 vFromEye;
 varying vec3 vNormalW;
 varying float vShare;
 varying float vRaw;
@@ -28,12 +29,12 @@ void main() {
   pos.y += crest(along, face.x, top) * (1.0 - 0.6 * notch);
   vFresh = notch;
   vShare = face.x;
-  vFront = along;
+  vFront = along - uHome;
   vRaw = pos.y;
   vNormalW = normal;
   vec4 wp = modelMatrix * vec4(pos, 1.0);
-  vWorldPos = wp.xyz;
-  vIcePos = vec3(wp.x, vRaw, wp.z);
+  vFromEye = wp.xyz - cameraPosition;
+  vIcePos = vec3(wp.x - uHome.x, vRaw, wp.z - uHome.y);
   gl_Position = projectionMatrix * viewMatrix * wp;
 }
 `;
@@ -41,7 +42,7 @@ void main() {
 // An iceberg: an instance of one of the shapes of icebergShape.js, riding on the swell
 const BERG_VERTEX = /* glsl */ `
 attribute vec2 instancePlace; // where the markings of its ice are read, as they go with it
-varying vec3 vWorldPos;
+varying vec3 vFromEye;
 varying vec3 vNormalW;
 varying float vShare;
 varying float vRaw;
@@ -61,7 +62,7 @@ void main() {
   vNormalW = turn * (normal / vec3(dot(turn[0], turn[0]), dot(turn[1], turn[1]), dot(turn[2], turn[2])));
   vec4 wp = modelMatrix * ice;
   wp.y += seaLevel(middle);
-  vWorldPos = wp.xyz;
+  vFromEye = wp.xyz - cameraPosition;
   gl_Position = projectionMatrix * viewMatrix * wp;
 }
 `;
@@ -157,6 +158,7 @@ export function createIceScenery(scene) {
     uniforms: {
       ...calving.wallUniforms,
       uSpan: span,
+      uHome: { value: new THREE.Vector2() },
       uSunDir: { value: new THREE.Vector3(0, 1, 0) },
       uFogColor: { value: new THREE.Color() },
       uMistColor: { value: new THREE.Color() },
@@ -298,6 +300,10 @@ export function createIceScenery(scene) {
       }
       calving.meshesFor(groundMat);
       span.value = atlas.meta.worldSpan;
+      // Far from the middle of the map a float is too coarse to read the ice's markings by. They
+      // repeat after a tile, so whole tiles can be taken off.
+      const middle = groundMat.uniforms.uTileOrigin?.value;
+      if (middle) faceMat.uniforms.uHome.value.copy(middle).divideScalar(span.value).round().multiplyScalar(span.value);
       const geometry = new THREE.BufferGeometry();
       geometry.setAttribute('position', new THREE.BufferAttribute(wall.position, 3));
       geometry.setAttribute('normal', new THREE.BufferAttribute(wall.normal, 3));
