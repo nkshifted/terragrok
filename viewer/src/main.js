@@ -8,6 +8,7 @@ import { createVolcanoFx } from './volcanoFx.js';
 import { buildTerrainClipmapGeometry } from './clipmap.js';
 import { createTileStreamController } from './tileStream.js';
 import { loadTileRasters } from './tilePack.js';
+import { createIceFrontClient } from './iceFrontClient.js';
 import { worldsUrl } from './worldsUrl.js';
 import { coastBelow, coastSearchPoints, heightOverLake, isCoast, isSeaCell, landMetresPerUnit, seaMetresPerUnit, seaZone, wadingInSea } from './zones.js';
 import { deleteLocal, getLocalFile, hasLocal, isLocalId, listLocal, mergeCloseupLists, saveLocal } from './localCloseups.js';
@@ -33,6 +34,7 @@ import {
   buildSeamAtlas,
   sampleAtlasClimate,
   sampleAtlasHeight,
+  sampleAtlasLift,
   sampleAtlasMasks,
   seamOffsetAt,
   tileAt,
@@ -86,7 +88,11 @@ const camera = new THREE.PerspectiveCamera(56, window.innerWidth / window.innerH
 let tileStream = null;
 /** @type {null | ReturnType<typeof buildSeamAtlas>} */
 let atlas = null;
+/** The window of tiles `atlas` was stitched from. The stream's own may have moved on since. */
+let atlasWin = null;
 let atlasDirty = false;
+/** True while a worker raises the ice of the next atlas (restitchChart): `atlas` is the last one. */
+let chartLifting = false;
 /** Per-tile rivers, lakes and props in atlas mode: key -> { sig, river, lake, props }. */
 const tileDecor = new Map();
 /**
@@ -1152,33 +1158,76 @@ function isEarthIce() {
   return Boolean(world?.meta.earth || world?.meta.closeup);
 }
 
-/** Stitch a window of tiles (tileStream.getWindow(), or one prepared ahead) into an atlas. */
-function stitchAtlas(win, span, fallbackClimate) {
+/** How far the ice was raised at world XZ, unscaled (iceFront.js): a height less this is the true one. */
+function liftAt(x, z) {
+  return sampleAtlasLift(atlas, x, z);
+}
+
+/**
+ * Stitch a window of tiles into an atlas.
+ * @param {object} win  tileStream.getWindow(), or one prepared ahead, with the map's `worldSpan`
+ *        and the `fallbackClimate` for tiles that have none
+ */
+function stitchAtlas(win) {
   return buildSeamAtlas({
     centerQi: win.centerQi,
     centerQj: win.centerQj,
     tiles: win.tiles,
     tileN: tileStream.tileN,
     climN: tileStream.climN,
-    worldSpan: span,
-    fallbackClimate,
-    keepClimateAlpha: isEarthIce(),
+    worldSpan: win.worldSpan,
+    fallbackClimate: win.fallbackClimate,
+    // Only Earth's maps get ice walls; a close-up draws one tile and has no atlas
+    keepClimateAlpha: Boolean(world?.meta.earth && !world.meta.closeup),
   });
 }
 
+function newIceFrontClient() {
+  return createIceFrontClient({
+    makeWorker: () => new Worker(new URL('./iceFront.worker.js', import.meta.url), { type: 'module' }),
+    restitch: stitchAtlas,
+  });
+}
+const chartIceFronts = newIceFrontClient();
+
 /**
- * Re-stitch the 3×3 window around the player and rebuild whatever decor it invalidated.
- * @param {object} [prebuilt]  the window's atlas, already stitched (the map switch does it ahead)
- * @param {number} [farLimit]  build at most this many far tiles now; the rest follow, a few a frame
+ * Stitch the 3×3 window around the player and put it on screen: at once, or where there is ice,
+ * when a worker has raised it behind its fronts. Until then the last atlas stays, or the home
+ * tile's own ground if there is none yet.
  */
-function rebuildChart(prebuilt = null, farLimit = Infinity) {
+function restitchChart() {
   atlasDirty = false;
   if (!world || !tileStream?.isLive() || !terrainMat) return;
   const t0 = performance.now();
-  const win = tileStream.getWindow();
+  const win = { ...tileStream.getWindow(), worldSpan: world.meta.worldSpan, fallbackClimate: homeMeanClimate };
+  const stitched = stitchAtlas(win);
+  if (!stitched.meta.hasIce) {
+    rebuildChart(stitched, win, { t0 });
+    return;
+  }
+  chartLifting = true;
+  chartIceFronts
+    .run(win, stitched)
+    .finally(() => {
+      chartLifting = false;
+    })
+    .then((lifted) => {
+      if (lifted) rebuildChart(lifted, win); // null: another world was opened, or the map switched
+    });
+}
+
+/**
+ * Put a stitched atlas on screen and rebuild whatever decor it invalidated.
+ * @param {object} stitched  the atlas
+ * @param {object} win  the window it was stitched from
+ * @param {number} [opts.farLimit]  build at most this many far tiles now; the rest follow, a few a frame
+ * @param {number} [opts.t0]  when the work began, for the log
+ */
+function rebuildChart(stitched, win, { farLimit = Infinity, t0 = performance.now() } = {}) {
   const span = world.meta.worldSpan;
   const entering = !atlas;
-  atlas = prebuilt || stitchAtlas(win, span, homeMeanClimate);
+  atlas = stitched;
+  atlasWin = win;
   const { size: W, climateSize: CW, atlasSpan, centerX, centerZ } = atlas.meta;
 
   if (entering) {
@@ -1280,8 +1329,8 @@ function refreshVolcanoFx() {
   };
   if (atlas) {
     const span = atlas.meta.worldSpan;
-    for (const e of tileStream.getWindow().tiles.values()) if (!e.ghost) add(e.meta, e.qi * span, e.qj * span);
-    for (const e of tileStream.getFarTiles()) if (!e.ghost) add(e.meta, e.qi * span, e.qj * span);
+    for (const e of atlasWin.tiles.values()) if (!e.ghost) add(e.meta, e.qi * span, e.qj * span);
+    for (const e of tileStream.getFarTiles(atlasWin)) if (!e.ghost) add(e.meta, e.qi * span, e.qj * span);
   } else if (world) {
     add(world.meta, 0, 0);
   }
@@ -1338,7 +1387,7 @@ function disposeFar(d) {
 function rebuildFarTiles(limit = Infinity) {
   const span = world.meta.worldSpan;
   const hasFloatLinear = renderer.extensions.has('OES_texture_float_linear');
-  const want = new Map(tileStream.getFarTiles().map((e) => [e.key, e]));
+  const want = new Map(tileStream.getFarTiles(atlasWin).map((e) => [e.key, e]));
   for (const [key, d] of farDecor) {
     if (want.get(key)?.version !== d.sig) {
       disposeFar(d);
@@ -1347,7 +1396,7 @@ function rebuildFarTiles(limit = Infinity) {
   }
   if (!farGeo) farGeo = buildTerrainClipmapGeometry(span, 256, 64);
   // Nearest the window first, so a capped build (after the map switch) fills in from the middle
-  const { centerQi, centerQj } = tileStream.getWindow();
+  const { centerQi, centerQj } = atlasWin;
   const missing = [...want].filter(([key]) => !farDecor.has(key));
   missing.sort(([, a], [, b]) => Math.hypot(a.qi - centerQi, a.qj - centerQj) - Math.hypot(b.qi - centerQi, b.qj - centerQj));
   farPending = missing.length > limit;
@@ -1486,7 +1535,7 @@ function rebuildTileDecor(win) {
   }
   for (const [key, e] of win.tiles) {
     if (e.ghost) continue;
-    let sig = `${e.version}`;
+    let sig = `${e.version}${atlas.front ? ' raised' : ''}`; // the same tiles are plain if the worker failed
     for (let dj = -1; dj <= 1; dj++) {
       for (let di = -1; di <= 1; di++) {
         if (di === 0 && dj === 0) continue;
@@ -1506,7 +1555,7 @@ function rebuildTileDecor(win) {
       const pts = (Array.isArray(r) ? r : r.points).map((p) => {
         const x = p[0] + ox;
         const z = p[1] + oz;
-        return [x, z, p[2] + seamOffsetAt(atlas, x, z), ...p.slice(3)];
+        return [x, z, p[2] + seamOffsetAt(atlas, x, z) + liftAt(x, z), ...p.slice(3)];
       });
       return Array.isArray(r) ? pts : { ...r, points: pts };
     });
@@ -1605,8 +1654,8 @@ function lakeLevelAt(x, z) {
     const span = atlas.meta.worldSpan;
     const t = tileAt(span, x, z);
     const key = tileKey(t.qi, t.qj);
-    const inWindow = tileStream.getWindow().tiles.get(key);
-    const entry = inWindow || tileStream.getFarTiles().find((e) => e.key === key);
+    const inWindow = atlasWin.tiles.get(key);
+    const entry = inWindow || tileStream.getFarTiles(atlasWin).find((e) => e.key === key);
     if (!entry || !entry.lakes?.length) return null;
     lakes = entry.lakes;
     meta = entry.meta;
@@ -1688,7 +1737,9 @@ function disposeWorldScene() {
   }
   volcanoFx.dispose();
   if (tileStream) tileStream.stop();
+  chartIceFronts.cancel();
   atlas = null;
+  atlasWin = null;
   atlasDirty = false;
   clearTileDecor();
   if (terrainMesh) {
@@ -2122,15 +2173,19 @@ function checkMapSwitch() {
 const nextTask = () => new Promise((resolve) => window.setTimeout(resolve, 0));
 
 /** What swapWorld needs, made off the frame it runs on: the tiles around (x, z) of a home
- *  tile's map, and their stitched atlas. */
+ *  tile's map, and their stitched atlas, its ice raised. */
 async function prepareSwap(data, rock, { x, z }) {
   const home = { heights: data.heights, masks: data.masks, climate: data.climate, rock, rivers: data.splines, lakes: data.lakes };
   const staged = await tileStream.prepare(data.meta, home, { x, z });
   await nextTask();
   const meanClimate = meanClimateOf(data.climate);
-  const stitched = stitchAtlas(staged.win, data.meta.worldSpan, meanClimate);
+  const win = { ...staged.win, worldSpan: data.meta.worldSpan, fallbackClimate: meanClimate };
+  // A client of its own: the map still on screen may restitch meanwhile, and would overtake this
+  const iceFronts = newIceFrontClient();
+  const stitched = await iceFronts.run(win, stitchAtlas(win));
+  iceFronts.cancel(); // stops its worker
   await nextTask();
-  return { rock, home, staged, stitched, meanClimate };
+  return { rock, home, staged, win, stitched, meanClimate };
 }
 
 /** On the world just opened, start at a place outside its home tile: open sea has no files of
@@ -2202,8 +2257,10 @@ function swapWorld(worldId, data, swap) {
   url.searchParams.set('at', `${at.lat.toFixed(5)},${at.lon.toFixed(5)}`);
   window.history.replaceState(null, '', `${url.pathname}?${url.searchParams.toString()}`);
   homeMeanClimate = swap.meanClimate;
+  chartIceFronts.cancel(); // what it is raising is the old map
   tileStream.start(meta, swap.home, swap.staged);
-  rebuildChart(swap.stitched, FAR_TILES_PER_FRAME);
+  atlasDirty = false;
+  rebuildChart(swap.stitched, swap.win, { farLimit: FAR_TILES_PER_FRAME });
   syncPoleMarker(meta);
 }
 
@@ -3021,7 +3078,9 @@ function updateTelemetry() {
     state.camMode === 'diorama'
       ? dioramaCursorHit || camRig.dioramaCenter
       : player.pos;
-  const elev = sampleHeight(pt.x, pt.z);
+  const ground = sampleHeight(pt.x, pt.z);
+  const lift = liftAt(pt.x, pt.z) * state.vScale;
+  const elev = ground - lift; // ice behind a wall is drawn higher than it is
   const slope = sampleSlopeDeg(pt.x, pt.z);
   const m = sampleMasks(pt.x, pt.z);
   const clim = sampleClimate(pt.x, pt.z);
@@ -3031,13 +3090,14 @@ function updateTelemetry() {
   // a boat the water's surface rather than the sea bed. The map view reads the ground it points at.
   // On a lake both read its surface: the bed under it is cut to a drawn depth, not a real one
   const lakeTop = m.lake > 0.4 ? lakeLevelAt(pt.x, pt.z) : null;
-  const shown = heightOverLake(state.camMode === 'diorama' ? elev : player.pos.y, lakeTop);
+  const drawn = heightOverLake(state.camMode === 'diorama' ? ground : player.pos.y, lakeTop);
   // Real places are drawn to a scale: show the real height, not world units. The sea floor has a
   // scale of its own, and only where it is the true floor (seaMetresPerUnit)
   const scaleMeta = world?.meta;
   const metresPerUnit = landMetresPerUnit(scaleMeta);
   // Dry land below sea level reads in real metres too (-130 m in the Qattara Depression)
-  const onLand = shown > 0 || notSea(pt.x, pt.z);
+  const onLand = drawn > 0 || notSea(pt.x, pt.z);
+  const shown = onLand ? drawn - lift : drawn;
   let shownM = onLand ? (shown / (state.vScale || 1)) * metresPerUnit : (shown / (state.vScale || 1)) * seaMetresPerUnit(scaleMeta);
   // Ice-sheet land was stretched by the bake (earth.relief): read it back as true metres. The
   // constants are planet-wide, and world.meta is the starting tile's (it stays as tiles stream,
@@ -3134,7 +3194,7 @@ function animate() {
   const t = clock.elapsedTime;
 
   // Tiles landed or the player crossed into a new tile: re-stitch before this frame draws
-  if (atlasDirty) rebuildChart();
+  if (atlasDirty && !chartLifting) restitchChart();
   else if (farPending) topUpFarTiles();
   updateMovement(dt);
   checkMapSwitch();

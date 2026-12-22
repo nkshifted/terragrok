@@ -526,14 +526,13 @@ export function createTileStreamController({ onChange, getPlayerPos, serverTiles
     return { centerQi: centre.qi, centerQj: centre.qj, tiles: win };
   }
 
-  /** Far copies of every known tile that is not (yet) part of the stitched window. */
-  function getFarTiles() {
-    const out = [];
-    for (const e of far.values()) {
-      // ...plus window tiles whose full data is still loading (just after a teleport)
-      if (ringFromCentre(e.qi, e.qj) > 1 || !tiles.has(e.key)) out.push(e);
-    }
-    return out;
+  /**
+   * Far copies of every known tile that is not part of a stitched window, window tiles whose full
+   * data is still loading (just after a teleport) among them.
+   * @param {{tiles: Map<string, object>}} win  the window on screen, from getWindow() or prepare()
+   */
+  function getFarTiles(win) {
+    return [...far.values()].filter((e) => !win.tiles.has(e.key));
   }
 
   /** Real (synthesized) terrain here? True for window tiles and for far tiles alike. */
