@@ -151,3 +151,50 @@ test('the vertical scale raises the footing too', () => {
   const [one, two] = [setUp(), setUp({ vScale: 2 })];
   assert.ok(Math.abs(two.ride.topAt(0, 0).y - 2 * one.ride.topAt(0, 0).y) < 1e-9);
 });
+
+test('a jump on a berg rises clear of it, goes along with it, and lands on it again', () => {
+  const { ride, walker, frame, stand, time } = setUp({ vx: 1 });
+  stand();
+  const from = walker.pos.y;
+  walker.grounded = false;
+  let velY = 22;
+  let high = 0;
+  for (let i = 0; i < 120 && !walker.grounded; i++) {
+    frame();
+    velY -= 58 * DT;
+    walker.pos.y += velY * DT;
+    high = Math.max(high, walker.pos.y);
+    const top = ride.topAt(walker.pos.x, walker.pos.z);
+    if (walker.pos.y <= top.y) ride.land(walker, top);
+  }
+  assert.ok(high > from + 3, `it rose ${high - from}`);
+  assert.ok(walker.grounded && ride.on);
+  assert.ok(Math.abs(walker.pos.x - (time() - 100)) < 0.05, 'over the same place on the berg');
+});
+
+test('one who comes against its side in the air climbs from there, and is not put on top', () => {
+  const { ride, walker } = setUp();
+  Object.assign(walker.pos, { x: 2, y: 0.5, z: 0 });
+  walker.grounded = false;
+  assert.ok(ride.meet(walker, 0.8, DT));
+  assert.ok(ride.on && ride.climbing && walker.grounded && walker.pos.y <= 0.8 + 7 * DT + 1e-9, `${walker.pos.y}`);
+  // From above it is a landing, and clear of it nothing
+  const top = ride.topAt(2, 0).y;
+  Object.assign(walker.pos, { y: top - 0.3 });
+  walker.grounded = false;
+  assert.ok(ride.meet(walker, top + 0.1, DT));
+  assert.ok(walker.pos.y === top && !ride.climbing);
+  walker.pos.y = top + 1;
+  assert.equal(ride.meet(walker, top + 2, DT), false);
+});
+
+test('a climber whose height is set by something else goes on from where they were', () => {
+  const { ride, walker, frame } = setUp();
+  Object.assign(walker.pos, { x: -12, y: -0.4 });
+  for (let i = 0; i < 300 && !(ride.climbing && walker.pos.y > 1.5); i++) frame([13, 0]);
+  const { y } = walker.pos;
+  assert.ok(ride.climbing && y > 1.5);
+  walker.pos.y = 0.2; // as when the ground is stitched again
+  frame([13, 0]);
+  assert.ok(walker.pos.y >= y);
+});

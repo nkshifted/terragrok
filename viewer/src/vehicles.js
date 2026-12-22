@@ -512,9 +512,11 @@ export function createVehicles({ scene, terrain, swell, bergs }) {
   /** An iceberg against a boat pushes it, sailed or parked, and waits if it cannot. Not one that is
    *  making its way out from between two (`held`). */
   function meetBergs(dt) {
-    if (!bergs || VEHICLES[state.kind].medium !== 'water' || state.held) return;
+    if (!bergs || VEHICLES[state.kind].medium !== 'water') return;
+    if (!riding || terrain.obstacle(state.x, state.z) === 0 || state.speed === 0) state.held = false;
+    if (state.held) return;
     const hit = bergs.touching(state.x, state.z);
-    if (hit && !shoveBoat(state, hit, dt, terrain)) bergs.hold(hit.berg);
+    if (hit && !shoveBoat(state, hit, dt, terrain)) bergs.hold(state.x, state.z);
   }
 
   /** Have the swell carry a boat along, and give what it does to the water there; else null. */

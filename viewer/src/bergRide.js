@@ -13,7 +13,8 @@ const LEAST_RADIUS = 3.5; // units: a smaller berg, or what is left of one, does
 const SETTLED = 5; // seconds after calving before one can be boarded: until then it comes up and bobs
 const LOWEST = 0.1; // ice lower than this over the water is awash
 const CLIMB = 7; // units a second up steep ice
-const STEP_DOWN = 1.2; // units that a foot reaches down; further is a fall
+const STEP_DOWN = 1.2; // units that a foot reaches down in a step; further is a fall,
+const STEP_TIME = 0.025; // but a longer frame than this, in seconds, is a longer step
 const LANDING = 0.5; // units between the places looked at, from a berg's edge to its middle, to step off a boat
 const EVEN = 0.6; // units that the ice may rise from one of them to the next where one steps down
 
@@ -65,7 +66,8 @@ export function bergTop(berg, dx, dz, now) {
 /**
  * The explorer's footing on the bergs. `walker` below is the explorer: `pos` {x, y, z}, `velY` and
  * `grounded`. Each frame, after the field's step: carry; then, on foot, move for a step of theirs,
- * and settle in place of falling if they are on the ice and not in the air; and last, done.
+ * settle in place of falling if they are on the ice and not in the air, or meet after a fall; and last,
+ * done.
  *
  * @param {object} opts
  * @param {ReturnType<typeof import('./icebergs.js').createBergField>} opts.field
@@ -75,7 +77,7 @@ export function bergTop(berg, dx, dz, now) {
 export function createBergRide({ field, waterAt, vScale }) {
   let berg = null; // the one that carries the explorer
   let middle = [0, 0]; // where it was
-  let last = [0, 0]; // where the explorer was at `done`
+  let last = [0, 0, 0]; // where the explorer was at `done`: x, z and y
   let standing = false; // were they on its top, not still climbing or in a jump?
   let climbing = false;
 
@@ -134,13 +136,14 @@ export function createBergRide({ field, waterAt, vScale }) {
       walker.pos.x += x - middle[0];
       walker.pos.z += z - middle[1];
       middle = [x, z];
-      const top = standing && topAt(walker.pos.x, walker.pos.z);
+      const top = standing && walker.grounded && topAt(walker.pos.x, walker.pos.z);
       if (top) walker.pos.y = top.y; // up and down with it
+      else if (!standing && walker.grounded) walker.pos.y = last[2]; // still climbing, from where they were
     },
 
     /** The frame is over: the explorer stays here until the next carry. */
     done(walker) {
-      last = [walker.pos.x, walker.pos.z];
+      last = [walker.pos.x, walker.pos.z, walker.pos.y];
     },
 
     /**
@@ -178,7 +181,7 @@ export function createBergRide({ field, waterAt, vScale }) {
       const top = topAt(pos.x, pos.z);
       standing = false;
       if (climbing) return; // `move` has seen to it, by ice that may be only beside them
-      if (!top || pos.y - top.y > STEP_DOWN) {
+      if (!top || pos.y - top.y > STEP_DOWN * Math.max(1, dt / STEP_TIME)) {
         if (!top) leave();
         walker.grounded = false;
         walker.velY = 0;
@@ -192,13 +195,31 @@ export function createBergRide({ field, waterAt, vScale }) {
       board(top.berg);
     },
 
-    /** Come down on the ice at `top`, from topAt. */
+    /**
+     * In the air, fallen from `fromY` to where they are now: come down on the ice, or, if it is its
+     * side that they have come against, hold on there and climb.
+     * @returns {boolean} false if there is no ice, or they are over it
+     */
+    meet(walker, fromY, dt) {
+      const top = topAt(walker.pos.x, walker.pos.z);
+      if (!top || walker.pos.y > top.y) return false;
+      this.land(walker, top);
+      if (fromY < top.y - STEP_DOWN) {
+        walker.pos.y = fromY + Math.min(CLIMB * dt, top.y - fromY);
+        standing = false;
+        climbing = true;
+      }
+      return true;
+    },
+
+    /** Stand on the ice at `top`, from topAt. */
     land(walker, top) {
       board(top.berg);
       walker.pos.y = top.y;
       walker.velY = 0;
       walker.grounded = true;
       standing = true;
+      climbing = false;
     },
 
     /**

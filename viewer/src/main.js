@@ -3079,7 +3079,7 @@ function meetBergs(dt, moving) {
   if (!hit) return;
   const far = Math.min(hit.depth, BERG_SHOVE * dt);
   const step = footStep(x + hit.nx * far, z + hit.nz * far);
-  if (step.x === x && step.z === z) bergs.hold(hit.berg);
+  if (step.x === x && step.z === z) bergs.hold(x, z, SWIM_ROOM);
   player.pos.x = step.x;
   player.pos.z = step.z;
 }
@@ -3151,7 +3151,7 @@ function updateOnFoot(dt, forwardInput, rightInput, sprint) {
   if (keys.has(' ') && player.grounded && !player.sitting) {
     player.velY = 22;
     player.grounded = false;
-    player.seaJump = fromSide === 'sea' || seaDeep;
+    player.seaJump = !onIce && (fromSide === 'sea' || seaDeep);
     player.waterJump = !onIce && (player.seaJump || inWater);
   }
   // Off the top of an ice wall: a fall, carried clear of the face drawn out to sea
@@ -3190,10 +3190,10 @@ function updateOnFoot(dt, forwardInput, rightInput, sprint) {
   }
   if (bergRide.on && player.grounded) bergRide.settle(player, dt);
   else {
+    const fromY = player.pos.y;
     player.velY -= 58 * dt;
     player.pos.y += player.velY * dt;
-    const ice = player.grounded ? null : bergRide.topAt(player.pos.x, player.pos.z);
-    if (ice && player.pos.y <= ice.y) bergRide.land(player, ice);
+    if (!player.grounded && bergRide.meet(player, fromY, dt)) player.carry = 0;
     else if (player.pos.y <= floorY) {
       player.pos.y = floorY;
       player.velY = 0;
@@ -3220,8 +3220,8 @@ function updateOnFoot(dt, forwardInput, rightInput, sprint) {
   // only 0.4 world units down, yet it is still 8 m of sea)
   const swimming = player.grounded && !bergRide.on && (inLake || seaDeep);
   player.swimming = swimming;
+  if (swimming || (inWater && player.grounded && !bergRide.on)) meetBergs(dt, moving);
   if (swimming) {
-    meetBergs(dt, moving);
     player.sitting = false; // the tide came in, or the iceberg melted
     explorer.position.y += swellAt(player.pos.x, player.pos.z).y;
   }

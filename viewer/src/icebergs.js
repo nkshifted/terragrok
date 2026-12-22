@@ -243,6 +243,12 @@ export function createBergField({ isSea }) {
    */
   function touching(x, z, room = BOAT_ROOM, which = undefined) {
     let hit = null;
+    for (const next of allTouching(x, z, room, which)) if (next.depth > (hit?.depth ?? 0)) hit = next;
+    return hit;
+  }
+
+  /** The bergs that a point is inside, for touching's `room` and `which`: each {berg, depth, nx, nz}. */
+  function* allTouching(x, z, room, which) {
     for (const bergs of [standing, calved]) {
       for (const berg of bergs) {
         const near = berg.r + room + SWAY;
@@ -252,11 +258,10 @@ export function createBergField({ isSea }) {
         const [bx, bz] = placeAt(berg, time);
         const off = Math.hypot(x - bx, z - bz);
         const depth = berg.r * breadth + room - off;
-        if (depth <= (hit?.depth ?? 0) || (which && !which(berg))) continue;
-        hit = { berg, depth, nx: off > 0 ? (x - bx) / off : 1, nz: off > 0 ? (z - bz) / off : 0 };
+        if (depth <= 0 || (which && !which(berg))) continue;
+        yield { berg, depth, nx: off > 0 ? (x - bx) / off : 1, nz: off > 0 ? (z - bz) / off : 0 };
       }
     }
-    return hit;
   }
 
   return {
@@ -322,9 +327,10 @@ export function createBergField({ isSea }) {
       return placeAt(berg, time);
     },
 
-    /** Have a berg wait where it is for a moment: what it has come up against cannot get away. */
-    hold(berg) {
-      berg.heldTill = time + HOLD;
+    /** Have all the bergs touching a point wait where they are for a moment: what they have come up
+     *  against cannot get away. For `room` and `which`, see obstacle. */
+    hold(x, z, room = BOAT_ROOM, which = undefined) {
+      for (const { berg } of allTouching(x, z, room, which)) berg.heldTill = time + HOLD;
     },
 
     /** The time of the last step. */

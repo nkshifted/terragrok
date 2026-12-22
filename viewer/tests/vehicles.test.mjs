@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import * as THREE from 'three';
+import { createBergField } from '../src/icebergs.js';
 import { createVehicles } from '../src/vehicles.js';
 
 const DT = 1 / 60;
@@ -72,4 +73,45 @@ test('a boat stays on the water when the ground is put back under the vehicles',
   assert.equal(group.position.y, drawn);
   vehicles.release();
   vehicles.reground(); // nothing there: nothing done
+});
+
+/** A canoe among icebergs, on a sea that is all there is unless `water` says less. */
+function amongBergs(list, water = () => true) {
+  const bergs = createBergField({ isSea: () => true });
+  bergs.add(list.map((b) => ({ x: 0, z: 0, r: 8, h: 6, seed: 0.4, born: -50, vx: 0, vz: 0, ...b })));
+  const terrain = {
+    height: (x, z) => (water(x, z) ? -5 : 5),
+    lake: () => 0,
+    river: () => 0,
+    move: (x, z, nx, nz) => ({ x: nx, z: nz, blocked: false }),
+    obstacle: (x, z) => bergs.obstacle(x, z),
+  };
+  const vehicles = createVehicles({ scene: new THREE.Scene(), terrain, bergs });
+  assert.ok(vehicles.summon('canoe', 0, 0, 0).ok);
+  let now = 0;
+  const run = (seconds) => {
+    for (let i = 0; i < seconds * 60; i++) {
+      bergs.step(DT, (now += DT));
+      vehicles.update(DT, STILL, now);
+    }
+  };
+  return { bergs, vehicles, run };
+}
+
+test('a drifting berg pushes a boat, sailed or parked, even one that was held before', () => {
+  for (const ridden of [true, false]) {
+    const { bergs, vehicles, run } = amongBergs([{ x: 16, vx: -1 }]);
+    if (!ridden) vehicles.dismount({ inPlace: true });
+    vehicles.state.held = true;
+    run(20);
+    assert.ok(vehicles.state.x < -10, `at ${vehicles.state.x}`);
+    assert.ok(bergs.obstacle(vehicles.state.x, vehicles.state.z) < 0.1);
+  }
+});
+
+test('several bergs against a boat that cannot get away all wait', () => {
+  const strait = (x, z) => Math.abs(z) < 1 && Math.abs(x) < 1;
+  const { bergs, vehicles, run } = amongBergs([{ x: 16, vx: -1 }, { x: -16, vx: 1 }, { z: 16, vz: -0.8 }], strait);
+  run(120);
+  assert.ok(bergs.obstacle(vehicles.state.x, vehicles.state.z) < 0.3, `${bergs.obstacle(vehicles.state.x, vehicles.state.z)}`);
 });

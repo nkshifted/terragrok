@@ -289,7 +289,7 @@ test('a berg that is held waits, and goes on when it is let go', () => {
   field.step(DT, 100);
   const x = () => field.list(100)[0].x;
   const before = x();
-  field.hold(field.around(0, 0)[0].berg);
+  field.hold(9, 0);
   field.step(DT, 100 + DT);
   assert.equal(x(), before);
   field.step(DT, 102);
