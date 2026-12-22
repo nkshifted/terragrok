@@ -2374,18 +2374,7 @@ function setStyleMode(styleIdx) {
   }
   if (grassObj) grassObj.mesh.visible = styleIdx === 0 && state.camMode !== 'diorama';
   for (const g of allProps()) g.visible = styleIdx !== 2;
-  document.querySelectorAll('[data-char]').forEach((b) => b.addEventListener('click', () => setCharacter(Number(b.dataset.char))));
-document.querySelectorAll('[data-vehicle]').forEach((b) => b.addEventListener('click', () => summonVehicle(b.dataset.vehicle)));
-{
-  let saved = null;
-  try {
-    saved = localStorage.getItem('terragrok.character');
-  } catch {
-    // ignore
-  }
-  setCharacter(Math.max(0, CHARACTER_PRESETS.findIndex((c) => c.id === saved)));
-}
-document.querySelectorAll('[data-style]').forEach((b) => b.classList.toggle('active', Number(b.dataset.style) === styleIdx));
+  document.querySelectorAll('[data-style]').forEach((b) => b.classList.toggle('active', Number(b.dataset.style) === styleIdx));
 }
 
 function updateSun() {
@@ -2443,6 +2432,22 @@ document.querySelectorAll('[data-style]').forEach((b) =>
 document.querySelectorAll('[data-tp]').forEach((b) =>
   b.addEventListener('click', () => teleportTo(b.dataset.tp))
 );
+document.querySelectorAll('[data-char]').forEach((b) =>
+  b.addEventListener('click', () => setCharacter(Number(b.dataset.char)))
+);
+document.querySelectorAll('[data-vehicle]').forEach((b) =>
+  b.addEventListener('click', () => summonVehicle(b.dataset.vehicle))
+);
+{
+  // The explorer chosen last time
+  let saved = null;
+  try {
+    saved = localStorage.getItem('terragrok.character');
+  } catch {
+    // private browsing: the first one
+  }
+  setCharacter(Math.max(0, CHARACTER_PRESETS.findIndex((c) => c.id === saved)));
+}
 document.getElementById('sun-slider').addEventListener('input', (e) => {
   state.sunElevDeg = Number(e.target.value);
   updateSun();
@@ -2954,6 +2959,7 @@ function updateRiding(dt, forwardInput, rightInput, sprint) {
   player.pos.set(v.x, v.y, v.z);
   player.yaw = v.heading;
   if (v.blocked === 'edge') player.activity = atlas ? 'TERRAIN LOADING' : 'MAP EDGE';
+  else if (v.blocked === 'deep' && forwardInput !== 0) player.activity = 'TOO DEEP';
   else if (v.blocked && forwardInput !== 0) player.activity = cfg.medium === 'water' ? 'NO WATER AHEAD' : 'TOO STEEP';
   else if (v.lifting) player.activity = 'SOARING';
   else if (v.air && cfg.jump) player.activity = 'JUMPING';

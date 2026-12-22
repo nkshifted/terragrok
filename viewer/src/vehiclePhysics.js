@@ -5,7 +5,8 @@
  * `pitch` is nose-up positive and `roll` is right-side-down positive, both in radians. `heading`
  * is the direction of travel as atan2(dx, dz): forward is (sin h, cos h), the same convention as
  * `player.yaw`. Steering right DEcreases it (x is east, z is south, seen from above).
- * `blocked` is false, 'terrain' (too steep, too deep, no water) or 'edge' (the loaded world ends).
+ * `blocked` is false, 'terrain' (too steep, no water), 'deep' (sea too deep to wade) or 'edge'
+ * (the loaded world ends).
  * `swamped` is set when a land vehicle comes down in water too deep for it, or drives into a
  * lake deeper than it can wade: it is lost.
  *
@@ -295,7 +296,7 @@ function stepLand(s, cfg, input, dt, terrain) {
     const tooDeep = seaDepthMetres(terrain, nx, nz) > cfg.wadeDepth && s.y - bedAhead < 3 + cfg.wadeDepth / seaScale(terrain);
     const climb = slopeDegAlong(terrain, nx, nz, s.heading) * Math.sign(s.speed);
     if (tooDeep || climb > cfg.maxSlope) {
-      s.blocked = 'terrain';
+      s.blocked = tooDeep ? 'deep' : 'terrain';
       s.speed = 0;
     } else advance(s, terrain, nx, nz);
   }

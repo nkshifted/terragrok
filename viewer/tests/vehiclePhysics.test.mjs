@@ -136,7 +136,7 @@ const BEACH = world((x) => 3 - Math.max(0, x + 60) * 0.05);
 
 test('land vehicles stop where a beach gets too deep, and a boat stops at the shore', () => {
   const jeep = run(createVehicleState('jeep', -60, 0, EAST, BEACH), BEACH, { throttle: 1 }, 8);
-  assert.ok(BEACH.height(jeep.x) >= -VEHICLES.jeep.wadeDepth - 0.2 && jeep.blocked === 'terrain' && !jeep.swamped, `jeep at x=${jeep.x}`);
+  assert.ok(BEACH.height(jeep.x) >= -VEHICLES.jeep.wadeDepth - 0.2 && jeep.blocked === 'deep' && !jeep.swamped, `jeep at x=${jeep.x}`);
   const horse = run(createVehicleState('horse', -60, 0, EAST, BEACH), BEACH, { throttle: 1 }, 8);
   assert.ok(horse.x > jeep.x + 5 && !horse.swamped, 'a horse wades further out');
   const boat = run(createVehicleState('boat', 80, 0, -EAST, COAST), COAST, { throttle: 1 }, 8);
@@ -152,7 +152,7 @@ const SHALLOW_MAP_SEA = { ...world((x) => (x < 0 ? 2 : -0.4)), seaMetresPerUnit:
 test('wading depth is real metres: 8 m of map sea stops a jeep and a horse at the shore', () => {
   for (const kind of ['jeep', 'horse']) {
     const s = run(createVehicleState(kind, -60, 0, EAST, SHALLOW_MAP_SEA), SHALLOW_MAP_SEA, { throttle: 1 }, 6);
-    assert.ok(s.x < 0.5 && s.blocked === 'terrain' && !s.swamped, `${kind} reached x=${s.x}`);
+    assert.ok(s.x < 0.5 && s.blocked === 'deep' && !s.swamped, `${kind} reached x=${s.x}`);
   }
   // Water within its real wading depth (0.5 m) is still crossed
   const wadeable = { ...world((x) => (x < 0 ? 2 : -0.025)), seaMetresPerUnit: () => 20 };
