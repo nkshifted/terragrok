@@ -4,11 +4,6 @@
 // detMath.js (earth_closeup uses det_math.py): the C library's atan, sinh, log and tan are not V8's.
 import { mercLat, mercV } from './detMath.js';
 
-// Python's math.radians / math.degrees and numpy's np.radians multiply by these constants; (x * PI) / 180
-// rounds differently, an ulp now and then, and that ulp moves a close-up's window.
-export const RADIANS_PER_DEGREE = Math.PI / 180;
-export const DEGREES_PER_RADIAN = 180 / Math.PI;
-
 /** Python's x % 1.0 (the result takes the sign of the divisor). ((x % 1) + 1) % 1 rounds when x > 0. */
 export function pyMod1(x) {
   const m = x % 1;

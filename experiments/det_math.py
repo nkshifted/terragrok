@@ -151,6 +151,41 @@ def merc_v(lat_deg) -> np.ndarray:
     return 0.5 - np.where(phi < 0.0, -psi, psi) / (2.0 * PI)
 
 
+# WGS84, as PROJ's ellipsoid setup computes it
+WGS84_A = 6378137.0
+_FLAT = 1.0 / 298.257223563
+_E = float(np.sqrt(2.0 * _FLAT - _FLAT * _FLAT))
+
+
+def _tsfn(phi: np.ndarray) -> np.ndarray:
+    """exp(-isometric latitude) of phi in 0..pi/2 (radians): PROJ's pj_tsfn."""
+    s, c = sincos(phi)
+    es = _E * s
+    atanh = 0.5 * log((1.0 + es) / (1.0 - es))
+    return exp(_E * atanh) * (c / (1.0 + s))
+
+
+def polar_stereographic(lon_deg, lat_deg, lat0: float, lat_ts: float, lon0: float) -> tuple[np.ndarray, np.ndarray]:
+    """PROJ's ellipsoidal polar stereographic forward (stere on WGS84, lat_0 = +-90 with lat_ts), in
+    metres, for points of the pole's own hemisphere (|lat| >= 0 on its side; others give NaN)."""
+    south = lat0 < 0
+    ts = _f64(abs(lat_ts * RAD))
+    s_ts, c_ts = sincos(ts)
+    akm1 = c_ts / _tsfn(ts)
+    t = s_ts * _E
+    akm1 = akm1 / np.sqrt(1.0 - t * t)
+    phi = _f64(lat_deg) * RAD
+    phi = -phi if south else phi
+    k = np.where(phi >= 0.0, akm1 * _tsfn(np.maximum(phi, 0.0)), np.nan)
+    lam = _f64(lon_deg) * RAD - lon0 * RAD
+    wrapped = lam + PI
+    wrapped = wrapped - 2.0 * PI * np.floor(wrapped / (2.0 * PI)) - PI
+    lam = np.where(np.abs(lam) <= PI, lam, wrapped)
+    sn, cs = sincos(lam)
+    cs = -cs if south else cs
+    return WGS84_A * (k * sn), WGS84_A * (-k * cs)
+
+
 def ceil_log2(x: float) -> int:
     """ceil(log2 x) for finite x > 0, exactly: the smallest k with 2**k >= x."""
     m, e = np.frexp(float(x))

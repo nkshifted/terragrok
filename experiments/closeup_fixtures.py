@@ -677,7 +677,7 @@ ICE_PLACES = (  # (name, lat, lon, km): the Greenland ice edge, the Antarctic Pe
 
 @section
 def write_ice():
-    """earth_ice.ice_at and apply_ice on 64 x 64 windows of real BedMachine, with the chunks
+    """earth_ice.ice_at (det=True, as the close-ups read it) and apply_ice on 64 x 64 windows of real BedMachine, with the chunks
     (closeup_pieces.pack_ice_chunk, as gzip bytes) the window reads, so ice.js reads the same cells.
     The chunks keep the bed near the sea only, as the real ones do; ice_at here reads the whole bed,
     so `bed` agrees where the sea is (ocean >= 0.5), the only place apply_ice reads it.
@@ -687,6 +687,7 @@ def write_ice():
 
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     import closeup_pieces as cp
+    import det_math
     import earth_ice
     from earth_grid import EARTH_CIRCUMFERENCE_M, lonlat_to_merc
     from rasterio.warp import transform
@@ -699,7 +700,7 @@ def write_ice():
         half = 0.5 * km * 1000.0 / (EARTH_CIRCUMFERENCE_M * math.cos(math.radians(lat)))
         k = (np.arange(n, dtype=np.float64) / (n - 1) - 0.5) * 2.0 * half
         u, v = cu + k, cv + k
-        s = earth_ice.ice_at(u, v, grids)
+        s = earth_ice.ice_at(u, v, grids, det=True)
         rng = np.random.default_rng(11)
         yy, xx = np.mgrid[0:n, 0:n] / (n - 1)
         elev = (300.0 + 600.0 * np.sin(5.0 * xx) * np.cos(4.0 * yy) - 400.0 * yy + rng.normal(0, 20, (n, n))).astype(np.float32)
@@ -748,6 +749,8 @@ def write_ice():
         lat = sign * rng.uniform(55.0, 89.9, 200)
         xs, ys = transform("EPSG:4326", grids[gi].crs, lon.tolist(), lat.tolist())
         proj_check[region] = {"lon": enc(lon), "lat": enc(lat), "x": enc(np.asarray(xs)), "y": enc(np.asarray(ys))}
+        dx, dy = det_math.polar_stereographic(lon, lat, **earth_ice.STERE[grids[gi].crs])
+        proj_check[region] |= {"detX": enc(dx), "detY": enc(dy)}
     out["proj"] = proj_check
     write_json("ice", out)
 

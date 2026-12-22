@@ -408,7 +408,7 @@ def bake_closeup(
     u, v = cu + k, cv + k
 
     src_elev_m, src_land = read_ground(u, v, real_m_per_px)
-    ice = ice_at(u, v)
+    ice = ice_at(u, v, det=True)
     elev_m, ice_land = apply_ice(src_elev_m, ice)
     # Ground below sea level that is land (the Jordan valley, the Dead Sea, Death Valley: the prepared
     # ground says which) is land at its true height, as in the planet's tiles

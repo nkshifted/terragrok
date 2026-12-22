@@ -1,10 +1,10 @@
 // The ice sheets in a close-up: earth_ice.ice_at and apply_ice, reading the BedMachine chunks
 // experiments/closeup_pieces.py cuts (its docstring documents them). A read is a function of
 // position alone: each point is projected to the grid's polar stereographic plane (PROJ's `stere`,
-// as rasterio.warp.transform does it) and weights the 4 x 4 cells around it by the cubic B-spline
+// as det_math.polar_stereographic does it, bit for bit) and weights the 4 x 4 cells around it by the cubic B-spline
 // (scipy's map_coordinates, order 3, no prefilter). No three.js or DOM here: this runs under node
 // for the tests.
-import { DEGREES_PER_RADIAN, RADIANS_PER_DEGREE } from './geo.js';
+import { RAD, exp, log, mercLat, sincos } from './detMath.js';
 import { gunzip } from '../tilePack.js';
 
 const f = Math.fround;
@@ -18,52 +18,45 @@ const ONE = 1.0;
 const A = 6378137.0;
 const FLAT = 1 / 298.257223563;
 const E = Math.sqrt(2 * FLAT - FLAT * FLAT);
-const HALF_PI = Math.PI / 2;
+const TWO_PI = 2.0 * Math.PI;
 
-/** PROJ's pj_tsfn (PROJ 9): exp(-isometric latitude). */
-function tsfn(phi, sinphi) {
-  const cosphi = Math.cos(phi);
-  return Math.exp(E * Math.atanh(E * sinphi)) * (sinphi > 0 ? cosphi / (1 + sinphi) : (1 - sinphi) / cosphi);
+/** det_math._tsfn: exp(-isometric latitude) of phi in 0..pi/2. */
+function tsfn(phi) {
+  const [s, c] = sincos(phi);
+  const es = E * s;
+  const atanh = 0.5 * log((1.0 + es) / (1.0 - es));
+  return exp(E * atanh) * (c / (1.0 + s));
 }
 
-/** PROJ's adjlon: a longitude in radians back into -pi..pi (it lets it overshoot by 1e-12). */
-function adjlon(lam) {
-  if (Math.abs(lam) < Math.PI + 1e-12) return lam;
-  lam += Math.PI;
-  lam -= 2 * Math.PI * Math.floor(lam / (2 * Math.PI));
-  return lam - Math.PI;
+/** A longitude in radians back into -pi..pi. */
+function wrapLon(lam) {
+  if (Math.abs(lam) <= Math.PI) return lam;
+  const w = lam + Math.PI;
+  return w - TWO_PI * Math.floor(w / TWO_PI) - Math.PI;
 }
 
 /**
- * PROJ's ellipsoidal polar stereographic forward (stere, lat_0 = +-90, with lat_ts), operation for
- * operation, split into its per-latitude and per-longitude halves. A point's x is a * (k(lat) * sin
+ * det_math.polar_stereographic (PROJ's stere, lat_0 = +-90 with lat_ts), operation for operation, split into its per-latitude and per-longitude halves. A point's x is a * (k(lat) * sin
  * lam), its y a * (-k(lat) * cos lam), where k is `rowK` and (sin lam, cos lam) is `colSinCos`.
  * @param {{lat0: number, latTs: number, lon0: number}} proj
  */
 export function polarStereographic({ lat0, latTs, lon0 }) {
   const south = lat0 < 0;
-  const phits = Math.abs(latTs * RADIANS_PER_DEGREE);
-  let t = Math.sin(phits);
-  let akm1 = Math.cos(phits) / tsfn(phits, t);
-  t *= E;
-  akm1 /= Math.sqrt(1 - t * t);
-  const lam0 = lon0 * RADIANS_PER_DEGREE;
+  const phits = Math.abs(latTs * RAD);
+  const [sinTs, cosTs] = sincos(phits);
+  const t = sinTs * E;
+  const akm1 = cosTs / tsfn(phits) / Math.sqrt(1.0 - t * t);
+  const lam0 = lon0 * RAD;
   return {
     rowK(latDeg) {
-      let phi = latDeg * RADIANS_PER_DEGREE;
-      let sinphi = Math.sin(phi);
-      if (south) {
-        phi = -phi;
-        sinphi = -sinphi;
-      }
-      return Math.abs(phi - HALF_PI) < 1e-15 ? 0 : akm1 * tsfn(phi, sinphi);
+      const phi = south ? -(latDeg * RAD) : latDeg * RAD;
+      return phi >= 0 ? akm1 * tsfn(phi) : NaN; // the other hemisphere: no point is near
     },
     colSinCos(lonDeg) {
-      const lam = adjlon(lonDeg * RADIANS_PER_DEGREE - lam0);
-      const c = Math.cos(lam);
-      return [Math.sin(lam), south ? -c : c];
+      const [s, c] = sincos(wrapLon(lonDeg * RAD - lam0));
+      return [s, south ? -c : c];
     },
-    /** [x, y] in metres, as rasterio.warp.transform('EPSG:4326', crs, ...) gives them. */
+    /** [x, y] in metres, as det_math.polar_stereographic gives them. */
     forward(lonDeg, latDeg) {
       const k = this.rowK(latDeg);
       const [s, c] = this.colSinCos(lonDeg);
@@ -123,8 +116,7 @@ function placePoints(u, v, region) {
   const proj = polarStereographic(region.proj);
   const { x0, y0, dx, dy, rows, cols } = region;
   const k = new Float64Array(ny), sn = new Float64Array(nx), cs = new Float64Array(nx);
-  // earth_ice (shared with the map tiles) takes the row's latitude from numpy's arctan / sinh, not det_math
-  for (let j = 0; j < ny; j++) k[j] = proj.rowK(Math.atan(Math.sinh(Math.PI * (1 - 2 * v[j]))) * DEGREES_PER_RADIAN);
+  for (let j = 0; j < ny; j++) k[j] = proj.rowK(mercLat(v[j])); // ice_at(det=True)
   for (let i = 0; i < nx; i++) [sn[i], cs[i]] = proj.colSinCos(u[i] * 360.0 - 180.0);
   const r = new Float64Array(ny * nx), c = new Float64Array(ny * nx), near = new Uint8Array(ny * nx);
   let rMin = Infinity, cMin = Infinity, any = false;

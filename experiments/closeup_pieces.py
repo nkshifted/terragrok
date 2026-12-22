@@ -383,6 +383,8 @@ def cut_ice(out_dir: Path, grids=None, chunk: int = ICE_CHUNK) -> dict[str, dict
         want = f"+proj=stere +lat_0={proj['lat0']} +lat_ts={proj['latTs']} +lon_0={proj['lon0']} +x_0=0 +y_0=0 +datum=WGS84"
         if not CRS.from_string(g.crs).to_proj4().startswith(want):
             raise ValueError(f"{g.crs} is not {want}: ice.js projects with these parameters")
+        if earth_ice.STERE[g.crs] != {"lat0": proj["lat0"], "lat_ts": proj["latTs"], "lon0": proj["lon0"]}:
+            raise ValueError(f"earth_ice.STERE[{g.crs!r}] is not {proj}")
         rows, cols = g.mask.shape
         folder = out_dir / "ice" / name
         folder.mkdir(parents=True, exist_ok=True)

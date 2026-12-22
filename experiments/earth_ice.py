@@ -29,6 +29,7 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import det_math  # noqa: E402
 from earth_grid import EARTH_CIRCUMFERENCE_M, GRID, WORLD_SPAN_M  # noqa: E402
 from paths import OUT_DIR  # noqa: E402
 
@@ -45,6 +46,8 @@ FILES = (
 # Ellesmere's coast, and there it covers a point (cover >= 0.5) only through sea cells, so a covered
 # point is baked as sea and the land beside it is the summer rule's. (Its sea stays covered, so the
 # source's sea-ice slabs in Nares Strait are still made sea.)
+# Each grid's `stere` parameters, for det_math.polar_stereographic (closeup_pieces checks them against the CRS)
+STERE = {"EPSG:3413": {"lat0": 90, "lat_ts": 70, "lon0": -45}, "EPSG:3031": {"lat0": -90, "lat_ts": -71, "lon0": 0}}
 GREENLAND_HOME = ((-40.0, 72.0),)  # (lon, lat) on Greenland: the ice sheet
 
 MASK_OCEAN = 0
@@ -138,9 +141,20 @@ def _lat_range(grid: IceGrid) -> tuple[float, float]:
     return out
 
 
-def sample_grid(grid: IceGrid, lon: np.ndarray, lat: np.ndarray) -> IceSample:
-    """Cubic B-spline read of one grid at points (any shape). Pure: only the window the points touch is read."""
+def _project(crs: str, lon: np.ndarray, lat: np.ndarray, det: bool) -> tuple[np.ndarray, np.ndarray]:
+    """lon/lat points in the grid's metres: rasterio's (PROJ, on the platform's maths), or with `det`
+    det_math's, which the browser's close-up bake repeats bit for bit (they agree to a nanometre)."""
+    if det:
+        return det_math.polar_stereographic(lon, lat, **STERE[crs])
     from rasterio.warp import transform
+
+    xs, ys = transform("EPSG:4326", crs, lon.tolist(), lat.tolist())
+    return np.asarray(xs), np.asarray(ys)
+
+
+def sample_grid(grid: IceGrid, lon: np.ndarray, lat: np.ndarray, det: bool = False) -> IceSample:
+    """Cubic B-spline read of one grid at points (any shape). Pure: only the window the points touch is
+    read. `det`: project with det_math (see `_project`)."""
     from scipy.ndimage import map_coordinates
 
     lon, lat = np.asarray(lon, dtype=np.float64), np.asarray(lat, dtype=np.float64)
@@ -150,9 +164,9 @@ def sample_grid(grid: IceGrid, lon: np.ndarray, lat: np.ndarray) -> IceSample:
     cand = np.nonzero((lat.ravel() >= lat_lo) & (lat.ravel() <= lat_hi))[0]
     if len(cand) == 0:
         return out
-    xs, ys = transform("EPSG:4326", grid.crs, lon.ravel()[cand].tolist(), lat.ravel()[cand].tolist())
-    r = (np.asarray(ys) - grid.y0) / grid.dy
-    c = (np.asarray(xs) - grid.x0) / grid.dx
+    xs, ys = _project(grid.crs, lon.ravel()[cand], lat.ravel()[cand], det)
+    r = (ys - grid.y0) / grid.dy
+    c = (xs - grid.x0) / grid.dx
     rows, cols = grid.mask.shape
     # Points READ_REACH cells or more outside the grid have nothing to read (and would make a huge window)
     near = (r > -READ_REACH) & (r < rows - 1 + READ_REACH) & (c > -READ_REACH) & (c < cols - 1 + READ_REACH)
@@ -224,20 +238,21 @@ def _combine(parts: list[IceSample]) -> IceSample:
     return out
 
 
-def ice_at_lonlat(lon: np.ndarray, lat: np.ndarray, grids: list[IceGrid] | None = None) -> IceSample | None:
+def ice_at_lonlat(lon: np.ndarray, lat: np.ndarray, grids: list[IceGrid] | None = None, det: bool = False) -> IceSample | None:
     """What BedMachine says at each point (any shape), or None when it speaks for none of them."""
     grids = load_grids() if grids is None else grids
-    s = _combine([sample_grid(g, lon, lat) for g in grids])
+    s = _combine([sample_grid(g, lon, lat, det) for g in grids])
     return s if bool((s.cover > 0).any()) else None
 
 
-def ice_at(u: np.ndarray, v: np.ndarray, grids: list[IceGrid] | None = None) -> IceSample | None:
+def ice_at(u: np.ndarray, v: np.ndarray, grids: list[IceGrid] | None = None, det: bool = False) -> IceSample | None:
     """The same for the grid u (columns) x v (rows), Mercator 0..1: arrays of shape len(v) x len(u),
-    or None when no point has cover. A function of position alone, so two tiles agree on a shared pixel."""
+    or None when no point has cover. A function of position alone, so two tiles agree on a shared pixel.
+    `det`: latitudes and projection from det_math, as the close-ups need (the map tiles keep the platform's)."""
     u, v = np.asarray(u, dtype=np.float64), np.asarray(v, dtype=np.float64)
     lon = np.broadcast_to(u[None, :] * 360.0 - 180.0, (len(v), len(u)))
-    lat = np.degrees(np.arctan(np.sinh(np.pi * (1.0 - 2.0 * v))))[:, None] * np.ones((1, len(u)))
-    return ice_at_lonlat(lon, lat, grids)
+    rows = det_math.merc_lat(v) if det else np.degrees(np.arctan(np.sinh(np.pi * (1.0 - 2.0 * v))))
+    return ice_at_lonlat(lon, rows[:, None] * np.ones((1, len(u))), grids, det)
 
 
 def relief_grid(v: np.ndarray, s: IceSample | None, v_scale: float) -> np.ndarray | None:

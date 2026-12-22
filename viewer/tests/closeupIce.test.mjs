@@ -24,7 +24,17 @@ function compare(a, b) {
   return { max, differ };
 }
 
-test('polarStereographic projects as rasterio does, to a nanometre', () => {
+test('polarStereographic is det_math.polar_stereographic, bit for bit', () => {
+  for (const region of ['greenland', 'antarctica']) {
+    const p = fx.proj[region];
+    const proj = polarStereographic(fx[region].meta.proj);
+    for (let i = 0; i < p.lon.length; i++) {
+      assert.deepEqual(proj.forward(p.lon[i], p.lat[i]), [p.detX[i], p.detY[i]], `${region} ${p.lon[i]} ${p.lat[i]}`);
+    }
+  }
+});
+
+test('polarStereographic projects as rasterio does, to tens of nanometres', () => {
   for (const region of ['greenland', 'antarctica']) {
     const p = fx.proj[region];
     const proj = polarStereographic(fx[region].meta.proj);
@@ -33,7 +43,7 @@ test('polarStereographic projects as rasterio does, to a nanometre', () => {
       const [x, y] = proj.forward(p.lon[i], p.lat[i]);
       max = Math.max(max, Math.abs(x - p.x[i]), Math.abs(y - p.y[i]));
     }
-    assert.ok(max < 1e-8, `${region}: off by ${max} m`);
+    assert.ok(max < 2e-8, `${region}: off by ${max} m`);
   }
 });
 
