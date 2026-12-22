@@ -2255,7 +2255,7 @@ async function boot() {
     // Earth only: the panel is Earth's menu
     document.title = 'TerraGrok Earth';
     document.getElementById('brand-title').textContent = 'TerraGrok Earth';
-    document.getElementById('planet-subtitle').textContent = 'Click anywhere on land to explore it';
+    document.getElementById('planet-subtitle').textContent = 'Click on land, or on the polar seas, to explore';
   }
   // Before anything is revealed, so the view not chosen never shows
   document.body.classList.toggle('earth-view', view === 'earth');

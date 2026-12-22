@@ -3,7 +3,7 @@ import { test } from 'node:test';
 
 import { frameOf, polarTileId } from '../src/earthFrame.js';
 import { earthTileAt, earthTileId, lonLatToMerc } from '../src/earthGrid.js';
-import { atPole, carryAcross, carryAzimuth, switchManifestOf, switchTarget, trueNorthYaw } from '../src/mapSwitch.js';
+import { atPole, carryAcross, carryAzimuth, startTileFor, switchManifestOf, switchTarget, trueNorthYaw } from '../src/mapSwitch.js';
 
 const near = (a, b, tol, what = '') => assert.ok(Math.abs(a - b) <= tol, `${what} ${a} != ${b}`);
 const lonDiff = (a, b) => ((((a - b + 180) % 360) + 360) % 360) - 180;
@@ -219,4 +219,38 @@ test('switchManifestOf: the baked Mercator tiles as "gi,gj"; junk reads as nothi
     assert.equal(j.mercBaked.size, 0);
     assert.deepEqual(j.polar, {});
   }
+});
+
+const startManifest = switchManifestOf({
+  tiles: [[30, 5], [3, 4], [40, 20]],
+  polar: { n: { grid: 35, tiles: [[17, 17], [16, 25]] }, s: { grid: 35, tiles: [[17, 17], [16, 18]] } },
+});
+
+test('startTileFor: a baked place opens its own tile', () => {
+  assert.equal(startTileFor(-90, 0, startManifest), 'earth_s_x17_y17');
+  assert.equal(startTileFor(89.9, 10, startManifest), 'earth_n_x17_y17');
+  const mid = mercMeta(40, 20);
+  const at = frameOf(mid).toLatLon(0, 0);
+  assert.equal(startTileFor(at.lat, at.lon, startManifest), mid.id);
+});
+
+test('startTileFor: open water past 83 degrees opens from the pole tile, all the way round', () => {
+  for (const lat of [83.2, 84.5, 86, 88.5]) {
+    for (const lon of [-180, -120, -45, 60, 150, 179.9]) {
+      assert.equal(startTileFor(lat, lon, startManifest), 'earth_n_x17_y17', `${lat} ${lon}`);
+    }
+  }
+});
+
+test('startTileFor: open water from 80 to 83 degrees opens from the nearest baked tile', () => {
+  const at = frameOf(mercMeta(33, 6)).toLatLon(0, 0);
+  assert.ok(at.lat > 80 && at.lat < 83);
+  assert.equal(startTileFor(at.lat, at.lon, startManifest), earthTileId(30, 5));
+  assert.equal(startTileFor(82.5, 179, startManifest), earthTileId(3, 4)); // across the date line
+});
+
+test('startTileFor: open sea elsewhere, or a map the manifest does not list, has no start', () => {
+  assert.equal(startTileFor(30, -40, startManifest), null);
+  assert.equal(startTileFor(79, 0, startManifest), null);
+  assert.equal(startTileFor(88, 0, switchManifestOf({ tiles: [[3, 4]] })), null);
 });

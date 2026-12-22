@@ -60,7 +60,7 @@ import {
 import { MINIMAP_WIDTHS_M, clampZoom, createMinimap, loadMinimapSettings, saveMinimapSettings, zoomButtons } from './minimap.js';
 import { earthTileFor, frameOf } from './earthFrame.js';
 import { createPoleMarker, disposePoleMarker, poleMarkerPlacement } from './poleMarker.js';
-import { atPole, carryAcross, carryAzimuth, switchManifestOf, switchTarget, trueNorthYaw } from './mapSwitch.js';
+import { atPole, carryAcross, carryAzimuth, startTileFor, switchManifestOf, switchTarget, trueNorthYaw } from './mapSwitch.js';
 import { groundMetresPerUnit, loadScaleUnits, niceScale, saveScaleUnits } from './scaleBar.js';
 import { formatElevation, formatTemperature, loadChoice, saveChoice } from './units.js';
 
@@ -2121,6 +2121,37 @@ function checkMapSwitch() {
 /** Let the browser draw a frame between pieces of preparation. */
 const nextTask = () => new Promise((resolve) => window.setTimeout(resolve, 0));
 
+/** What swapWorld needs, made off the frame it runs on: the tiles around (x, z) of a home
+ *  tile's map, and their stitched atlas. */
+async function prepareSwap(data, rock, { x, z }) {
+  const home = { heights: data.heights, masks: data.masks, climate: data.climate, rock, rivers: data.splines, lakes: data.lakes };
+  const staged = await tileStream.prepare(data.meta, home, { x, z });
+  await nextTask();
+  const meanClimate = meanClimateOf(data.climate);
+  const stitched = stitchAtlas(staged.win, data.meta.worldSpan, meanClimate);
+  await nextTask();
+  return { rock, home, staged, stitched, meanClimate };
+}
+
+/** On the world just opened, start at a place outside its home tile: open sea has no files of
+ *  its own, so it is opened from a baked tile (mapSwitch.startTileFor). */
+async function startAwayFromHome({ x, z }) {
+  const data = world;
+  const swap = await prepareSwap(data, data.rock, { x, z });
+  if (world !== data) return; // another world was opened meanwhile
+  swapWorld(data.meta.id, data, {
+    ...swap,
+    place: () => {
+      player.pos.x = x;
+      player.pos.z = z;
+      camRig.dioramaCenter.x = x;
+      camRig.dioramaCenter.z = z;
+      return 0;
+    },
+  });
+  relocateExplorerTo(x, z); // now that its ground is there: the height to stand or float at
+}
+
 /**
  * Get everything ready off the frame the switch happens on: the new home tile, the tiles
  * around the explorer on the new map, and the stitched atlas. Then swap.
@@ -2129,19 +2160,13 @@ async function switchMap(target) {
   const fromMeta = world.meta;
   const t0 = performance.now();
   const data = await fetchWorldData(target.worldId);
-  const rock = rockOf(data.meta, data.rockBuf);
-  const home = { heights: data.heights, masks: data.masks, climate: data.climate, rock, rivers: data.splines, lakes: data.lakes };
-  const staged = await tileStream.prepare(data.meta, home, { x: target.x, z: target.z });
-  await nextTask();
-  const meanClimate = meanClimateOf(data.climate);
-  const stitched = stitchAtlas(staged.win, data.meta.worldSpan, meanClimate);
-  await nextTask();
+  const swap = await prepareSwap(data, rockOf(data.meta, data.rockBuf), target);
   // Another world was opened meanwhile, or the explorer turned back short of the line
   if (world?.meta !== fromMeta || !atlas) return;
   const f = switchFocus();
   if (!switchTarget(fromMeta, f.x, f.z, 0, switchManifest)) return;
   const t1 = performance.now();
-  swapWorld(target.worldId, data, { rock, home, staged, stitched, meanClimate, place: () => carryExplorer(fromMeta, data.meta) });
+  swapWorld(target.worldId, data, { ...swap, place: () => carryExplorer(fromMeta, data.meta) });
   console.info(
     `[map-switch] ${fromMeta.id} -> ${target.worldId}: ready in ${(t1 - t0).toFixed(0)} ms, swapped in ${(performance.now() - t1).toFixed(0)} ms`
   );
@@ -3570,10 +3595,13 @@ async function init() {
   // An Earth link can name the place inside the tile to start at: &at=lat,lon
   const at = (new URLSearchParams(window.location.search).get('at') || '').split(',').map(Number);
   if (world?.meta?.earth && at.length === 2 && at.every(Number.isFinite)) {
-    // Inside this tile, whichever map it is on (a Mercator tile reaches past the polar switch)
+    // On whichever map this tile is (a Mercator tile reaches past the polar switch)
     const p = worldXZAt(at[0], at[1]);
     const half = EARTH_WORLD_SPAN / 2;
     if (p && Math.abs(p.x) <= half && Math.abs(p.z) <= half) relocateExplorerTo(p.x, p.z);
+    else if (p) {
+      await startAwayFromHome(p).catch((err) => console.warn('[start] could not start at', at.join(','), err.message));
+    }
   } else if (world?.meta?.closeup && at.length === 2 && at.every(Number.isFinite)) {
     const c = world.meta.closeup;
     const p = closeupXZ({ lat: c.latDeg, lon: c.lonDeg, km: c.km }, at[0], at[1]);
@@ -3631,12 +3659,13 @@ async function goToLatLon(lat, lon) {
   const baked = await fetch(worldsUrl(`${tile.id}.json`), { method: 'HEAD', cache: 'no-store' })
     .then((r) => r.ok && (r.headers.get('content-type') || '').includes('json'))
     .catch(() => false);
-  if (!baked) {
+  const id = baked ? tile.id : switchManifest && startTileFor(lat, lon, switchManifest);
+  if (!id) {
     status.textContent = 'That is open sea: there is no ground to stand on.';
     return;
   }
   const view = state.camMode === 'diorama' ? '&view=iso' : '';
-  window.location.href = `/index.html?world=${tile.id}&at=${lat.toFixed(5)},${lon.toFixed(5)}${view}`;
+  window.location.href = `/index.html?world=${id}&at=${lat.toFixed(5)},${lon.toFixed(5)}${view}`;
 }
 
 // On Earth, offer the close-up of where the explorer stands, if there is one; inside a

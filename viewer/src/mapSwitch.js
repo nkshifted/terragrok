@@ -69,6 +69,28 @@ function nearestBaked(gi, gj, baked) {
   return best;
 }
 
+/** Poleward of this, open water can be opened from the globe or by "Go to", not only land. */
+export const SEA_START_LAT_DEG = 80;
+
+/**
+ * The id of the baked tile to open the explorer on for a place (`&at=` then names the place, which
+ * may be outside that tile), or null where there is nowhere to start. `manifest` is
+ * switchManifestOf's. A baked place opens its own tile. Open sea has no files, so near the poles
+ * it opens from a baked home: the pole's tile on a polar map, the nearest baked one on Mercator.
+ */
+export function startTileFor(lat, lon, { mercBaked, polar }) {
+  const t = earthTileFor(lat, lon);
+  if (t.kind !== 'merc') {
+    const list = polar[t.kind]?.tiles;
+    if (!list) return null;
+    return list.some(([i, j]) => i === t.i && j === t.j) ? t.id : polarTileId(t.kind, POLE_TILE, POLE_TILE);
+  }
+  if (mercBaked.has(`${t.i},${t.j}`)) return t.id;
+  if (Math.abs(lat) < SEA_START_LAT_DEG || mercBaked.size === 0) return null;
+  const { gi, gj } = nearestBaked(t.i, t.j, mercBaked);
+  return earthTileId(gi, gj);
+}
+
 /**
  * Where the switch takes the explorer standing at (x, z) facing `yaw` on `meta`'s map, or null
  * while it stays: Mercator -> polar poleward of 83.05°, polar -> Mercator equatorward of 82.95°.

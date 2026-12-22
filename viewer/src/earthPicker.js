@@ -4,14 +4,15 @@
 import * as THREE from 'three';
 import { EARTH_GRID, EARTH_PLACES, earthTileAt, formatLatLon, lonLatToMerc, mercToLonLat } from './earthGrid.js';
 import { earthTileFor, polarLonLatToXZ } from './earthFrame.js';
+import { startTileFor, switchManifestOf } from './mapSwitch.js';
 import { worldsUrl } from './worldsUrl.js';
 import { deleteLocal, listLocal, mergeCloseupLists } from './localCloseups.js';
 
 const VIEW_KEY = 'terragrok.earthView';
 const DEG = Math.PI / 180;
 
-function explorerUrl(tile, lat, lon) {
-  return `/index.html?world=${tile.id}&at=${lat.toFixed(4)},${lon.toFixed(4)}`;
+function explorerUrl(id, lat, lon) {
+  return `/index.html?world=${id}&at=${lat.toFixed(4)},${lon.toFixed(4)}`;
 }
 
 // ---- Polar caps (pure: the tests run these under node) ----
@@ -48,17 +49,6 @@ export function pickTile(lat, lon) {
   if (t.kind !== 'merc') return t;
   const { u, v } = lonLatToMerc(lon, lat);
   return { ...earthTileAt(Math.min(u, 0.999999), Math.min(v, 0.999999)), kind: 'merc' };
-}
-
-/** Whether a tile is baked, from the manifest: its "tiles" (Mercator) and "polar" keys. */
-export function bakedTest(manifest) {
-  const merc = new Set((manifest.tiles ?? []).map(([gi, gj]) => gj * EARTH_GRID + gi));
-  const polar = {};
-  for (const pole of ['n', 's']) polar[pole] = new Set((manifest.polar?.[pole]?.tiles ?? []).map(([i, j]) => `${i},${j}`));
-  return (t) => {
-    if (t.kind === 'n' || t.kind === 's') return polar[t.kind].has(`${t.i},${t.j}`);
-    return merc.has(t.gj * EARTH_GRID + t.gi);
-  };
 }
 
 // The map image is the Mercator square, so the sphere's shader finds each point's latitude and
@@ -150,7 +140,7 @@ function dirFromLatLon(lat, lon) {
 /**
  * The draggable globe. `onHover(place | null)` and `onPick(place)` get {lat, lon, u, v, tile}.
  */
-function createGlobe(canvas, imageUrl, capUrls, { tileState, onHover, onPick }) {
+function createGlobe(canvas, imageUrl, capUrls, { canOpen, onHover, onPick }) {
   const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true });
   renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
   const scene = new THREE.Scene();
@@ -231,7 +221,7 @@ function createGlobe(canvas, imageUrl, capUrls, { tileState, onHover, onPick }) 
   function hover(place) {
     const h = uniforms.uHover.value;
     // No outline on a polar tile: the shader's outlines follow the Mercator grid
-    if (place && place.tile.kind === 'merc') h.set(place.tile.gi, place.tile.gj, tileState(place.tile) ? 1 : 2);
+    if (place && place.tile.kind === 'merc') h.set(place.tile.gi, place.tile.gj, canOpen(place) ? 1 : 2);
     else h.z = 0;
     dirty = true;
     onHover(place);
@@ -328,16 +318,18 @@ export function setupEarthView({ onBack = null, developerHints = true, serverClo
   const readout = document.getElementById('earth-readout');
   const places = document.getElementById('earth-places');
 
-  let isBaked = null; // set once the manifest is in
-  let idleText = 'Click anywhere on land to explore it.';
+  // (place) => the id of the tile to open the explorer on, or null: set once the manifest is in
+  let startIdOf = null;
+  let idleText = 'Click on land, or on the polar seas, to explore.';
   const describe = (place) => {
     readout.textContent =
-      place && isBaked
-        ? `${formatLatLon(place.lat, place.lon)} · ${isBaked(place.tile) ? 'click to explore' : 'open sea'}`
+      place && startIdOf
+        ? `${formatLatLon(place.lat, place.lon)} · ${startIdOf(place) ? 'click to explore' : 'open sea'}`
         : idleText;
   };
   const go = (place) => {
-    if (isBaked?.(place.tile)) window.location.href = explorerUrl(place.tile, place.lat, place.lon);
+    const id = startIdOf?.(place);
+    if (id) window.location.href = explorerUrl(id, place.lat, place.lon);
   };
 
   // ---- Globe (made the first time it is shown) ----
@@ -350,10 +342,10 @@ export function setupEarthView({ onBack = null, developerHints = true, serverClo
     map.classList.toggle('globe', mode === 'globe');
     document.querySelectorAll('[data-earth-view]').forEach((b) => b.classList.toggle('active', b.dataset.earthView === mode));
     describe(null);
-    if (mode === 'globe' && shown && isBaked) {
+    if (mode === 'globe' && shown && startIdOf) {
       if (!globe) {
         const caps = { n: worldsUrl('earth_overview_n.jpg'), s: worldsUrl('earth_overview_s.jpg') };
-        globe = createGlobe(canvas, overview.src, caps, { tileState: isBaked, onHover: describe, onPick: go });
+        globe = createGlobe(canvas, overview.src, caps, { canOpen: startIdOf, onHover: describe, onPick: go });
         if (pinAt) {
           globe.setPin(pinAt.lat, pinAt.lon);
           globe.lookAt(pinAt.lat, pinAt.lon);
@@ -412,7 +404,7 @@ export function setupEarthView({ onBack = null, developerHints = true, serverClo
 
   // Coming back from exploring Earth (?earth=lat,lon): a pin where the explorer was
   const backAt = new URLSearchParams(window.location.search).get('earth');
-  let resumeTile = null;
+  let resumeAt = null;
   if (backAt != null) {
     const [lat, lon] = backAt.split(',').map(Number);
     if (Number.isFinite(lat) && Number.isFinite(lon)) {
@@ -422,8 +414,8 @@ export function setupEarthView({ onBack = null, developerHints = true, serverClo
       pin.style.left = `${u * 100}%`;
       pin.style.top = `${v * 100}%`;
       pin.style.display = 'block';
-      idleText = `You were at ${formatLatLon(lat, lon)}. Click anywhere on land to explore it.`;
-      resumeTile = { tile: pickTile(lat, lon), lat, lon };
+      idleText = `You were at ${formatLatLon(lat, lon)}. Click on land, or on the polar seas, to explore.`;
+      resumeAt = { lat, lon };
     }
   }
   describe(null);
@@ -445,14 +437,15 @@ export function setupEarthView({ onBack = null, developerHints = true, serverClo
       }
       return;
     }
-    const bakedTile = bakedTest(manifest);
-    isBaked = bakedTile;
+    const starts = switchManifestOf(manifest);
+    startIdOf = (place) => startTileFor(place.lat, place.lon, starts);
     syncMap(); // the globe can be made now
 
     // The way back to the spot the explorer was at
     const resume = document.getElementById('earth-resume');
-    if (resumeTile && resume && bakedTile(resumeTile.tile)) {
-      resume.href = explorerUrl(resumeTile.tile, resumeTile.lat, resumeTile.lon);
+    const resumeId = resumeAt && startIdOf(resumeAt);
+    if (resume && resumeId) {
+      resume.href = explorerUrl(resumeId, resumeAt.lat, resumeAt.lon);
       resume.hidden = false;
     }
 
@@ -469,7 +462,7 @@ export function setupEarthView({ onBack = null, developerHints = true, serverClo
       marker.style.display = 'block';
       marker.style.left = `${p.tile.gi * cell}%`;
       marker.style.top = `${p.tile.gj * cell}%`;
-      marker.classList.toggle('sea', !bakedTile(p.tile));
+      marker.classList.toggle('sea', !startIdOf(p));
       describe(p);
     });
     flat.addEventListener('mouseleave', () => {
@@ -479,13 +472,12 @@ export function setupEarthView({ onBack = null, developerHints = true, serverClo
     flat.addEventListener('click', (ev) => go(flatPlace(ev)));
 
     for (const [name, lat, lon] of EARTH_PLACES) {
-      const { u, v } = lonLatToMerc(lon, lat);
-      const tile = earthTileAt(u, v);
-      if (!bakedTile(tile)) continue;
+      const id = startIdOf({ lat, lon });
+      if (!id) continue;
       const a = document.createElement('a');
       a.className = 'earth-place';
       a.textContent = name;
-      a.href = explorerUrl(tile, lat, lon);
+      a.href = explorerUrl(id, lat, lon);
       places.appendChild(a);
     }
 

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { CAP_EDGE_LAT_DEG, CAP_K, bakedTest, capUV, pickTile, tipLat } from '../src/earthPicker.js';
+import { CAP_EDGE_LAT_DEG, CAP_K, capUV, pickTile, tipLat } from '../src/earthPicker.js';
 
 const near = (a, b, tol, what = '') => assert.ok(Math.abs(a - b) <= tol, `${what} ${a} != ${b}`);
 
@@ -77,19 +77,4 @@ test('pickTile: a polar tile poleward of 83 degrees, Mercator otherwise', () => 
   assert.equal(m.kind, 'merc');
   assert.ok(Number.isInteger(m.gi) && Number.isInteger(m.gj));
   assert.match(m.id, /^earth_x\d+_y\d+$/);
-});
-
-test('bakedTest: Mercator tiles from "tiles", polar tiles from "polar"', () => {
-  const manifest = {
-    tiles: [[3, 4]],
-    polar: { n: { grid: 35, tiles: [[17, 17]] }, s: { grid: 35, tiles: [[17, 17], [16, 18]] } },
-  };
-  const baked = bakedTest(manifest);
-  assert.equal(baked({ gi: 3, gj: 4 }), true);
-  assert.equal(baked({ gi: 4, gj: 3 }), false);
-  assert.equal(baked({ kind: 's', i: 16, j: 18 }), true);
-  assert.equal(baked({ kind: 'n', i: 16, j: 18 }), false);
-  assert.equal(baked(pickTile(-90, 0)), true);
-  // A manifest from before the polar maps: no polar tile is baked
-  assert.equal(bakedTest({ tiles: [[3, 4]] })({ kind: 'n', i: 17, j: 17 }), false);
 });
