@@ -30,7 +30,8 @@ import {
 } from './earthGrid.js';
 import { CHARACTER_PRESETS, createCharacter } from './character.js';
 import { createVehicles } from './vehicles.js';
-import { LAKE_SWIM_DEPTH, NOT_SEA_MASK, VEHICLES, decayCarry, seaDepthMetres } from './vehiclePhysics.js';
+import { LAKE_SWIM_DEPTH, NOT_SEA_MASK, VEHICLES, WALK_SPEED, decayCarry, seaDepthMetres } from './vehiclePhysics.js';
+import { fallsOffIce, stopsAtWall, wallBetween, wallDepth, wallHeight } from './iceFront.js';
 import {
   buildSeamAtlas,
   sampleAtlasClimate,
@@ -40,6 +41,7 @@ import {
   seamOffsetAt,
   tileAt,
   tileKey,
+  wallSideAt,
 } from './seamAtlas.js';
 import { readoutReliefFactor, reliefConstants } from './earthRelief.js';
 import {
@@ -250,6 +252,10 @@ const groundTerrain = {
   river: (x, z) => sampleMasks(x, z).river,
   move: (x, z, nx, nz) => resolveWalk(x, z, nx, nz),
   seaMetresPerUnit: () => seaMetresPerUnit(world?.meta) / (state.vScale || 1),
+  // By an ice wall: boats stay off its foot, and no slope is read across it
+  obstacle: (x, z) => wallDepth(atlas, x, z),
+  footing: (x, z, fromX, fromZ) =>
+    wallBetween(atlas, x, z, fromX, fromZ) ? sampleHeight(fromX, fromZ) : sampleHeight(x, z),
 };
 const vehicles = createVehicles({ scene, terrain: groundTerrain });
 
@@ -1652,8 +1658,9 @@ function updatePropsTransformAll() {
 
 function sampleSlopeDeg(x, z) {
   const eps = 3.5;
-  const hx = (sampleHeight(x + eps, z) - sampleHeight(x - eps, z)) / (2 * eps);
-  const hz = (sampleHeight(x, z + eps) - sampleHeight(x, z - eps)) / (2 * eps);
+  const at = (px, pz) => groundTerrain.footing(px, pz, x, z);
+  const hx = (at(x + eps, z) - at(x - eps, z)) / (2 * eps);
+  const hz = (at(x, z + eps) - at(x, z - eps)) / (2 * eps);
   return THREE.MathUtils.radToDeg(Math.atan(Math.hypot(hx, hz)));
 }
 
@@ -2836,7 +2843,19 @@ function updateMovement(dt) {
     camera.lookAt(eye.clone().add(lookDir));
   } else {
     const target = new THREE.Vector3(player.pos.x, player.pos.y + 4.2, player.pos.z);
-    const dist = Math.max(camRig.dist, vehicles.viewDistance); // a ship needs more room than a person
+    let dist = Math.max(camRig.dist, vehicles.viewDistance); // a ship needs more room than a person
+    // On the sea by an ice wall, come nearer rather than jump to the top of the wall behind. The
+    // whole line of sight is looked along: a camera far inland is past where the wall is known
+    const atSea = wallSideAt(atlas, player.pos.x, player.pos.z) === 'sea';
+    const inWall = () => {
+      for (let d = dist; d > 0; d -= 3) {
+        const x = target.x + Math.sin(camRig.yaw) * Math.cos(camRig.pitch) * d;
+        const z = target.z + Math.cos(camRig.yaw) * Math.cos(camRig.pitch) * d;
+        if (target.y + Math.sin(camRig.pitch) * d < wallHeight(atlas, x, z) * state.vScale) return true;
+      }
+      return false;
+    };
+    while (atSea && dist > 6 && inWall()) dist = Math.max(6, dist - 2);
     const hDist = Math.cos(camRig.pitch) * dist;
     const vDist = Math.sin(camRig.pitch) * dist;
     const camPos = new THREE.Vector3(
@@ -2851,7 +2870,19 @@ function updateMovement(dt) {
   }
 }
 
+/** One step on foot: resolveWalk, but from the water not up an ice wall; along it if one can. */
+function footStep(nextX, nextZ) {
+  const { x, z } = player.pos;
+  // The sea's surface is as low as a swimmer is measured from
+  const y = Math.max(player.pos.y, 0);
+  for (const [tx, tz] of [[nextX, nextZ], [nextX, z], [x, nextZ]]) {
+    if (!stopsAtWall(atlas, x, z, tx, tz, y, state.vScale)) return resolveWalk(x, z, tx, tz);
+  }
+  return { x, z, blocked: false };
+}
+
 function updateOnFoot(dt, forwardInput, rightInput, sprint) {
+  const fromSide = wallSideAt(atlas, player.pos.x, player.pos.z);
   const slopeDeg = sampleSlopeDeg(player.pos.x, player.pos.z);
   const m = sampleMasks(player.pos.x, player.pos.z);
   const groundY = sampleHeight(player.pos.x, player.pos.z);
@@ -2877,7 +2908,7 @@ function updateOnFoot(dt, forwardInput, rightInput, sprint) {
     move.addScaledVector(camFwd, forwardInput).addScaledVector(camRight, rightInput).normalize();
     const nextX = player.pos.x + move.x * speed * dt;
     const nextZ = player.pos.z + move.z * speed * dt;
-    const step = resolveWalk(player.pos.x, player.pos.z, nextX, nextZ);
+    const step = footStep(nextX, nextZ);
     hitMapEdge = step.blocked;
     player.pos.x = step.x;
     player.pos.z = step.z;
@@ -2898,13 +2929,24 @@ function updateOnFoot(dt, forwardInput, rightInput, sprint) {
     player.velY = 22;
     player.grounded = false;
   }
+  // Off the top of an ice wall: a fall, carried forward clear of the face drawn out to sea
+  const drop = {
+    fromSide,
+    toSide: wallSideAt(atlas, player.pos.x, player.pos.z),
+    y: player.pos.y / state.vScale,
+    floorY: Math.max(floorY, 0) / state.vScale,
+  };
+  if (player.grounded && fallsOffIce(drop)) {
+    player.grounded = false;
+    player.velY = 0;
+    player.carry = WALK_SPEED;
+    player.carryHeading = player.yaw;
+  }
   // Let go of a glider in the air: still flying forward, slowing until the fall is straight down
   if (!player.grounded && player.carry > 0) {
     const next = decayCarry(player.carry, dt);
     const dist = ((player.carry + next) / 2) * dt;
-    const step = resolveWalk(
-      player.pos.x,
-      player.pos.z,
+    const step = footStep(
       player.pos.x + Math.sin(player.carryHeading) * dist,
       player.pos.z + Math.cos(player.carryHeading) * dist
     );

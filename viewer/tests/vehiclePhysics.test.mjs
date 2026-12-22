@@ -437,3 +437,28 @@ test('forward momentum after leaving a glider dies away, then stops', async () =
   assert.equal(decayCarry(0, DT), 0);
   assert.equal(decayCarry(10, 0), 10);
 });
+
+// Open water, with something a boat may not enter east of x = 20 (iceFront.js's wall foot)
+const FOOTED = { ...world(() => -5), obstacle: (x) => Math.max(0, x - 20) };
+
+test('a boat stops at an obstacle, and can leave one it is in', () => {
+  for (const kind of ['boat', 'canoe']) {
+    const s = run(createVehicleState(kind, 0, 0, EAST, FOOTED), FOOTED, { throttle: 1 }, 3);
+    assert.ok(s.x <= 20 && s.x > 18 && s.speed === 0 && s.blocked === 'terrain', `${kind} at ${s.x}`);
+    const inside = createVehicleState(kind, 30, 0, EAST, FOOTED);
+    run(inside, FOOTED, { throttle: 1 }, 1);
+    assert.equal(inside.x, 30);
+    run(inside, FOOTED, { throttle: -1 }, 2);
+    assert.ok(inside.x < 20, `${kind} backed to ${inside.x}`);
+  }
+});
+
+test('slopes are read through footing where the terrain has it', () => {
+  // A drop east of x = 0 that footing hides: without it the jeep would tip and refuse to leave
+  const edge = world((x) => (x < 0 ? 20 : 0));
+  const footed = { ...edge, footing: (x, z, fromX) => edge.height((x < 0) === (fromX < 0) ? x : fromX, z) };
+  const s = run(createVehicleState('jeep', -2, 0, -EAST, footed), footed, { throttle: 1 }, 1);
+  assert.ok(s.x < -10 && s.blocked === false, `at ${s.x}`);
+  const stuck = run(createVehicleState('jeep', -2, 0, -EAST, edge), edge, { throttle: 1 }, 1);
+  assert.equal(stuck.blocked, 'terrain');
+});

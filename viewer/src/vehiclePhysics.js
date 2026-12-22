@@ -16,6 +16,9 @@
  *   lakeLevel(x, z)         height of the lake surface there, or null (optional)
  *   river(x, z)             river mask 0..1 (optional; only small craft use it)
  *   move(x, z, nx, nz)      -> { x, z, blocked }: clamps a step to the loaded, walkable world
+ *   obstacle(x, z)          depth inside something a boat may not enter, 0 when clear (optional)
+ *   footing(x, z, fromX, fromZ)  height(x, z), or height(fromX, fromZ) when an ice wall lies
+ *                           between, so that slopes are not read across it (optional)
  */
 
 export const VEHICLES = {
@@ -136,7 +139,8 @@ export function decayCarry(speed, dt) {
 export function slopeDegAlong(terrain, x, z, heading, reach = 6) {
   const dx = Math.sin(heading) * reach;
   const dz = Math.cos(heading) * reach;
-  return (Math.atan2(terrain.height(x + dx, z + dz) - terrain.height(x - dx, z - dz), 2 * reach) * 180) / Math.PI;
+  const at = (px, pz) => (terrain.footing ? terrain.footing(px, pz, x, z) : terrain.height(px, pz));
+  return (Math.atan2(at(x + dx, z + dz) - at(x - dx, z - dz), 2 * reach) * 180) / Math.PI;
 }
 
 /** Nearest point of the wanted kind within `radius`, searching outwards; null if none. */
@@ -218,7 +222,12 @@ function stepWater(s, cfg, input, dt, terrain) {
     const dist = s.speed * dt;
     const nx = s.x + Math.sin(s.heading) * dist;
     const nz = s.z + Math.cos(s.heading) * dist;
-    if (isWater(terrain, nx, nz, cfg.rivers)) advance(s, terrain, nx, nz);
+    // Into an obstacle, or further into one: a boat already inside can still back out
+    const depth = terrain.obstacle ? terrain.obstacle(nx, nz) : 0;
+    if (depth > 0 && depth > terrain.obstacle(s.x, s.z)) {
+      s.blocked = 'terrain';
+      s.speed = 0;
+    } else if (isWater(terrain, nx, nz, cfg.rivers)) advance(s, terrain, nx, nz);
     else if (cfg.portage) {
       // A small craft in a narrow channel: follow the bend if the water turns, and scrape
       // over a gravel bar or a spit of bank when there is water again just beyond it

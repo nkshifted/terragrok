@@ -16,7 +16,7 @@
  *    is taken for sea that may not be (its side is land), and it is never a shore or front cell.
  */
 import { iceCoverFromAlpha } from './iceShading.js';
-import { ATLAS_TILES, sampleAtlasWallTop } from './seamAtlas.js';
+import { ATLAS_TILES, sampleAtlasHeight, sampleAtlasWallTop, wallSideAt } from './seamAtlas.js';
 import { NOT_SEA_MASK, underSea } from './vehiclePhysics.js';
 
 /** A shore cell is a front when there is ice this many cells around it (a square). The cell at
@@ -42,6 +42,12 @@ const ICE_MEAN = 6; // cells round a front cell whose ice gives the wall its hei
 const ROCK_TAPER = 40; // units of ice over which the lift grows from nothing at rock
 const EDGE_FADE = 600; // units over which it goes before the atlas's outer edge
 const SEA_BED = -0.6; // height of a land cell on the sea side of a line
+
+// Moving about at a wall
+const FACE_REACH = 4; // units out to sea of the line that the face is drawn, about (iceWallShape.js)
+const STOP_RISE = 2.5; // a higher step than this out of the water cannot be taken
+const FALL_DROP = 1.5; // a longer drop than this off the ice is a fall
+const BOAT_STRIP = 8; // units off the line that a boat may not enter
 
 // What a cell is
 const SEA = 0;
@@ -652,4 +658,73 @@ export function addIceFronts(atlas) {
     line.top = Float32Array.from(line.x, (x, n) => sampleAtlasWallTop(atlas, x, line.z[n]));
   }
   return atlas;
+}
+
+/**
+ * The nearest point of a front line to world XZ, if nearer than BOAT_STRIP: how far off it is and
+ * the wall's top there. Else {distance: BOAT_STRIP, top: 0}.
+ */
+function nearestWall(atlas, x, z) {
+  const reach = BOAT_STRIP + 2 * POINT_STEP; // no segment this near starts further off
+  let least = BOAT_STRIP * BOAT_STRIP;
+  let top = 0;
+  for (const line of atlas.front.lines) {
+    const count = line.x.length;
+    for (let i = 0, j = line.closed ? count - 1 : 0; i < count; j = i++) {
+      const ax = line.x[i] - x;
+      const az = line.z[i] - z;
+      if (ax > reach || ax < -reach || az > reach || az < -reach) continue;
+      const dx = line.x[j] - line.x[i];
+      const dz = line.z[j] - line.z[i];
+      const t = Math.min(1, Math.max(0, -(ax * dx + az * dz) / (dx * dx + dz * dz || 1)));
+      const square = (ax + dx * t) ** 2 + (az + dz * t) ** 2;
+      if (square >= least) continue;
+      least = square;
+      top = line.top[i] + (line.top[j] - line.top[i]) * t;
+    }
+  }
+  return { distance: Math.sqrt(least), top };
+}
+
+/** The raw height of the ice standing at world XZ by a wall: the ground on the land side, and the
+ *  wall's top as far out to sea as its face is drawn. -Infinity where there is none. */
+export function wallHeight(atlas, x, z) {
+  const side = wallSideAt(atlas, x, z);
+  if (side === 'ice') return sampleAtlasHeight(atlas, x, z);
+  if (side === null) return -Infinity;
+  const { distance, top } = nearestWall(atlas, x, z);
+  return distance < FACE_REACH ? top : -Infinity;
+}
+
+/**
+ * Is a step on foot from (x, z) to (nx, nz) stopped at the foot of a wall? From the sea it is, if
+ * it goes into ice standing more than STOP_RISE above the walker, or closer to the line under
+ * such a face.
+ *
+ * @param {number} y  the walker's height as drawn, which is raw height x vScale
+ */
+export function stopsAtWall(atlas, x, z, nx, nz, y, vScale) {
+  if (wallSideAt(atlas, x, z) !== 'sea') return false;
+  if (!(wallHeight(atlas, nx, nz) - y / vScale > STOP_RISE)) return false;
+  // Under the face already, one may always go further out or along it
+  return wallSideAt(atlas, nx, nz) === 'ice' || nearestWall(atlas, nx, nz).distance < nearestWall(atlas, x, z).distance;
+}
+
+/** Has a walker stepped off the top of a wall? Heights are raw. */
+export function fallsOffIce({ fromSide, toSide, y, floorY }) {
+  return fromSide === 'ice' && toSide === 'sea' && y - floorY > FALL_DROP;
+}
+
+/** Are the two points on different sides of a wall? */
+export function wallBetween(atlas, ax, az, bx, bz) {
+  const a = wallSideAt(atlas, ax, az);
+  const b = wallSideAt(atlas, bx, bz);
+  return a !== null && b !== null && a !== b;
+}
+
+/** How far a point on the sea is inside the strip along a wall's foot that boats stay out of; 0
+ *  outside it. */
+export function wallDepth(atlas, x, z) {
+  if (wallSideAt(atlas, x, z) !== 'sea') return 0;
+  return BOAT_STRIP - nearestWall(atlas, x, z).distance;
 }
