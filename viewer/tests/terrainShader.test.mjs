@@ -49,14 +49,51 @@ test('Earth ice: ground BedMachine maps as ice-free is not buried by the snow ru
   assert.match(own, /float bareGroundEarth = 0\.0;/);
 });
 
-test('ground and sea shaders know the wall', () => {
+/** What is left of a shader, without its comments, when these names are defined. */
+function preprocess(source, names) {
+  const defined = (name) => names.includes(name);
+  const kept = [true];
+  const out = [];
+  for (const line of source.replace(/\/\/.*/g, '').split('\n')) {
+    const [, word, rest] = line.match(/^\s*#(ifdef|ifndef|if|else|endif)\b(.*)$/) ?? [];
+    if (!word) {
+      if (kept.every(Boolean)) out.push(line);
+    } else if (word === 'endif') kept.pop();
+    else if (word === 'else') kept.push(!kept.pop());
+    else if (word === 'ifdef') kept.push(defined(rest.trim()));
+    else if (word === 'ifndef') kept.push(!defined(rest.trim()));
+    else kept.push([...rest.matchAll(/defined\((\w+)\)/g)].some(([, name]) => defined(name)));
+  }
+  assert.equal(kept.length, 1);
+  return out.join('\n');
+}
+
+test('ground and sea that can have a front know the wall', () => {
   for (const mat of [createTerrainMaterial(null, null, 1, 1, 1), createWaterMaterial(null, null, 1)]) {
     assert.equal(mat.uniforms.uHasEdge.value, 0);
     assert.equal(mat.uniforms.uEdge.value.image.width, 1);
-    assert.match(mat.fragmentShader, /uniform sampler2D uEdge;/);
-    // Every read of the edge is behind the switch, so worlds without a front draw as before
-    const main = mat.fragmentShader.slice(mat.fragmentShader.indexOf('void main()'));
+    const source = preprocess(mat.fragmentShader, ['ICE_FRONT']);
+    assert.match(source, /uniform sampler2D uEdge;/);
+    // Every read of the edge is behind the switch, so that one without a front draws as before
+    const main = source.slice(source.indexOf('void main()'));
     assert.equal(main.match(/texture2D\(uEdge/g).length, 1);
     assert.match(main, /if \(uHasEdge == 1\) \{[^}]*texture2D\(uEdge/);
   }
+});
+
+test('all other ground and sea have nothing of it: a discard slows a phone though it is never reached', () => {
+  const ground = createTerrainMaterial(null, null, 1, 1, 1);
+  const sea = createWaterMaterial(null, null, 1);
+  for (const mat of [ground, sea]) {
+    assert.deepEqual(mat.defines, {}, 'not unless it is asked for');
+    assert.doesNotMatch(preprocess(mat.fragmentShader, []), /uEdge|uHasEdge/);
+  }
+  assert.doesNotMatch(preprocess(ground.fragmentShader, []), /\bdiscard\b/);
+  assert.match(preprocess(ground.fragmentShader, ['ICE_FRONT']), /\bdiscard\b/);
+});
+
+test('the cap on a wall reads the edge and is not cut off at it', () => {
+  const cap = preprocess(createTerrainMaterial(null, null, 1, 1, 1).fragmentShader, ['ICE_CAP']);
+  assert.match(cap, /texture2D\(uEdge/);
+  assert.doesNotMatch(cap, /\bdiscard\b/);
 });

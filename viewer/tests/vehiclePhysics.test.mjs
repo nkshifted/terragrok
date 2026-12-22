@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { VEHICLES, WALK_SPEED, createVehicleState, isWater, pushBoat, seaDepthMetres, seaSwell, stepVehicle, summonSpot } from '../src/vehiclePhysics.js';
+import { VEHICLES, WALK_SPEED, createVehicleState, isWater, pushBoat, regroundVehicle, seaDepthMetres, seaSwell, stepVehicle, summonSpot } from '../src/vehiclePhysics.js';
 
 /** Terrain from a height function; nothing blocks movement unless `wallX` is set. */
 function world(height, { lake = () => 0, river = () => 0, wallX = Infinity } = {}) {
@@ -520,4 +520,66 @@ test('no swell function, no change', () => {
   pushBoat(s, { ...PUSH_EAST, pushX: 0, pushZ: 0 }, 1, FOOTED);
   pushBoat(s, PUSH_EAST, 0, FOOTED);
   assert.deepEqual(s, before);
+});
+
+test('when the ground rises under a parked car or horse it is put back on it, at rest', () => {
+  let top = 10;
+  const land = world(() => top);
+  for (const kind of ['jeep', 'horse']) {
+    for (const next of [22, 10]) {
+      const s = createVehicleState(kind, 0, 0, EAST, land);
+      Object.assign(s, { vy: -3, vyGround: 4 });
+      top = next;
+      regroundVehicle(s, land, false);
+      assert.deepEqual([s.y, s.vy, s.vyGround, s.air], [next, 0, 0, false], `${kind} to ${next}`);
+      top = 32 - next;
+    }
+    // One left in the middle of a jump comes down too
+    const s = createVehicleState(kind, 0, 0, EAST, land);
+    Object.assign(s, { y: top + 6, vy: 9, air: true });
+    regroundVehicle(s, land, false);
+    assert.deepEqual([s.y, s.vy, s.air], [top, 0, false]);
+  }
+});
+
+test('a ridden car does not hop when the ground rises or falls under it', () => {
+  for (const [from, to] of [[10, 22], [22, 10]]) {
+    let top = from;
+    const land = world(() => top);
+    const s = run(createVehicleState('jeep', 0, 0, EAST, land), land, { throttle: 1 }, 3);
+    const { speed } = s;
+    top = to;
+    regroundVehicle(s, land, true);
+    for (let i = 0; i < 30; i++) {
+      run(s, land, { throttle: 1 }, DT);
+      assert.equal(s.y, to);
+      assert.equal(s.air, false);
+    }
+    assert.ok(s.speed >= speed);
+  }
+});
+
+test('ground that has not changed leaves a ridden car as it was, and one in a jump flies on', () => {
+  const s = run(createVehicleState('jeep', 0, 0, EAST, FLAT), FLAT, { throttle: 1 }, 2);
+  s.vyGround = -20;
+  const before = { ...s };
+  regroundVehicle(s, FLAT, true);
+  assert.deepEqual(s, before);
+  Object.assign(s, { y: 18, vy: 7, air: true });
+  const flying = { ...s };
+  regroundVehicle(s, FLAT, true);
+  assert.deepEqual(s, flying);
+  s.y = 4; // the ground has come up over it
+  regroundVehicle(s, FLAT, true);
+  assert.deepEqual([s.y, s.vy, s.air], [10, 0, false]);
+});
+
+test('boats and gliders are not put on the ground', () => {
+  for (const kind of ['boat', 'canoe', 'glider']) {
+    const s = createVehicleState(kind, 20, 0, EAST, COAST);
+    s.y += 3;
+    const before = { ...s };
+    for (const ridden of [true, false]) regroundVehicle(s, COAST, ridden);
+    assert.deepEqual(s, before);
+  }
 });

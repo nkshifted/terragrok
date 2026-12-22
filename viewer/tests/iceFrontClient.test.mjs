@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { liftMessage } from '../src/iceFront.worker.js';
-import { createIceFrontClient } from '../src/iceFrontClient.js';
+import { createIceFrontClient, createWorkerRecord } from '../src/iceFrontClient.js';
 import { buildSeamAtlas, prepareTileSlot, sampleAtlasHeight, sampleAtlasLift, tileKey } from '../src/seamAtlas.js';
 
 const WIN = { centerQi: 0, centerQj: 0 };
@@ -25,7 +25,7 @@ function shelfAtlas({ ice = true } = {}) {
   return buildSeamAtlas({ tiles, tileN: N, climN: N / 2, worldSpan: SPAN, keepClimateAlpha: true });
 }
 
-/** A worker that keeps what it is sent, moved as postMessage moves it, until told to answer. */
+/** A worker that is not ready, and then keeps what it is sent, moved as postMessage moves it, until told. */
 class FakeWorker {
   sent = [];
   terminated = false;
@@ -38,6 +38,11 @@ class FakeWorker {
     this.terminated = true;
   }
 
+  /** Its script has loaded. */
+  ready() {
+    this.onmessage?.({ data: { ready: true } }); // not once it is terminated
+  }
+
   /** Answer message `n` with what the real worker would. */
   answer(n = 0) {
     const { message, transfer } = liftMessage(this.sent[n]);
@@ -45,14 +50,16 @@ class FakeWorker {
   }
 }
 
-/** A client whose workers and new stitches are listed. */
-function clientWith(options = {}) {
+/** A client whose workers and new stitches are listed. slow: its workers are not ready by themselves. */
+function clientWith({ slow = false, ...options } = {}) {
   const workers = [];
   const restitched = [];
   const client = createIceFrontClient({
     makeWorker: () => {
-      workers.push(new FakeWorker());
-      return workers.at(-1);
+      const worker = new FakeWorker();
+      workers.push(worker);
+      if (!slow) queueMicrotask(() => worker.ready());
+      return worker;
     },
     restitch: (win) => {
       restitched.push(win);
@@ -62,6 +69,9 @@ function clientWith(options = {}) {
   });
   return { client, workers, restitched };
 }
+
+/** Let what has been started go on: workers get ready, and promises settle. */
+const settle = () => new Promise(setImmediate);
 
 /** Keep the console's warnings out of the test's output, and count them. */
 function catchWarnings(t) {
@@ -84,6 +94,7 @@ test('an answer comes back as a whole atlas', async () => {
   const { slots, meta } = atlas;
   const { masks, climate, rock } = shelfAtlas();
   const run = client.run(WIN, atlas);
+  await settle();
   assert.equal(atlas.heights.length, 0, 'the buffers are moved, not copied');
   assert.ok(!('slots' in workers[0].sent[0]), 'the slots stay behind');
   workers[0].answer();
@@ -103,6 +114,7 @@ test('one worker serves run after run', async () => {
   const { client, workers } = clientWith();
   for (const n of [0, 1]) {
     const run = client.run(WIN, shelfAtlas());
+    await settle();
     workers[0].answer(n);
     assert.ok((await run).front);
   }
@@ -112,6 +124,7 @@ test('one worker serves run after run', async () => {
 test('a second run overtakes the first', async () => {
   const { client, workers } = clientWith();
   const first = client.run(WIN, shelfAtlas());
+  await settle();
   const second = client.run(WIN, shelfAtlas());
   assert.equal(await first, null);
   let settled = false;
@@ -119,7 +132,7 @@ test('a second run overtakes the first', async () => {
     settled = true;
   });
   workers[0].answer(0);
-  await new Promise(setImmediate);
+  await settle();
   assert.equal(settled, false, 'the first answer is not taken for the second');
   workers[0].answer(1);
   assert.ok((await second).front);
@@ -128,11 +141,13 @@ test('a second run overtakes the first', async () => {
 test('cancel drops the answer', async () => {
   const { client, workers, restitched } = clientWith();
   const run = client.run(WIN, shelfAtlas());
+  await settle();
   client.cancel();
   assert.equal(await run, null);
   assert.equal(workers[0].terminated, true);
   assert.equal(restitched.length, 0);
   const next = client.run(WIN, shelfAtlas());
+  await settle();
   workers[1].answer();
   assert.ok((await next).front);
 });
@@ -141,6 +156,7 @@ test('a worker error gives plain ground and the next run works', async (t) => {
   const warnings = catchWarnings(t);
   const { client, workers, restitched } = clientWith();
   const run = client.run(WIN, shelfAtlas());
+  await settle();
   workers[0].onerror({ message: 'boom' });
   const plain = await run;
   assert.equal(plain.front, null);
@@ -149,6 +165,7 @@ test('a worker error gives plain ground and the next run works', async (t) => {
   assert.equal(workers[0].terminated, true);
   assert.equal(warnings.callCount(), 1);
   const next = client.run(WIN, shelfAtlas());
+  await settle();
   workers[1].answer();
   assert.ok((await next).front);
 });
@@ -173,6 +190,151 @@ test('no answer in time gives plain ground', async (t) => {
   assert.deepEqual(restitched, [WIN]);
   assert.equal(workers[0].terminated, true);
   assert.equal(warnings.callCount(), 1);
+});
+
+test('a run that failed and cannot be stitched again is given up, and the next one works', async (t) => {
+  catchWarnings(t);
+  let room = false;
+  const { client, workers } = clientWith({
+    restitch: () => {
+      if (!room) throw new RangeError('Array buffer allocation failed');
+      return shelfAtlas();
+    },
+  });
+  const run = client.run(WIN, shelfAtlas());
+  await settle();
+  workers[0].onerror({ message: 'boom' });
+  await assert.rejects(run, /allocation failed/);
+  room = true;
+  const next = client.run(WIN, shelfAtlas());
+  await settle();
+  workers[1].answer();
+  assert.ok((await next).front);
+});
+
+test('the same when it was the time that ran out', async (t) => {
+  catchWarnings(t);
+  const { client } = clientWith({
+    timeoutMs: 10,
+    restitch: () => {
+      throw new RangeError('Array buffer allocation failed');
+    },
+  });
+  await assert.rejects(client.run(WIN, shelfAtlas()), /allocation failed/);
+});
+
+test('the time for a run starts when the worker is ready, and until then the atlas stays here', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { client, workers } = clientWith({ slow: true });
+  const atlas = shelfAtlas();
+  let settled = false;
+  const run = client.run(WIN, atlas).finally(() => {
+    settled = true;
+  });
+  t.mock.timers.tick(45_000); // the script is still on its way
+  await settle();
+  assert.equal(settled, false);
+  assert.equal(workers[0].sent.length, 0);
+  assert.ok(atlas.heights.length > 0);
+  workers[0].ready();
+  t.mock.timers.tick(19_000);
+  await settle();
+  assert.equal(settled, false, 'a slow device has 20 s');
+  workers[0].answer();
+  assert.ok((await run).front);
+});
+
+test('a worker that never gets ready gives back the atlas it was to have, not stitched again', async (t) => {
+  const warnings = catchWarnings(t);
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { client, workers, restitched } = clientWith({ slow: true });
+  const atlas = shelfAtlas();
+  const run = client.run(WIN, atlas);
+  t.mock.timers.tick(61_000);
+  assert.equal(await run, atlas);
+  assert.equal(atlas.front, null);
+  assert.equal(restitched.length, 0);
+  assert.equal(workers[0].terminated, true);
+  assert.equal(warnings.callCount(), 1);
+});
+
+test('after two failures in a row there are no more workers, new stitches or waits', async (t) => {
+  const warnings = catchWarnings(t);
+  const { client, workers, restitched } = clientWith();
+  for (const n of [0, 1]) {
+    const run = client.run(WIN, shelfAtlas());
+    await settle();
+    workers[n].onerror({ message: 'boom' });
+    await run;
+  }
+  assert.equal(restitched.length, 2);
+  const atlas = shelfAtlas();
+  const { heights } = atlas;
+  assert.equal(await client.run(WIN, atlas), atlas);
+  assert.equal(atlas.front, null);
+  assert.equal(atlas.heights, heights);
+  assert.ok(heights.length > 0);
+  assert.equal(workers.length, 2);
+  assert.equal(restitched.length, 2);
+  assert.equal(warnings.callCount(), 2);
+});
+
+test('a worker that cannot be made is a failure too, and one that answers wipes the slate', async (t) => {
+  catchWarnings(t);
+  let broken = false;
+  let made = 0;
+  const workers = [];
+  const { client, restitched } = clientWith({
+    makeWorker: () => {
+      made++;
+      if (broken) throw new Error('no workers here');
+      const worker = new FakeWorker();
+      workers.push(worker);
+      queueMicrotask(() => worker.ready());
+      return worker;
+    },
+  });
+  const failOnce = async () => {
+    broken = true;
+    assert.equal((await client.run(WIN, shelfAtlas())).front, null);
+    broken = false;
+  };
+  await failOnce();
+  const run = client.run(WIN, shelfAtlas());
+  await settle();
+  workers[0].answer();
+  assert.ok((await run).front);
+  client.cancel();
+  await failOnce();
+  assert.equal(made, 3);
+  assert.equal(restitched.length, 0, 'an atlas that was not sent is not stitched again');
+  await failOnce();
+  assert.equal(made, 4);
+  await client.run(WIN, shelfAtlas());
+  assert.equal(made, 4, 'given up');
+});
+
+test('two clients give up together', async (t) => {
+  catchWarnings(t);
+  const record = createWorkerRecord();
+  const makeWorker = () => {
+    throw new Error('no workers here');
+  };
+  for (let n = 0; n < 2; n++) await clientWith({ record, makeWorker }).client.run(WIN, shelfAtlas());
+  const { client, workers } = clientWith({ record });
+  assert.equal((await client.run(WIN, shelfAtlas())).front, null);
+  assert.equal(workers.length, 0);
+});
+
+test('to cancel a run is no failure', async () => {
+  const record = createWorkerRecord();
+  for (let n = 0; n < 3; n++) {
+    const { client } = clientWith({ record });
+    const run = client.run(WIN, shelfAtlas());
+    client.cancel();
+    assert.equal(await run, null);
+  }
+  assert.equal(record.givenUp, false);
 });
 
 test('the bergs off the front come with the answer, none on ground that is not loaded', () => {

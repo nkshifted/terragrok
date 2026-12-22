@@ -8,7 +8,7 @@ import { createVolcanoFx } from './volcanoFx.js';
 import { buildTerrainClipmapGeometry } from './clipmap.js';
 import { createTileStreamController } from './tileStream.js';
 import { loadTileRasters } from './tilePack.js';
-import { createIceFrontClient } from './iceFrontClient.js';
+import { createIceFrontClient, createWorkerRecord } from './iceFrontClient.js';
 import { createIceScenery } from './iceScenery.js';
 import { worldsUrl } from './worldsUrl.js';
 import { coastBelow, coastSearchPoints, heightOverLake, isCoast, isSeaCell, landMetresPerUnit, seaMetresPerUnit, seaZone, wadingInSea } from './zones.js';
@@ -104,8 +104,14 @@ let atlas = null;
 /** The window of tiles `atlas` was stitched from. The stream's own may have moved on since. */
 let atlasWin = null;
 let atlasDirty = false;
-/** True while a worker raises the ice of the next atlas (restitchChart): `atlas` is the last one. */
-let chartLifting = false;
+/** When to try again after an atlas could not be made: not every frame. */
+let chartRetryAt = 0;
+/**
+ * Set while a worker raises the ice of the next atlas (restitchChart); `atlas` is the last one, or
+ * the plain ground of showPlainChart, from `plainAt` on. stale: tiles have come since it was sent.
+ * @type {null | {plainAt: number, plainShown: boolean, stale: boolean}}
+ */
+let chartLifting = null;
 /** Per-tile rivers, lakes and props in atlas mode: key -> { sig, river, lake, props }. */
 const tileDecor = new Map();
 /**
@@ -117,6 +123,8 @@ const farDecor = new Map();
 let farPending = false;
 const FAR_TILES_PER_FRAME = 4;
 let farGeo = null;
+/** Has the far tiles' shader compiled while a world opens: see warmUpFarGround. */
+let farWarmMat = null;
 let homeMeanClimate = [128, 128, 128];
 let subtitleBase = '';
 
@@ -399,6 +407,8 @@ const player = {
   carryHeading: 0,
   // In a jump that left the sea, which does not count as height against an ice wall
   seaJump: false,
+  // In a jump from any water, a wader's too, which does not carry one onto an iceberg
+  waterJump: false,
   // Falling, having walked or jumped off the top of an ice wall
   offIce: false,
   // Sitting on the ground (X); `swimming` is last frame's, to refuse a sit in deep water
@@ -1203,44 +1213,99 @@ function stitchAtlas(win) {
     climN: tileStream.climN,
     worldSpan: win.worldSpan,
     fallbackClimate: win.fallbackClimate,
-    // Only Earth's maps get ice walls; a close-up draws one tile and has no atlas
-    keepClimateAlpha: Boolean(world?.meta.earth && !world.meta.closeup),
+    keepClimateAlpha: canHaveFronts(world?.meta), // it is what the fronts are found by
   });
 }
+
+const iceWorkerRecord = createWorkerRecord();
 
 function newIceFrontClient() {
   return createIceFrontClient({
     makeWorker: () => new Worker(new URL('./iceFront.worker.js', import.meta.url), { type: 'module' }),
     restitch: stitchAtlas,
+    record: iceWorkerRecord,
   });
 }
 const chartIceFronts = newIceFrontClient();
 
+/** Only Earth's own maps: a close-up draws one tile and has no atlas. */
+function canHaveFronts(meta) {
+  return Boolean(meta?.earth && !meta.closeup);
+}
+
+/** The window of tiles around the player, with what stitchAtlas needs. */
+function chartWindow() {
+  return { ...tileStream.getWindow(), worldSpan: world.meta.worldSpan, fallbackClimate: homeMeanClimate };
+}
+
+/** How long the ground may wait for its ice to be raised: see showPlainChart and prepareSwap. */
+const PLAIN_AFTER_MS = 5000;
+
+/** No atlas could be made, as on a phone short of memory: keep the ground there is, and try later. */
+function chartFailed(err) {
+  console.warn('[seam-atlas] failed, trying again shortly:', err.message);
+  atlasDirty = true;
+  chartRetryAt = performance.now() + 5000;
+}
+
 /**
  * Stitch the 3×3 window around the player and put it on screen: at once, or where there is ice,
  * when a worker has raised it behind its fronts. Until then the last atlas stays, or the home
- * tile's own ground if there is none yet.
+ * tile's own ground if there is none yet; but see showPlainChart.
  */
 function restitchChart() {
   atlasDirty = false;
   if (!world || !tileStream?.isLive() || !terrainMat) return;
   const t0 = performance.now();
-  const win = { ...tileStream.getWindow(), worldSpan: world.meta.worldSpan, fallbackClimate: homeMeanClimate };
-  const stitched = stitchAtlas(win);
-  if (!stitched.meta.hasIce) {
+  const win = chartWindow();
+  let stitched;
+  try {
+    stitched = stitchAtlas(win);
+  } catch (err) {
+    chartFailed(err);
+    return;
+  }
+  if (!stitched.meta.hasIce || iceWorkerRecord.givenUp) {
+    stitched.front = null;
     rebuildChart(stitched, win, { t0 });
     return;
   }
-  chartLifting = true;
+  const lift = { plainAt: t0 + PLAIN_AFTER_MS, plainShown: false, stale: false };
+  chartLifting = lift;
   iceScenery.warmUp(terrainMat, renderer, camera);
   chartIceFronts
     .run(win, stitched)
     .finally(() => {
-      chartLifting = false;
+      chartLifting = null;
     })
     .then((lifted) => {
-      if (lifted) rebuildChart(lifted, win); // null: another world was opened, or the map switched
-    });
+      if (!lifted) return; // another world was opened, or the map switched
+      if (lift.stale) atlasDirty = true; // newer ground is on screen: raise that
+      else rebuildChart(lifted, win);
+    }, chartFailed);
+}
+
+/**
+ * Put the ground on screen as it is, its ice not raised, while a slow device is still at it. Only
+ * where there are no walls yet that would vanish; then the ground is never held up for longer than
+ * PLAIN_AFTER_MS, however long the worker takes.
+ */
+function showPlainChart() {
+  const lift = chartLifting;
+  lift.plainAt = performance.now() + PLAIN_AFTER_MS;
+  lift.plainShown = true;
+  if (atlasDirty) lift.stale = true;
+  atlasDirty = false;
+  const win = chartWindow();
+  let plain;
+  try {
+    plain = stitchAtlas(win);
+  } catch (err) {
+    console.warn('[seam-atlas] no plain ground meanwhile:', err.message);
+    return;
+  }
+  plain.front = null;
+  rebuildChart(plain, win);
 }
 
 /**
@@ -1329,6 +1394,7 @@ function rebuildChart(stitched, win, { farLimit = Infinity, t0 = performance.now
   syncFogDensity();
   updatePropsTransformAll();
   if (player.grounded) player.pos.y = standHeight(player.pos.x, player.pos.z);
+  vehicles.reground();
   refreshVolcanoFx();
   console.info(
     `[seam-atlas] centre ${win.centerQi},${win.centerQj} · ${win.tiles.size} tiles · ` +
@@ -1800,6 +1866,7 @@ function disposeWorldScene() {
   atlas = null;
   atlasWin = null;
   atlasDirty = false;
+  chartRetryAt = 0;
   clearTileDecor();
   iceScenery.dispose();
   bergs.setStanding([]);
@@ -1813,6 +1880,8 @@ function disposeWorldScene() {
     terrainMat.dispose();
     terrainMesh = null;
   }
+  farWarmMat?.dispose();
+  farWarmMat = null;
   if (waterMesh) {
     scene.remove(waterMesh);
     waterMesh.geometry.dispose();
@@ -1969,6 +2038,10 @@ function installWorld(worldId, data) {
     terrainMat.uniforms.uRock.value = rockTex;
     terrainMat.uniforms.uHasRock.value = 1;
   }
+  if (canHaveFronts(meta)) {
+    terrainMat.defines.ICE_FRONT = 1;
+    warmUpFarGround();
+  }
   terrainMat.uniforms.uVScale.value = state.vScale;
   terrainMat.uniforms.uFocusPos.value.set(0, 0, 0);
   terrainMesh = new THREE.Mesh(geo, terrainMat);
@@ -1982,6 +2055,7 @@ function installWorld(worldId, data) {
   const waterGeo = new THREE.PlaneGeometry(worldSpan * 1.6, worldSpan * 1.6, 128, 128);
   waterGeo.rotateX(-Math.PI / 2);
   waterMat = createWaterMaterial(heightFloatTex, maskTex, worldSpan, size);
+  if (canHaveFronts(meta)) waterMat.defines.ICE_FRONT = 1;
   waterMat.uniforms.uVScale.value = state.vScale;
   waterMat.uniforms.uLandCut.value = state.camMode === 'diorama' ? 1 : 0;
   waterMesh = new THREE.Mesh(waterGeo, waterMat);
@@ -2058,6 +2132,15 @@ function installWorld(worldId, data) {
   homeMeanClimate = meanClimateOf(climate);
   tileStream.start(meta, { heights, masks, climate, rock, rivers: splines, lakes });
   syncPoleMarker(meta);
+}
+
+/**
+ * Where there can be ice fronts the ground's shader is not quite the far tiles' (ICE_FRONT). Have
+ * the driver compile theirs while the world opens, not in the frame that the first of them comes.
+ */
+function warmUpFarGround() {
+  farWarmMat = createTerrainMaterial(null, null, 1, 1, 1);
+  renderer.compile(new THREE.Mesh(new THREE.BufferGeometry(), farWarmMat), camera, scene);
 }
 
 // ---------- The flags at the poles ----------
@@ -2245,12 +2328,29 @@ async function prepareSwap(data, rock, { x, z }) {
   await nextTask();
   const meanClimate = meanClimateOf(data.climate);
   const win = { ...staged.win, worldSpan: data.meta.worldSpan, fallbackClimate: meanClimate };
+  let stitched = stitchAtlas(win);
+  if (stitched.meta.hasIce && terrainMat) iceScenery.warmUp(terrainMat, renderer, camera);
   // A client of its own: the map still on screen may restitch meanwhile, and would overtake this
   const iceFronts = newIceFrontClient();
-  const stitched = await iceFronts.run(win, stitchAtlas(win));
-  iceFronts.cancel(); // stops its worker
+  let relift = false;
+  let timer = 0;
+  try {
+    const late = new Promise((resolve) => {
+      timer = window.setTimeout(resolve, PLAIN_AFTER_MS, null);
+    });
+    stitched = await Promise.race([iceFronts.run(win, stitched), late]);
+  } finally {
+    window.clearTimeout(timer);
+    iceFronts.cancel(); // stops its worker
+  }
+  if (!stitched) {
+    // Go there on plain ground, and have the ice raised after
+    relift = true;
+    stitched = stitchAtlas(win);
+    stitched.front = null;
+  }
   await nextTask();
-  return { rock, home, staged, win, stitched, meanClimate };
+  return { rock, home, staged, win, stitched, relift, meanClimate };
 }
 
 /** On the world just opened, start at a place outside its home tile: open sea has no files of
@@ -2325,8 +2425,9 @@ function swapWorld(worldId, data, swap) {
   chartIceFronts.cancel(); // what it is raising is the old map
   bergs.clear(); // and so are the places of the calved bergs, and of what is breaking off
   calving.clear();
+  atlasDirty = swap.relift; // before start, which may have a change to tell of at once
+  chartRetryAt = 0;
   tileStream.start(meta, swap.home, swap.staged);
-  atlasDirty = false;
   rebuildChart(swap.stitched, swap.win, { farLimit: FAR_TILES_PER_FRAME });
   syncPoleMarker(meta);
 }
@@ -2941,7 +3042,7 @@ const SWIM_ROOM = 1; // units that a swimmer's middle stays off an iceberg
 /** Would a step from the water go into an iceberg, or further into one? Not in a fall from above:
  *  one may come down on a berg, and then swims out. */
 function stopsAtBerg(x, z, nx, nz) {
-  if ((!player.grounded && !player.seaJump) || wallSideAt(atlas, x, z) === 'ice') return false;
+  if ((!player.grounded && !player.waterJump) || wallSideAt(atlas, x, z) === 'ice') return false;
   const depth = bergs.obstacle(nx, nz, SWIM_ROOM);
   return depth > 0 && depth > bergs.obstacle(x, z, SWIM_ROOM);
 }
@@ -2960,6 +3061,7 @@ function footStep(nextX, nextZ) {
 function updateOnFoot(dt, forwardInput, rightInput, sprint) {
   if (player.grounded) {
     player.seaJump = false;
+    player.waterJump = false;
     player.offIce = false;
   }
   const fromSide = wallSideAt(atlas, player.pos.x, player.pos.z);
@@ -3009,6 +3111,7 @@ function updateOnFoot(dt, forwardInput, rightInput, sprint) {
     player.velY = 22;
     player.grounded = false;
     player.seaJump = fromSide === 'sea' || seaDeep;
+    player.waterJump = player.seaJump || inWater;
   }
   // Off the top of an ice wall: a fall, carried clear of the face drawn out to sea
   const drop = {
@@ -3144,6 +3247,7 @@ function leaveVehicle(opts) {
   player.velY = out.vy;
   player.grounded = !out.airborne;
   player.seaJump = false;
+  player.waterJump = false;
   player.offIce = false;
   player.carry = out.airborne ? out.speed || 0 : 0;
   player.carryHeading = out.heading;
@@ -3371,7 +3475,8 @@ function animate() {
   const t = clock.elapsedTime;
 
   // Tiles landed or the player crossed into a new tile: re-stitch before this frame draws
-  if (atlasDirty && !chartLifting) restitchChart();
+  if (atlasDirty && !chartLifting && performance.now() >= chartRetryAt) restitchChart();
+  else if (chartLifting && !atlas?.front && performance.now() >= chartLifting.plainAt && (atlasDirty || !chartLifting.plainShown)) showPlainChart();
   else if (farPending) topUpFarTiles();
   bergs.step(dt, t);
   updateCalving(dt, t);
@@ -3398,7 +3503,7 @@ function animate() {
     m.uniforms.uFocusPos.value.copy(focus);
   }
   if (waterMat) waterMat.uniforms.uTime.value = t;
-  iceScenery.update(t, dt);
+  iceScenery.update(t);
   iceScenery.setBergs(bergs.list(t), t);
   for (const r of allRivers()) r.material.uniforms.uTime.value = t;
   for (const l of allLakes()) l.material.uniforms.uTime.value = t;

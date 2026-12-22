@@ -1,7 +1,8 @@
 // addIceFronts in a Web Worker: {id, heights, masks, climate, rock, meta} in, and the same rasters
 // back as {id, heights, masks, climate, rock, front}, the ice in `heights` raised, `front.wall` the
 // mesh to draw at the fronts (buildWall) and `front.bergs` the icebergs standing off them
-// (placeBergs). The buffers are moved both ways, not copied. See iceFrontClient.js.
+// (placeBergs). The buffers are moved both ways, not copied. It says {ready: true} once, when it has
+// loaded. See iceFrontClient.js.
 import { addIceFronts } from './iceFront.js';
 import { buildWall } from './iceWallShape.js';
 import { placeBergs } from './icebergs.js';
@@ -46,4 +47,5 @@ if (typeof self !== 'undefined' && typeof WorkerGlobalScope !== 'undefined') {
     const { message, transfer } = liftMessage(e.data);
     self.postMessage(message, transfer);
   };
+  self.postMessage({ ready: true });
 }

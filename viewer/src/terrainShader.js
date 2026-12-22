@@ -57,7 +57,7 @@ export function createTerrainMaterial(
       uRock: { value: blankRockTexture() },
       uHasRock: { value: 0 },
       // Where ice walls stand (iceFront.js's edge, on the height grid): r is the side (under 0.5
-      // sea, over it land), g is 1 near a wall
+      // sea, over it land), g is 1 near a wall. Read only with ICE_FRONT defined
       uEdge: { value: blankEdgeTexture() },
       uHasEdge: { value: 0 },
       // Degrees the snow line sits colder than the planet's rule. On a planet tile snow stands for
@@ -180,8 +180,10 @@ export function createTerrainMaterial(
       uniform int uHasClimate;
       uniform sampler2D uRock;
       uniform int uHasRock;
+#if defined(ICE_FRONT) || defined(ICE_CAP)
       uniform sampler2D uEdge;
       uniform int uHasEdge;
+#endif
       uniform float uSnowShiftC;
       uniform float uRedRock;
       uniform int uEarthIce;
@@ -349,8 +351,11 @@ ${ICE_GLSL}
         // By an ice wall the ground ends at the front line: the grid's triangles go on down to the
         // sea bed, and would stand before the wall as ramps. iceScenery.js draws the wall, and the
         // ground at its top with this same shader (ICE_CAP), which reaches out over the line.
+        // Only ground that may have a front is given this (ICE_FRONT, set in main.js): on a phone a
+        // discard costs time even where it is never reached.
         float byWall = 0.0; // 1 within a few cells of a wall
         float atEdge = 0.0; // 1 on the last cells of ice, where the height map falls to the sea bed
+#if defined(ICE_FRONT) || defined(ICE_CAP)
         if (uHasEdge == 1) {
           vec2 edge = texture2D(uEdge, vUv).rg;
 #ifndef ICE_CAP
@@ -359,6 +364,7 @@ ${ICE_GLSL}
           byWall = step(0.5, edge.g);
           atEdge = byWall * (1.0 - smoothstep(0.94, 1.0, edge.r));
         }
+#endif
 
         vec4 m = texture2D(uMasks, vUv);
         float riverWet = m.r;
@@ -786,7 +792,7 @@ export function createWaterMaterial(heightFloatTex, maskTex, worldSpan, gridSize
       uVScale: { value: 1.0 },
       // 1 in the isometric view: no sea over ground at or above sea level, nor in river channels
       uLandCut: { value: 0.0 },
-      // Where ice walls stand: as the ground's
+      // Where ice walls stand: as the ground's, and with ICE_FRONT too
       uEdge: { value: blankEdgeTexture() },
       uHasEdge: { value: 0 },
     },
@@ -817,8 +823,10 @@ export function createWaterMaterial(heightFloatTex, maskTex, worldSpan, gridSize
       uniform int uStyleMode;
       uniform float uVScale;
       uniform float uLandCut;
+#ifdef ICE_FRONT
       uniform sampler2D uEdge;
       uniform int uHasEdge;
+#endif
 
       varying vec3 vWorldPos;
 
@@ -874,6 +882,7 @@ export function createWaterMaterial(heightFloatTex, maskTex, worldSpan, gridSize
         // its way down from the ice there
         bool offWall = false;
         float cutGround = 0.0; // 1 where the ground is cut away under the water
+#ifdef ICE_FRONT
         if (uHasEdge == 1) {
           vec2 edge = texture2D(uEdge, texUv).rg;
           offWall = inMap && edge.g > 0.5 && edge.r < 0.5;
@@ -882,6 +891,7 @@ export function createWaterMaterial(heightFloatTex, maskTex, worldSpan, gridSize
             terrainH = min(terrainH, -0.6);
           }
         }
+#endif
 
         float depthM = max(-terrainH, 0.0);
 

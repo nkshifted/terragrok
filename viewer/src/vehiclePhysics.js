@@ -225,6 +225,23 @@ export function createVehicleState(kind, x, z, heading, terrain) {
   return s;
 }
 
+/**
+ * Put a land vehicle back on its ground when the ground itself has changed height, as where ice is
+ * raised behind a front (iceFront.js). A parked one is put at rest on it. A ridden one drives on as
+ * if nothing had happened, or flies on if it is in a jump. Boats and gliders are left alone.
+ */
+export function regroundVehicle(s, terrain, ridden) {
+  const cfg = VEHICLES[s.kind];
+  if (cfg.medium !== 'land') return;
+  const ground = seaGround(terrain, s.x, s.z, cfg);
+  if (ridden && s.air && s.y > ground) return;
+  // vyGround is how fast the slope it drives on rises or falls, which is still so
+  if (!ridden || s.air) s.vyGround = 0;
+  s.y = ground;
+  s.vy = 0;
+  s.air = false;
+}
+
 function approach(value, target, maxDelta) {
   return value < target ? Math.min(target, value + maxDelta) : Math.max(target, value - maxDelta);
 }

@@ -16,7 +16,7 @@
  */
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
-import { VEHICLES, createVehicleState, findNearby, pushBoat, stepDownSpot, stepVehicle, summonSpot } from './vehiclePhysics.js';
+import { VEHICLES, createVehicleState, findNearby, pushBoat, regroundVehicle, stepDownSpot, stepVehicle, summonSpot } from './vehiclePhysics.js';
 
 const mat = (color, extra = {}) => new THREE.MeshStandardMaterial({ color, roughness: 0.82, flatShading: true, ...extra });
 
@@ -685,6 +685,14 @@ export function createVehicles({ scene, terrain, swell }) {
     /** Out of the swell: for a view that does not update it, or a boat would stay tipped there. */
     settle() {
       if (state) pose();
+    },
+
+    /** The ground may have changed height: see regroundVehicle. */
+    reground() {
+      if (!state) return;
+      const { y } = state;
+      regroundVehicle(state, terrain, riding);
+      if (state.y !== y) pose();
     },
 
     /** The same place on another map (mapSwitch.js): move to (x, z) and turn, keeping the speed. */

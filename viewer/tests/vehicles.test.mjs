@@ -61,3 +61,15 @@ test('a glider is drawn the same in swell and with none', () => {
   assert.deepEqual(wave.group.position, none.group.position);
   assert.deepEqual(wave.group.quaternion.toArray(), none.group.quaternion.toArray());
 });
+
+test('a boat stays on the water when the ground is put back under the vehicles', () => {
+  const { vehicles, group } = aboard('canoe');
+  vehicles.dismount({ inPlace: true });
+  const { y } = vehicles.state;
+  const drawn = group.position.y;
+  vehicles.reground();
+  assert.equal(vehicles.state.y, y);
+  assert.equal(group.position.y, drawn);
+  vehicles.release();
+  vehicles.reground(); // nothing there: nothing done
+});
