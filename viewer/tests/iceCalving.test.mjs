@@ -33,7 +33,7 @@ function front({ length = 1000, ox = 0, top = 20 } = {}) {
   };
 }
 
-function context({ player = PLAYER, view = SOUTH, lines = [front()], active = true, now } = {}) {
+function context({ player = PLAYER, view = SOUTH, lines = [front()], active = true, now = 0 } = {}) {
   return { player, viewX: view[0], viewZ: view[1], lines, active, now };
 }
 
@@ -81,7 +81,7 @@ test('leaving and returning does not queue up calvings', () => {
   run(calving, 10, context()); // the clock is under way
   assert.deepEqual(run(calving, 1000, context({ active: false })), []);
   assert.deepEqual(run(calving, 1000, context({ player: { x: 500, z: -5000 } })), []);
-  assert.ok(cracks(run(calving, 60, context())).length <= 1);
+  assert.equal(cracks(run(calving, 60, context())).length, 1);
 });
 
 test('after a long pause there is no burst, and every stage still comes, in order', () => {
@@ -96,6 +96,11 @@ test('after a long pause there is no burst, and every stage still comes, in orde
   const [notch] = calving.notches;
   assert.ok(Math.abs(notch.age - 18.5) < 1e-9, `notch ${notch.age}`);
   for (const value of Object.values(calving.swellAt(events[0].slab.x, -100))) assert.ok(Number.isFinite(value));
+});
+
+test('a step without the clock of the berg field is an error', () => {
+  const { now, ...ctx } = context();
+  assert.throws(() => make().step(DT, ctx), /ctx\.now/);
 });
 
 test('it picks a place in view when there is one', () => {

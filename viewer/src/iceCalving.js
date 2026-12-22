@@ -87,8 +87,9 @@ export function createCalving({ random = Math.random } = {}) {
 
   const between = ([least, most]) => least + (most - least) * random();
 
+  /** @type {CalvingEvent[] | null} what the step under way has to give; none until something happens */
+  let out = null;
   let wait;
-  let time;
   let near;
   let seen; // the lines last looked through for a near front
   let since; // seconds since then
@@ -98,7 +99,6 @@ export function createCalving({ random = Math.random } = {}) {
     notches.length = 0;
     rings.length = 0;
     wait = between(FIRST_WAIT);
-    time = 0;
     near = false;
     seen = null;
     since = Infinity;
@@ -168,25 +168,31 @@ export function createCalving({ random = Math.random } = {}) {
     });
   }
 
-  /** Age a calving under way, and add to `out` each stage it has come to. */
-  function advance(n, dt, born, out) {
+  function emit(event) {
+    (out ??= []).push(event);
+  }
+
+  /** Bring calving `n` to its next stage. */
+  function reach(n, type, more) {
+    events[n] = { type, slab: events[n].slab, ...more };
+    emit(events[n]);
+  }
+
+  /** Age a calving under way, and give each stage it has come to. */
+  function advance(n, dt, now) {
     const { slab } = events[n];
     slab.age += dt;
     const splash = splashAt(slab.top);
-    const reach = (type, more) => {
-      events[n] = { type, slab, ...more };
-      out.push(events[n]);
-    };
     if (events[n].type === 'crack' && slab.age >= FALL_AT) {
-      reach('fall');
+      reach(n, 'fall');
       notches.push({ x: slab.x, z: slab.z, width: slab.width, depth: 1, age: slab.age - FALL_AT, closing: false });
     }
     if (events[n].type === 'fall' && slab.age >= splash) {
-      reach('splash');
+      reach(n, 'splash');
       rings.push({ x: slab.x, z: slab.z, width: slab.width, age: slab.age - splash });
     }
     if (events[n].type === 'splash' && slab.age >= splash + BERGS_AFTER) {
-      reach('bergs', { bergs: pieces(slab, born) });
+      reach(n, 'bergs', { bergs: pieces(slab, now) });
       events.splice(n, 1);
     }
   }
@@ -228,18 +234,17 @@ export function createCalving({ random = Math.random } = {}) {
      * @param {number} ctx.viewZ
      * @param {import('./iceFront.js').FrontLine[] | null} ctx.lines  each with `top`
      * @param {boolean} ctx.active  may slabs break here? Those that have cracked finish anyway
-     * @param {number} [ctx.now]  the clock of the berg field, for the bergs' `born`; without it, the
-     *        seconds stepped since the last clear()
+     * @param {number} ctx.now  the clock of the berg field, for the bergs' `born`
      * @returns {readonly CalvingEvent[]}
      */
     step(dt, ctx) {
+      // Without it the bergs would melt at the wrong time, or never be seen, and say nothing
+      if (!Number.isFinite(ctx.now)) throw new TypeError('calving.step needs ctx.now');
       if (!(dt > 0)) return nothing;
-      time += dt;
-      const out = [];
       ageRings(dt);
       ageNotches(dt, ctx);
       // Backwards, as a calving that is done leaves the list
-      for (let n = events.length - 1; n >= 0; n--) advance(n, dt, ctx.now ?? time, out);
+      for (let n = events.length - 1; n >= 0; n--) advance(n, dt, ctx.now);
 
       since += dt;
       if (!ctx.active) {
@@ -257,11 +262,13 @@ export function createCalving({ random = Math.random } = {}) {
         if (found) {
           const event = crack(found);
           events.push(event);
-          out.push(event);
+          emit(event);
         }
         wait = found ? between(WAIT) : RETRY;
       }
-      return out.length ? out : nothing;
+      const happened = out ?? nothing;
+      out = null;
+      return happened;
     },
 
     /**
