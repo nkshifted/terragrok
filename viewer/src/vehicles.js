@@ -16,7 +16,7 @@
  */
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
-import { VEHICLES, createVehicleState, findNearby, pushBoat, regroundVehicle, stepDownSpot, stepVehicle, summonSpot } from './vehiclePhysics.js';
+import { VEHICLES, createVehicleState, findNearby, pushBoat, shoveBoat, regroundVehicle, stepDownSpot, stepVehicle, summonSpot } from './vehiclePhysics.js';
 
 const mat = (color, extra = {}) => new THREE.MeshStandardMaterial({ color, roughness: 0.82, flatShading: true, ...extra });
 
@@ -499,14 +499,23 @@ const MOUNT_RANGE = 14;
  * @param {{height: Function, lake: Function, move: Function}} opts.terrain  see vehiclePhysics.js
  * @param {(x: number, z: number) => object} [opts.swell]  what a calving's swell does to the water
  *        there, from vehiclePhysics.js's seaSwell: boats ride on it, and are nudged along
+ * @param {ReturnType<typeof import('./icebergs.js').createBergField>} [opts.bergs]  they push boats
  */
-export function createVehicles({ scene, terrain, swell }) {
+export function createVehicles({ scene, terrain, swell, bergs }) {
   let model = null;
   let state = null;
   let riding = false;
   const seatWorld = new THREE.Vector3();
   const tiltAxis = new THREE.Vector3();
   const tilt = new THREE.Quaternion();
+
+  /** An iceberg against a boat pushes it, sailed or parked, and waits if it cannot. Not one that is
+   *  making its way out from between two (`held`). */
+  function meetBergs(dt) {
+    if (!bergs || VEHICLES[state.kind].medium !== 'water' || state.held) return;
+    const hit = bergs.touching(state.x, state.z);
+    if (hit && !shoveBoat(state, hit, dt, terrain)) bergs.hold(hit.berg);
+  }
 
   /** Have the swell carry a boat along, and give what it does to the water there; else null. */
   function rideSwell(dt) {
@@ -673,11 +682,13 @@ export function createVehicles({ scene, terrain, swell }) {
     update(dt, input, t) {
       if (!state) return null;
       if (!riding) {
+        meetBergs(dt);
         pose(t, dt, rideSwell(dt)); // a parked boat keeps bobbing
         return null;
       }
       state.steer = input.steer;
       const turned = stepVehicle(state, input, dt, terrain);
+      meetBergs(dt);
       pose(t, dt, rideSwell(dt));
       return { turned, landed: state.landed, swamped: state.swamped };
     },

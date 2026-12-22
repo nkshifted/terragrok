@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { BERG_KINDS, bergKind, sunkShare } from './icebergs.js';
+import { BERG_KINDS, bergKind, bergPose } from './icebergs.js';
 import { buildBergShape } from './icebergShape.js';
 import { createCalvingScenery } from './calvingScenery.js';
 import { CREST_GLSL, FACE_FRAGMENT, NOTCH_GLSL, SEA_GLSL } from './iceShaders.js';
@@ -144,8 +144,6 @@ void main() {
 }
 `;
 
-const ROCK = 0.02; // radians that a berg tips as it floats
-
 /**
  * What stands at the ice fronts: the walls (iceWallShape.js), and the icebergs off them.
  */
@@ -237,14 +235,12 @@ export function createIceScenery(scene) {
   const size = new THREE.Vector3();
 
   /** Put a berg into place `n` of the meshes of its kind. */
-  function placeBerg([ice], n, { x, z, r, h, seed, scale, born }, t) {
-    // Each its own way round, tipping slowly; more so while it comes up
-    const phase = seed * 2 * Math.PI;
-    const down = born === null ? 0 : sunkShare(t - born, seed);
-    angles.set(ROCK * Math.sin(t * 0.45 + phase * 5) + 0.35 * down, phase * 13, ROCK * Math.sin(t * 0.37 + phase * 3));
-    matrix.compose(spot.set(x, -h * scale * down, z), turn.setFromEuler(angles), size.set(r * scale, h * scale, r * scale));
+  function placeBerg([ice], n, berg, t) {
+    const { turnX, turnY, turnZ, y, across, up } = bergPose(berg, t);
+    angles.set(turnX, turnY, turnZ);
+    matrix.compose(spot.set(berg.x, y, berg.z), turn.setFromEuler(angles), size.set(across, up, across));
     ice.setMatrixAt(n, matrix);
-    ice.geometry.attributes.instancePlace.setXY(n, seed * span.value, ((seed * 97) % 1) * span.value);
+    ice.geometry.attributes.instancePlace.setXY(n, berg.seed * span.value, ((berg.seed * 97) % 1) * span.value);
   }
 
   /** The face's and the cap's material. The cap's is made anew for another ground. */

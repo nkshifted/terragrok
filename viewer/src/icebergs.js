@@ -38,6 +38,7 @@ const MELT_START = 480; // seconds after calving
 const GONE = 600;
 const MAX_CALVED = 24; // when there are more, the oldest melt at once,
 const CROWDED_OUT = 15; // over this many seconds
+const HOLD = 0.3; // seconds that a berg waits for what it cannot push away
 const BOAT_ROOM = 5; // units from a berg's side to a boat's middle
 
 /** Which of BERG_KINDS a berg is. */
@@ -168,6 +169,27 @@ export function sunkShare(age, seed) {
   return 1.25 * Math.exp(-1.1 * up) * Math.cos(2.2 * up);
 }
 
+const TIP = 0.02; // radians that a berg tips as it floats
+
+/**
+ * How a berg from `list` or `around` lies at time `now`, to draw it or to stand on it: turned about
+ * x, y and z in three.js's order, `y` over the water's level, and how much its shape
+ * (icebergShape.js) is stretched across and up. Heights are before the vertical scale.
+ */
+export function bergPose({ r, h, seed, scale, born }, now) {
+  // Each its own way round, tipping slowly; more so while it comes up
+  const phase = seed * 2 * Math.PI;
+  const down = born === null ? 0 : sunkShare(now - born, seed);
+  return {
+    turnX: TIP * Math.sin(now * 0.45 + phase * 5) + 0.35 * down,
+    turnY: phase * 13,
+    turnZ: TIP * Math.sin(now * 0.37 + phase * 3),
+    y: -h * scale * down,
+    across: r * scale,
+    up: h * scale,
+  };
+}
+
 /** How wide a berg is at time `now` for whoever runs into it, as a share of its radius: what is out
  *  of the water of a calved one that is coming up, and what is left of one that melts. */
 function breadthAt(berg, now) {
@@ -193,13 +215,13 @@ function scaleAt({ born, crowded = Infinity }, now) {
 export function createBergField({ isSea }) {
   /** @type {Berg[]} */
   let standing = [];
-  /** @type {(Berg & {crowded?: number})[]} oldest first; `crowded`, the time when there came to be too many */
+  /** @type {(Berg & {crowded?: number, heldTill?: number})[]} oldest first; `crowded`, the time when there came to be too many */
   let calved = [];
   let time = 0;
 
   /** Move a calved berg on, or stop it for good where there is no sea for it ahead. */
   function drift(berg, dt) {
-    if (berg.vx === 0 && berg.vz === 0) return;
+    if ((berg.vx === 0 && berg.vz === 0) || berg.heldTill > time) return;
     const x = berg.x + berg.vx * dt;
     const z = berg.z + berg.vz * dt;
     const way = Math.atan2(berg.vz, berg.vx);
@@ -212,6 +234,29 @@ export function createBergField({ isSea }) {
       berg.vx = 0;
       berg.vz = 0;
     }
+  }
+
+  /**
+   * The berg that a point is deepest inside, as they were at the last step, or null: how deep,
+   * and nx, nz, the way straight out of it. For `room` and `which`, see obstacle.
+   * @returns {{berg: Berg, depth: number, nx: number, nz: number} | null}
+   */
+  function touching(x, z, room = BOAT_ROOM, which = undefined) {
+    let hit = null;
+    for (const bergs of [standing, calved]) {
+      for (const berg of bergs) {
+        const near = berg.r + room + SWAY;
+        if (Math.abs(x - berg.x) > near || Math.abs(z - berg.z) > near) continue;
+        const breadth = breadthAt(berg, time);
+        if (breadth === 0) continue;
+        const [bx, bz] = placeAt(berg, time);
+        const off = Math.hypot(x - bx, z - bz);
+        const depth = berg.r * breadth + room - off;
+        if (depth <= (hit?.depth ?? 0) || (which && !which(berg))) continue;
+        hit = { berg, depth, nx: off > 0 ? (x - bx) / off : 1, nz: off > 0 ? (z - bz) / off : 0 };
+      }
+    }
+    return hit;
   }
 
   return {
@@ -248,20 +293,43 @@ export function createBergField({ isSea }) {
     /**
      * How deep a point is inside the nearest berg, as it was at the last step; 0 outside them all.
      * @param {number} [room]  how far off a berg's side one is already inside: a boat's by default
+     * @param {(berg: Berg) => boolean} [which]  the bergs that count: all by default
      */
-    obstacle(x, z, room = BOAT_ROOM) {
-      let depth = 0;
+    obstacle(x, z, room = BOAT_ROOM, which = undefined) {
+      return touching(x, z, room, which)?.depth ?? 0;
+    },
+
+    touching,
+
+    /** The bergs within whose radius a point is, where they were at the last step: each `berg`
+     *  itself, and what `list` would give for it. */
+    around(x, z) {
+      const out = [];
       for (const bergs of [standing, calved]) {
         for (const berg of bergs) {
-          const near = berg.r + room + SWAY;
+          const near = berg.r + SWAY;
           if (Math.abs(x - berg.x) > near || Math.abs(z - berg.z) > near) continue;
-          const breadth = breadthAt(berg, time);
-          if (breadth === 0) continue;
+          const scale = scaleAt(berg, time);
           const [bx, bz] = placeAt(berg, time);
-          depth = Math.max(depth, berg.r * breadth + room - Math.hypot(x - bx, z - bz));
+          if (scale > 0 && Math.hypot(x - bx, z - bz) <= berg.r * scale) out.push({ ...berg, berg, x: bx, z: bz, scale });
         }
       }
-      return depth;
+      return out;
+    },
+
+    /** Where a berg was at the last step, as [x, z]. */
+    placeOf(berg) {
+      return placeAt(berg, time);
+    },
+
+    /** Have a berg wait where it is for a moment: what it has come up against cannot get away. */
+    hold(berg) {
+      berg.heldTill = time + HOLD;
+    },
+
+    /** The time of the last step. */
+    get time() {
+      return time;
     },
 
     /** Take the calved bergs away: this is another world, or another map of it. */

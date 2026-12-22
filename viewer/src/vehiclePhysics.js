@@ -315,6 +315,33 @@ export function pushBoat(s, swell, dt, terrain) {
   s.z = z;
 }
 
+const SHOVE = 6; // units a second at most that a berg moves a boat, so that one coming up beside it does not throw it
+const SHOVE_WAYS = [0, 0.8, -0.8, 1.4, -1.4]; // radians off straight away from the berg, in order
+
+/**
+ * An iceberg has come against a boat: move the boat off it, straight away if it can, else more to
+ * one side, but never out of the water, off the loaded world, or into a wall or another berg.
+ * @param {{depth: number, nx: number, nz: number}} hit  how far in, and the way out
+ * @returns {boolean} false if it is pinned
+ */
+export function shoveBoat(s, { depth, nx, nz }, dt, terrain) {
+  const cfg = VEHICLES[s.kind];
+  if (cfg.medium !== 'water' || !(dt > 0)) return true;
+  const far = Math.min(depth, SHOVE * dt);
+  const wall = terrain.wall?.(s.x, s.z) ?? 0;
+  for (const turn of SHOVE_WAYS) {
+    const x = s.x + (nx * Math.cos(turn) - nz * Math.sin(turn)) * far;
+    const z = s.z + (nx * Math.sin(turn) + nz * Math.cos(turn)) * far;
+    if (!isWater(terrain, x, z, cfg.rivers) || terrain.move(s.x, s.z, x, z).blocked) continue;
+    const wallThere = terrain.wall?.(x, z) ?? 0;
+    if ((wallThere > 0 && wallThere > wall) || terrain.obstacle(x, z) > Math.max(depth, wall)) continue;
+    s.x = x;
+    s.z = z;
+    return true;
+  }
+  return false;
+}
+
 function stepWater(s, cfg, input, dt, terrain) {
   if (s.speed !== 0) {
     const dist = s.speed * dt;

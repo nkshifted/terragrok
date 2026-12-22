@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import './style.css';
-import { blankEdgeTexture, createSkyDome, createTerrainMaterial, createWaterMaterial } from './terrainShader.js';
+import { blankEdgeTexture, createSkyDome, createTerrainMaterial, createWaterMaterial, swellHeight } from './terrainShader.js';
 import { buildLakeSystem, buildRiverSystem } from './rivers.js';
 import { createGrassField } from './grass.js';
 import { buildWorldProps, updatePropsTransform } from './props.js';
@@ -32,6 +32,7 @@ import { CHARACTER_PRESETS, createCharacter } from './character.js';
 import { createVehicles } from './vehicles.js';
 import { LAKE_SWIM_DEPTH, NOT_SEA_MASK, VEHICLES, WALK_SPEED, decayCarry, seaDepthMetres, seaSwell, underSea } from './vehiclePhysics.js';
 import { createBergField } from './icebergs.js';
+import { createBergRide } from './bergRide.js';
 import { createCalving } from './iceCalving.js';
 import { clearSight, fallCarry, fallsOffIce, stopsAtWall, wallBetween, wallDepth } from './iceFront.js';
 import {
@@ -271,12 +272,22 @@ const groundTerrain = {
   // By an ice wall: boats stay off its foot, no slope is read across it, and no rider steps over it.
   // Boats stay off the icebergs too
   obstacle: (x, z) => Math.max(wallDepth(atlas, x, z), bergs.obstacle(x, z)),
+  wall: (x, z) => wallDepth(atlas, x, z),
   walled: (ax, az, bx, bz) => wallBetween(atlas, ax, az, bx, bz),
   footing: (x, z, fromX, fromZ) =>
     wallBetween(atlas, x, z, fromX, fromZ) ? sampleHeight(fromX, fromZ) : sampleHeight(x, z),
 };
 const swellAt = seaSwell(groundTerrain, calving.swellAt);
-const vehicles = createVehicles({ scene, terrain: groundTerrain, swell: swellAt });
+const vehicles = createVehicles({ scene, terrain: groundTerrain, swell: swellAt, bergs });
+
+/** The height of the sea's surface as the icebergs float on it (SEA_GLSL in iceShaders.js). */
+function seaLevelAt(x, z) {
+  const { position, scale } = waterMesh;
+  return swellHeight((x - position.x) / scale.x, (z - position.z) / scale.x, clock.elapsedTime) + calving.swellAt(x, z).y;
+}
+// The explorer standing on an iceberg
+const bergRide = createBergRide({ field: bergs, waterAt: seaLevelAt, vScale: () => state.vScale });
+if (import.meta.env.DEV) Object.assign(window, { __bergs: bergs, __bergRide: bergRide });
 
 
 function setCharacter(index) {
@@ -2911,6 +2922,9 @@ function updateMovement(dt) {
   if (!world) return;
   const bounds = worldBounds();
 
+  if (vehicles.riding) bergRide.leave();
+  else bergRide.carry(player);
+
   const back = keys.has('s') || keys.has('arrowdown');
   const forwardInput = (keys.has('w') || keys.has('arrowup') || (state.autoWalk && !back) ? 1 : 0) - (back ? 1 : 0);
   const rightInput = (keys.has('d') || keys.has('arrowright') ? 1 : 0) - (keys.has('a') || keys.has('arrowleft') ? 1 : 0);
@@ -2941,7 +2955,8 @@ function updateMovement(dt) {
     setCameraNear(THREE.MathUtils.clamp(camRig.dioramaDist * 0.06, CAMERA_NEAR, 30));
 
     // Keep explorer & high-contrast map pin synced to player.pos, scaled nicely for current zoom
-    const groundAtPlayer = standHeight(player.pos.x, player.pos.z);
+    const iceAtPlayer = bergRide.on ? bergRide.topAt(player.pos.x, player.pos.z) : null;
+    const groundAtPlayer = iceAtPlayer?.y ?? standHeight(player.pos.x, player.pos.z);
     player.pos.y = groundAtPlayer;
     explorer.position.copy(player.pos);
     // Aboard, the rider stays in the seat at life size; on foot the figure is enlarged to be seen
@@ -2988,6 +3003,7 @@ function updateMovement(dt) {
     character.holder.position.y = 0;
     character.setMotion(vehicles.riding ? vehicles.riderMotion : 'idle');
     character.update(dt);
+    bergRide.done(player);
     return;
   }
 
@@ -2995,6 +3011,7 @@ function updateMovement(dt) {
   else {
     vehicles.update(dt, null, clock.elapsedTime);
     updateOnFoot(dt, forwardInput, rightInput, sprint);
+    bergRide.done(player);
   }
 
   if (state.camMode === 'first') {
@@ -3029,7 +3046,7 @@ function updateMovement(dt) {
       target.y + vDist,
       target.z + Math.cos(camRig.yaw) * hDist
     );
-    const camFloor = sampleHeight(camPos.x, camPos.z) + 2.5;
+    const camFloor = Math.max(sampleHeight(camPos.x, camPos.z), bergRide.topAt(camPos.x, camPos.z)?.y ?? -Infinity) + 2.5;
     if (camPos.y < camFloor) camPos.y = camFloor;
     camera.position.copy(camPos);
     camera.lookAt(target);
@@ -3039,12 +3056,32 @@ function updateMovement(dt) {
 
 const SWIM_ROOM = 1; // units that a swimmer's middle stays off an iceberg
 
-/** Would a step from the water go into an iceberg, or further into one? Not in a fall from above:
- *  one may come down on a berg, and then swims out. */
+const BERG_SHOVE = 3; // units a second that an iceberg moves a swimmer
+const BERG_WALK = 13; // units a second on an iceberg, which is a few steps across
+const BERG_RUN = 22;
+const BOARD_REACH = 10; // units from a boat's middle to the side of an iceberg one can step onto
+
+const tooSmall = (berg) => !bergRide.carries(berg);
+
+/** Would a step from the water go into an iceberg too small to climb, or further into one? Not in a
+ *  fall from above: one may come down on such a berg, and then swims out. */
 function stopsAtBerg(x, z, nx, nz) {
   if ((!player.grounded && !player.waterJump) || wallSideAt(atlas, x, z) === 'ice') return false;
-  const depth = bergs.obstacle(nx, nz, SWIM_ROOM);
-  return depth > 0 && depth > bergs.obstacle(x, z, SWIM_ROOM);
+  const depth = bergs.obstacle(nx, nz, SWIM_ROOM, tooSmall);
+  return depth > 0 && depth > bergs.obstacle(x, z, SWIM_ROOM, tooSmall);
+}
+
+/** An iceberg that drifts against a swimmer moves them along, and waits if it cannot. One that they
+ *  are swimming at, to climb it, does not. */
+function meetBergs(dt, moving) {
+  const { x, z } = player.pos;
+  const hit = bergs.touching(x, z, SWIM_ROOM, moving ? tooSmall : undefined);
+  if (!hit) return;
+  const far = Math.min(hit.depth, BERG_SHOVE * dt);
+  const step = footStep(x + hit.nx * far, z + hit.nz * far);
+  if (step.x === x && step.z === z) bergs.hold(hit.berg);
+  player.pos.x = step.x;
+  player.pos.z = step.z;
 }
 
 /** One step on foot: resolveWalk, but from the water not up an ice wall nor into an iceberg; along
@@ -3068,8 +3105,9 @@ function updateOnFoot(dt, forwardInput, rightInput, sprint) {
   const slopeDeg = sampleSlopeDeg(player.pos.x, player.pos.z);
   const m = sampleMasks(player.pos.x, player.pos.z);
   const groundY = sampleHeight(player.pos.x, player.pos.z);
-  const inWater = wadingInSea(groundY, m.lake) || m.river > 0.42 || m.lake > 0.4;
-  const climbing = slopeDeg > 28 && !inWater && groundY > 2.0;
+  const onIce = bergRide.on;
+  const inWater = !onIce && (wadingInSea(groundY, m.lake) || m.river > 0.42 || m.lake > 0.4);
+  let climbing = slopeDeg > 28 && !inWater && groundY > 2.0;
 
   // Any walking key gets a sitter up, as X does; Space does nothing until they are up
   if (player.sitting && (forwardInput !== 0 || rightInput !== 0)) player.sitting = false;
@@ -3079,7 +3117,8 @@ function updateOnFoot(dt, forwardInput, rightInput, sprint) {
   }
 
   let speed = sprint ? 60 : 28;
-  if (climbing) speed *= 0.46;
+  if (onIce) speed = sprint ? BERG_RUN : BERG_WALK;
+  else if (climbing) speed *= 0.46;
   else if (inWater) speed *= 0.62;
 
   const move = new THREE.Vector3();
@@ -3090,10 +3129,12 @@ function updateOnFoot(dt, forwardInput, rightInput, sprint) {
     move.addScaledVector(camFwd, forwardInput).addScaledVector(camRight, rightInput).normalize();
     const nextX = player.pos.x + move.x * speed * dt;
     const nextZ = player.pos.z + move.z * speed * dt;
-    const step = footStep(nextX, nextZ);
-    hitMapEdge = step.blocked;
-    player.pos.x = step.x;
-    player.pos.z = step.z;
+    if (!bergRide.move(player, nextX, nextZ, dt)) {
+      const step = footStep(nextX, nextZ);
+      hitMapEdge = step.blocked;
+      player.pos.x = step.x;
+      player.pos.z = step.z;
+    }
     player.yaw = Math.atan2(move.x, move.z);
   }
 
@@ -3111,7 +3152,7 @@ function updateOnFoot(dt, forwardInput, rightInput, sprint) {
     player.velY = 22;
     player.grounded = false;
     player.seaJump = fromSide === 'sea' || seaDeep;
-    player.waterJump = player.seaJump || inWater;
+    player.waterJump = !onIce && (player.seaJump || inWater);
   }
   // Off the top of an ice wall: a fall, carried clear of the face drawn out to sea
   const drop = {
@@ -3147,13 +3188,20 @@ function updateOnFoot(dt, forwardInput, rightInput, sprint) {
     player.pos.x = step.x;
     player.pos.z = step.z;
   }
-  player.velY -= 58 * dt;
-  player.pos.y += player.velY * dt;
-  if (player.pos.y <= floorY) {
-    player.pos.y = floorY;
-    player.velY = 0;
-    player.grounded = true;
+  if (bergRide.on && player.grounded) bergRide.settle(player, dt);
+  else {
+    player.velY -= 58 * dt;
+    player.pos.y += player.velY * dt;
+    const ice = player.grounded ? null : bergRide.topAt(player.pos.x, player.pos.z);
+    if (ice && player.pos.y <= ice.y) bergRide.land(player, ice);
+    else if (player.pos.y <= floorY) {
+      player.pos.y = floorY;
+      player.velY = 0;
+      player.grounded = true;
+      bergRide.leave();
+    }
   }
+  if (bergRide.on) climbing = bergRide.climbing;
   if (player.grounded) player.carry = 0;
 
   const t = clock.elapsedTime;
@@ -3170,10 +3218,11 @@ function updateOnFoot(dt, forwardInput, rightInput, sprint) {
   const inLake = lakeDepth > LAKE_SWIM_DEPTH || (lakeTop === null && m.lake > 0.4);
   // The sea floats the explorer past the depth a lake does, in real metres (8 m of map sea is
   // only 0.4 world units down, yet it is still 8 m of sea)
-  const swimming = player.grounded && (inLake || seaDeep);
+  const swimming = player.grounded && !bergRide.on && (inLake || seaDeep);
   player.swimming = swimming;
   if (swimming) {
-    player.sitting = false; // the tide came in
+    meetBergs(dt, moving);
+    player.sitting = false; // the tide came in, or the iceberg melted
     explorer.position.y += swellAt(player.pos.x, player.pos.z).y;
   }
   if (!player.grounded) character.setMotion('jump');
@@ -3240,12 +3289,24 @@ function summonVehicle(kind, heading) {
 
 /** @param {{inPlace?: boolean}} [opts] passed on to vehicles.dismount */
 function leaveVehicle(opts) {
+  const from = vehicles.state && { x: vehicles.state.x, z: vehicles.state.z };
+  const fromBoat = VEHICLES[vehicles.kind]?.medium === 'water' && !opts?.inPlace;
   const out = vehicles.dismount(opts);
   if (!out) return;
   player.pos.set(out.x, out.y, out.z);
   player.yaw = out.heading;
   player.velY = out.vy;
   player.grounded = !out.airborne;
+  // From a boat onto an iceberg beside it, if no shore is nearer
+  const ice = fromBoat ? bergRide.landing(from.x, from.z, BOARD_REACH) : null;
+  const toShore = Math.hypot(out.x - from.x, out.z - from.z);
+  if (ice && (toShore === 0 || ice.distance < toShore)) {
+    player.pos.x = ice.x;
+    player.pos.z = ice.z;
+    player.yaw = Math.atan2(ice.x - from.x, ice.z - from.z);
+    bergRide.land(player, ice.top);
+    bergRide.done(player);
+  }
   player.seaJump = false;
   player.waterJump = false;
   player.offIce = false;
@@ -3441,6 +3502,7 @@ function updateTelemetry() {
     else if (m.moisture < 0.38) zone = 'Arid Steppe';
     else if (m.moisture > 0.64) zone = 'Woodland Valley';
   }
+  if (bergRide.on && state.camMode !== 'diorama') zone = 'Iceberg';
   elZone.textContent = zone;
 
   // Compass: the rose turns so its N points at true north as seen from the camera. That is the

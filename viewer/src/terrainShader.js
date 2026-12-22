@@ -760,6 +760,11 @@ ${ICE_GLSL}
   });
 }
 
+/** SWELL_GLSL for the page: the two must agree. */
+export function swellHeight(x, z, t) {
+  return Math.sin(x * 0.045 + t * 0.68) * 0.24 + Math.cos(z * 0.055 - t * 0.54) * 0.2;
+}
+
 /** How high the sea's swell stands at `p`, a place on the water mesh before it is scaled. */
 export const SWELL_GLSL = /* glsl */ `
 float swell(vec2 p, float t) {

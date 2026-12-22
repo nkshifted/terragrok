@@ -270,3 +270,28 @@ test('setStanding replaces the standing ones and keeps the calved', () => {
   field.setStanding([]);
   assert.deepEqual(field.list(0).map((b) => b.born), [0]);
 });
+
+test('touching gives the berg a point is deepest in, and which way is out', () => {
+  const field = createBergField({ isSea: () => true });
+  field.add([calved({ r: 8, born: -100 }), calved({ x: 40, r: 8, born: -100 })]);
+  field.step(DT, 0);
+  const hit = field.touching(10, 0, 5);
+  assert.equal(hit.berg.x, 0);
+  assert.ok(Math.abs(hit.depth - 3) < 1e-6);
+  assert.deepEqual([hit.nx, hit.nz], [1, 0]);
+  assert.equal(field.touching(20, 0, 5), null);
+  assert.equal(field.touching(10, 0, 5, (b) => b.x > 20), null, 'only those asked for');
+});
+
+test('a berg that is held waits, and goes on when it is let go', () => {
+  const field = createBergField({ isSea: () => true });
+  field.add([calved({ born: 0, vx: 1 })]);
+  field.step(DT, 100);
+  const x = () => field.list(100)[0].x;
+  const before = x();
+  field.hold(field.around(0, 0)[0].berg);
+  field.step(DT, 100 + DT);
+  assert.equal(x(), before);
+  field.step(DT, 102);
+  assert.ok(x() > before);
+});

@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { VEHICLES, WALK_SPEED, createVehicleState, isWater, pushBoat, regroundVehicle, seaDepthMetres, seaSwell, stepVehicle, summonSpot } from '../src/vehiclePhysics.js';
+import { VEHICLES, WALK_SPEED, createVehicleState, isWater, pushBoat, regroundVehicle, seaDepthMetres, seaSwell, shoveBoat, stepVehicle, summonSpot } from '../src/vehiclePhysics.js';
 
 /** Terrain from a height function; nothing blocks movement unless `wallX` is set. */
 function world(height, { lake = () => 0, river = () => 0, wallX = Infinity } = {}) {
@@ -581,5 +581,47 @@ test('boats and gliders are not put on the ground', () => {
     const before = { ...s };
     for (const ridden of [true, false]) regroundVehicle(s, COAST, ridden);
     assert.deepEqual(s, before);
+  }
+});
+
+const pushTerrain = ({ berg, water = () => true, wall = () => 0 }) => ({
+  height: (x, z) => (water(x, z) ? -20 : 3),
+  lake: () => 0,
+  lakeLevel: () => 0,
+  river: () => 0,
+  move: (x, z, nx, nz) => ({ x: nx, z: nz, blocked: false }),
+  seaMetresPerUnit: () => 1,
+  wall,
+  obstacle: (x, z) => Math.max(wall(x, z), 13 - Math.hypot(x - berg.x, z - berg.z), 0),
+});
+const against = (berg, s) => {
+  const d = Math.hypot(s.x - berg.x, s.z - berg.z);
+  return d >= 13 ? null : { berg, depth: 13 - d, nx: (s.x - berg.x) / d, nz: (s.z - berg.z) / d };
+};
+
+test('a berg that drifts against a boat pushes it along, off to one side', () => {
+  const berg = { x: 0, z: 0 };
+  const terrain = pushTerrain({ berg });
+  const s = createVehicleState('boat', 14, 1, 0, terrain);
+  for (let i = 0; i < 60 * 30; i++) {
+    berg.x += 1 / 60;
+    const hit = against(berg, s);
+    if (hit) assert.ok(shoveBoat(s, hit, 1 / 60, terrain));
+    assert.ok(terrain.obstacle(s.x, s.z) < 0.1, `inside the ice at ${i}`);
+  }
+  assert.ok(s.x > 30, 'pushed along');
+  assert.ok(s.z > 2, 'and sideways');
+});
+
+test('a boat pinned on a shore or a wall is not pushed onto it', () => {
+  const berg = { x: 0, z: 0 };
+  for (const over of [{ water: (x) => x < 13 }, { wall: (x) => Math.max(0, x - 12.4) }]) {
+    const terrain = pushTerrain({ berg, ...over });
+    const s = createVehicleState('boat', 12.5, 0, 0, terrain);
+    const hit = { ...against(berg, s), depth: 3 };
+    // Sideways is shut as well
+    const shut = { ...terrain, move: (x, z, nx, nz) => ({ x: nx, z: nz, blocked: Math.abs(nz) > 1e-9 }) };
+    assert.equal(shoveBoat(s, hit, 0.2, shut), false);
+    assert.equal(s.x, 12.5);
   }
 });
