@@ -276,6 +276,9 @@ def solve_hydrology_multires(
     return carved, riv_hi, lak_hi, lakes_data, rivers_data, hydro_n
 
 
+RELAX_MIN_EXCESS = 0.25  # world metres over the steepest slope that are left alone
+
+
 def _relax_angle_of_repose(
     elev: np.ndarray,
     cell_size_m: float,
@@ -286,6 +289,10 @@ def _relax_angle_of_repose(
     Fast vectorized talus/thermal angle-of-repose relaxation on land pixels.
     Prevents narrow Stage 1 islets from becoming sheer 80° vertical pillars
     while preserving natural crags, peaks, and exact coastlines (ocean stays <= 0).
+
+    A pixel moves only where it stands more than RELAX_MIN_EXCESS over its cap, decided pixel by
+    pixel: a test over the whole window (as this once was) relaxes a shore in one map tile and
+    not in its neighbour. The threshold keeps low shores beside deep water, whose cap is 0.
     """
     out = elev.astype(np.float32, copy=True)
     max_diff = float(np.tan(np.deg2rad(max_slope_deg)) * cell_size_m)
@@ -308,10 +315,9 @@ def _relax_angle_of_repose(
         nbr_min = np.minimum(np.minimum(up, dn), np.minimum(lt, rt))
         cap = np.maximum(nbr_min + max_diff, 0.0)
         excess = np.maximum(out - cap, 0.0)
+        excess[excess <= RELAX_MIN_EXCESS] = 0.0
         # Relax excess gently downward on land so cliffs smooth into steep natural ridges
         land = out > 0.0
-        if not np.any(excess[land] > 0.25):
-            break
         out = np.where(land, out - excess * 0.42, out)
 
         # Also check diagonals every other pass
@@ -322,7 +328,10 @@ def _relax_angle_of_repose(
         d_min = np.minimum(np.minimum(d1, d2), np.minimum(d3, d4))
         d_cap = np.maximum(d_min + max_diag, 0.0)
         d_excess = np.maximum(out - d_cap, 0.0)
+        d_excess[d_excess <= RELAX_MIN_EXCESS] = 0.0
         d_excess[0, :] = d_excess[-1, :] = d_excess[:, 0] = d_excess[:, -1] = 0.0
+        if not (excess[land].any() or d_excess[land].any()):
+            break  # nothing moved, so no later pass would move anything either
         out = np.where(land, out - d_excess * 0.28, out)
     return out
 

@@ -31,7 +31,7 @@ from collections.abc import Callable, Iterable
 from pathlib import Path
 
 import numpy as np
-from scipy.ndimage import binary_dilation, distance_transform_edt, gaussian_filter, map_coordinates, zoom
+from scipy.ndimage import distance_transform_edt, gaussian_filter, map_coordinates, zoom
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -48,7 +48,7 @@ import earth_ice  # noqa: E402
 import earth_source
 from earth_frame import MercatorFrame, PolarFrame, TileFrame  # noqa: E402
 from earth_polar import POLAR_GRID, POLE_TILE, PROJ_M_PER_UNIT, ground_m_per_unit, lonlat_to_xz, xz_to_lonlat  # noqa: E402
-from earth_hydro import network_reach_px, network_rivers, real_lakes, seeded_lakes  # noqa: E402
+from earth_hydro import carve_block, network_reach_px, network_rivers, real_lakes, seeded_lakes  # noqa: E402
 from earth_ice import RELIEF_K_MAX, RELIEF_TARGET, IceSample, apply_ice, base_exaggeration, ice_at, ice_tiles  # noqa: E402
 from river_carve import carve_channels  # noqa: E402
 from paths import OUT_DIR, VIEWER_WORLDS_DIR  # noqa: E402
@@ -71,59 +71,108 @@ MAX_SLOPE_DEG = 72.0
 MANIFEST_NAME = "earth_manifest.json"
 # Raised whenever a change here or in the steps a tile goes through alters what is baked. A tile
 # of an older version is baked again by the next run, so a planet is never left half and half.
-BAKE_VERSION = 16  # 11: flat sea from the old source's coarse soundings (since removed), rivers stamped segment by segment; 12: those stamps rounded alike in every tile; 13: river slopes, climate and refinement alike in neighbouring tiles; 14: rivers and lakes cut before the desert dunes, which keep away from them; lake strips too thin to draw left to the river; 15: ground, sea and land from the Copernicus and GEBCO chunk sets, the sea floor's whole depth, heights packed over a wider range; 16: no river where its line runs between two visits to one lake (over an island or a headland)
+BAKE_VERSION = 17  # 11: flat sea from the old source's coarse soundings (since removed), rivers stamped segment by segment; 12: those stamps rounded alike in every tile; 13: river slopes, climate and refinement alike in neighbouring tiles; 14: rivers and lakes cut before the desert dunes, which keep away from them; lake strips too thin to draw left to the river; 15: ground, sea and land from the Copernicus and GEBCO chunk sets, the sea floor's whole depth, heights packed over a wider range; 16: no river where its line runs between two visits to one lake (over an island or a headland); 17: slopes relaxed pixel by pixel, not by a test over the whole window; no river cut where the ice lasts
 # The map tile's height file spans the deepest trench (-10935 m is -547 here) to above the highest
 # ice (448): 1/64 m a step. Close-ups pack with tile_pack's own, narrower range.
 MAP_HEIGHT_OFFSET = -576.0
 MAP_HEIGHT_STEP = 1.0 / 64.0
 
 
-def upgrade_action(bake: int | None, in_gap: bool) -> str:
-    """What `upgrade_touched` does with one tile: "bake", "mark" (as this BAKE_VERSION) or "skip".
-    `bake` is the tile's bake, None when there is no tile; `in_gap` that a river stretch between two
-    visits to a lake (earth_hydro.lake_gaps) lies on its padded ground, which is all bake 16 changed.
-    Bake 15 changed every tile (a new source): anything older is left for `bake_all`."""
-    if bake is None or bake == BAKE_VERSION or bake < 15:
-        return "skip"
-    return "bake" if in_gap else "mark"
+def _relax_as_bake16(elev: np.ndarray, cell_size_m: float) -> np.ndarray:
+    """stage2_server._relax_angle_of_repose as it was up to bake 16, to tell which tiles the change
+    touched: every excess gave way, however small, but only while some pixel of the window was
+    more than 0.25 over."""
+    out = elev.astype(np.float32, copy=True)
+    limit = float(np.tan(np.deg2rad(MAX_SLOPE_DEG)) * cell_size_m)
+    for _ in range(6):
+        p = np.pad(out, 1, mode="edge")
+        low = np.minimum(np.minimum(p[:-2, 1:-1], p[2:, 1:-1]), np.minimum(p[1:-1, :-2], p[1:-1, 2:]))
+        excess = np.maximum(out - np.maximum(low + limit, 0.0), 0.0)
+        land = out > 0.0
+        if not (excess[land] > 0.25).any():
+            break
+        out = np.where(land, out - excess * 0.42, out)
+        c = out[1:-1, 1:-1]
+        low = np.minimum(np.minimum(out[:-2, :-2], out[:-2, 2:]), np.minimum(out[2:, :-2], out[2:, 2:]))
+        excess = np.maximum(c - np.maximum(low + limit * 1.4142135, 0.0), 0.0)
+        out[1:-1, 1:-1] = np.where(land[1:-1, 1:-1], c - excess * 0.28, c)
+    return out
 
 
-def upgrade_touched(min_free_gb: float = 15.0, worlds_dir: Path = VIEWER_WORLDS_DIR) -> None:
-    """Bring a planet at bake 15 to this BAKE_VERSION without baking all of it again: the tiles a
-    lake gap touches are baked, every other one is the same under both and is just marked. Safe to
-    stop and run again."""
+def frame_of(earth: dict) -> TileFrame:
+    """The frame of a baked tile, from its meta's "earth" block."""
+    return PolarFrame(earth["polar"], earth["pi"], earth["pj"]) if "polar" in earth else MercatorFrame(earth["gi"], earth["gj"])
+
+
+def changed_since_16(frame: TileFrame, n: int = TILE_PX, margin: int = MARGIN_PX) -> bool:
+    """May bake 17 draw this tile differently from bake 16? It changed the slope relaxation, and
+    where a river meets lasting ice. Errs toward yes."""
+    from earth_hydro import CARVE_MAX_ICE, _hits, load_rivers
+    from stage2_server import _relax_angle_of_repose
+
+    elev_m, src_land = read_ground(frame, n, margin)
+    ice = frame.ice(n, margin)
+    if ice is not None and (np.nan_to_num(ice.ice, nan=0.0) >= CARVE_MAX_ICE).any() and len(_hits(load_rivers()["bbox"], frame.bounds(n, margin))):
+        return True
+    elev_m, ice_land = apply_ice(elev_m, ice)
+    elev = to_world_heights(elev_m, final_land(src_land, ice, ice_land), relief=frame.relief(ice, n, margin, V_SCALE))
+    now = _relax_angle_of_repose(elev, cell_size_m=WORLD_SPAN_M / n, max_slope_deg=MAX_SLOPE_DEG, iterations=6)
+    return not np.array_equal(now, _relax_as_bake16(elev, WORLD_SPAN_M / n))
+
+
+def _upgrade_tile(path: Path, worlds_dir: Path, min_free_gb: float) -> str:
+    """Bake or mark one tile of bake 16: "baked", "marked", or what stopped it."""
     import shutil
 
-    from earth_hydro import lake_gap_tiles
+    meta = json.loads(path.read_text())
+    frame = frame_of(meta["earth"])
+    try:
+        if changed_since_16(frame):
+            free_gb = shutil.disk_usage(worlds_dir).free / 1e9
+            if free_gb < min_free_gb:
+                return f"{path.stem}: {free_gb:.1f} GB free is under --min-free-gb {min_free_gb}"
+            bake_tile(frame, worlds_dir=worlds_dir)
+            return "baked"
+    except Exception as exc:  # one bad tile must not end the run
+        return f"{path.stem}: {type(exc).__name__}: {exc}"
+    meta["earth"]["bake"] = BAKE_VERSION
+    path.write_text(json.dumps(meta, indent=2))
+    return "marked"
 
-    gap = lake_gap_tiles(TILE_PX, MARGIN_PX)
-    metas = {}
-    for path in sorted(worlds_dir.glob("earth_x*_y*.json")):
-        if not path.name.endswith((".rivers.json", ".lakes.json")):
-            metas[path] = json.loads(path.read_text())
-    acts = {path: upgrade_action((m.get("earth") or {}).get("bake"), bool(gap[m["earth"]["gj"], m["earth"]["gi"]])) for path, m in metas.items() if m.get("earth")}
-    todo = [path for path, act in acts.items() if act == "bake"]
-    print(f"{len(todo)} of {len(metas)} tiles hold a river stretch between two visits to a lake", flush=True)
-    done = failed = 0
-    for path in todo:
-        e = metas[path]["earth"]
-        free_gb = shutil.disk_usage(worlds_dir).free / 1e9
-        if free_gb < min_free_gb:
-            raise SystemExit(f"stopped before {path.stem}: {free_gb:.1f} GB free is under --min-free-gb {min_free_gb}")
-        try:
-            bake_tile(MercatorFrame(e["gi"], e["gj"]), worlds_dir=worlds_dir)
-            done += 1
-        except Exception as exc:
-            failed += 1
-            print(f"  FAILED {path.stem}: {type(exc).__name__}: {exc}", flush=True)
-    marked = 0
-    for path, act in acts.items():
-        if act == "mark":
-            metas[path]["earth"]["bake"] = BAKE_VERSION
-            path.write_text(json.dumps(metas[path], indent=2))
-            marked += 1
-    m = write_manifest(worlds_dir)
-    print(f"baked {done} tiles ({failed} failed), marked {marked} unchanged ones as bake {BAKE_VERSION}; manifest lists {len(m['tiles'])} tiles", flush=True)
+
+def upgrade_touched(min_free_gb: float = 15.0, worlds_dir: Path = VIEWER_WORLDS_DIR, jobs: int = 1) -> None:
+    """Bring the tiles of bake 16 in `worlds_dir` (Mercator and polar) to this BAKE_VERSION without
+    baking all of them again: those it changed are baked, the others are the same under both and are
+    just marked. Older tiles are left for `bake_all`. Safe to stop and run again."""
+    from concurrent.futures import ProcessPoolExecutor, as_completed
+
+    problems = earth_source.prepared_sets_complete(earth_source.ground("90"), earth_source.depth())
+    if problems:
+        raise SystemExit("the prepared sets are not complete, nothing baked:\n  " + "\n  ".join(problems))
+    todo, older = [], 0
+    for path in sorted(worlds_dir.glob("earth_*x*_y*.json")):
+        if path.name.count(".") != 1:
+            continue  # the tile's rivers / lakes files
+        bake = (json.loads(path.read_text()).get("earth") or {}).get("bake")
+        if bake == 16:
+            todo.append(path)
+        elif bake is not None and bake < 16:
+            older += 1
+    print(f"{len(todo)} tiles of bake 16 to look at, {older} older ones left for --all", flush=True)
+    counts, failures = {"baked": 0, "marked": 0}, []
+    with ProcessPoolExecutor(jobs) as pool:
+        for k, fut in enumerate(as_completed([pool.submit(_upgrade_tile, p, worlds_dir, min_free_gb) for p in todo]), 1):
+            what = fut.result()
+            if what in counts:
+                counts[what] += 1
+            else:
+                failures.append(what)
+                print(f"  FAILED {what}", flush=True)
+            if k % 100 == 0:
+                print(f"  -- {k} of {len(todo)}: {counts['baked']} baked, {counts['marked']} marked, {len(failures)} failed", flush=True)
+    print(f"baked {counts['baked']} tiles, marked {counts['marked']} unchanged ones as bake {BAKE_VERSION}, {len(failures)} failed", flush=True)
+    if failures:
+        raise SystemExit(1)
 
 
 SEA_MIN_DEPTH = 0.2  # world metres
@@ -351,8 +400,7 @@ def bake_tile(frame: TileFrame, n: int = TILE_PX, worlds_dir: Path = VIEWER_WORL
         inland_lake=earth_source.lake_is_inland,
     )
     courses, rivers_data = network_rivers(elev, lake_pad, level_pad, frame, n, margin, world_m_per_px)
-    lake_block = binary_dilation(lake_pad, iterations=1) if lake_pad.any() else None
-    elev, wet = carve_channels(elev, courses, world_m_per_px, blocked=lake_block)
+    elev, wet = carve_channels(elev, courses, world_m_per_px, blocked=carve_block(lake_pad, None if ice is None else ice.ice))
 
     # The refinement smooths ground colder than -2.5 C into snowfields, which suits invented
     # terrain; real ice is already in the heights, and smoothing it flattens every high summit
@@ -960,7 +1008,8 @@ def main() -> None:
     ap.add_argument("--tile", help="gi,gj of the tile to bake")
     ap.add_argument("--ring", type=int, default=0, help="also bake this many rings of tiles around it")
     ap.add_argument("--force", action="store_true", help="re-bake tiles that already exist (also with --polar)")
-    ap.add_argument("--upgrade", action="store_true", help="bring bake 15 tiles to this bake: re-bake only those the newer bake changed (rivers between two visits to a lake) and mark the rest as current; older tiles are left for --all")
+    ap.add_argument("--upgrade", action="store_true", help="bring the bake 16 tiles of --worlds, Mercator and polar, to this bake: re-bake only those it changed and mark the rest as current; older tiles are left for --all")
+    ap.add_argument("--jobs", type=int, default=1, help="with --upgrade: tiles worked on at once")
     ap.add_argument("--worlds", type=Path, default=VIEWER_WORLDS_DIR, help="the folder the tiles are baked into and read from")
     ap.add_argument("--overview", action="store_true", help="write the map the globe page's Earth picker shows")
     ap.add_argument("--polar", choices=("n", "s"), help="bake that pole's polar map (its land tiles and the pole's tile), its manifest key and overview")
@@ -972,7 +1021,7 @@ def main() -> None:
         print(f"wrote {write_overview(args.worlds)}")
         return
     if args.upgrade:
-        upgrade_touched(args.min_free_gb, args.worlds)
+        upgrade_touched(args.min_free_gb, args.worlds, args.jobs)
         return
     if args.all:
         a, b = (int(v) for v in args.rows.split(","))

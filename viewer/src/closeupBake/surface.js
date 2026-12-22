@@ -42,9 +42,11 @@ export function gradient32(g, dx) {
   return { gy, gx };
 }
 
+const RELAX_MIN_EXCESS = 0.25; // stage2_server.RELAX_MIN_EXCESS
+
 /**
  * Talus relaxation of land pixels: slopes steeper than `maxSlopeDeg` over `cellSizeM` give up part
- * of their excess height, until nothing is more than 0.25 over (or `iterations` passes).
+ * of their excess height, each pixel only while it is more than RELAX_MIN_EXCESS over.
  * @param {Grid} elev
  * @param {number} cellSizeM
  * @param {number} maxSlopeDeg
@@ -60,7 +62,7 @@ export function relaxAngleOfRepose(elev, cellSizeM, maxSlopeDeg, iterations) {
   const land = new Uint8Array(ny * nx);
   const excess = new Float32Array(ny * nx);
   for (let it = 0; it < iterations; it++) {
-    let steep = false;
+    let moved = false;
     for (let y = 0; y < ny; y++) {
       for (let x = 0; x < nx; x++) {
         const i = y * nx + x;
@@ -68,12 +70,11 @@ export function relaxAngleOfRepose(elev, cellSizeM, maxSlopeDeg, iterations) {
         const lt = out[x > 0 ? i - 1 : i], rt = out[x < nx - 1 ? i + 1 : i];
         const cap = Math.max(f(Math.min(up, dn, lt, rt) + maxDiff), 0);
         const ex = Math.max(f(out[i] - cap), 0);
-        excess[i] = ex;
+        excess[i] = ex > RELAX_MIN_EXCESS ? ex : 0;
         land[i] = out[i] > 0 ? 1 : 0;
-        if (land[i] && ex > 0.25) steep = true;
+        if (land[i] && excess[i] > 0) moved = true;
       }
     }
-    if (!steep) break;
     const next = new Float32Array(out.length);
     for (let i = 0; i < out.length; i++) next[i] = land[i] ? f(out[i] - f(excess[i] * k1)) : out[i];
     out = next;
@@ -89,10 +90,14 @@ export function relaxAngleOfRepose(elev, cellSizeM, maxSlopeDeg, iterations) {
         const ym = wrap(y - 1, ny) * nx, yp = wrap(y + 1, ny) * nx, xm = wrap(x - 1, nx), xp = wrap(x + 1, nx);
         const dMin = Math.min(out[ym + xm], out[ym + xp], out[yp + xm], out[yp + xp]);
         const dEx = Math.max(f(out[i] - Math.max(f(dMin + maxDiag), 0)), 0);
-        final[i] = f(out[i] - f(dEx * k2));
+        if (dEx > RELAX_MIN_EXCESS) {
+          final[i] = f(out[i] - f(dEx * k2));
+          moved = true;
+        } else final[i] = out[i];
       }
     }
     out = final;
+    if (!moved) break; // nor would any later pass move anything
   }
   return { data: out, ny, nx };
 }

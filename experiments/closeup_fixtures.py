@@ -317,9 +317,10 @@ def write_surface():
     yy, xx = np.mgrid[0:64, 0:64].astype(np.float64)
     out = {}
 
-    # relax: steep land with a sea, then a gentle field the loop leaves alone
+    # relax: steep land with a deep sea and a low shore beside it, then a gentle field the loop leaves alone
     hills = 120.0 + 60.0 * np.sin(xx / 6.0) * np.cos(yy / 5.0) + 90.0 * (rng.random((64, 64)) > 0.93)
-    hills = np.where((xx - 20) ** 2 + (yy - 40) ** 2 < 100, -15.0, hills).astype(np.float32)
+    hills = np.where((xx - 20) ** 2 + (yy - 40) ** 2 < 100, -40.0, hills).astype(np.float32)
+    hills[30:34, 31] = 0.2
     gentle = (30.0 + 0.2 * xx + 0.1 * yy).astype(np.float32)
     out["relax"] = {
         "in": enc(hills), "cellSizeM": 10.0, "iterations": 6,

@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import json
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import numpy as np
@@ -84,16 +86,80 @@ def test_relief_constants_match_the_explorer_defaults():
     assert round(ei.base_exaggeration(eb.V_SCALE), 5) == 3.13086
 
 
-def test_upgrade_action():
-    act = eb.upgrade_action
-    assert eb.BAKE_VERSION == 16
-    # 15 changed every tile (a new source): nothing older is upgraded, `bake_all` bakes it
-    for bake in (4, 10, 14):
-        assert act(bake, in_gap=True) == "skip"
-    assert act(15, in_gap=True) == "bake"  # a river line over a lake's island
-    assert act(15, in_gap=False) == "mark"
-    assert act(16, in_gap=True) == "skip"
-    assert act(None, in_gap=True) == "skip"  # open sea: no version makes it a tile
+def _cliffs(n=200):
+    """Rolling land with a few sheer stacks at one side, and a low shore beside deep water at the other."""
+    yy, xx = np.mgrid[0:n, 0:n].astype(np.float64)
+    h = 40.0 + 10.0 * np.sin(xx / 9.0) * np.cos(yy / 7.0)
+    h = np.minimum(h, 0.2 + 3.0 * np.maximum(149.0 - xx, 0.0))  # down to the shore at a gentle slope
+    h[20:24, 20:24] += 60.0
+    h[:, 150:] = -30.0
+    return h.astype(np.float32)
+
+
+def _relax(h):
+    from stage2_server import _relax_angle_of_repose
+
+    return _relax_angle_of_repose(h, cell_size_m=eb.WORLD_SPAN_M / eb.TILE_PX, max_slope_deg=eb.MAX_SLOPE_DEG, iterations=6)
+
+
+def test_slope_relaxation_does_not_depend_on_the_window():
+    h = _cliffs()
+    whole, part = _relax(h), _relax(h[:, 60:])  # the part does not see the stacks
+    assert (whole[:, :60] != h[:, :60]).any()
+    np.testing.assert_array_equal(whole[:, 80:], part[:, 20:])
+    # ...which bake 16's did: the case is a real one
+    old = [eb._relax_as_bake16(a, eb.WORLD_SPAN_M / eb.TILE_PX) for a in (h, h[:, 60:])]
+    assert np.abs(old[0][:, 80:] - old[1][:, 20:]).max() > 0.05
+
+
+def test_slope_relaxation_leaves_a_low_shore_beside_deep_water():
+    h = _cliffs()
+    np.testing.assert_array_equal(_relax(h)[:, 149], h[:, 149])
+
+
+def test_no_river_is_cut_into_lasting_ice():
+    from earth_hydro import carve_block
+    from river_carve import carve_channels
+
+    ground = np.full((60, 200), 1.0, dtype=np.float32)
+    ice = np.full(ground.shape, np.nan, dtype=np.float32)
+    ice[:, 50:] = 0.3
+    ice[:, 100:] = 1.0
+    course = (np.array([[30.0, 0.0], [30.0, 199.0]]), np.array([0.5, 0.5]), np.array([20.0, 20.0]))
+    none = np.zeros(ground.shape, dtype=bool)
+    carved, wet = carve_channels(ground, [course], 2.34, blocked=carve_block(none, ice))
+    assert carved[30, :100].max() < 0.5 and wet[30, :100].min() > 0.5
+    np.testing.assert_array_equal(carved[:, 100:], ground[:, 100:])
+    assert not wet[:, 100:].any()
+    assert carve_block(none, None) is None
+    lake = none.copy()
+    lake[10, 10] = True
+    assert carve_block(lake, None).sum() == 5  # the lake and a pixel around it
+
+
+def test_upgrade_bakes_the_changed_tiles_and_marks_the_rest(monkeypatch, tmp_path):
+    def put(name, bake, **ids):
+        (tmp_path / f"{name}.json").write_text(json.dumps({"id": name, "earth": {"bake": bake, **ids}}))
+
+    put("earth_x01_y02", 16, gi=1, gj=2)
+    put("earth_x03_y02", 16, gi=3, gj=2)
+    put("earth_n_x05_y06", 16, polar="n", pi=5, pj=6)
+    put("earth_x04_y02", 15, gi=4, gj=2)  # older: left for --all
+    put("earth_x05_y02", eb.BAKE_VERSION, gi=5, gj=2)
+    (tmp_path / "earth_x01_y02.rivers.json").write_text("[]")
+    monkeypatch.setattr(eb.earth_source, "ground", lambda *_: None)
+    monkeypatch.setattr(eb.earth_source, "depth", lambda *_: None)
+    monkeypatch.setattr(eb.earth_source, "prepared_sets_complete", lambda *_: [])
+    monkeypatch.setattr("concurrent.futures.ProcessPoolExecutor", ThreadPoolExecutor)  # the patches reach the workers
+    monkeypatch.setattr(eb, "changed_since_16", lambda frame: frame.id != "earth_x03_y02")
+    baked = []
+    monkeypatch.setattr(eb, "bake_tile", lambda frame, worlds_dir: baked.append((frame.id, worlds_dir)))
+    eb.upgrade_touched(0.0, tmp_path)
+    ids = sorted(b[0] for b in baked)
+    assert len(ids) == 2 and "earth_x01_y02" in ids and ids != sorted(["earth_x01_y02", "earth_x03_y02"])
+    assert {b[1] for b in baked} == {tmp_path}
+    bake = {p.stem: json.loads(p.read_text())["earth"]["bake"] for p in tmp_path.glob("earth_*.json") if p.name.count(".") == 1}
+    assert bake["earth_x03_y02"] == eb.BAKE_VERSION == 17 and bake["earth_x04_y02"] == 15
 
 
 def test_neighbours_read_the_same_climate_on_their_shared_edge():

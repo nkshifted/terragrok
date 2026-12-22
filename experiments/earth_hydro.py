@@ -25,8 +25,7 @@ from scipy.ndimage import binary_dilation, binary_opening, distance_transform_ed
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from earth_frame import MercatorFrame, TileFrame  # noqa: E402
-from earth_grid import GRID  # noqa: E402
+from earth_frame import TileFrame  # noqa: E402
 from paths import OUT_DIR  # noqa: E402
 
 HYDRO_DIR = OUT_DIR / "earth_cache" / "hydro"
@@ -35,6 +34,7 @@ RIVER_MIN_SUMMER_C = 1.5  # nor are those under ice that lasts the summer (the i
 # (where BedMachine covers a reach's start, its ice class decides that instead: see `drawn_reaches`)
 RIVER_MAX_ICE = 0.5
 LAKE_MAX_ICE = RIVER_MAX_ICE  # nor are lakes cut or drawn where BedMachine's ice is this much or more
+CARVE_MAX_ICE = RIVER_MAX_ICE  # nor is a river's bed, where one that starts off the ice runs onto it
 # A river that reaches RIVER_MIN_CMS a short way below a lake is drawn from the lake, not from
 # the point where it happens to get big enough: otherwise it starts in the open beside the lake
 HEAD_TO_LAKE_KM = 15.0
@@ -420,17 +420,6 @@ def lake_gaps(net: dict[str, np.ndarray], lakes: dict[str, np.ndarray]) -> tuple
     return np.cumsum(gap_off), np.asarray(gaps, dtype=np.float32).reshape(-1, 2)
 
 
-def lake_gap_tiles(n: int, margin: int) -> np.ndarray:
-    """GRID x GRID booleans [gj, gi]: may a stretch of lake_gaps lie on the tile's padded ground?"""
-    net = load_rivers()
-    bbox = net["bbox"][np.diff(net["gap_off"]) > 0]
-    out = np.zeros((GRID, GRID), dtype=bool)
-    for gj in range(GRID):
-        for gi in range(GRID):
-            out[gj, gi] = len(_hits(bbox, MercatorFrame(gi, gj).bounds(n, margin))) > 0
-    return out
-
-
 def _with_lake_gaps(net: dict[str, np.ndarray]) -> dict[str, np.ndarray]:
     """`net` with `gap_off` and `gap` (see lake_gaps), from a cache beside the network's."""
     cache = HYDRO_DIR / "rivers_lake_gaps.npz"
@@ -677,6 +666,17 @@ def real_lakes(
 # Everything below is local: what is worked out for a point of a river uses the network (which
 # is global) and the ground within NETWORK_REACH_PX of it. A tile bakes with a margin wider than
 # that, so two tiles work out the same river where they meet.
+
+def carve_block(lake: np.ndarray, ice: np.ndarray | None) -> np.ndarray | None:
+    """Pixels no river bed is cut into (river_carve.carve_channels): lakes with a pixel around them,
+    and lasting ice. A reach is drawn or not by the ice at its head, so one that starts on open ground
+    runs on over a glacier or an ice shelf, and its bed there would be a slot of sea in the shelf.
+    `ice` is BedMachine's fraction per pixel (NaN or None where it does not speak), so tiles agree."""
+    block = binary_dilation(lake, iterations=1) if lake.any() else np.zeros(lake.shape, dtype=bool)
+    if ice is not None:
+        block = block | (np.nan_to_num(ice, nan=0.0) >= CARVE_MAX_ICE)
+    return block if block.any() else None
+
 
 RIVER_WINDOW_PX = 32  # a river's bed is the lowest ground along this much of its course upstream
 SNAP_PX = 3  # the lines sit on a coarser grid than the ground: move each point to the valley floor

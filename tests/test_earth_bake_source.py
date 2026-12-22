@@ -77,10 +77,10 @@ def test_sample_grid_never_hands_the_sampler_a_span_of_half_the_globe_and_assemb
 
 def test_upgrade_works_on_the_worlds_folder_it_is_given(monkeypatch, tmp_path):
     seen = []
-    monkeypatch.setattr(sys, "argv", ["earth_bake.py", "--upgrade", "--worlds", str(tmp_path)])
-    monkeypatch.setattr(eb, "upgrade_touched", lambda free, worlds: seen.append(worlds))
+    monkeypatch.setattr(sys, "argv", ["earth_bake.py", "--upgrade", "--jobs", "3", "--worlds", str(tmp_path)])
+    monkeypatch.setattr(eb, "upgrade_touched", lambda free, worlds, jobs: seen.append((worlds, jobs)))
     eb.main()
-    assert seen == [tmp_path]
+    assert seen == [(tmp_path, 3)]
 
 
 def _bay(n=64):
