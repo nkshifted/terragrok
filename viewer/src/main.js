@@ -2012,7 +2012,7 @@ async function fetchWorldData(worldId) {
   const getBuffer = (url) =>
     local
       ? getLocal(url.slice(worldId.length + 1))
-      : fetch(url).then((r) => {
+      : fetch(url, { cache: 'no-cache' }).then((r) => {
           if (!r.ok) throw new Error(`${url}: HTTP ${r.status}`);
           return r.arrayBuffer();
         });
@@ -2022,7 +2022,7 @@ async function fetchWorldData(worldId) {
     readJson('lakes.json'),
   ];
   if (meta.hasRock) {
-    fetches.push(fetch(worldsUrl(`${worldId}.rock.u8`)).then((r) => (r.ok ? r.arrayBuffer() : null)));
+    fetches.push(fetch(worldsUrl(`${worldId}.rock.u8`), { cache: 'no-cache' }).then((r) => (r.ok ? r.arrayBuffer() : null)));
   }
   const [{ heights, masks, climate, ice }, splines, lakes, rockBuf] = await Promise.all(fetches);
   return { meta, heights, masks, climate, ice: tileIce(meta, ice), splines, lakes, rockBuf };

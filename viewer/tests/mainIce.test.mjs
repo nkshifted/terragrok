@@ -66,6 +66,14 @@ test("a map switch brings the new home tile's ice", () => {
   assert.match(main, /const \{[^}]*\bice\b[^}]*\} = data;\s*world = \{[^}]*\brock: swap\.rock, ice\b[^}]*\};/);
 });
 
-test("the home tile's JSON is checked with the server, not taken from the browser's cache", () => {
-  assert.match(source('fetchWorldData'), /fetch\(worldsUrl\(`\$\{worldId\}\.\$\{suffix\}`\), \{ cache: 'no-cache' \}\)/);
+test("every file of the home tile is checked with the server, not taken from the browser's cache", () => {
+  const fetches = [...source('fetchWorldData').matchAll(/\bfetch\(.*/g)].map(([line]) => line);
+  assert.equal(fetches.length, 3); // the JSON files, the rasters, the rock
+  for (const line of fetches) assert.match(line, /, \{ cache: 'no-cache' \}\)/);
+});
+
+test('a rebuild draws the far ground that was on screen at once, so a move leaves no holes', () => {
+  assert.match(source('rebuildChart'), /\brebuildFarTiles\(farLimit, shown\);/);
+  assert.match(source('rebuildFarTiles'), /disposeFar\(d\);\s*farDecor\.delete\(key\);\s*shown\?\.add\(key\);/);
+  assert.match(main, /\brebuildChart\(swap\.stitched, swap\.win, \{[^}]*\bnewMap: true\b[^}]*\}\);/);
 });
