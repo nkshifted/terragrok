@@ -196,8 +196,8 @@ vec3 iceSurfaceColor(vec3 wp, vec3 fw, float crevPhase, float crevFw, vec3 n, fl
   float crevZone = smoothstep(0.008, 0.03, length(n.xz));
   float along = crevPhase;
   float crevFade = 1.0 - smoothstep(0.12, 0.45, crevFw);
-  // Of one width on the ground, or a crack would spread to a blot where the phase hardly changes. The
-  // limit is more than any slope that shows cracks comes to without the noise
+  // Of one width on the smooth ground, or a crack would spread to a blot where the phase hardly
+  // changes. The limit is more than any slope that shows cracks comes to without the noise
   float halfWidth = min(CRACK_HALF_WIDTH * crevGrad, 0.21);
   if (inventory > 0.5) {
     crevZone *= mountainCrevasses(slope);

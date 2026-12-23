@@ -6,7 +6,7 @@ import { createGrassField } from './grass.js';
 import { buildWorldProps, updatePropsTransform } from './props.js';
 import { createVolcanoFx } from './volcanoFx.js';
 import { buildTerrainClipmapGeometry } from './clipmap.js';
-import { createTileStreamController } from './tileStream.js';
+import { createTileStreamController, farTilesNow } from './tileStream.js';
 import { iceCodeAt, tileIce } from './iceLayer.js';
 import { loadTileRasters } from './tilePack.js';
 import { createIceFrontClient, createWorkerRecord } from './iceFrontClient.js';
@@ -122,7 +122,7 @@ const tileDecor = new Map();
  * ghosts ahead stay on screen: key -> { sig, mesh, mat, textures, lake, props }.
  */
 const farDecor = new Map();
-/** Far tiles still to build after a capped rebuildChart (topUpFarTiles, a few a frame). */
+/** Far tiles still to build after a rebuildChart (topUpFarTiles, a few a frame). */
 let farPending = false;
 const FAR_TILES_PER_FRAME = 4;
 let farGeo = null;
@@ -1332,13 +1332,17 @@ function showPlainChart() {
  * Put a stitched atlas on screen and rebuild whatever decor it invalidated.
  * @param {object} stitched  the atlas
  * @param {object} win  the window it was stitched from
- * @param {number} [opts.farLimit]  build at most this many far tiles now; the rest follow, a few a frame
+ * @param {number} [opts.farLimit]  build this many far tiles now. By default only those whose ground
+ *        was on screen (farTilesNow): one new to it can take half a second, on top of the decor's
+ *        time. The rest follow, a few a frame
+ * @param {boolean} [opts.newMap]  the tiles on screen are another map's: none of their ground stays
  * @param {number} [opts.t0]  when the work began, for the log
  */
-function rebuildChart(stitched, win, { farLimit = Infinity, t0 = performance.now() } = {}) {
+function rebuildChart(stitched, win, { farLimit = 0, newMap = false, t0 = performance.now() } = {}) {
   const span = world.meta.worldSpan;
   const entering = !atlas;
   atlas = stitched;
+  const shown = newMap ? null : new Set(atlasWin?.tiles.keys());
   atlasWin = win;
   const { size: W, climateSize: CW, atlasSpan, centerX, centerZ } = atlas.meta;
 
@@ -1410,7 +1414,7 @@ function rebuildChart(stitched, win, { farLimit = Infinity, t0 = performance.now
   }
 
   const built = rebuildTileDecor(win);
-  const farBuilt = rebuildFarTiles(farLimit);
+  const farBuilt = rebuildFarTiles(farLimit, shown);
   for (const d of tileDecor.values()) {
     if (!d.lake) continue;
     const lu = d.lake.material.uniforms;
@@ -1537,8 +1541,10 @@ function disposeFar(d) {
  * shader over a 256² copy of the tile, its lakes, and a thinned-out scatter of trees and
  * rocks. No rivers (ribbons need the full-resolution bed) and no walking: stepping or
  * teleporting onto one recentres the window, which swaps in the full tile.
+ * @param {number} limit  see farTilesNow
+ * @param {Set<string>|null} [shown]  the tiles the last window showed; null if they were another map's
  */
-function rebuildFarTiles(limit = Infinity) {
+function rebuildFarTiles(limit, shown = new Set()) {
   const span = world.meta.worldSpan;
   const hasFloatLinear = renderer.extensions.has('OES_texture_float_linear');
   const want = new Map(tileStream.getFarTiles(atlasWin).map((e) => [e.key, e]));
@@ -1546,16 +1552,16 @@ function rebuildFarTiles(limit = Infinity) {
     if (want.get(key)?.version !== d.sig) {
       disposeFar(d);
       farDecor.delete(key);
+      shown?.add(key);
     }
   }
   if (!farGeo) farGeo = buildTerrainClipmapGeometry(span, 256, 64);
-  // Nearest the window first, so a capped build (after the map switch) fills in from the middle
-  const { centerQi, centerQj } = atlasWin;
-  const missing = [...want].filter(([key]) => !farDecor.has(key));
-  missing.sort(([, a], [, b]) => Math.hypot(a.qi - centerQi, a.qj - centerQj) - Math.hypot(b.qi - centerQi, b.qj - centerQj));
-  farPending = missing.length > limit;
+  const missing = [...want.values()].filter((e) => !farDecor.has(e.key));
+  const now = farTilesNow(missing, atlasWin, limit, shown ?? undefined);
+  farPending = missing.length > now.length;
   let built = 0;
-  for (const [key, e] of missing.slice(0, limit)) {
+  for (const e of now) {
+    const { key } = e;
     const ox = e.qi * span;
     const oz = e.qj * span;
     const n = e.size;
@@ -1648,7 +1654,7 @@ function rebuildFarTiles(limit = Infinity) {
   return built;
 }
 
-/** A few more of the far tiles a capped rebuildChart left out, with the looks rebuildChart gives. */
+/** A few more of the far tiles a rebuildChart left out, with the looks rebuildChart gives. */
 function topUpFarTiles() {
   if (!world || !atlas) {
     farPending = false;
@@ -2479,7 +2485,7 @@ function swapWorld(worldId, data, swap) {
   atlasDirty = swap.relift; // before start, which may have a change to tell of at once
   chartRetryAt = 0;
   tileStream.start(meta, swap.home, swap.staged);
-  rebuildChart(swap.stitched, swap.win, { farLimit: FAR_TILES_PER_FRAME });
+  rebuildChart(swap.stitched, swap.win, { farLimit: FAR_TILES_PER_FRAME, newMap: true });
   syncPoleMarker(meta);
 }
 

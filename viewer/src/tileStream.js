@@ -93,6 +93,38 @@ function makeFarCopy(entry) {
   };
 }
 
+const sameData = (a, b) => a === b || Boolean(a && b && a.length === b.length && a.every((v, i) => v === b[i]));
+
+/** Do two far copies draw the same? The data is compared too: an Earth tile baked again keeps its rev. */
+function sameFarCopy(a, b) {
+  return (
+    a.tileId === b.tileId &&
+    a.rev === b.rev &&
+    sameData(a.heights, b.heights) &&
+    sameData(a.masks, b.masks) &&
+    sameData(a.climate, b.climate) &&
+    sameData(a.rock, b.rock) &&
+    sameData(a.ice.data, b.ice.data) &&
+    JSON.stringify([a.meta, a.lakes]) === JSON.stringify([b.meta, b.lakes])
+  );
+}
+
+/**
+ * Which of the far tiles still to build are to be built now, nearest the window first: `limit` of
+ * them, but always every one whose ground has been on screen, or there would be a hole until its turn.
+ * @param {Array<{key: string, qi: number, qj: number}>} missing
+ * @param {{centerQi: number, centerQj: number}} win
+ * @param {number} limit
+ * @param {Set<string>} [shown]  keys of the tiles whose ground was on screen until now
+ */
+export function farTilesNow(missing, { centerQi, centerQj }, limit, shown = new Set()) {
+  const away = (e) => Math.hypot(e.qi - centerQi, e.qj - centerQj);
+  const sorted = [...missing].sort((a, b) => away(a) - away(b));
+  const must = sorted.filter((e) => shown.has(e.key));
+  const rest = sorted.filter((e) => !shown.has(e.key));
+  return [...must, ...rest.slice(0, Math.max(0, limit - must.length))];
+}
+
 /**
  * Tile stream client.
  *
@@ -132,7 +164,11 @@ export function createTileStreamController({ onChange, getPlayerPos, serverTiles
 
   function remember(entry) {
     tiles.set(entry.key, entry);
-    far.set(entry.key, makeFarCopy(entry));
+    // A tile coming into the window mostly has its copy already. A new one, with its new version,
+    // would have the viewer build the same far tile again
+    const copy = makeFarCopy(entry);
+    const have = far.get(entry.key);
+    if (!have || !sameFarCopy(have, copy)) far.set(entry.key, copy);
   }
 
   async function fetchBytes(url, Type, expected) {

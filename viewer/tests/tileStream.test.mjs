@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { gzipSync } from 'node:zlib';
 
 import { oneCellIce } from '../src/iceLayer.js';
-import { createTileStreamController } from '../src/tileStream.js';
+import { createTileStreamController, farTilesNow } from '../src/tileStream.js';
 
 const SIZE = 8;
 const ICE_N = 512;
@@ -69,4 +69,72 @@ test("prepare() gives every tile's ice, near and far", async (t) => {
   assert.equal(near.earth_n_x03_y01, undefined);
   assert.deepEqual(evenly(far.earth_n_x03_y01), [256, 200]);
   assert.deepEqual(far.earth_sea_n_3_3, oneCellIce(1));
+});
+
+test('a far copy is made anew only when its tile has changed', async (t) => {
+  const SPAN = 4800;
+  const pos = { x: 0, z: 0 };
+  const tile = { qi: 2, qj: 0, tileId: 'p_2_0', rev: 1, quality: '2k', dist: 2 };
+  let level = 0;
+  t.mock.method(globalThis, 'fetch', async (url) => {
+    if (url === '/api/tiles/stream') return Response.json({ ok: true, homeRev: 0, tiles: [tile], active: null });
+    const name = url.split('/').pop();
+    if (name === 'p_2_0.json') return Response.json(tileMeta('p_2_0', undefined));
+    if (name === 'p_2_0.height.u16z') return new Response(gzipSync(new Uint8Array(new Uint16Array(SIZE * SIZE).fill(level).buffer)));
+    if (name === 'p_2_0.masks.u8z') return new Response(packedPlane(SIZE, 0, 4));
+    return new Response(null, { status: 404 });
+  });
+  globalThis.window = { setInterval: () => 1, clearInterval() {} };
+  const stream = createTileStreamController({ onChange() {}, getPlayerPos: () => pos });
+  t.after(() => {
+    stream.stop();
+    delete globalThis.window;
+  });
+  const has = (key) => stream.getWindow().tiles.has(key);
+  const farCopy = () => stream.getFarTiles({ tiles: new Map() }).find((e) => e.tileId === 'p_2_0');
+  /** Heartbeats until `ready` holds. */
+  const until = async (ready) => {
+    for (let i = 0; i < 200 && !ready(); i++) {
+      stream.poke();
+      await new Promise((r) => setTimeout(r, 5));
+    }
+    assert.ok(ready());
+  };
+  stream.start({ id: 'home', size: SIZE, planetOrigin: {} }, { heights: new Float32Array(SIZE * SIZE), masks: null, climate: null, rock: null, ice: oneCellIce(0), rivers: [], lakes: [] });
+  await until(farCopy);
+  const first = farCopy();
+
+  pos.x = SPAN; // now it is in the window, and loaded in full
+  await until(() => has('2,0'));
+  assert.equal(farCopy(), first, 'the same tile keeps its copy');
+
+  tile.rev = 2;
+  await until(() => farCopy().rev === 2);
+  const second = farCopy();
+  assert.notEqual(second.version, first.version, 'a new rev gets a new copy');
+
+  pos.x = -2 * SPAN; // far enough for the full tile to be dropped
+  await until(() => !has('2,0') && stream.getWindow().centerQi === -2);
+  await new Promise((r) => setTimeout(r, 20));
+  level = 7; // baked again: an Earth tile's rev is always 1, so only the data tells
+  pos.x = SPAN;
+  await until(() => has('2,0'));
+  assert.notEqual(farCopy().version, second.version, 'other data under the same rev gets a new copy');
+  assert.notDeepEqual(farCopy().heights, second.heights);
+});
+
+test('a capped build of far tiles leaves no hole where ground was shown', () => {
+  const at = (qi, qj) => ({ key: `${qi},${qj}`, qi, qj });
+  const win = { centerQi: 0, centerQj: 0 };
+  const keys = (list) => list.map((e) => e.key);
+  const missing = [at(3, 0), at(-2, 0), at(0, 4), at(2, 0), at(-2, 1), at(-2, -1)];
+
+  assert.deepEqual(keys(farTilesNow(missing, win, Infinity)), ['-2,0', '2,0', '-2,1', '-2,-1', '3,0', '0,4'], 'nearest first');
+  assert.deepEqual(keys(farTilesNow(missing, win, 2)), ['-2,0', '2,0']);
+  assert.deepEqual(keys(farTilesNow(missing, win, 0)), []);
+  // The window's old edge and a changed copy have ground on screen: they come whatever the cap is
+  const shown = new Set(['-2,0', '-2,1', '-2,-1', '0,4', '1,0']);
+  assert.deepEqual(keys(farTilesNow(missing, win, 0, shown)), ['-2,0', '-2,1', '-2,-1', '0,4']);
+  assert.deepEqual(keys(farTilesNow(missing, win, 2, shown)), ['-2,0', '-2,1', '-2,-1', '0,4']);
+  assert.deepEqual(keys(farTilesNow(missing, win, 5, shown)), ['-2,0', '-2,1', '-2,-1', '0,4', '2,0']);
 });
