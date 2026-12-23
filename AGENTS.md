@@ -96,6 +96,8 @@ network and from the ground near it, and `carve_channels` cuts them:
 - A river's water stops a short way out from open ground (`out_at_sea`, `SEA_MOUTH_PX`): the network runs
   many reaches on over our sea. Sea is the bake's `land` mask, never a height, so rivers to the Dead Sea
   run on. The bed is still cut there, or a lake mapped in the sea stands as a ring of land.
+  Pockets of sea that the finished tile fills as dry ground (`dry_landlocked_basins`) keep their river.
+  Which are filled is decided per tile, never at its edge, so they feed no mouth beyond themselves.
 - Every step looks at a bounded stretch: the bed is the lowest ground over `RIVER_WINDOW_PX`
   of the course upstream, smoothing reaches `SMOOTH_CONTEXT` points. `network_reach_px` adds
   these up and `MARGIN_PX` must cover it (the bake asserts this). A step that follows a river

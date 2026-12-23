@@ -862,6 +862,7 @@ def network_rivers(
     world_m_per_px: float,
     ice: np.ndarray | None = None,
     land: np.ndarray | None = None,
+    filled: np.ndarray | None = None,
 ) -> tuple[list[tuple[np.ndarray, np.ndarray, np.ndarray]], list[dict], list[tuple[np.ndarray, np.ndarray, np.ndarray]]]:
     """The rivers of a padded tile placed on the globe by `frame` (earth_frame.TileFrame), from
     the global network.
@@ -875,6 +876,9 @@ def network_rivers(
     With it no water is drawn in the sea but for a short mouth (out_at_sea). The bed is still cut
     there, under the sea: HydroLAKES has lakes in the sea too, and one whose raised shore no river cuts
     through would stand in it as a ring of land with a lake inside.
+    `filled`: pixels of that sea the finished tile has as dry ground (dry_landlocked_basins). Water is
+    drawn on them, but they feed no mouth beyond: only this tile knows them, and a neighbour would not
+    see why a river goes on.
     """
     net = load_map_rivers()
     off, xy, q, down, up_off, up_idx = (net[k] for k in ("off", "xy", "q", "down", "up_off", "up_idx"))
@@ -985,7 +989,8 @@ def network_rivers(
         reach = SEA_MOUTH_PX + SEA_GAP_PX + 1
         wet, i0, m = with_context(r, in_sea, reach)
         dry, _, _ = with_context(r, ashore, reach)
-        return out_at_sea(dry, wet)[i0 : i0 + m]
+        out = out_at_sea(dry, wet)[i0 : i0 + m]
+        return out if filled is None else out & ~_drawn_at(r, filled)
 
     def hidden(r: int) -> np.ndarray:
         return cached("hidden", r, _hidden)

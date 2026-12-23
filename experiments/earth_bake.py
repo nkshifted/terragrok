@@ -470,6 +470,7 @@ def bake_tile(frame: TileFrame, n: int = TILE_PX, worlds_dir: Path = VIEWER_WORL
     if glacier is not None:
         ice_pad = glacier if ice_pad is None else np.fmax(glacier, ice_pad)
     courses, rivers_data, shown = network_rivers(elev, lake_pad, level_pad, frame, n, margin, world_m_per_px, ice=ice_pad, land=land)
+    uncut = elev
     elev, wet = carve_channels(elev, courses, world_m_per_px, blocked=carve_block(lake_pad, ice_pad))
     riv_mask = wet
     if shown is not courses:
@@ -514,7 +515,14 @@ def bake_tile(frame: TileFrame, n: int = TILE_PX, worlds_dir: Path = VIEWER_WORL
     lak_u8, lakes_data, lake_grid = tile_lakes(
         carved, lake_mask, lake_level, np.ascontiguousarray(land[crop, crop]), np.ascontiguousarray(elev_m[crop, crop])
     )
+    undried = carved
     carved, _salt = dry_landlocked_basins(carved, lak_u8)
+    # Pockets of sea closed off inside the tile are dry ground now: rivers cross them like any other. A
+    # pocket that reaches the tile's edge is left as sea in both tiles, so nothing changes at an edge
+    filled = (carved != undried) & ~land[crop, crop]
+    if shown is not courses and (filled & (wet[crop, crop] > 0.0)).any():
+        rivers_data = network_rivers(uncut, lake_pad, level_pad, frame, n, margin, world_m_per_px, ice=ice_pad, land=land, filled=np.pad(filled, margin))[1]
+        riv_u8 = np.where(filled, np.clip(wet[crop, crop] * 255.0, 0, 255).astype(np.uint8), riv_u8)
     return _write_tile(
         frame, n, worlds_dir, carved, riv_u8, lak_u8, lakes_data, lake_grid, rivers_data,
         temp_c, precip_mm, t_season, ice_frac, ice_cover, ice_u8, hydro_prof, t0, t_elev,

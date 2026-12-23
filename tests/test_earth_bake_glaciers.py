@@ -191,6 +191,30 @@ def test_ice_file_and_meta_written(monkeypatch, tmp_path):
     assert h[58:70, :64].min() == h[100, 10] and h[58:70, 66:].min() < h[100, 100] - 0.1
 
 
+@pytest.mark.parametrize("closed", [True, False])
+def test_a_river_stays_whole_across_a_pocket_of_sea_the_bake_fills(monkeypatch, tmp_path, closed):
+    """The sea in a hollow with no way to the tile's edge is filled as dry ground, and the river crosses it.
+    One that reaches the edge stays sea, in the tile beyond too, and hides the river."""
+    _stand_ins(monkeypatch)
+    _use(monkeypatch, BoxShares())
+    n, m = 128, eb.MARGIN_PX
+
+    def read_ground(frame, n, margin):
+        land = np.ones((n + 2 * margin,) * 2, bool)
+        land[m + 56 : m + 72 if closed else None, m + 36 : m + 76] = False
+        return np.where(land, 1500.0, -40.0).astype(np.float32), land
+
+    monkeypatch.setattr(eb, "read_ground", read_ground)
+    eb.bake_tile(ALPS, n=n, worlds_dir=tmp_path)
+    h = unpack_heights((tmp_path / f"{ALPS.id}.height.u16z").read_bytes(), n, eb.MAP_HEIGHT_OFFSET, eb.MAP_HEIGHT_STEP)
+    river = unpack_planes((tmp_path / f"{ALPS.id}.masks.u8z").read_bytes(), n)[..., 0]
+    assert (h[60:68, 58:74].min() > 0.0) == closed
+    x = [(p[0] / eb.WORLD_SPAN_M + 0.5) * (n - 1) for r in json.loads((tmp_path / f"{ALPS.id}.rivers.json").read_text()) for p in r["points"]]
+    drawn = np.histogram(x, bins=np.arange(55.5, 74.0, 2.0))[0]
+    assert drawn.all() if closed else not drawn.any()
+    assert (river[56:72, 56:74].max(axis=0) > 100).all() if closed else not river[56:72, 56:74].any()
+
+
 @pytest.mark.parametrize("outside", [np.nan, 0.0])
 def test_a_bake_with_both_kinds_of_ice(monkeypatch, tmp_path, outside):
     """From west to east: BedMachine's ice, a glacier beyond its cover, bare ground it covers under the
