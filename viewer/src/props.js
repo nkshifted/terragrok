@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { iceCodeAt, isMountainIce } from './iceLayer.js';
 import { landMetresPerUnit } from './zones.js';
 
 /**
@@ -28,7 +29,7 @@ export function buildWorldProps(worldData, vScale = 1.0, opts = {}) {
   const group = new THREE.Group();
   const { size, worldSpan, maxElev, hasClimate, tempRange, precipRange } = worldData.meta;
   const climateSize = worldData.meta.climateSize || size;
-  const { heights, masks, climate, rock } = worldData;
+  const { heights, masks, climate, rock, ice } = worldData;
   // Fresh lava and cinder (the volcanic channel above the regional cap, see volcano.py) is
   // bare: nothing has had time to grow on it and no loose boulders lie on it. So is a salt
   // flat (the limestone channel above the cap, see basins.py) and the crust around a hot
@@ -39,6 +40,19 @@ export function buildWorldProps(worldData, vScale = 1.0, opts = {}) {
     const cv = Math.max(0, Math.min(climateSize - 1, Math.round((gy / Math.max(size - 1, 1)) * (climateSize - 1))));
     const ri = (cv * climateSize + cu) * 4;
     return rock[ri] > 214 || rock[ri + 1] > 214 || rock[ri + 2] > 214;
+  };
+  // Ice mapped outside the ice sheets (iceLayer.js, {data, n}): a mountain glacier, bare of trees
+  const onGlacierIce = (gx, gy) => {
+    if (!ice) return false;
+    const u = gx / Math.max(size - 1, 1);
+    const v = gy / Math.max(size - 1, 1);
+    let alpha = 255; // no climate raster: no ice sheet
+    if (climate) {
+      const cu = Math.round(u * (climateSize - 1));
+      const cv = Math.round(v * (climateSize - 1));
+      alpha = climate[(cv * climateSize + cu) * 4 + 3];
+    }
+    return isMountainIce(iceCodeAt(ice, u, v), alpha);
   };
   const cellSize = worldSpan / (size - 1);
   const spanFactor = Math.min(Math.max(worldSpan / 2400, 1.0), 2.1);
@@ -123,17 +137,14 @@ export function buildWorldProps(worldData, vScale = 1.0, opts = {}) {
     const item = { wx: wx + originX, wz: wz + originZ, baseElev: surfaceAt ? surfaceAt(wx + originX, wz + originZ) : elev, scale, moisture, hNorm, rotY: rand() * Math.PI * 2 };
 
     // Warm moist zones get lush broadleafs; cool/boreal slopes get multi-tier conifers
+    let kind = pines;
     if (clim) {
-      if (tempC > 8.5 && Math.max(precipNorm, moisture) > 0.36 && rand() < 0.64) {
-        broadleafs.push(item);
-      } else {
-        pines.push(item);
-      }
+      if (tempC > 8.5 && Math.max(precipNorm, moisture) > 0.36 && rand() < 0.64) kind = broadleafs;
     } else if (hNorm < 0.26 && moisture > 0.48 && rand() < 0.55) {
-      broadleafs.push(item);
-    } else {
-      pines.push(item);
+      kind = broadleafs;
     }
+    // Refused only after every draw, so the trees off the ice stay where they were
+    if (!onGlacierIce(gx, gy)) kind.push(item);
   }
 
   // --- Scatter Craggy Boulders (Cliff bases, mountain ridges & riverbanks!) ---

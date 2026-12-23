@@ -1,3 +1,4 @@
+import { isMountainIce } from './iceLayer.js';
 import { NOT_SEA_MASK } from './vehiclePhysics.js';
 
 // The zone name for a sea cell. The shelf edge sits about 200 m down on an Earth tile, which is
@@ -20,6 +21,17 @@ export function isSeaCell(elevWorld, lakeMask) {
 /** On foot in the sea's shallows: the ground is under the surface, and it is sea. */
 export function wadingInSea(groundY, lakeMask) {
   return isSeaCell(groundY, lakeMask);
+}
+
+// The lake mask above which a point reads as a lake
+export const LAKE_ZONE_MASK = 0.4;
+
+/**
+ * Is this a mountain glacier: mapped ice, at least half a cell of it, on dry ground? `code` is the
+ * ice layer's and `alpha` the climate's (iceLayer.js); an ice sheet is not one (BedMachine's alpha).
+ */
+export function onGlacier({ elev, lake, code, alpha }) {
+  return !isSeaCell(elev, lake) && lake <= LAKE_ZONE_MASK && isMountainIce(code, alpha);
 }
 
 // From bake 15 an Earth map tile's sea floor is the real one, drawn at 5% of its depth

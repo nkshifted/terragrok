@@ -77,6 +77,7 @@ test('both pages credit every Earth data source in every mode, with a link to ea
         /HydroSHEDS version 1 database which is © World Wildlife Fund, Inc\. \(2006-2022\)/, /Lehner/, /Messager/, // water
         /CHELSA/, /Karger/, // climate
         /BedMachine Greenland/, /BedMachine Antarctica/, /Morlighem/, // ice
+        /RGI 7\.0 Consortium/, /10\.5067\/f6jmovy5navz/, // glaciers
         /DLR e\.V\. 2010-2014/, /Airbus Defence and Space GmbH 2014-2018/, // Copernicus DEM
       ]) {
         assert.match(all, want, `${m}/${page}: missing ${want}`);
@@ -92,5 +93,5 @@ test('both pages credit every Earth data source in every mode, with a link to ea
 
 test('the credits line, shown while the credits are folded, names every source', () => {
   const { creditsSummary } = helpContent(mode('earth'), 'explorer');
-  for (const want of [/Copernicus/, /GEBCO/, /HydroSHEDS © WWF/, /CHELSA/, /BedMachine/]) assert.match(creditsSummary, want);
+  for (const want of [/Copernicus/, /GEBCO/, /HydroSHEDS © WWF/, /CHELSA/, /BedMachine/, /Randolph Glacier Inventory/]) assert.match(creditsSummary, want);
 });

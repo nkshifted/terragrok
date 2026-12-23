@@ -7,12 +7,12 @@ import { buildWorldProps, updatePropsTransform } from './props.js';
 import { createVolcanoFx } from './volcanoFx.js';
 import { buildTerrainClipmapGeometry } from './clipmap.js';
 import { createTileStreamController } from './tileStream.js';
-import { tileIce } from './iceLayer.js';
+import { iceCodeAt, tileIce } from './iceLayer.js';
 import { loadTileRasters } from './tilePack.js';
 import { createIceFrontClient, createWorkerRecord } from './iceFrontClient.js';
 import { createIceScenery } from './iceScenery.js';
 import { worldsUrl } from './worldsUrl.js';
-import { coastBelow, coastSearchPoints, heightOverLake, isCoast, isSeaCell, landMetresPerUnit, seaMetresPerUnit, seaZone, wadingInSea } from './zones.js';
+import { LAKE_ZONE_MASK, coastBelow, coastSearchPoints, heightOverLake, isCoast, isSeaCell, landMetresPerUnit, onGlacier, seaMetresPerUnit, seaZone, wadingInSea } from './zones.js';
 import { deleteLocal, getLocalFile, hasLocal, isLocalId, listLocal, mergeCloseupLists, saveLocal } from './localCloseups.js';
 import { loadAppMode, parseAppMode, revealAllowed } from './appMode.js';
 import { installHelpScreen } from './helpScreen.js';
@@ -40,6 +40,7 @@ import {
   buildSeamAtlas,
   sampleAtlasClimate,
   sampleAtlasHeight,
+  sampleAtlasIceCode,
   sampleAtlasLift,
   sampleAtlasMasks,
   seamOffsetAt,
@@ -1634,6 +1635,7 @@ function rebuildFarTiles(limit = Infinity) {
           masks,
           climate: e.climate,
           rock: e.rock,
+          ice: e.ice,
         },
         state.vScale,
         { originX: ox, originZ: oz, seed: (4242 + e.qi * 7919 + e.qj * 104729) >>> 0, density: 0.3 }
@@ -1736,6 +1738,7 @@ function rebuildTileDecor(win) {
         masks: e.slot.masks,
         climate: e.slot.climate,
         rock: e.slot.rock,
+        ice: e.slot.ice,
       },
       state.vScale,
       { originX: ox, originZ: oz, surfaceAt: surface, seed: (4242 + e.qi * 7919 + e.qj * 104729) >>> 0 }
@@ -1854,6 +1857,15 @@ function sampleMasks(x, z) {
     curv: world.masks[idx + 2] / 255,
     moisture: world.masks[idx + 3] / 255,
   };
+}
+
+/** The ice code (iceLayer.js) at world XZ: the stitched ground's, or the home tile's before it. */
+function sampleIceCode(x, z) {
+  if (!world) return 0;
+  if (atlas) return sampleAtlasIceCode(atlas, x, z);
+  const { size } = world.meta;
+  const { u, v } = worldToGrid(x, z);
+  return iceCodeAt(world.ice, u / (size - 1), v / (size - 1));
 }
 
 function sampleClimate(x, z) {
@@ -3516,9 +3528,10 @@ function updateTelemetry() {
   );
   let zone = 'Meadow Plains';
   if (isSeaCell(elev, m.lake)) zone = seaZone(elev);
-  else if (elev < 0 && m.lake <= 0.4) zone = 'Basin Below Sea Level';
+  else if (onGlacier({ elev, lake: m.lake, code: sampleIceCode(pt.x, pt.z), alpha: clim?.alpha ?? 255 })) zone = 'Glacier';
+  else if (elev < 0 && m.lake <= LAKE_ZONE_MASK) zone = 'Basin Below Sea Level';
   else if (m.river > 0.35) zone = 'River Valley';
-  else if (m.lake > 0.4) zone = 'Highland Lake';
+  else if (m.lake > LAKE_ZONE_MASK) zone = 'Highland Lake';
   else if (clim) {
     if (clim.tempC < 1.2) zone = 'Glacial Alpine';
     else if (slope > 28) zone = 'Mountain Cliff';

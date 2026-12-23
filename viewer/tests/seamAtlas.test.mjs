@@ -7,6 +7,7 @@ import {
   sampleAtlasClimate,
   sampleAtlasHeight,
   sampleAtlasIce,
+  sampleAtlasIceCode,
   seamOffsetAt,
   tileAt,
   tileKey,
@@ -217,6 +218,9 @@ test('the atlas lays the ice of old and new tiles side by side', () => {
   assert.equal(sampleAtlasIce(atlas, at(10, -1), at(3, 0)), null, 'a ghost');
   assert.equal(sampleAtlasIce(atlas, 0, -SPAN), null, 'no tile');
   assert.equal(sampleAtlasIce(atlas, 2 * SPAN, 0), null, 'outside');
+  assert.equal(sampleAtlasIceCode(atlas, at(10, 0), at(3, 0)), 255);
+  assert.equal(sampleAtlasIceCode(atlas, 0, SPAN), 1, 'mapped, no ice');
+  assert.equal(sampleAtlasIceCode(atlas, 2 * SPAN, 0), 0, 'outside');
 });
 
 test('no ice layer is made where no tile is mapped', () => {
@@ -224,6 +228,7 @@ test('no ice layer is made where no tile is mapped', () => {
   assert.equal(atlas.ice, null);
   assert.equal(sampleAtlasIce(atlas, 0, 0), null);
   assert.equal(sampleAtlasIce(null, 0, 0), null);
+  assert.equal(sampleAtlasIceCode(atlas, 0, 0), 0);
 });
 
 test('mountain ice counts as ice only where the window has sea', () => {

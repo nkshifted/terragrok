@@ -34,6 +34,11 @@ export function isMapped({ data, n }) {
   return n > 1 || data[0] !== NOT_MAPPED;
 }
 
+/** The nearest cell's code at (u, v), 0..1 across a tile from its west edge and its north edge. */
+export function iceCodeAt({ data, n }, u, v) {
+  return data[Math.round(v * (n - 1)) * n + Math.round(u * (n - 1))];
+}
+
 /** Share of ice 0..1 from a code, or null where it is not mapped. */
 export function iceShareOfCode(code) {
   return code === NOT_MAPPED ? null : (code - 1) / 254;

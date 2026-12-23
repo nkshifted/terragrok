@@ -199,6 +199,13 @@ const CREDITS = [
     url: 'https://nsidc.org/data/idbmg4/versions/7',
   },
   {
+    what: 'Glaciers',
+    text:
+      'RGI 7.0 Consortium, 2023. Randolph Glacier Inventory - A Dataset of Global Glacier Outlines, Version 7.0 ' +
+      '(CC BY 4.0). Boulder, Colorado USA. NSIDC: National Snow and Ice Data Center. doi:10.5067/f6jmovy5navz',
+    url: 'https://nsidc.org/data/nsidc-0770/versions/7',
+  },
+  {
     what: 'Place names',
     text:
       'Countries, states and provinces, cities, seas, lakes and rivers: made with Natural Earth, free vector and raster map data (public domain). ' +
@@ -216,7 +223,8 @@ const CREDITS = [
  *  wording above is folded away (HydroSHEDS asks for its statement "in a reasonably prominent manner"). */
 const CREDITS_SUMMARY =
   'Elevation: Copernicus DEM (DLR, Airbus, EU/ESA); sea floor: GEBCO; rivers and lakes: HydroSHEDS © WWF; ' +
-  'climate: CHELSA; ice: BedMachine (NASA NSIDC); names: Natural Earth. Open for the full credits.';
+  'climate: CHELSA; ice: BedMachine (NASA NSIDC), Randolph Glacier Inventory; names: Natural Earth. ' +
+  'Open for the full credits.';
 
 const MODE_NAMES = {
   earth: 'the real Earth',

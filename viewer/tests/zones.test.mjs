@@ -7,6 +7,7 @@ import {
   heightOverLake,
   isCoast,
   isSeaCell,
+  onGlacier,
   seaMetresPerUnit,
   seaZone,
   wadingInSea,
@@ -66,4 +67,16 @@ test('the points searched for sea ring the place out to the coast reach', () => 
   assert.equal(pts.length, 24);
   assert.ok(pts.every(([x, z]) => Math.hypot(x - 100, z + 50) <= COAST_REACH + 1e-9));
   assert.ok(pts.some(([x, z]) => Math.abs(Math.hypot(x - 100, z + 50) - COAST_REACH) < 1e-9));
+});
+
+test('mapped mountain ice reads as a glacier, but not on a lake, the sea or an ice sheet', () => {
+  const at = { elev: 40, lake: 0, code: 255, alpha: 255 };
+  assert.equal(onGlacier(at), true);
+  assert.equal(onGlacier({ ...at, code: 128 }), true); // half ice
+  assert.equal(onGlacier({ ...at, code: 127 }), false);
+  assert.equal(onGlacier({ ...at, code: 0 }), false); // not mapped
+  assert.equal(onGlacier({ ...at, elev: -2, lake: 0.13 }), true); // dry ground below sea level
+  assert.equal(onGlacier({ ...at, lake: 1 }), false);
+  assert.equal(onGlacier({ ...at, elev: -2 }), false); // the sea
+  assert.equal(onGlacier({ ...at, alpha: 100 }), false); // BedMachine's ice sheet: Glacial Alpine
 });

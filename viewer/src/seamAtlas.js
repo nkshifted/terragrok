@@ -619,15 +619,20 @@ export function sampleAtlasMasks(atlas, x, z) {
   return [masks[i], masks[i + 1], masks[i + 2], masks[i + 3]];
 }
 
-/** Nearest mapped share of ice (0..1) at world XZ; null where it is not mapped, and outside. */
-export function sampleAtlasIce(atlas, x, z) {
-  if (!atlas?.ice) return null;
+/** Nearest ice code (iceLayer.js) at world XZ; 0, not mapped, with no layer and outside. */
+export function sampleAtlasIceCode(atlas, x, z) {
+  if (!atlas?.ice) return 0;
   const W = atlas.meta.size;
   const { fx, fz } = atlasCoords(atlas.meta, x, z);
   const cx = Math.round(fx);
   const cz = Math.round(fz);
-  if (cx < 0 || cz < 0 || cx >= W || cz >= W) return null;
-  return iceShareOfCode(atlas.ice[cz * W + cx]);
+  if (cx < 0 || cz < 0 || cx >= W || cz >= W) return 0;
+  return atlas.ice[cz * W + cx];
+}
+
+/** Nearest mapped share of ice (0..1) at world XZ; null where it is not mapped, and outside. */
+export function sampleAtlasIce(atlas, x, z) {
+  return iceShareOfCode(sampleAtlasIceCode(atlas, x, z));
 }
 
 /** Nearest climate RGBA (0..255) at world XZ; null outside. */

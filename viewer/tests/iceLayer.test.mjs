@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { farIce, iceShareAt, iceShareOfCode, isMountainIce, oneCellIce, tileIce } from '../src/iceLayer.js';
+import { farIce, iceShareAt, iceShareOfCode, isMountainIce, oneCellIce, tileIce, iceCodeAt } from '../src/iceLayer.js';
 
 test("a tile's ice: its codes, or one cell for the whole tile", () => {
   const codes = Uint8Array.of(1, 255, 128, 1);
@@ -57,4 +57,13 @@ test('a far copy averages the ice, and a tongue one cell wide stays in it', () =
 test('a far copy of one cell is that cell', () => {
   const ice = oneCellIce(1);
   assert.equal(farIce(ice, 256), ice);
+});
+
+test('the code at a place on a tile: nearest cell, rows from the north', () => {
+  const ice = { data: Uint8Array.of(10, 20, 30, 40), n: 2 };
+  assert.equal(iceCodeAt(ice, 0, 0), 10);
+  assert.equal(iceCodeAt(ice, 0.9, 0.1), 20); // east
+  assert.equal(iceCodeAt(ice, 0.1, 0.9), 30); // south
+  assert.equal(iceCodeAt(ice, 1, 1), 40);
+  assert.equal(iceCodeAt(oneCellIce(7), 0.8, 0.3), 7);
 });
