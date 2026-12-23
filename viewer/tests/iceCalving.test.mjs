@@ -21,7 +21,7 @@ function seeded(seed = 1) {
 }
 
 /** A straight front along x at z = 0, the sea to the north (-z). */
-function front({ length = 1000, ox = 0, top = 20 } = {}) {
+function front({ length = 1000, ox = 0, top = 20, mountain = false } = {}) {
   const count = Math.round(length / 4.5) + 1;
   return {
     x: Float32Array.from({ length: count }, (_, i) => ox + (i * length) / (count - 1)),
@@ -30,6 +30,7 @@ function front({ length = 1000, ox = 0, top = 20 } = {}) {
     nz: new Float32Array(count).fill(-1),
     top: new Float32Array(count).fill(top),
     closed: false,
+    mountain,
   };
 }
 
@@ -302,6 +303,27 @@ test('a young notch stays out of view, and a far one closes in view', () => {
   assert.equal(calving.notches[0].depth, 1);
   run(calving, 20, context({ player: { x: 500, z: -1100 }, active: false }), { dt: 1 });
   assert.ok(calving.notches[0].depth < 1);
+});
+
+test("a narrow glacier's front calves, nearer its ends than an ice sheet's", () => {
+  /** Slabs, by many seeds, from one front of its own. */
+  const slabs = (length, mountain) => {
+    const ctx = context({ player: { x: length / 2, z: -100 }, lines: [front({ length, mountain })] });
+    return Array.from({ length: 40 }, (_, seed) => cracks(run(make(seed + 1), 61, ctx, { dt: 1 }))).flat().map((e) => e.slab);
+  };
+  for (const length of [25, 30, 45, 59]) {
+    const found = slabs(length, true);
+    assert.equal(found.length, 40, `${length} units`);
+    for (const { x, width } of found) {
+      assert.ok(x >= 0.3 * length - 1e-4 && x <= 0.7 * length + 1e-4, `${x} along ${length}`);
+      assert.ok(width >= 10 && width <= 0.4 * length + 1e-4, `${width} wide on ${length}`);
+    }
+  }
+  assert.deepEqual(slabs(24, true), [], 'no room for the least slab');
+  assert.deepEqual(slabs(59, false), [], 'an ice sheet');
+  // From 60 units on, as an ice sheet's
+  assert.deepEqual(slabs(80, true), slabs(80, false));
+  assert.ok(slabs(80, true).every(({ x }) => x >= 25 && x <= 55));
 });
 
 test('no slab breaks by an open notch, whatever the lines are now', () => {

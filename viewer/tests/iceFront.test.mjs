@@ -8,8 +8,9 @@ const SPAN = 600; // so a cell is 4.7 units, as on Earth
 const CELL = SPAN / N;
 const OPTS = { tileN: N, climN: 64, worldSpan: SPAN, keepClimateAlpha: true };
 
-/** A tile from functions of world XZ: ground height, ice fraction (null: not covered), lake mask. */
-function iceTile(qi, qj, { height, ice = () => 1, lake = () => 0, ghost = false, meta } = {}) {
+/** A tile from functions of world XZ: ground height, ice fraction (null: not covered), lake mask,
+ *  and the ice layer's codes (iceLayer.js), if it is mapped. */
+function iceTile(qi, qj, { height, ice = () => 1, lake = () => 0, codes, ghost = false, meta } = {}) {
   const size = N + 1;
   const heights = new Float32Array(size * size);
   const masks = new Uint8Array(size * size * 4);
@@ -25,7 +26,13 @@ function iceTile(qi, qj, { height, ice = () => 1, lake = () => 0, ghost = false,
       climate[i * 4 + 3] = f === null ? 255 : 254 - Math.round(254 * f);
     }
   }
-  const slot = prepareTileSlot({ heights, size, masks, climate, climateSize: size }, N, 64);
+  const mapped = codes && {
+    data: Uint8Array.from({ length: N * N }, (_, i) =>
+      codes((qi + ((i % N) + 0.5) / N - 0.5) * SPAN, (qj + (Math.floor(i / N) + 0.5) / N - 0.5) * SPAN),
+    ),
+    n: N,
+  };
+  const slot = prepareTileSlot({ heights, size, masks, climate, climateSize: size, ice: mapped }, N, 64);
   return { qi, qj, ghost, meta, slot };
 }
 
@@ -232,6 +239,67 @@ test('a larger island of ice is walled all the way round', () => {
 test('dry ground below sea level is not sea', () => {
   const tile = iceTile(0, 0, { height: westCoast, lake: (x) => (x < 0 ? 0 : 20) });
   assert.equal(frontsOf(tile), null);
+});
+
+/** A fjord `width` wide between rock 60 high, sea east of x = 0 and a glacier west of it. */
+const fjord = (width) => {
+  const inside = (z) => Math.abs(z) < width / 2;
+  return { inside, height: (x, z) => (inside(z) ? (x < 0 ? 2 : -20) : 60) };
+};
+const mountains = (width) => {
+  const { inside, height } = fjord(width);
+  return { height, ice: () => null, codes: (x, z) => (x < 0 && inside(z) ? 255 : 1) };
+};
+const lengthOf = (line) => gaps(line).reduce((a, b) => a + b, 0);
+
+test('a mapped glacier gets a line from about 25 units, an ice sheet from 60', () => {
+  const { lines } = frontsOf(iceTile(0, 0, mountains(30)));
+  assert.equal(lines.length, 1);
+  assert.equal(lines[0].mountain, true);
+  assert.ok(lengthOf(lines[0]) > 25 && lengthOf(lines[0]) < 40, `length ${lengthOf(lines[0])}`);
+  assert.equal(frontsOf(iceTile(0, 0, mountains(15))), null, 'too narrow');
+
+  const { inside, height } = fjord(30);
+  const sheet = { height, ice: (x, z) => (x < 0 && inside(z) ? 1 : 0) };
+  assert.equal(frontsOf(iceTile(0, 0, sheet)), null, 'an ice sheet');
+  assert.equal(frontsOf(iceTile(0, 0, { ...sheet, codes: () => 255 })), null, 'BedMachine is asked first');
+});
+
+test('a small island of mapped ice gets no wall', () => {
+  const island = (r) => ({ height: (x, z) => (Math.hypot(x, z) < r ? 5 : -5), ice: () => null, codes: () => 255 });
+  assert.equal(frontsOf(iceTile(0, 0, island(20))), null);
+  const { lines } = frontsOf(iceTile(0, 0, island(40)));
+  assert.equal(lines[0].closed, true);
+  assert.equal(lines[0].mountain, true);
+});
+
+test('a line is of the mountains when more than half its front cells are', () => {
+  /** One line along the coast, an ice sheet north of z = `at` and a mapped glacier south of it. */
+  const joined = (at) => {
+    const tile = { height: westCoast, ice: (x, z) => (z < at ? 1 : null), codes: (x, z) => (z < at ? 1 : 255) };
+    const { lines } = frontsOf(iceTile(0, 0, tile));
+    assert.equal(lines.length, 1);
+    return lines[0].mountain;
+  };
+  assert.equal(joined(-60), true);
+  assert.equal(joined(60), false);
+});
+
+test("an ice sheet's front ends where BedMachine's cover does, unless mapped ice goes on", () => {
+  const cover = { height: westCoast, ice: (x, z) => (z < 0 ? 1 : null) };
+  const south = (tile) => Math.max(...frontsOf(iceTile(0, 0, tile)).lines.flatMap((l) => [...l.z]));
+  const end = south(cover);
+  assert.ok(end < 2 * CELL, `ends at ${end}`);
+  assert.equal(south({ ...cover, codes: () => 1 }), end);
+  assert.equal(south({ ...cover, codes: () => 100 }), end, 'less than half ice is none');
+  assert.ok(south({ ...cover, codes: () => 255 }) > SPAN / 2 - CELL);
+
+  // An ice sheet right behind a shore that BedMachine does not cover
+  const inland = { height: westCoast, ice: (x) => (x > -2 * CELL ? null : 1) };
+  const none = (tile) => assert.equal(frontsOf(iceTile(0, 0, tile))?.lines.length, undefined);
+  none(inland);
+  none({ ...inland, codes: () => 1 });
+  assert.equal(frontsOf(iceTile(0, 0, { ...inland, codes: () => 255 })).lines.length, 1);
 });
 
 test('atlas says where ice and known tiles are', () => {

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { createCalving } from '../src/iceCalving.js';
 import { addIceFronts, findFronts, wallTop } from '../src/iceFront.js';
 import {
   buildSeamAtlas,
@@ -14,8 +15,9 @@ import {
 const SMALL = { span: 600, n: 128 };
 const BIG = { span: 4800, n: 256 };
 
-/** An atlas of tiles [qi, qj] cut from functions of world XZ: height, ice fraction, lake mask. */
-function atlasOf(size, places, { height, ice = () => 1, lake = () => 0 }, centerQi = 0) {
+/** An atlas of tiles [qi, qj] cut from functions of world XZ: height, ice fraction, lake mask, and
+ *  the ice layer's codes (iceLayer.js), if it is mapped. */
+function atlasOf(size, places, { height, ice = () => 1, lake = () => 0, codes }, centerQi = 0) {
   const { span, n } = size;
   const tiles = new Map();
   for (const [qi, qj] of places) {
@@ -34,7 +36,13 @@ function atlasOf(size, places, { height, ice = () => 1, lake = () => 0 }, center
         climate[i * 4 + 3] = f === null ? 255 : 254 - Math.round(254 * f);
       }
     }
-    const slot = prepareTileSlot({ heights, size: m, masks, climate, climateSize: m }, n, n / 2);
+    const mapped = codes && {
+      data: Uint8Array.from({ length: n * n }, (_, i) =>
+        codes((qi + ((i % n) + 0.5) / n - 0.5) * span, (qj + (Math.floor(i / n) + 0.5) / n - 0.5) * span),
+      ),
+      n,
+    };
+    const slot = prepareTileSlot({ heights, size: m, masks, climate, climateSize: m, ice: mapped }, n, n / 2);
     tiles.set(tileKey(qi, qj), { qi, qj, ghost: false, slot });
   }
   return buildSeamAtlas({ centerQi, tiles, tileN: n, climN: n / 2, worldSpan: span, keepClimateAlpha: true });
@@ -292,6 +300,89 @@ test('ice whose own line was dropped is not raised', () => {
   eachCell(atlas, (i, x) => {
     if (x > 40) assert.ok(lift[i] < 1, `lift ${lift[i]} on the speck`);
   });
+});
+
+/** A fjord `width` wide between rock `sides` high: sea east of x = 0, a mapped glacier west of it. */
+const fjord = (width, { ice = 2, sides = 60 } = {}) => ({
+  height: (x, z) => (Math.abs(z) < width / 2 ? (x < 0 ? ice : -20) : sides),
+  ice: () => null,
+  codes: (x, z) => (x < 0 && Math.abs(z) < width / 2 ? 255 : 1),
+});
+
+test('the wall of a narrow glacier is lower, from 60 units on it is as high as any', () => {
+  for (const real of [0.2, 1, 8, 15, 40]) {
+    assert.equal(wallTop(real, 60), wallTop(real));
+    assert.equal(wallTop(real, 80), wallTop(real));
+    assert.equal(wallTop(real, 25), Math.max(8, real), 'never less than the ice');
+    assert.ok(wallTop(real, 40) <= wallTop(real, 50));
+  }
+  assert.equal(wallTop(15, 42.5), 19);
+
+  /** The front of a glacier 7 high between ground as high: its length, and its wall's highest top. */
+  const frontOf = (width) => {
+    const { lines } = addIceFronts(atlasOf(SMALL, ALL, fjord(width, { ice: 7, sides: 7 }))).front;
+    assert.equal(lines.length, 1);
+    const [{ x, z, top }] = lines;
+    let length = 0;
+    for (let i = 1; i < x.length; i++) length += Math.hypot(x[i] - x[i - 1], z[i] - z[i - 1]);
+    return { length, highest: Math.max(...top) };
+  };
+  // A line takes in a cell or two of the rock on either side of the ice
+  const narrow = frontOf(22);
+  assert.ok(Math.abs(narrow.length - 30) < 1, `length ${narrow.length}`);
+  assert.ok(narrow.highest > 7.5 && narrow.highest < 10, `top ${narrow.highest}`);
+  const wide = frontOf(65);
+  assert.ok(Math.abs(wide.length - 80) < 8, `length ${wide.length}`);
+  assert.ok(Math.abs(wide.highest - wallTop(7)) < 0.1, `top ${wide.highest}`);
+});
+
+test('a glacier in a narrow fjord is raised, and the valley sides and the fjord are not', () => {
+  const width = 40;
+  // Sides as low as the ice, so that any lift would show
+  const atlas = atlasOf(SMALL, ALL, fjord(width, { sides: 2 }));
+  const before = atlas.heights.slice();
+  const { heights, front } = addIceFronts(atlas);
+  const cell = SMALL.span / SMALL.n;
+  let rock = 0;
+  eachCell(atlas, (i, x, z) => {
+    if (Math.abs(z) > width / 2 + cell) {
+      rock++;
+      assert.equal(heights[i], before[i], `valley side at ${x}, ${z}`);
+    }
+    // The line may bend a cell or so to either side of the cells' stairs, no more
+    if (before[i] < -0.1 && x > 2 * cell) assert.ok(heights[i] < -0.1, `dammed at ${x}, ${z}`);
+  });
+  assert.ok(rock > 1000);
+  const middle = front.lines[0].x.length >> 1;
+  assert.ok(front.lines[0].top[middle] >= 8, `top ${front.lines[0].top[middle]} in the middle`);
+  assert.ok(sampleAtlasLift(atlas, -60, 0) > 5, 'full height 20 units from the rock');
+});
+
+test('a mapped glacier calves from a front 30 units wide', () => {
+  const { lines } = addIceFronts(atlasOf(SMALL, ALL, fjord(30))).front;
+  const calving = createCalving({ random: () => 0.5 });
+  calving.breakSoon();
+  const [event] = calving.step(0.1, { player: { x: 200, z: 0 }, viewX: -1, viewZ: 0, lines, active: true, now: 0 });
+  assert.equal(event?.type, 'crack');
+});
+
+test('where no glacier is mapped, a map of the ice changes nothing', () => {
+  const wavy = (x, z) => (x < 25 * Math.sin(z / 60) ? 3 + 2 * Math.sin(z / 40) : -5);
+  const scenes = {
+    covered: { height: wavy },
+    'rock beside the ice': { height: wavy, ice: (x, z) => (z < 0 ? 1 : 0) },
+    "the edge of BedMachine's cover": { height: wavy, ice: (x, z) => (z < 0 ? 1 : null) },
+    'cover that ends at the shore': { height: wavy, ice: (x) => (x > -10 ? null : 1) },
+    'ice blended with the sea': { height: wavy, ice: (x) => (x > -10 ? 0.2 : 1) },
+  };
+  for (const [name, scene] of Object.entries(scenes)) {
+    const plain = addIceFronts(atlasOf(SMALL, ALL, scene));
+    const mapped = addIceFronts(atlasOf(SMALL, ALL, { ...scene, codes: () => 1 }));
+    assert.equal(plain.ice, null);
+    assert.ok(mapped.ice.every((code) => code === 1));
+    assert.deepEqual(mapped.front, plain.front, name);
+    assert.deepEqual(mapped.heights, plain.heights, name);
+  }
 });
 
 test('an atlas with no front samples exactly as before', () => {

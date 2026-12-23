@@ -23,7 +23,9 @@ const WAIT = [45, 150]; // and from one to the next
 const RETRY = 5; // seconds, when there is nowhere for one to break
 
 const CLEAR_OF_PLAYER = 40; // units from the player to a slab
-const END_ROOM = 25; // units from a line's end to a slab's middle
+const END_ROOM = 25; // units from a line's end to a slab's middle,
+const END_SHARE = 0.3; // or this share of its length, on a mountain glacier's line
+const SHORT_FRONT = 60; // that is shorter than this: a slab of the least width fits on 25 units
 const LEAST_TOP = 6; // a lower front has nothing to drop
 const CLEAR_OF_NOTCH = 60; // units from an open notch
 const IN_VIEW = Math.SQRT1_2; // cosine of 45 degrees: places this far off the view are preferred
@@ -73,12 +75,15 @@ function frontNear(lines, { x, z }) {
   return false;
 }
 
-/** The widest slab a line has room for: all of it but END_ROOM at each end of an open one. */
-function roomOn({ x, z, closed }) {
-  if (closed) return Infinity;
+function lengthOf({ x, z }) {
   let length = 0;
   for (let i = 1; i < x.length; i++) length += Math.hypot(x[i] - x[i - 1], z[i] - z[i - 1]);
-  return length - 2 * END_ROOM;
+  return length;
+}
+
+/** Units from an open line's ends to the middle of a slab. */
+function endRoom({ mountain }, length) {
+  return mountain && length < SHORT_FRONT ? END_SHARE * length : END_ROOM;
 }
 
 export function createCalving({ random = Math.random } = {}) {
@@ -113,14 +118,23 @@ export function createCalving({ random = Math.random } = {}) {
 
   /** Somewhere for a slab to break, in view if there is such a place; null if there is none. */
   function place({ player, viewX, viewZ, lines }) {
-    const ends = [];
-    for (const { x, z, closed } of lines) {
-      if (!closed) ends.push([x[0], z[0]], [x[x.length - 1], z[z.length - 1]]);
+    const ends = []; // [x, z, the room to keep there]
+    const rooms = []; // the widest slab each line has room for
+    for (const line of lines) {
+      const { x, z, closed } = line;
+      if (closed) {
+        rooms.push(Infinity);
+        continue;
+      }
+      const length = lengthOf(line);
+      const room = endRoom(line, length);
+      rooms.push(length - 2 * room);
+      ends.push([x[0], z[0], room], [x[x.length - 1], z[z.length - 1], room]);
     }
     const inView = [];
     const elsewhere = [];
-    for (const line of lines) {
-      const most = Math.min(WIDTH[1], roomOn(line));
+    for (const [n, line] of lines.entries()) {
+      const most = Math.min(WIDTH[1], rooms[n]);
       if (most < WIDTH[0]) continue;
       for (let i = 0; i < line.x.length; i++) {
         const x = line.x[i];
@@ -128,7 +142,7 @@ export function createCalving({ random = Math.random } = {}) {
         const d = Math.hypot(x - player.x, z - player.z);
         if (d < CLEAR_OF_PLAYER || d > HEAR || line.top[i] < LEAST_TOP) continue;
         if (notches.some((n) => Math.hypot(x - n.x, z - n.z) < CLEAR_OF_NOTCH)) continue;
-        if (ends.some(([ex, ez]) => Math.hypot(x - ex, z - ez) < END_ROOM)) continue;
+        if (ends.some(([ex, ez, room]) => Math.hypot(x - ex, z - ez) < room)) continue;
         const facing = (x - player.x) * viewX + (z - player.z) * viewZ >= IN_VIEW * d;
         (facing ? inView : elsewhere).push({ line, i, most });
       }
