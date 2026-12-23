@@ -1,12 +1,13 @@
 // Checks viewer/src/iceFront.js on real Earth tiles: ice shore with no wall, wall with no ice
 // behind it, ground marked "a wall is near" with no wall there, rock raised with the ice, and the
-// time it takes. Each place is a tile and its eight neighbours, stitched as the
-// explorer stitches them. Reads tiles only. Exits 1 if a threshold is missed.
+// time it takes. Each place is a tile and its eight neighbours, stitched as the explorer stitches
+// them, with the glaciers mapped on them if there are any. Reads tiles only. Exits 1 if a threshold
+// is missed.
 //   node experiments/check_ice_fronts.mjs <worlds dir>
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { addIceFronts } from '../viewer/src/iceFront.js';
-import { iceCoverFromAlpha } from '../viewer/src/iceShading.js';
+import { iceShareAt, oneCellIce, tileIce } from '../viewer/src/iceLayer.js';
 import { buildSeamAtlas, prepareTileSlot, tileKey } from '../viewer/src/seamAtlas.js';
 import { loadTileRasters } from '../viewer/src/tilePack.js';
 import { underSea } from '../viewer/src/vehiclePhysics.js';
@@ -46,25 +47,25 @@ async function loadTile(qi, qj) {
   } catch (e) {
     if (e.code !== 'ENOENT') throw e;
     const size = 64;
-    const slot = prepareTileSlot({ heights: new Float32Array(size * size).fill(-55), size });
+    const slot = prepareTileSlot({ heights: new Float32Array(size * size).fill(-55), size, ice: oneCellIce(1) });
     return { qi, qj, ghost: false, meta: { ocean: true }, slot };
   }
   const rasters = await loadTileRasters(base, meta, async (file) => toArrayBuffer(await readFile(file)));
-  const slot = prepareTileSlot({ ...rasters, size: meta.size, climateSize: meta.climateSize });
+  const slot = prepareTileSlot({ ...rasters, size: meta.size, climateSize: meta.climateSize, ice: tileIce(meta, rasters.ice) });
   return { qi, qj, ghost: false, meta, slot };
 }
 
 /** The atlas's sea, shore, ice and rock, worked out here afresh so as not to take iceFront.js's word. */
-function survey({ heights, masks, climate, meta }) {
+function survey({ heights, masks, climate, ice, meta }) {
   const { size: W, climateSize: CW, tileN, known } = meta;
   const ground = { height: (i) => heights[i], lake: (i) => masks[i * 4 + 1] / 255 };
   const loaded = (c, r) => known[Math.floor(r / tileN) * 3 + Math.floor(c / tileN)] === 1;
   const inside = (c, r) => c >= 0 && r >= 0 && c < W && r < W && loaded(c, r);
   const sea = (c, r) => inside(c, r) && underSea(ground, r * W + c, 0);
   const land = (c, r) => inside(c, r) && !underSea(ground, r * W + c, 0);
-  /** Ice fraction of a height cell, null where not covered. */
+  /** Share of ice of a height cell, the ice sheets' or else the mapped glaciers'; null where neither is known. */
   const cover = (c, r) =>
-    iceCoverFromAlpha(climate[(Math.floor((r * CW) / W) * CW + Math.floor((c * CW) / W)) * 4 + 3]);
+    iceShareAt(ice ? ice[r * W + c] : 0, climate[(Math.floor((r * CW) / W) * CW + Math.floor((c * CW) / W)) * 4 + 3]);
   const shore = (c, r) => land(c, r) && (sea(c - 1, r) || sea(c + 1, r) || sea(c, r - 1) || sea(c, r + 1));
   const near = (c, r, is) => {
     for (let y = r - SHORE_REACH; y <= r + SHORE_REACH; y++) {
