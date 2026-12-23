@@ -344,6 +344,25 @@ ${ICE_GLSL}
         return normalize(vec3(hL - hR, 2.0 * eps, hD - hU));
       }
 
+      // Is a mapped glacier here a face or a crest, 1, or the ice of a valley, 0 (mountainFace())? By
+      // the ground at the corners of a square, a wider one on a finer grid: so ice keeps its colour
+      // where the near tiles meet the far copies, whose slopes are gentler. Sea counts as level with
+      // the ice, which is not steep because it ends there.
+      float iceFaceAt(vec2 xz) {
+        float cell = uWorldSpan / uGridSize / FAR_CELL;
+        float reach = FAR_CELL * sqrt(max(1.0 - 0.45 * cell * cell, 0.1));
+        // So far inside the edge that every read is on the map
+        float inside = uWorldSpan * 0.5 - reach;
+        vec2 at = clamp(xz, uTileOrigin - inside, uTileOrigin + inside);
+        float here = sampleHeightAtWorld(at);
+        vec4 h = vec4(sampleHeightAtWorld(at + vec2(-reach, -reach)), sampleHeightAtWorld(at + vec2(reach, -reach)),
+                      sampleHeightAtWorld(at + vec2(-reach, reach)), sampleHeightAtWorld(at + vec2(reach, reach)));
+        h = mix(vec4(here), h, step(0.0, h));
+        vec2 rise = vec2(h.y + h.w - h.x - h.z, h.z + h.w - h.x - h.y) / (4.0 * reach);
+        float hollow = ((h.x + h.y + h.z + h.w) * 0.25 - here) * 0.5 * FAR_CELL / (reach * reach);
+        return mountainFace(length(rise), hollow);
+      }
+
       // Real mountain self-shadowing via heightfield raymarch toward sun
       float computeMountainShadow(vec3 wp, vec3 sunDir) {
         if (sunDir.y <= 0.05) return 0.25;
@@ -660,7 +679,8 @@ ${ICE_GLSL}
           float crevFw = fwidth(crevPhase);
           float mountainPhase = mountainCrevassePhase(vWorldPos, midNoise, fineNoise);
           float mountainFw = fwidth(mountainPhase);
-          float facetSlope = max(baseSlope, 1.0 - abs(nFlat.y));
+          float mountainGrad = groundGradient(dFdx(vWorldPos.x), dFdx(vWorldPos.z), dFdy(vWorldPos.x), dFdy(vWorldPos.z),
+                                              dFdx(mountainPhase), dFdy(mountainPhase));
           float inventory = isInventory(iceAlpha, iceCode);
           // Nunataks: steep rock pokes through the ice (not the calving face)
           float cliffFace = iceCliffFace(baseSlope, elev);
@@ -674,13 +694,17 @@ ${ICE_GLSL}
 #endif
           // The surface's noise only where there is ice (most of Earth has none)
           if (iceMask > 0.001) {
+            // By a wall the height map falls to the sea bed, but the ice is level there
+            float face = inventory > 0.5 ? iceFaceAt(vWorldPos.xz) * (1.0 - atEdge) : 0.0;
             vec3 iceCol = iceSurfaceColor(vWorldPos, iceFw, inventory > 0.5 ? mountainPhase : crevPhase,
                                           inventory > 0.5 ? mountainFw : crevFw, baseN,
                                           summerC, macroNoise, midNoise, fineNoise, cliffFace,
-                                          inventory, baseSlope, facetSlope);
+                                          inventory, baseSlope, face, mountainGrad);
             iceSurf = iceMask * smoothstep(-0.3, 0.6, elev) * (1.0 - nunatak) * (1.0 - smoothstep(0.35, 0.6, lake));
             albedo = mix(albedo, rockCol, iceMask * nunatak * smoothstep(0.5, 2.0, elev));
             albedo = mix(albedo, iceCol, iceSurf);
+            // The rock's relief lies deep under a glacier
+            if (inventory > 0.5) N = normalize(mix(N, baseN, iceSurf * rockMask * 0.8));
           }
 
           // Moraine is on land and outside full ice: the sea and the ice interior skip its taps

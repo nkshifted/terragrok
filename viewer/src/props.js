@@ -41,7 +41,7 @@ export function buildWorldProps(worldData, vScale = 1.0, opts = {}) {
     const ri = (cv * climateSize + cu) * 4;
     return rock[ri] > 214 || rock[ri + 1] > 214 || rock[ri + 2] > 214;
   };
-  // Ice mapped outside the ice sheets (iceLayer.js, {data, n}): a mountain glacier, bare of trees
+  // Ice mapped outside the ice sheets (iceLayer.js, {data, n}): a mountain glacier, bare of trees and boulders
   const onGlacierIce = (gx, gy) => {
     if (!ice) return false;
     const u = gx / Math.max(size - 1, 1);
@@ -176,7 +176,7 @@ export function buildWorldProps(worldData, vScale = 1.0, opts = {}) {
     if (Math.hypot(wx - spx, wz - spz) < 12) continue;
 
     const baseScale = nearRiver ? 0.6 + rand() * 1.4 : 1.1 + rand() * 3.0;
-    rocks.push({
+    const boulder = {
       wx: wx + originX,
       wz: wz + originZ,
       baseElev: surfaceAt ? surfaceAt(wx + originX, wz + originZ) : elev,
@@ -187,7 +187,8 @@ export function buildWorldProps(worldData, vScale = 1.0, opts = {}) {
       ry: rand() * Math.PI,
       rz: rand() * Math.PI,
       shade: nearRiver ? 0.52 + rand() * 0.18 : 0.68 + rand() * 0.28,
-    });
+    };
+    if (!onGlacierIce(gx, gy)) rocks.push(boulder); // last, as for the trees
   }
 
   // ---------- 1. Multi-Tier Conifers ----------

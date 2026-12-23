@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import { createGrassField } from '../src/grass.js';
 import { ICE_GLSL } from '../src/iceShading.js';
 import { createTerrainMaterial, createWaterMaterial, oneCellIceTexture } from '../src/terrainShader.js';
-import { iceFunctions, runnable } from './glslToJs.mjs';
+import { iceFunctions, runnable, vectorFunctions } from './glslToJs.mjs';
 
 const frag = createTerrainMaterial(null, null, 1, 1, 1).fragmentShader;
 const own = frag.replace(ICE_GLSL, '');
@@ -32,8 +32,64 @@ test('Earth ice: the crevasse phase is evaluated once, and the climate alpha rea
   assert.equal(iceBlock.includes('texture2D(uClimate, vUv)'), false);
 });
 
-test('mountain ice: its crevasses go by the triangle drawn, not only by the smooth ground', () => {
-  assert.match(iceBlock, /float facetSlope = max\(baseSlope, 1\.0 - abs\(nFlat\.y\)\);/);
+test('mountain ice: nothing in its look goes by the triangle drawn, whose slope jumps at its edges', () => {
+  assert.equal(iceBlock.includes('nFlat'), false);
+  assert.match(iceBlock, /iceSurfaceColor\([^;]*inventory, baseSlope, face, mountainGrad\);/);
+});
+
+test('mountain ice: only there is the broad ground read, or the relief under the ice smoothed', () => {
+  assert.match(iceBlock, /float face = inventory > 0\.5 \? iceFaceAt\(vWorldPos\.xz\) \* \(1\.0 - atEdge\) : 0\.0;/);
+  assert.match(iceBlock, /if \(inventory > 0\.5\) N = /);
+  assert.equal(own.match(/iceFaceAt\(/g).length, 2); // its definition and the one use
+});
+
+// iceFaceAt() run on a made-up ground, on the near tiles' grid and as their far copies hold it
+const NEAR_CELL = 4800 / 1024;
+const FAR_CELL = 4800 / 256;
+const faceGlsl = own.slice(own.lastIndexOf('\n', own.indexOf('float iceFaceAt(')), own.indexOf('// Real mountain self-shadowing')).replaceAll('\n      ', '\n');
+const faceOn = (height, cell) =>
+  vectorFunctions(ICE_GLSL + faceGlsl, ['mountainFace', 'iceFaceAt'], {
+    sampleHeightAtWorld: ([x, z]) => height(x, z),
+    uWorldSpan: 4800,
+    uGridSize: 4800 / cell,
+    uTileOrigin: [0, 0],
+  }).iceFaceAt;
+
+test('mountain ice: near tiles and far copies agree on what is a face', () => {
+  // Ridges 90 to 250 units apart; a far copy holds the mean of 4 x 4 cells
+  const ground = (x, z) => 80 + 24 * Math.sin(x * 0.03) * Math.cos(z * 0.025) + 5 * Math.sin(x * 0.06 + z * 0.04);
+  const mean = (x, z) => {
+    let sum = 0;
+    for (let i = -1.5; i < 2; i++) for (let j = -1.5; j < 2; j++) sum += ground(x + i * NEAR_CELL, z + j * NEAR_CELL);
+    return sum / 16;
+  };
+  // ...and is read between its cells
+  const read = (x, z) => {
+    const [c, r] = [Math.floor(x / FAR_CELL), Math.floor(z / FAR_CELL)];
+    const [u, v] = [x / FAR_CELL - c, z / FAR_CELL - r];
+    const at = (i, j) => mean((c + i) * FAR_CELL, (r + j) * FAR_CELL);
+    return (at(0, 0) * (1 - u) + at(1, 0) * u) * (1 - v) + (at(0, 1) * (1 - u) + at(1, 1) * u) * v;
+  };
+  const here = faceOn(ground, NEAR_CELL);
+  const far = faceOn(read, FAR_CELL);
+  let [least, most, apart, n] = [1, 0, 0, 0];
+  for (let x = -300; x <= 300; x += 23) {
+    for (let z = -300; z <= 300; z += 29, n++) {
+      const [a, b] = [here([x, z]), far([x, z])];
+      least = Math.min(least, a);
+      most = Math.max(most, a);
+      apart += Math.abs(a - b);
+    }
+  }
+  assert.ok(least < 0.05 && most > 0.9, 'faces and valleys both');
+  assert.ok(apart / n < 0.08, `apart by ${apart / n}`);
+});
+
+test('mountain ice: level ice that ends at the sea is no face, nor is it at the edge of the tile', () => {
+  const shore = faceOn((x) => (x < 5 ? 12 : -40), NEAR_CELL);
+  for (const x of [-30, -10, 0, 4]) assert.equal(shore([x, 0]), 0);
+  const slope = faceOn((x) => 3000 + 0.4 * x, FAR_CELL);
+  assert.ok(slope([0, 0]) > 0.1 && Math.abs(slope([2399, 0]) - slope([0, 0])) < 1e-6);
 });
 
 test("mountain ice: the ice sheets' crevasse phase and its fwidth are taken apart from the mountains'", () => {

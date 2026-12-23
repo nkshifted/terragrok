@@ -98,17 +98,43 @@ float mountainCrevassePhase(vec3 wp, float midNoise, float fineNoise) {
   return wp.y * 1.2 + midNoise * 2.4 + fineNoise * 0.4;
 }
 
-// 0..1 how far a mapped glacier's crevasses show, by slope (0 level, 1 upright): all of them up to
-// about 11 degrees, none from about 20, where no noise would hide the triangles
+// 0..1 how far a mapped glacier's crevasses show, by the smooth ground's slope (0 level, 1 upright):
+// all of them up to about 11 degrees, none from about 26, where no noise would hide the triangles.
+// Never by the triangle's own slope, which jumps at its edges and would cut a crack off there
 float mountainCrevasses(float slope) {
-  return 1.0 - smoothstep(0.02, 0.06, slope);
+  return 1.0 - smoothstep(0.02, 0.10, slope);
 }
 
-// 0..1 white old snow on a mapped glacier: where summer is cool, and on steep faces, where bare ice
-// in shade would pass for rock. The tongues below are blue.
-float mountainFirn(float summerC, float slope) {
-  float high = 1.0 - smoothstep(2.5, 6.5, summerC);
-  return max(high, smoothstep(0.08, 0.28, slope) * 0.85);
+// How fast a value changes over the ground, per unit: its change (va, vb) from this pixel to the next
+// across and the next up, and how far (ax, az) and (bx, bz) those lie on the ground. The same from
+// any side and distance. 0 where the ground is seen edge on.
+float groundGradient(float ax, float az, float bx, float bz, float va, float vb) {
+  float det = ax * bz - az * bx;
+  if (abs(det) < 0.0000001) return 0.0;
+  float gx = (va * bz - vb * az) / det;
+  float gz = (vb * ax - va * bx) / det;
+  return sqrt(gx * gx + gz * gz);
+}
+
+// 0..1 how far a crack shows, by its half-width and a pixel's, both in units of its phase: it is gone
+// before it is thinner than a pixel, or it would shimmer
+float crackShown(float halfWidth, float pixel) {
+  return smoothstep(0.5, 1.2, halfWidth / max(pixel, 0.0001));
+}
+
+// 0..1 how much of a mapped glacier here is a face or a crest, white with snow, and not the ice of a
+// valley or a field. grade: the rise per unit of the broad ground; hollow: how far that ground lies
+// above this point, per unit (negative on a crest)
+float mountainFace(float grade, float hollow) {
+  return smoothstep(0.22, 0.55, grade - hollow);
+}
+
+// 0..1 white old snow on a mapped glacier, by face: mountainFace(). Faces and crests are white,
+// however low: bare ice in shade would pass for rock. All else is blue, paler where summer is cool,
+// or from above it would not be told from the snow beside it.
+float mountainFirn(float summerC, float face) {
+  float high = 1.0 - smoothstep(-2.0, 5.0, summerC);
+  return mix(high * 0.42, 0.88 + high * 0.12, face);
 }
 
 // 0..1 how much of the ice is calving face: steep ice just above the sea
@@ -116,20 +142,24 @@ float iceCliffFace(float slope, float elev) {
   return smoothstep(0.10, 0.30, slope) * (1.0 - smoothstep(3.0, 10.0, elev)) * smoothstep(-0.5, 0.4, elev);
 }
 
+const float CRACK_HALF_WIDTH = 0.35; // units: a mapped glacier's crevasses
+const float FAR_CELL = 18.75; // units: a cell of a far tile's copy (FAR_N in tileStream.js)
+
 // Colour of the ice surface: firn, bare ice (banded, crusted, dusty), crevasses and, just above
 // the sea, a calving face. wp: world position; fw: fwidth(wp); crevPhase: the crevasse phase at wp
 // and crevFw its fwidth (the caller takes derivatives before branching); n: the smooth terrain
 // normal; cliffFace: iceCliffFace(). Patterns fade to their average before they get smaller than
-// a pixel. inventory: isInventory(), 1 on mapped glaciers, with their own firn and crevasses; there
-// slope is the smooth ground's and facetSlope the triangle's, if that is steeper.
+// a pixel. inventory: isInventory(), 1 on mapped glaciers, with their own firn, blue and crevasses;
+// only there count slope, the smooth ground's, face: mountainFace(), and crevGrad: groundGradient()
+// of the phase.
 vec3 iceSurfaceColor(vec3 wp, vec3 fw, float crevPhase, float crevFw, vec3 n, float summerC,
                      float macroNoise, float midNoise, float fineNoise, float cliffFace,
-                     float inventory, float slope, float facetSlope) {
+                     float inventory, float slope, float face, float crevGrad) {
   vec2 xz = wp.xz;
   float px = max(fw.x, fw.z);
   // Cold enough that summer never melts it: firn (old snow). Warmer: bare ice (ablation)
   float accum = 1.0 - smoothstep(-1.0, 1.2, summerC + (midNoise - 0.5) * 1.2);
-  if (inventory > 0.5) accum = mountainFirn(summerC + (midNoise - 0.5) * 2.0, slope);
+  if (inventory > 0.5) accum = mountainFirn(summerC + (midNoise - 0.5) * 2.0, face);
 
   // Firn: bright snow carved by the wind into long low ridges (sastrugi)
   vec2 wind = normalize(vec2(0.82, 0.57));
@@ -141,6 +171,8 @@ vec3 iceSurfaceColor(vec3 wp, vec3 fw, float crevPhase, float crevFw, vec3 n, fl
   float bandCoord = fbm3(xz * vec2(0.004, 0.012)) * 9.0 + wp.y * 0.15;
   float foliation = 0.5 + 0.5 * sin(bandCoord) * (1.0 - smoothstep(0.3, 1.4, px * 0.3));
   vec3 blueIce = mix(vec3(0.52, 0.68, 0.78), vec3(0.74, 0.85, 0.91), foliation * 0.35 + fineNoise * 0.08 + macroNoise * 0.35);
+  // Mapped glaciers are a clearer blue: they lie among snow and grey rock
+  if (inventory > 0.5) blueIce = mix(blueIce, vec3(0.48, 0.77, 0.94), 0.5);
   // White weathering crust on the flats between
   blueIce = mix(blueIce, vec3(0.86, 0.90, 0.93), smoothstep(0.55, 0.75, fbm3(xz * 0.03 + 5.0)) * 0.6);
   // Dust (cryoconite) collects lower down, nearer the margin
@@ -153,17 +185,15 @@ vec3 iceSurfaceColor(vec3 wp, vec3 fw, float crevPhase, float crevFw, vec3 n, fl
   float crevZone = smoothstep(0.008, 0.03, length(n.xz));
   float along = crevPhase;
   float crevFade = 1.0 - smoothstep(0.12, 0.45, crevFw);
+  // Of one width on the ground, or a crack would spread to a blot where the phase hardly changes
+  float halfWidth = min(CRACK_HALF_WIDTH * crevGrad, 0.12);
   if (inventory > 0.5) {
-    crevZone *= mountainCrevasses(facetSlope);
-    crevFade = 1.0 - smoothstep(0.06, 0.2, crevFw); // sooner: these are fewer, and would be stray ticks from afar
+    crevZone *= mountainCrevasses(slope);
+    crevFade = crackShown(halfWidth, crevFw);
   }
   if (crevZone > 0.01 && crevFade > 0.01) {
     float crack = smoothstep(0.88, 0.97, abs(fract(along) - 0.5) * 2.0);
-    if (inventory > 0.5) {
-      // Of one width on the ground: where the phase hardly changes a crack would spread to a blot
-      float width = clamp(0.15 * crevFw / max(px, 0.0001), 0.001, 0.06);
-      crack = 1.0 - smoothstep(0.25 * width, width, 0.5 - abs(fract(along) - 0.5));
-    }
+    if (inventory > 0.5) crack = 1.0 - smoothstep(0.25 * halfWidth, halfWidth, 0.5 - abs(fract(along) - 0.5));
     // Break them into staggered segments rather than endless lines
     crack *= smoothstep(0.5, 0.62, vnoise(xz * 0.16 + floor(along + 0.5) * 7.3));
     iceCol = mix(iceCol, vec3(0.12, 0.24, 0.36), crack * crevZone * crevFade * 0.85);

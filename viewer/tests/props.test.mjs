@@ -66,7 +66,7 @@ function halfIce(west, n = 64) {
   return { data: Uint8Array.from({ length: n * n }, (_, i) => (i % n < n / 2 ? west : 1)), n };
 }
 
-test('no tree grows on a mapped glacier, and every other tree stays where it was', () => {
+test('no tree or boulder stands on a mapped glacier, and all others stay where they were', () => {
   const plain = buildWorldProps(tile({ landH: 60 }), 1);
   // Scattered well inside its own cell, so a tree's column is read back from its place
   const eastOnly = (list) => list.filter(([wx]) => Math.round((wx / 4800 + 0.5) * 63) >= 32);
@@ -77,8 +77,9 @@ test('no tree grows on a mapped glacier, and every other tree stays where it was
       assert.ok(want.length > 1000 && want.length < trees(plain)[kind].length, `${kind} on both halves`);
       assert.deepEqual(trees(iced)[kind], want, `${kind}, ${n} cells`);
     }
-    assert.ok(plain.userData.rocks.length > 0);
-    assert.deepEqual(places(iced.userData.rocks), places(plain.userData.rocks), 'rocks are left alone');
+    const rocks = places(plain.userData.rocks);
+    assert.ok(eastOnly(rocks).length > 0 && eastOnly(rocks).length < rocks.length, 'boulders on both halves');
+    assert.deepEqual(places(iced.userData.rocks), eastOnly(rocks), `boulders, ${n} cells`);
   }
 });
 
