@@ -22,7 +22,9 @@
  *  the ground they sit on.
  */
 
+import { iceShareOfCode, isMapped, isMountainIce, oneCellIce } from './iceLayer.js';
 import { iceCoverFromAlpha } from './iceShading.js';
+import { underSea } from './vehiclePhysics.js';
 
 export const ATLAS_TILES = 3;
 const HALF = (ATLAS_TILES - 1) / 2;
@@ -62,8 +64,9 @@ function sampleNode(src, size, u, v) {
  * Resample a tile's native rasters onto its cell-registered atlas slot. Done once per tile
  * (cache the result) so re-stitching after a neighbour lands does not touch unchanged tiles.
  *
- * @param {{heights: Float32Array, size: number, masks?: Uint8Array, climate?: Uint8Array, climateSize?: number, rock?: Uint8Array}} tile
+ * @param {{heights: Float32Array, size: number, masks?: Uint8Array, climate?: Uint8Array, climateSize?: number, rock?: Uint8Array, ice?: {data: Uint8Array, n: number}}} tile
  *        `rock` (bedrock weights, see experiments/volcano.py) is on the climate raster's grid.
+ *        `ice` is the tile's ice layer (iceLayer.js); not mapped if not given.
  */
 export function prepareTileSlot(tile, tileN = 1024, climN = 512) {
   const { heights, size } = tile;
@@ -127,6 +130,9 @@ export function prepareTileSlot(tile, tileN = 1024, climN = 512) {
     }
   }
 
+  const ice = tile.ice ?? oneCellIce(0);
+  const mountainIce = hasMountainIce(ice, climate, climN);
+
   // Exact edge profiles from the native raster, sampled at the slot's texel centres
   const edges = { W: new Float32Array(tileN), E: new Float32Array(tileN), N: new Float32Array(tileN), S: new Float32Array(tileN) };
   for (let k = 0; k < tileN; k++) {
@@ -143,7 +149,20 @@ export function prepareTileSlot(tile, tileN = 1024, climN = 512) {
     SW: heights[last * size],
     SE: heights[last * size + last],
   };
-  return { grid, masks, climate, rock, edges, corners, tileN, climN, hasIce };
+  return { grid, masks, climate, rock, ice, edges, corners, tileN, climN, hasIce, hasMountainIce: mountainIce };
+}
+
+/** Is any cell of an ice layer mountain ice, by the slot's climate (climN x climN, or null)? */
+function hasMountainIce({ data, n }, climate, climN) {
+  for (let r = 0, i = 0; r < n; r++) {
+    const row = Math.floor((r * climN) / n) * climN;
+    for (let c = 0; c < n; c++, i++) {
+      if (data[i] <= 1) continue; // most cells: no need to look at the climate
+      const alpha = climate ? climate[(row + Math.floor((c * climN) / n)) * 4 + 3] : 255;
+      if (isMountainIce(data[i], alpha)) return true;
+    }
+  }
+  return false;
 }
 
 /** Box-blur `src` (edge-clamped) with the given radius, in two passes (≈ triangle filter). */
@@ -212,6 +231,9 @@ function tileWeight(t) {
  * @param {boolean} [opts.keepClimateAlpha]  Earth: the climate alpha is the ice class
  *        (iceShading.js), so copy a real tile's own alpha and give ghosts and empty slots 255
  *        ("not covered"). Otherwise the alpha is the ghost flag: 255 real, 0 ghost / empty.
+ * @returns {object} `ice` in it is the mapped ice (iceLayer.js) on the heights' grid, 0 for ghosts
+ *        and empty slots, or null where no tile is mapped. `meta.hasIce` says whether there may be
+ *        ice fronts to find: an ice sheet, or mountain ice and sea.
  */
 export function buildSeamAtlas({
   centerQi = 0,
@@ -239,6 +261,8 @@ export function buildSeamAtlas({
   // Which of the nine slots, row by row, hold ground that is really there (iceFront.js)
   const known = new Uint8Array(ATLAS_TILES * ATLAS_TILES);
   let hasIce = false;
+  let hasMountains = false; // mountain ice, that is
+  let ice = null;
 
   const pxPerM = tileN / worldSpan;
   const bandPx = Math.min(tileN * 0.5, Math.max(2, bandM * pxPerM));
@@ -301,6 +325,11 @@ export function buildSeamAtlas({
       if (!t.ghost) {
         known[sj * ATLAS_TILES + si] = 1;
         if (keepClimateAlpha && own.hasIce) hasIce = true;
+        if (keepClimateAlpha && own.hasMountainIce) hasMountains = true;
+        if (isMapped(own.ice)) {
+          ice ??= new Uint8Array(W * W);
+          fillIce(ice, W, c0, r0, tileN, own.ice);
+        }
       }
       const wOwn = tileWeight(t);
       // Corner offsets (0 where nothing else touches the corner)
@@ -378,6 +407,8 @@ export function buildSeamAtlas({
     }
   }
 
+  if (!hasIce && hasMountains) hasIce = hasSea(heights, masks, W, tileN, known);
+
   const atlasSpan = ATLAS_TILES * worldSpan;
   const meta = {
     tileN,
@@ -395,7 +426,31 @@ export function buildSeamAtlas({
     known,
     hasIce,
   };
-  return { heights, masks, climate, rock, hasRock, meta, slots };
+  return { heights, masks, climate, rock, ice, hasRock, meta, slots };
+}
+
+/** Is there sea in a slot whose ground is known? */
+function hasSea(heights, masks, W, tileN, known) {
+  const ground = { height: (i) => heights[i], lake: (i) => masks[i * 4 + 1] / 255 };
+  for (let slot = 0; slot < known.length; slot++) {
+    if (!known[slot]) continue;
+    const c0 = (slot % ATLAS_TILES) * tileN;
+    const r0 = Math.floor(slot / ATLAS_TILES) * tileN;
+    for (let r = r0; r < r0 + tileN; r++) {
+      for (let i = r * W + c0; i < r * W + c0 + tileN; i++) if (underSea(ground, i, 0)) return true;
+    }
+  }
+  return false;
+}
+
+/** Lay a tile's ice in its slot, each cell the nearest of the layer's. */
+function fillIce(ice, W, c0, r0, tileN, { data, n }) {
+  for (let r = 0; r < tileN; r++) {
+    const di = (r0 + r) * W + c0;
+    const row = Math.floor((r * n) / tileN) * n;
+    if (n === tileN) ice.set(data.subarray(row, row + n), di);
+    else for (let c = 0; c < tileN; c++) ice[di + c] = data[row + Math.floor((c * n) / tileN)];
+  }
 }
 
 function fillMasks(masks, W, c0, r0, tileN, src) {
@@ -562,6 +617,17 @@ export function sampleAtlasMasks(atlas, x, z) {
   if (cx < 0 || cz < 0 || cx >= W || cz >= W) return null;
   const i = (cz * W + cx) * 4;
   return [masks[i], masks[i + 1], masks[i + 2], masks[i + 3]];
+}
+
+/** Nearest mapped share of ice (0..1) at world XZ; null where it is not mapped, and outside. */
+export function sampleAtlasIce(atlas, x, z) {
+  if (!atlas?.ice) return null;
+  const W = atlas.meta.size;
+  const { fx, fz } = atlasCoords(atlas.meta, x, z);
+  const cx = Math.round(fx);
+  const cz = Math.round(fz);
+  if (cx < 0 || cz < 0 || cx >= W || cz >= W) return null;
+  return iceShareOfCode(atlas.ice[cz * W + cx]);
 }
 
 /** Nearest climate RGBA (0..255) at world XZ; null outside. */

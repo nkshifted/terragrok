@@ -7,6 +7,7 @@ import { buildWorldProps, updatePropsTransform } from './props.js';
 import { createVolcanoFx } from './volcanoFx.js';
 import { buildTerrainClipmapGeometry } from './clipmap.js';
 import { createTileStreamController } from './tileStream.js';
+import { tileIce } from './iceLayer.js';
 import { loadTileRasters } from './tilePack.js';
 import { createIceFrontClient, createWorkerRecord } from './iceFrontClient.js';
 import { createIceScenery } from './iceScenery.js';
@@ -1952,7 +1953,7 @@ async function loadWorld(worldId) {
   loader.classList.add('hidden');
 }
 
-/** A world's home tile: its meta and rasters, rivers and lakes. */
+/** A world's home tile: its meta and rasters, ice layer (iceLayer.js), rivers and lakes. */
 async function fetchWorldData(worldId) {
   // A close-up made in this browser is read from IndexedDB (or this page's memory), the rest from /worlds
   const local = isLocalId(worldId);
@@ -1981,8 +1982,8 @@ async function fetchWorldData(worldId) {
   if (meta.hasRock) {
     fetches.push(fetch(worldsUrl(`${worldId}.rock.u8`)).then((r) => (r.ok ? r.arrayBuffer() : null)));
   }
-  const [{ heights, masks, climate }, splines, lakes, rockBuf] = await Promise.all(fetches);
-  return { meta, heights, masks, climate, splines, lakes, rockBuf };
+  const [{ heights, masks, climate, ice }, splines, lakes, rockBuf] = await Promise.all(fetches);
+  return { meta, heights, masks, climate, ice: tileIce(meta, ice), splines, lakes, rockBuf };
 }
 
 /** The rock raster that came with a world's files, if it is the right size. */
@@ -1993,12 +1994,12 @@ function rockOf(meta, rockBuf) {
 
 /** Put a fetched world on screen, from scratch: its scene, its place in the page, its stream. */
 function installWorld(worldId, data) {
-  const { meta, heights, masks, climate, splines, lakes, rockBuf } = data;
+  const { meta, heights, masks, climate, ice, splines, lakes, rockBuf } = data;
   disposeWorldScene();
 
   const rockN = meta.climateSize || meta.size;
   const rock = rockOf(meta, rockBuf);
-  world = { meta, heights, masks, climate, rock, splines, lakes };
+  world = { meta, heights, masks, climate, rock, ice, splines, lakes };
   syncWorldPanels(worldId, meta, splines, lakes);
 
   const { size, worldSpan, maxElev } = meta;
@@ -2141,7 +2142,7 @@ function installWorld(worldId, data) {
     });
   }
   homeMeanClimate = meanClimateOf(climate);
-  tileStream.start(meta, { heights, masks, climate, rock, rivers: splines, lakes });
+  tileStream.start(meta, { heights, masks, climate, rock, ice, rivers: splines, lakes });
   syncPoleMarker(meta);
 }
 
@@ -2334,10 +2335,11 @@ const nextTask = () => new Promise((resolve) => window.setTimeout(resolve, 0));
 /** What swapWorld needs, made off the frame it runs on: the tiles around (x, z) of a home
  *  tile's map, and their stitched atlas, its ice raised. */
 async function prepareSwap(data, rock, { x, z }) {
-  const home = { heights: data.heights, masks: data.masks, climate: data.climate, rock, rivers: data.splines, lakes: data.lakes };
+  const { heights, masks, climate, ice } = data;
+  const home = { heights, masks, climate, rock, ice, rivers: data.splines, lakes: data.lakes };
   const staged = await tileStream.prepare(data.meta, home, { x, z });
   await nextTask();
-  const meanClimate = meanClimateOf(data.climate);
+  const meanClimate = meanClimateOf(climate);
   const win = { ...staged.win, worldSpan: data.meta.worldSpan, fallbackClimate: meanClimate };
   let stitched = stitchAtlas(win);
   if (stitched.meta.hasIce && terrainMat) iceScenery.warmUp(terrainMat, renderer, camera);
@@ -2410,8 +2412,8 @@ async function switchMap(target) {
  * far tiles are rebuilt a few a frame, nearest first.
  */
 function swapWorld(worldId, data, swap) {
-  const { meta, heights, masks, climate, splines, lakes } = data;
-  world = { meta, heights, masks, climate, rock: swap.rock, splines, lakes };
+  const { meta, heights, masks, climate, ice, splines, lakes } = data;
+  world = { meta, heights, masks, climate, rock: swap.rock, ice, splines, lakes };
   syncWorldPanels(worldId, meta, splines, lakes);
   // The home tile's figures that the ground and grass were made with
   terrainMat.uniforms.uMaxElev.value = meta.maxElev;

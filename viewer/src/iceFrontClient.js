@@ -74,24 +74,21 @@ export function createIceFrontClient({ makeWorker, restitch, record = createWork
       record.failures = 0;
       if (data.id !== waiting?.id) return; // overtaken
       const { atlas, resolve } = takeWaiting();
-      const { heights, masks, climate, rock, front } = data;
-      resolve({ ...atlas, heights, masks, climate, rock, front });
+      const { heights, masks, climate, rock, ice, front } = data;
+      resolve({ ...atlas, heights, masks, climate, rock, ice, front });
     };
     worker.onerror = (e) => fail(e.message || 'the worker stopped');
   }
 
   function send(run) {
     const { id, atlas } = run;
-    const { heights, masks, climate, rock, meta } = atlas;
+    const { heights, masks, climate, rock, ice, meta } = atlas;
     run.sent = true;
     run.timer = setTimeout(() => fail(`no answer in ${timeoutMs} ms`), timeoutMs);
     try {
-      worker.postMessage({ id, heights, masks, climate, rock, meta }, [
-        heights.buffer,
-        masks.buffer,
-        climate.buffer,
-        rock.buffer,
-      ]);
+      const buffers = [heights.buffer, masks.buffer, climate.buffer, rock.buffer];
+      if (ice) buffers.push(ice.buffer);
+      worker.postMessage({ id, heights, masks, climate, rock, ice, meta }, buffers);
     } catch (err) {
       fail(err.message);
     }

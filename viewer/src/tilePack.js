@@ -47,7 +47,8 @@ export function decodePlanes(raw, n, channels = 4) {
 /**
  * A tile's rasters, whichever way it is stored. `meta.packed` marks a packed tile.
  * `get(url)` resolves to an ArrayBuffer and rejects when the file is missing.
- * @returns {Promise<{heights: Float32Array, masks: Uint8Array, climate: Uint8Array | null}>}
+ * `ice` is null where the tile has no such file, and where it could not be read: the tile does without.
+ * @returns {Promise<{heights: Float32Array, masks: Uint8Array, climate: Uint8Array | null, ice: Uint8Array | null}>}
  */
 export async function loadTileRasters(base, meta, get) {
   const n = meta.size;
@@ -58,17 +59,29 @@ export async function loadTileRasters(base, meta, get) {
       get(`${base}.masks.u8`),
       meta.hasClimate ? get(`${base}.climate.u8`) : null,
     ]);
-    return { heights: new Float32Array(h), masks: new Uint8Array(m), climate: c ? new Uint8Array(c) : null };
+    return { heights: new Float32Array(h), masks: new Uint8Array(m), climate: c ? new Uint8Array(c) : null, ice: null };
   }
   const { heightOffset, heightStep } = meta.packed;
-  const [h, m, c] = await Promise.all([
+  const [h, m, c, ice] = await Promise.all([
     get(`${base}.height.u16z`).then(gunzip),
     get(`${base}.masks.u8z`).then(gunzip),
     meta.hasClimate ? get(`${base}.climate.u8z`).then(gunzip) : null,
+    meta.iceSize ? loadIce(`${base}.ice.u8z`, meta.iceSize, get) : null,
   ]);
   return {
     heights: decodeHeights(h, n, heightOffset, heightStep),
     masks: decodePlanes(m, n, 4),
     climate: c ? decodePlanes(c, cn, 4) : null,
+    ice,
   };
+}
+
+/** A tile's mapped ice (iceLayer.js), or null and a warning. */
+async function loadIce(url, n, get) {
+  try {
+    return decodePlanes(await gunzip(await get(url)), n, 1);
+  } catch (err) {
+    console.warn('[tile-pack] no mapped ice:', err.message);
+    return null;
+  }
 }

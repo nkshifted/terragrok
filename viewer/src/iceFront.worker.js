@@ -1,5 +1,5 @@
-// addIceFronts in a Web Worker: {id, heights, masks, climate, rock, meta} in, and the same rasters
-// back as {id, heights, masks, climate, rock, front}, the ice in `heights` raised, `front.wall` the
+// addIceFronts in a Web Worker: {id, heights, masks, climate, rock, ice, meta} in, and the same rasters
+// back as {id, heights, masks, climate, rock, ice, front}, `ice` null where none is mapped, the ice in `heights` raised, `front.wall` the
 // mesh to draw at the fronts (buildWall) and `front.bergs` the icebergs standing off them
 // (placeBergs). The buffers are moved both ways, not copied. It says {ready: true} once, when it has
 // loaded. See iceFrontClient.js.
@@ -27,8 +27,9 @@ function seaIn(atlas) {
 
 /** The answer to one message, and the buffers to move with it. */
 export function liftMessage({ id, ...atlas }) {
-  const { heights, masks, climate, rock, front } = addIceFronts(atlas);
+  const { heights, masks, climate, rock, ice, front } = addIceFronts(atlas);
   const transfer = [heights.buffer, masks.buffer, climate.buffer, rock.buffer];
+  if (ice) transfer.push(ice.buffer);
   if (front) {
     front.wall = buildWall({
       lines: front.lines,
@@ -39,7 +40,7 @@ export function liftMessage({ id, ...atlas }) {
     const { position, normal, face, along, index } = front.wall;
     for (const array of [front.edge, front.lift, position, normal, face, along, index]) transfer.push(array.buffer);
   }
-  return { message: { id, heights, masks, climate, rock, front }, transfer };
+  return { message: { id, heights, masks, climate, rock, ice, front }, transfer };
 }
 
 if (typeof self !== 'undefined' && typeof WorkerGlobalScope !== 'undefined') {

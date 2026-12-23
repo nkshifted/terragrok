@@ -8,8 +8,8 @@ const WIN = { centerQi: 0, centerQj: 0 };
 const SPAN = 1200;
 const N = 64;
 
-/** Nine tiles of a flat shelf, 1.5 high west of x = 0, and sea east of it. */
-function shelfAtlas({ ice = true } = {}) {
+/** Nine tiles of a flat shelf, 1.5 high west of x = 0, and sea east of it; `mapped` is each one's own ice layer. */
+function shelfAtlas({ ice = true, mapped } = {}) {
   const m = N + 1;
   const tiles = new Map();
   for (const qi of [-1, 0, 1]) {
@@ -18,7 +18,7 @@ function shelfAtlas({ ice = true } = {}) {
       for (let i = 0; i < m * m; i++) heights[i] = (qi + (i % m) / N - 0.5) * SPAN < 0 ? 1.5 : -5;
       const climate = new Uint8Array(m * m * 4);
       for (let i = 3; i < climate.length; i += 4) climate[i] = ice ? 0 : 255;
-      const slot = prepareTileSlot({ heights, size: m, climate, climateSize: m }, N, N / 2);
+      const slot = prepareTileSlot({ heights, size: m, climate, climateSize: m, ice: mapped }, N, N / 2);
       tiles.set(tileKey(qi, qj), { qi, qj, ghost: false, slot });
     }
   }
@@ -108,6 +108,48 @@ test('an answer comes back as a whole atlas', async () => {
   assert.ok(sampleAtlasLift(lifted, -100, 0) > 1);
   assert.ok(Math.abs(sampleAtlasHeight(lifted, -100, 0) - sampleAtlasLift(lifted, -100, 0) - 1.5) < 1e-4);
   assert.equal(restitched.length, 0);
+});
+
+test('the mapped ice goes with the atlas and comes back', async () => {
+  const mapped = { data: new Uint8Array(N * N).map((_, i) => 1 + (i % 255)), n: N };
+  const { client, workers } = clientWith();
+  const atlas = shelfAtlas({ mapped });
+  const ice = atlas.ice.slice();
+  const run = client.run(WIN, atlas);
+  await settle();
+  assert.equal(atlas.ice.length, 0, 'moved, not copied');
+  assert.deepEqual(workers[0].sent[0].ice, ice);
+  workers[0].answer();
+  const lifted = await run;
+  assert.equal(workers[0].sent[0].ice.length, 0, 'moved back too');
+  assert.deepEqual(lifted.ice, ice);
+  assert.ok(lifted.front);
+});
+
+test('without mapped ice there is none to send', async () => {
+  const { client, workers } = clientWith();
+  const run = client.run(WIN, shelfAtlas());
+  await settle();
+  assert.equal(workers[0].sent[0].ice, null);
+  workers[0].answer();
+  const lifted = await run;
+  assert.equal(lifted.ice, null);
+  assert.ok(lifted.front);
+});
+
+test('ground stitched again after a failure has its mapped ice', async (t) => {
+  catchWarnings(t);
+  const mapped = { data: new Uint8Array(N * N).fill(200), n: N };
+  // As in the page, from the tiles that the first atlas was made of
+  const { client, workers } = clientWith({ restitch: () => shelfAtlas({ mapped }) });
+  const atlas = shelfAtlas({ mapped });
+  const ice = atlas.ice.slice();
+  const run = client.run(WIN, atlas);
+  await settle();
+  workers[0].onerror({ message: 'boom' });
+  const plain = await run;
+  assert.equal(plain.front, null);
+  assert.deepEqual(plain.ice, ice);
 });
 
 test('one worker serves run after run', async () => {

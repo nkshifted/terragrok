@@ -6,10 +6,12 @@ import {
   prepareTileSlot,
   sampleAtlasClimate,
   sampleAtlasHeight,
+  sampleAtlasIce,
   seamOffsetAt,
   tileAt,
   tileKey,
 } from '../src/seamAtlas.js';
+import { oneCellIce } from '../src/iceLayer.js';
 
 const N = 64; // atlas texels per tile in tests
 const SPAN = 4800;
@@ -177,4 +179,64 @@ test('by default the climate alpha is the ghost flag, whatever the tile carries'
   assert.deepEqual(sampleAtlasClimate(atlas, 0, 0), [100, 110, 120, 255], 'real tile');
   assert.equal(sampleAtlasClimate(atlas, 4800, 0)[3], 0, 'ghost');
   assert.equal(sampleAtlasClimate(atlas, 0, 4800)[3], 0, 'empty slot');
+});
+
+/** A tile at one height with `ice`, its climate's alpha 255 (no ice sheet) unless given. */
+function iceTile(qi, qj, ice, { height = 20, lake = 0, alpha = 255, ghost = false } = {}) {
+  const size = 33;
+  const climate = new Uint8Array(size * size * 4).fill(alpha);
+  const masks = new Uint8Array(size * size * 4).fill(lake);
+  const heights = new Float32Array(size * size).fill(height);
+  return { qi, qj, ghost, slot: prepareTileSlot({ heights, size, masks, climate, climateSize: size, ice }, N, 16) };
+}
+
+/** The ice of a tile that is 1 but for one cell. */
+function iceAt(row, column, code = 255) {
+  const data = new Uint8Array(N * N).fill(1);
+  data[row * N + column] = code;
+  return { data, n: N };
+}
+
+const stitchIce = (...tiles) => buildSeamAtlas({ ...OPTS, tiles: tileMap(...tiles), keepClimateAlpha: true });
+
+test('the atlas lays the ice of old and new tiles side by side', () => {
+  const atlas = stitchIce(
+    iceTile(0, 0, iceAt(3, 10)),
+    iceTile(1, 0, oneCellIce(0)), // baked before there was a map
+    iceTile(0, 1, oneCellIce(1)),
+    iceTile(-1, 0, iceAt(3, 10), { ghost: true })
+  );
+  const W = atlas.meta.size;
+  assert.equal(atlas.ice.length, W * W);
+  assert.equal(atlas.ice[(N + 3) * W + N + 10], 255, 'row by row from the north, as the heights');
+  const at = (column, row) => ((column + 0.5) / N - 0.5) * SPAN + row * SPAN;
+  assert.equal(sampleAtlasIce(atlas, at(10, 0), at(3, 0)), 1);
+  assert.equal(sampleAtlasIce(atlas, at(3, 0), at(10, 0)), 0);
+  assert.equal(sampleAtlasIce(atlas, SPAN, 0), null, 'the old tile');
+  assert.equal(sampleAtlasIce(atlas, 0, SPAN), 0, 'mapped, no ice');
+  assert.equal(sampleAtlasIce(atlas, at(10, -1), at(3, 0)), null, 'a ghost');
+  assert.equal(sampleAtlasIce(atlas, 0, -SPAN), null, 'no tile');
+  assert.equal(sampleAtlasIce(atlas, 2 * SPAN, 0), null, 'outside');
+});
+
+test('no ice layer is made where no tile is mapped', () => {
+  const atlas = stitchIce(iceTile(0, 0, oneCellIce(0)), iceTile(1, 0, undefined), iceTile(0, 1, oneCellIce(1), { ghost: true }));
+  assert.equal(atlas.ice, null);
+  assert.equal(sampleAtlasIce(atlas, 0, 0), null);
+  assert.equal(sampleAtlasIce(null, 0, 0), null);
+});
+
+test('mountain ice counts as ice only where the window has sea', () => {
+  const hasIce = (...tiles) => stitchIce(...tiles).meta.hasIce;
+  const glacier = iceTile(0, 0, iceAt(3, 10));
+  const sea = { height: -5 };
+  assert.equal(hasIce(glacier), false, 'what is not loaded is not sea');
+  assert.equal(hasIce(glacier, iceTile(1, 0, oneCellIce(1))), false, 'inland');
+  assert.equal(hasIce(glacier, iceTile(1, 0, oneCellIce(1), sea)), true, 'sea in the next tile');
+  assert.equal(hasIce(glacier, iceTile(1, 0, oneCellIce(1), { height: -5, lake: 255 })), false, 'a lake bed');
+  assert.equal(hasIce(glacier, iceTile(1, 0, oneCellIce(1), { height: -5, ghost: true })), false, 'a ghost');
+  assert.equal(hasIce(iceTile(0, 0, iceAt(3, 10, 127)), iceTile(1, 0, oneCellIce(1), sea)), false, 'under half ice');
+  assert.equal(hasIce(iceTile(0, 0, iceAt(3, 10), { alpha: 254 }), iceTile(1, 0, oneCellIce(1), sea)), false, 'bare by BedMachine');
+  assert.equal(hasIce(iceTile(0, 0, iceAt(3, 10), { ghost: true }), iceTile(1, 0, oneCellIce(1), sea)), false, 'ice of a ghost');
+  assert.equal(hasIce(iceTile(0, 0, oneCellIce(0), { alpha: 0 })), true, 'an ice sheet needs no sea, as ever');
 });

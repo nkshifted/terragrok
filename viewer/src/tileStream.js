@@ -1,3 +1,4 @@
+import { farIce, oneCellIce, tileIce } from './iceLayer.js';
 import { prepareTileSlot, tileAt, tileKey } from './seamAtlas.js';
 import { loadTileRasters } from './tilePack.js';
 import { worldsUrl } from './worldsUrl.js';
@@ -88,6 +89,7 @@ function makeFarCopy(entry) {
     masks,
     climate,
     rock,
+    ice: farIce(slot.ice, FAR_N),
   };
 }
 
@@ -197,7 +199,8 @@ export function createTileStreamController({ onChange, getPlayerPos, serverTiles
       rivers: [],
       lakes: [],
       version: ++version,
-      slot: prepareTileSlot({ heights: new Float32Array(size * size).fill(-55), size }, ATLAS_TILE_N, ATLAS_CLIM_N),
+      // Open sea has no ice to map: 1 is "mapped, no ice"
+      slot: prepareTileSlot({ heights: new Float32Array(size * size).fill(-55), size, ice: oneCellIce(1) }, ATLAS_TILE_N, ATLAS_CLIM_N),
     };
   }
 
@@ -230,7 +233,7 @@ export function createTileStreamController({ onChange, getPlayerPos, serverTiles
       return entry;
     }
     const climateSize = meta.climateSize || size;
-    const [{ heights, masks, climate }, rivers, lakes, rock] = await Promise.all([
+    const [{ heights, masks, climate, ice }, rivers, lakes, rock] = await Promise.all([
       loadTileRasters(base, meta, async (url) => (await fetchBytes(url, Uint8Array, null)).buffer).then((r) => {
         if (r.heights.length !== size * size || r.masks.length !== size * size * 4) throw new Error(`${base}: wrong raster size`);
         if (r.climate && r.climate.length !== climateSize * climateSize * 4) throw new Error(`${base}: wrong climate size`);
@@ -240,7 +243,8 @@ export function createTileStreamController({ onChange, getPlayerPos, serverTiles
       fetch(`${base}.lakes.json`, { cache: 'no-store' }).then((r) => (r.ok ? r.json() : [])),
       meta.hasRock ? fetchBytes(`${base}.rock.u8`, Uint8Array, climateSize * climateSize * 4) : null,
     ]);
-    entry.slot = prepareTileSlot({ heights, size, masks, climate, climateSize, rock }, ATLAS_TILE_N, ATLAS_CLIM_N);
+    const raw = { heights, size, masks, climate, climateSize, rock, ice: tileIce(meta, ice) };
+    entry.slot = prepareTileSlot(raw, ATLAS_TILE_N, ATLAS_CLIM_N);
     entry.rivers = rivers;
     entry.lakes = lakes;
     return entry;
@@ -399,7 +403,15 @@ export function createTileStreamController({ onChange, getPlayerPos, serverTiles
       lakes: home.lakes,
       version: ++version,
       slot: prepareTileSlot(
-        { heights: home.heights, size, masks: home.masks, climate: home.climate, climateSize: homeMeta.climateSize || size, rock: home.rock },
+        {
+          heights: home.heights,
+          size,
+          masks: home.masks,
+          climate: home.climate,
+          climateSize: homeMeta.climateSize || size,
+          rock: home.rock,
+          ice: home.ice,
+        },
         ATLAS_TILE_N,
         ATLAS_CLIM_N
       ),
@@ -468,7 +480,7 @@ export function createTileStreamController({ onChange, getPlayerPos, serverTiles
 
   /**
    * @param {object} homeMeta  the home world's meta JSON
-   * @param {{heights: Float32Array, masks: Uint8Array, climate: Uint8Array|null, rivers: object[], lakes: object[]}} home
+   * @param {{heights: Float32Array, masks: Uint8Array, climate: Uint8Array|null, ice: {data: Uint8Array, n: number}, rivers: object[], lakes: object[]}} home
    * @param {object} [staged]  from prepare(): start live, with the tiles around the player loaded
    */
   function start(homeMeta, home, staged = null) {

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
+import { gzipSync } from 'node:zlib';
 
 import { decodeHeights, decodePlanes, gunzip, loadTileRasters } from '../src/tilePack.js';
 
@@ -40,4 +41,40 @@ test('loads a packed tile and an unpacked one through the same call', async () =
   assert.equal(raw.heights[5], 7);
   assert.equal(raw.masks[5], 9);
   assert.equal(raw.climate, null);
+});
+
+/** A packed 8 x 8 tile that says it has 2 x 2 ice, and `ice` as its file (none if not given). */
+function loadWithIce(ice, meta = { iceSize: 2 }) {
+  const files = { 'p.height.u16z': bytes(fx.heights), 'p.masks.u8z': bytes(fx.planes), 'p.ice.u8z': ice };
+  const asked = [];
+  const get = async (url) => {
+    asked.push(url);
+    return files[url] ?? Promise.reject(new Error(`missing ${url}`));
+  };
+  const packed = { heightOffset: -64, heightStep: 1 / 128 };
+  return loadTileRasters('p', { size: 8, hasClimate: false, packed, ...meta }, get).then((rasters) => ({ ...rasters, asked }));
+}
+const zipped = (...raw) => Uint8Array.from(gzipSync(Uint8Array.from(raw))).buffer;
+
+test("reads a tile's ice, and does not ask for it where there is none", async (t) => {
+  const warn = t.mock.method(console, 'warn', () => {}).mock;
+  const { ice } = await loadWithIce(zipped(1, 254, 128, 0)); // each row as differences
+  assert.deepEqual(ice, Uint8Array.of(1, 255, 128, 128));
+  const without = await loadWithIce(undefined, {});
+  assert.equal(without.ice, null);
+  assert.ok(!without.asked.some((url) => url.includes('.ice.')));
+  const raw = await loadTileRasters('r', { size: 1 }, async () => new ArrayBuffer(4));
+  assert.equal(raw.ice, null);
+  assert.equal(warn.callCount(), 0);
+});
+
+test('a tile whose ice is missing or broken loads without it, with one warning', async (t) => {
+  const warn = t.mock.method(console, 'warn', () => {}).mock;
+  const broken = [undefined, zipped(1, 2, 3), Uint8Array.of(1, 2, 3).buffer];
+  for (const [i, file] of broken.entries()) {
+    const { ice, heights } = await loadWithIce(file);
+    assert.equal(ice, null);
+    assert.equal(heights.length, 64);
+    assert.equal(warn.callCount(), i + 1);
+  }
 });
