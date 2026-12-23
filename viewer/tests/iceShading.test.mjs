@@ -71,3 +71,24 @@ test('GLSL: the ice sheets keep their widths, and mapped glaciers have their own
   for (const distance of ['14.0', '28.0', '6.0', '12.0']) assert.ok(moraine.includes(distance), distance);
   assert.match(moraine, /texture2D\(iceLayer,/);
 });
+
+const mountain = iceFunctions('mountainFirn', 'mountainCrevasses');
+
+test('mountain ice: white old snow high up and on steep faces, blue low down on the tongues', () => {
+  assert.ok(mountain.mountainFirn(2, 0) > 0.95, 'high');
+  assert.equal(mountain.mountainFirn(10, 0.02), 0, 'a tongue');
+  assert.ok(mountain.mountainFirn(10, 0.35) > 0.7, 'a steep face, however low');
+  for (const slope of [0, 0.1, 0.2, 0.3, 0.4]) {
+    for (const summerC of [0, 3, 5, 7, 12]) {
+      assert.ok(mountain.mountainFirn(summerC, slope + 0.1) >= mountain.mountainFirn(summerC, slope), 'whiter when steeper');
+      assert.ok(mountain.mountainFirn(summerC + 1, slope) <= mountain.mountainFirn(summerC, slope), 'bluer when warmer');
+    }
+  }
+});
+
+test('mountain ice: crevasses on gentle ice only, for on steep faces they are straight lines', () => {
+  const steepness = (degrees) => 1 - Math.cos((degrees * Math.PI) / 180);
+  assert.equal(mountain.mountainCrevasses(steepness(10)), 1);
+  assert.equal(mountain.mountainCrevasses(steepness(27)), 0);
+  assert.equal(mountain.mountainCrevasses(steepness(60)), 0);
+});

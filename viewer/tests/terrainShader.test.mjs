@@ -32,6 +32,16 @@ test('Earth ice: the crevasse phase is evaluated once, and the climate alpha rea
   assert.equal(iceBlock.includes('texture2D(uClimate, vUv)'), false);
 });
 
+test('mountain ice: its crevasses go by the triangle drawn, not only by the smooth ground', () => {
+  assert.match(iceBlock, /float facetSlope = max\(baseSlope, 1\.0 - abs\(nFlat\.y\)\);/);
+});
+
+test("mountain ice: the ice sheets' crevasse phase and its fwidth are taken apart from the mountains'", () => {
+  // One phase chosen by place would jump at the edge of BedMachine's cover, and change the sheet's pixels there
+  assert.match(iceBlock, /float crevFw = fwidth\(crevPhase\);/);
+  assert.match(iceBlock, /float mountainFw = fwidth\(mountainPhase\);/);
+});
+
 // The sea's foam: a band along the coast, not "shallow water" (a shelf a few metres deep runs for
 // tens of kilometres, and a map draws depth at 1/20, so foam by depth covered Mezen Bay)
 const water = createWaterMaterial(null, null, 1).fragmentShader;

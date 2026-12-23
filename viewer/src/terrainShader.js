@@ -658,20 +658,26 @@ ${ICE_GLSL}
           vec3 iceFw = fwidth(vWorldPos);
           float crevPhase = iceCrevassePhase(vWorldPos);
           float crevFw = fwidth(crevPhase);
+          float mountainPhase = mountainCrevassePhase(vWorldPos, midNoise, fineNoise);
+          float mountainFw = fwidth(mountainPhase);
+          float facetSlope = max(baseSlope, 1.0 - abs(nFlat.y));
+          float inventory = isInventory(iceAlpha, iceCode);
           // Nunataks: steep rock pokes through the ice (not the calving face)
           float cliffFace = iceCliffFace(baseSlope, elev);
           float steep = smoothstep(0.30, 0.48, baseSlope) * (1.0 - cliffFace);
           float nunatak = steep;
           // Mountains are drawn steeper than they are, and the glacier outlines leave the rock out
           // already: only the very steepest ice shows it
-          if (isInventory(iceAlpha, iceCode) > 0.5) nunatak = smoothstep(0.60, 0.72, baseSlope) * (1.0 - cliffFace);
+          if (inventory > 0.5) nunatak = smoothstep(0.60, 0.72, baseSlope) * (1.0 - cliffFace);
 #ifdef ICE_CAP
           if (vRim > 0.0) steep = nunatak = 0.0; // the broken edge is steep too, but it is ice
 #endif
           // The surface's noise only where there is ice (most of Earth has none)
           if (iceMask > 0.001) {
-            vec3 iceCol = iceSurfaceColor(vWorldPos, iceFw, crevPhase, crevFw, baseN,
-                                          summerC, macroNoise, midNoise, fineNoise, cliffFace);
+            vec3 iceCol = iceSurfaceColor(vWorldPos, iceFw, inventory > 0.5 ? mountainPhase : crevPhase,
+                                          inventory > 0.5 ? mountainFw : crevFw, baseN,
+                                          summerC, macroNoise, midNoise, fineNoise, cliffFace,
+                                          inventory, baseSlope, facetSlope);
             iceSurf = iceMask * smoothstep(-0.3, 0.6, elev) * (1.0 - nunatak) * (1.0 - smoothstep(0.35, 0.6, lake));
             albedo = mix(albedo, rockCol, iceMask * nunatak * smoothstep(0.5, 2.0, elev));
             albedo = mix(albedo, iceCol, iceSurf);
