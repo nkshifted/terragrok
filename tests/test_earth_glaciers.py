@@ -150,7 +150,7 @@ def test_rebuild_drops_old_blocks_and_records_sources(tmp_path):
     assert list(s.at([10.25, 20.25], 46.25)) == [0.0, 1.0]
     index = json.loads((tmp_path / "out" / "index.json").read_text())
     name = "RGI2000-v7.0-G-11_test.shp"
-    assert index == {"rules": eg.RULES, "sources": {name: (tmp_path / "src" / name).stat().st_size}}
+    assert index == {"rules": eg.RULES, "regions": [11], "sources": {name: (tmp_path / "src" / name).stat().st_size}}
 
 
 def test_parallel_build_matches(tmp_path):
@@ -167,3 +167,69 @@ def test_not_built_says_how(tmp_path, monkeypatch):
         eg.load_shares()
     assert str(tmp_path / "nothing") in str(e.value) and "earth_glaciers.py --build" in str(e.value)
     eg.load_shares.cache_clear()
+
+
+def test_a_region_without_outlines_is_named(tmp_path):
+    (tmp_path / "src").mkdir()
+    with zipfile.ZipFile(tmp_path / "src" / "RGI2000-v7.0-G-11_x.zip", "w") as z:
+        z.writestr("readme.txt", "no shapefile here")
+    with pytest.raises(SystemExit) as e:
+        eg.build_shares(tmp_path / "src", tmp_path / "out", (11,))
+    assert "region 11" in str(e.value) and "RGI2000-v7.0-G-11_x.zip" in str(e.value)
+    assert not (tmp_path / "out" / "index.json").exists()
+
+
+def test_mac_companion_files_are_skipped(tmp_path):
+    shp = _write(tmp_path / "src", [[_square(10.2, 46.2, 10.3, 46.3)]])
+    for suffix in (".shp", ".zip"):
+        shp.with_name("._" + shp.stem + suffix).write_bytes(b"\x00\x05\x16\x07 not a shapefile")
+    with zipfile.ZipFile(tmp_path / "src" / "RGI2000-v7.0-G-12_y.zip", "w") as z:
+        z.writestr("._RGI2000-v7.0-G-12_y.shp", b"junk")
+        for part in (".shp", ".shx"):
+            z.write(shp.with_suffix(part), "RGI2000-v7.0-G-12_y" + part)
+    assert eg.build_shares(tmp_path / "src", tmp_path / "out", (11, 12)) == 1
+
+
+def test_load_wants_every_region(tmp_path, monkeypatch):
+    monkeypatch.setattr(eg, "SHARES_DIR", tmp_path / "out")
+    for region in range(1, 20):
+        _write(tmp_path / "src", [[_square(region, 46.2, region + 0.1, 46.3)]], region=region)
+    eg.build_shares(tmp_path / "src", tmp_path / "out", [r for r in range(1, 20) if r not in (2, 19)])
+    eg.load_shares.cache_clear()
+    assert eg.Shares(tmp_path / "out").at(1.05, 46.25) == 1.0  # a part build still opens
+    with pytest.raises(SystemExit) as e:
+        eg.load_shares()
+    assert "region 02, region 19" in str(e.value) and "earth_glaciers.py --build" in str(e.value)
+    eg.build_shares(tmp_path / "src", tmp_path / "out")
+    assert eg.load_shares().at(2.05, 46.25) == 1.0
+    eg.load_shares.cache_clear()
+
+
+@pytest.mark.parametrize("footprint", [None, 500.0])
+def test_a_large_read_loads_each_block_once(tmp_path, monkeypatch, footprint):
+    """More blocks than are kept, points in no order, read in several parts."""
+    s = _built(tmp_path, [[_square(i + 0.4, 46.4, i + 0.6, 46.6)] for i in range(10, 16)])
+    rng = np.random.default_rng(0)
+    lon = rng.integers(10, 16, 3000) + rng.uniform(0.35, 0.65, 3000)
+    lat = rng.uniform(46.35, 46.65, 3000)
+    want = np.concatenate([s.at(lon[k : k + 1], lat[k : k + 1], footprint) for k in range(len(lon))])
+    monkeypatch.setattr(eg, "KEEP_BLOCKS", 2)
+    monkeypatch.setattr(eg, "SAMPLES_AT_ONCE", 2000, raising=False)
+    monkeypatch.setattr(eg, "READ_CHUNK", 500, raising=False)
+    loads = []
+    load = np.load
+    monkeypatch.setattr(eg.np, "load", lambda path: loads.append(path.name) or load(path))
+    got = eg.Shares(tmp_path / "out").at(lon, lat, footprint)
+    assert np.array_equal(got, want) and 0 < got.mean() < 1
+    assert len(loads) == len(set(loads)) == 6
+
+
+@pytest.mark.parametrize("lat", [46.25, 80.25])
+def test_any_in_reaches_as_far_as_a_footprint_read(tmp_path, lat):
+    """Ice just east of a whole degree: a box ending west of it, whose footprint reads take it in."""
+    s = _built(tmp_path, [[_square(11.0, lat - 0.05, 11.1, lat + 0.05)]])
+    box = (10.9, lat - 0.05, 10.998, lat + 0.05)
+    assert s.at(box[2], lat, footprint_m=600.0) > 0
+    assert not s.any_in(box)
+    assert s.any_in(box, footprint_m=600.0)
+    assert not s.any_in((10.5, lat - 0.05, 10.9, lat + 0.05), footprint_m=600.0)

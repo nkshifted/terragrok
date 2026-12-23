@@ -49,18 +49,19 @@ SUB = 4  # pixels to a cell's side when the outlines are drawn
 PX = CELLS * SUB  # pixels to a block's side
 COLS, ROWS = 360 * CELLS, 180 * CELLS  # cells round the planet and pole to pole
 M_PER_DEG = EARTH_CIRCUMFERENCE_M / 360.0
-READ_CHUNK = 1 << 20  # points read at once, to bound the memory a large read takes
+REGIONS = range(1, 20)  # RGI 7.0 regions that make a whole planet
+SAMPLES_AT_ONCE = 1 << 21  # cells looked up together, to bound the memory a large read takes (about 100 MB)
 KEEP_BLOCKS = 32  # blocks a reader holds (1.4 MB each)
 
 
-def _sources(src: Path, regions: list[int]) -> list[tuple[str, Path]]:
-    """The (name, file) of every shapefile or zip to read for `regions`: the glacier product (-G-)
+def _sources(src: Path, regions: list[int]) -> list[tuple[int, str, Path]]:
+    """The (region, name, file) of every shapefile or zip to read for `regions`: the glacier product (-G-)
     rather than the complexes (-C-) where a region has both, and the unpacked file rather than the
     zip of the same name. Stops, naming them, if a region has none."""
     found: dict[int, dict[str, dict[str, Path]]] = {}
     for path in sorted([*src.rglob("*.zip"), *src.rglob("*.shp")]):  # a .shp replaces its .zip below
         m = re.search(r"-([GC])-(\d\d)_", path.stem)
-        if m:
+        if m and not path.name.startswith("._"):  # macOS's companion files are not shapefiles
             stems = found.setdefault(int(m[2]), {}).setdefault(m[1], {})
             if path.suffix == ".shp" or path.stem not in stems:
                 stems[path.stem] = path
@@ -70,8 +71,7 @@ def _sources(src: Path, regions: list[int]) -> list[tuple[str, Path]]:
             f"Glacier outlines: missing {', '.join(f'region {r:02d}' for r in missing)}. Put the RGI 7.0 "
             f"shapefiles (RGI2000-v7.0-G-NN_name.zip, or unpacked) under {src}, then run: {BUILD_COMMAND}"
         )
-    files = [p for r in regions for p in found[r].get("G", found[r].get("C", {})).values()]
-    return [(p.relative_to(src).as_posix(), p) for p in files]
+    return [(r, p.relative_to(src).as_posix(), p) for r in regions for p in found[r].get("G", found[r].get("C", {})).values()]
 
 
 def _shapes(path: Path) -> Iterator:
@@ -84,7 +84,7 @@ def _shapes(path: Path) -> Iterator:
         return
     with zipfile.ZipFile(path) as z:
         for name in z.namelist():
-            if name.endswith(".shp") and not name.startswith("__MACOSX"):
+            if name.endswith(".shp") and not name.startswith("__MACOSX") and not name.rsplit("/", 1)[-1].startswith("._"):
                 parts = {s: io.BytesIO(z.read(name[:-4] + f".{s}")) for s in ("shp", "shx")}
                 with shapefile.Reader(**parts) as r:
                     yield from r.iterShapes()
@@ -144,28 +144,34 @@ def _block_name(bj: int, bi: int) -> str:
     return f"block_{bj:03d}_{bi:03d}.npz"
 
 
-def build_shares(src: Path = RGI_DIR, out: Path = SHARES_DIR, regions: Iterable[int] = range(1, 20), jobs: int = 1) -> int:
+def build_shares(src: Path = RGI_DIR, out: Path = SHARES_DIR, regions: Iterable[int] = REGIONS, jobs: int = 1) -> int:
     """Rasterise the outlines of `regions` under `src` into blocks in `out`; returns how many were
-    written. index.json is removed first and written last, so a build that stops part-way reads as
-    not built."""
-    sources = _sources(Path(src), list(regions))
-    out = Path(out)
-    out.mkdir(parents=True, exist_ok=True)
-    (out / "index.json").unlink(missing_ok=True)
-    for old in out.glob("block_*.npz"):
-        old.unlink()
-
+    written. Every region must give some outlines. index.json is removed before the blocks are
+    touched and written last, so a build that stops part-way reads as not built."""
+    regions = sorted(set(regions))
+    sources = _sources(Path(src), regions)
+    outlines = dict.fromkeys(regions, 0)
     blocks: dict[tuple[int, int], list[tuple[int, tuple]]] = {}
-    for name, path in sources:
+    for region, name, path in sources:
         for shape in _shapes(path):
             g = _glacier(shape)
             if g is None:
                 continue
+            outlines[region] += 1
             x0, y0, x1, y1 = g[0]
             for bj in range(y0 // PX, min(y1 // PX, 179) + 1):
                 for bi in range(x0 // PX, x1 // PX + 1):
                     blocks.setdefault((bj, bi % 360), []).append((bi, g))
         print(f"  read {name}", flush=True)
+    empty = [f"region {r:02d} ({', '.join(n for q, n, _ in sources if q == r)})" for r in regions if not outlines[r]]
+    if empty:
+        raise SystemExit(f"Glacier outlines: no outlines in {'; '.join(empty)} under {src}")
+
+    out = Path(out)
+    out.mkdir(parents=True, exist_ok=True)
+    (out / "index.json").unlink(missing_ok=True)
+    for old in out.glob("block_*.npz"):
+        old.unlink()
 
     keys = sorted(blocks)
     args = ([out / _block_name(*k) for k in keys], [k[0] for k in keys], [blocks[k] for k in keys])
@@ -175,7 +181,7 @@ def build_shares(src: Path = RGI_DIR, out: Path = SHARES_DIR, regions: Iterable[
     else:
         written = sum(map(_draw_block, *args))
 
-    index = {"rules": RULES, "sources": {name: path.stat().st_size for name, path in sources}}
+    index = {"rules": RULES, "regions": regions, "sources": {name: path.stat().st_size for _, name, path in sources}}
     tmp = out / "index.json.tmp"
     tmp.write_text(json.dumps(index, indent=1))
     tmp.replace(out / "index.json")
@@ -188,10 +194,11 @@ class Shares:
     def __init__(self, folder: Path):
         self.folder = Path(folder)
         try:
-            rules = json.loads((self.folder / "index.json").read_text())["rules"]
+            index = json.loads((self.folder / "index.json").read_text())
         except FileNotFoundError:
-            rules = None
-        if rules != RULES:
+            index = {}
+        self.regions = set(index.get("regions", ()))  # the RGI regions built in
+        if index.get("rules") != RULES:
             raise SystemExit(f"Glacier shares are not built (or are out of date) in {self.folder}: run {BUILD_COMMAND}")
         self._has = np.zeros((180, 360), dtype=bool)  # blocks holding ice
         for p in self.folder.glob("block_*.npz"):
@@ -228,18 +235,27 @@ class Shares:
             out[part] = self._block(int(key[part[0]]))[row[part] % CELLS, col[part] % CELLS]
         return out
 
-    def _bilinear(self, lon: np.ndarray, lat: np.ndarray) -> np.ndarray:
-        x = (lon + 180.0) * CELLS - 0.5  # in cells, from the first cell's centre
-        y = (lat + 90.0) * CELLS - 0.5
+    def _mean(self, lon: np.ndarray, lat: np.ndarray, footprint_m: float | None) -> np.ndarray:
+        """The share at each of some points (1-d), every cell they need looked up in one go."""
+        if footprint_m is None:
+            lons, lats = lon[None], lat[None]
+        else:
+            step = footprint_m / 3.0 / M_PER_DEG
+            step_x = step / np.maximum(np.cos(np.radians(lat)), 0.01)
+            lons = np.stack([lon + dx * step_x for _ in (-1, 0, 1) for dx in (-1, 0, 1)])
+            lats = np.stack([lat + dy * step for dy in (-1, 0, 1) for _ in (-1, 0, 1)])
+        x = (lons + 180.0) * CELLS - 0.5  # in cells, from the first cell's centre
+        y = (lats + 90.0) * CELLS - 0.5
         c, r = np.floor(x), np.floor(y)
         fx, fy = x - c, y - r
         c, r = c.astype(np.int64), r.astype(np.int64)
-        out = np.zeros(len(lon))
-        for dr, wy in ((0, 1.0 - fy), (1, fy)):
-            row = np.clip(r + dr, 0, ROWS - 1)
-            for dc, wx in ((0, 1.0 - fx), (1, fx)):
-                out += wy * wx * self._cells(row, (c + dc) % COLS)
-        return out / 255.0
+        # Bilinear: the four cells round each sample, and the weight of each
+        row = np.stack([np.clip(r + dr, 0, ROWS - 1) for dr in (0, 0, 1, 1)])
+        col = np.stack([(c + dc) % COLS for dc in (0, 1, 0, 1)])
+        weight = np.stack([(1.0 - fy) * (1.0 - fx), (1.0 - fy) * fx, fy * (1.0 - fx), fy * fx])
+        got = weight * self._cells(row.ravel(), col.ravel()).reshape(row.shape)
+        # Added row by row, so a point sums alike however many are read with it
+        return sum(got.reshape(-1, len(lon))) / (255.0 * len(lons))
 
     def at(self, lon: np.ndarray, lat: np.ndarray, footprint_m: float | None = None) -> np.ndarray:
         """The glacier share (0..1) at each point, in the shape lon and lat broadcast to. With
@@ -247,38 +263,41 @@ class Shares:
         lon, lat = np.broadcast_arrays(np.asarray(lon, dtype=np.float64), np.asarray(lat, dtype=np.float64))
         out = np.zeros(lon.shape, dtype=np.float32)
         flat_lon, flat_lat, flat = lon.ravel(), lat.ravel(), out.reshape(-1)
-        for start in range(0, flat.size, READ_CHUNK):
-            x, y = flat_lon[start : start + READ_CHUNK], flat_lat[start : start + READ_CHUNK]
-            j = np.clip(np.floor(y + 90.0).astype(np.int64), 0, 179)
-            i = np.floor(x + 180.0).astype(np.int64) % 360
-            sel = np.nonzero(self._near[j, i])[0]
-            if len(sel) == 0:
-                continue
-            x, y = x[sel], y[sel]
-            if footprint_m is None:
-                got = self._bilinear(x, y)
-            else:
-                step = footprint_m / 3.0 / M_PER_DEG
-                step_x = step / np.maximum(np.cos(np.radians(y)), 0.01)
-                got = sum(self._bilinear(x + dx * step_x, y + dy * step) for dy in (-1, 0, 1) for dx in (-1, 0, 1)) / 9.0
-            flat[start + sel] = got
+        j = np.clip(np.floor(flat_lat + 90.0).astype(np.int32), 0, 179)
+        i = np.floor(flat_lon + 180.0).astype(np.int32) % 360
+        sel = np.nonzero(self._near[j, i])[0]
+        many = max(SAMPLES_AT_ONCE // (4 if footprint_m is None else 36), 1)  # points at a time
+        if len(sel) > many:  # read in parts: block by block, so a block's points come together
+            sel = sel[np.argsort(j[sel] * 360 + i[sel], kind="stable")]
+        for start in range(0, len(sel), many):
+            part = sel[start : start + many]
+            flat[part] = self._mean(flat_lon[part], flat_lat[part], footprint_m)
         return out
 
-    def any_in(self, bounds: tuple[float, float, float, float]) -> bool:
-        """Whether a block holding ice touches (west, south, east, north); west may be under -180
-        and east over 180. By whole blocks, so it can say yes where `at` finds none."""
+    def any_in(self, bounds: tuple[float, float, float, float], footprint_m: float | None = None) -> bool:
+        """Whether a block holding ice touches (west, south, east, north), or lies as near as reads
+        with `footprint_m` inside it reach; west may be under -180 and east over 180. By whole
+        blocks, so it can say yes where `at` finds none."""
         west, south, east, north = bounds
-        cell = 1.0 / CELLS  # a read reaches this far past its point
-        j0, j1 = (int(np.clip(np.floor(v + 90.0), 0, 179)) for v in (south - cell, north + cell))
-        i0, i1 = (int(np.floor(v + 180.0)) for v in (west - cell, east + cell))
+        cell = 1.0 / CELLS  # a read reaches this far past its samples
+        step = (footprint_m or 0.0) / 3.0 / M_PER_DEG  # and its samples this far past the point
+        lat_reach = cell + step
+        lon_reach = cell + step / max(np.cos(np.radians(max(abs(south), abs(north)))), 0.01)
+        j0, j1 = (int(np.clip(np.floor(v + 90.0), 0, 179)) for v in (south - lat_reach, north + lat_reach))
+        i0, i1 = (int(np.floor(v + 180.0)) for v in (west - lon_reach, east + lon_reach))
         cols = np.arange(i0, min(i1, i0 + 359) + 1) % 360
         return bool(self._has[j0 : j1 + 1, cols].any())
 
 
 @lru_cache(maxsize=1)
 def load_shares() -> Shares:
-    """The built shares, once per process; stops with the build command when there are none."""
-    return Shares(SHARES_DIR)
+    """The built shares of the whole planet, once per process; stops with the build command when
+    there are none, or some regions are not in them."""
+    shares = Shares(SHARES_DIR)
+    missing = [f"region {r:02d}" for r in REGIONS if r not in shares.regions]
+    if missing:
+        raise SystemExit(f"Glacier shares in {SHARES_DIR} lack {', '.join(missing)}: run {BUILD_COMMAND}")
+    return shares
 
 
 def main() -> None:
