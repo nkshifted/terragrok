@@ -9,7 +9,7 @@
 import { buildBergShape } from './icebergShape.js';
 import { bergKind, bergPose } from './icebergs.js';
 
-const LEAST_RADIUS = 3.5; // units: a smaller berg, or what is left of one, does not carry anyone
+const LEAST_RADIUS = 1.5; // units: less than any that calves. What is left of one that melts carries nobody
 const SETTLED = 5; // seconds after calving before one can be boarded: until then it comes up and bobs
 const LOWEST = 0.1; // ice lower than this over the water is awash
 const CLIMB = 7; // units a second up steep ice
@@ -119,6 +119,10 @@ export function createBergRide({ field, waterAt, vScale }) {
     /** Is the explorer on a berg, or in a jump off one? */
     get on() {
       return berg !== null;
+    },
+    /** How large the berg was that they are on, before it melted: its radius, or 0. */
+    get radius() {
+      return berg?.r ?? 0;
     },
     get climbing() {
       return climbing;

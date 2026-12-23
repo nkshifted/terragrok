@@ -3059,6 +3059,7 @@ const SWIM_ROOM = 1; // units that a swimmer's middle stays off an iceberg
 const BERG_SHOVE = 3; // units a second that an iceberg moves a swimmer
 const BERG_WALK = 13; // units a second on an iceberg, which is a few steps across
 const BERG_RUN = 22;
+const BERG_ROOMY = 7; // radius of an iceberg from which one walks at that pace; on a smaller one, slower
 const BOARD_REACH = 10; // units from a boat's middle to the side of an iceberg one can step onto
 
 const tooSmall = (berg) => !bergRide.carries(berg);
@@ -3117,7 +3118,10 @@ function updateOnFoot(dt, forwardInput, rightInput, sprint) {
   }
 
   let speed = sprint ? 60 : 28;
-  if (onIce) speed = sprint ? BERG_RUN : BERG_WALK;
+  if (onIce) {
+    speed = sprint ? BERG_RUN : BERG_WALK;
+    if (player.grounded) speed *= Math.min(1, bergRide.radius / BERG_ROOMY); // a jump goes as far as from any
+  }
   else if (climbing) speed *= 0.46;
   else if (inWater) speed *= 0.62;
 

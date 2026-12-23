@@ -23,7 +23,8 @@ climbed slowly. Jumping and sitting work as on land. The explorer goes along wit
 **Getting off.** Walk or jump off its edge, or summon a boat. When a melting berg is too small to
 stand on, the explorer is in the water.
 
-Bergs under 3.5 units in radius are solid but too small to stand on. Those that still come up after
+Every piece that calves (2 units in radius and up) can be stood on; what is left of a melting one, under
+1.5, cannot. Those that still come up after
 a calving cannot be boarded for the first 5 seconds.
 
 ## Not in it

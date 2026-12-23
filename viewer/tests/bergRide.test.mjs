@@ -112,7 +112,7 @@ test('off the edge is a fall, and the berg is left', () => {
 test('a berg lets go of its rider when it is too small, is taken away, or they are put elsewhere', () => {
   const melting = setUp();
   melting.stand();
-  melting.skip(470); // at 570 s a quarter is left
+  melting.skip(490); // at 590 s a twelfth is left
   melting.frame();
   assert.equal(melting.ride.on, false);
   assert.equal(melting.walker.grounded, false);
@@ -131,8 +131,26 @@ test('a berg lets go of its rider when it is too small, is taken away, or they a
   assert.equal(moved.walker.pos.x, 500);
 });
 
-test('small bergs, and those still coming up, carry nobody', () => {
-  assert.equal(setUp({ r: 3, h: 2 }).ride.topAt(0, 0), null);
+test('the smallest pieces that calve can be swum onto, jumped onto and stepped onto from a boat', () => {
+  for (const steepness of STEEPNESS) {
+    const small = { r: 2, h: 2 * steepness };
+    const swum = setUp(small);
+    Object.assign(swum.walker.pos, { x: -5, y: -0.4 });
+    for (let i = 0; i < 200 && !(swum.ride.on && !swum.ride.climbing); i++) swum.frame([5, 0]);
+    assert.ok(swum.ride.on && swum.walker.pos.y > 0.2, `swum onto ${steepness}`);
+
+    const { ride, walker } = setUp(small);
+    const top = ride.topAt(0, 0);
+    walker.pos.y = top.y - 0.2;
+    walker.grounded = false;
+    assert.ok(ride.meet(walker, top.y + 0.2, DT) && ride.on, `jumped onto ${steepness}`);
+    assert.ok(setUp(small).ride.landing(6, 0, 10), `stepped onto ${steepness}`);
+    assert.equal(ride.radius, 2);
+  }
+});
+
+test('the last of a melted berg, and those still coming up, carry nobody', () => {
+  assert.equal(setUp({ r: 1.4, h: 1 }).ride.topAt(0, 0), null);
   assert.equal(setUp({ born: 98 }).ride.topAt(0, 0), null);
   assert.ok(setUp({ born: null }).ride.topAt(0, 0));
 });
