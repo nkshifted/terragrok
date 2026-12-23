@@ -55,6 +55,7 @@ export function createIceFrontClient({ makeWorker, restitch, record = createWork
     try {
       const atlas = run.sent ? restitch(run.win) : run.atlas;
       atlas.front = null;
+      atlas.plain = true;
       run.resolve(atlas);
     } catch (err) {
       run.reject(err); // out of memory, say
@@ -97,7 +98,8 @@ export function createIceFrontClient({ makeWorker, restitch, record = createWork
   /**
    * Find the ice fronts of `atlas`, stitched from `win`, and raise the ice behind them. Its buffers
    * are moved to the worker, so use only the atlas this resolves with.
-   * @returns {Promise<object | null>} the atlas with `front` set; null if a later run or a cancel
+   * @returns {Promise<object | null>} the atlas with `front` set, and `plain` if the worker failed,
+   *          so that its ice is still to be raised; null if a later run or a cancel
    *          overtook this one. Rejects if the worker failed and `restitch` then threw.
    */
   function run(win, atlas) {

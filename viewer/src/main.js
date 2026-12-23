@@ -7,6 +7,8 @@ import { buildWorldProps, updatePropsTransform } from './props.js';
 import { createVolcanoFx } from './volcanoFx.js';
 import { buildTerrainClipmapGeometry } from './clipmap.js';
 import { createTileStreamController, farTilesNow } from './tileStream.js';
+import { buildWithin, decorSignature, nearestFirst, sameWindow } from './chartWork.js';
+import { nextTask } from './nextTask.js';
 import { iceCodeAt, tileIce } from './iceLayer.js';
 import { loadTileRasters } from './tilePack.js';
 import { createIceFrontClient, createWorkerRecord } from './iceFrontClient.js';
@@ -115,14 +117,22 @@ let chartRetryAt = 0;
  * @type {null | {plainAt: number, plainShown: boolean, stale: boolean}}
  */
 let chartLifting = null;
-/** Per-tile rivers, lakes and props in atlas mode: key -> { sig, river, lake, props }. */
+/** An atlas just stitched, {stitched, win, t0}, to put on screen in the next frame: each takes long enough. */
+let chartReady = null;
+/** Per-tile rivers, lakes and props in atlas mode: key -> { sig, river, lake, props }. sig: see
+ *  decorSignature; null for the lakes and props of the tile's far copy, shown until its own are built. */
 const tileDecor = new Map();
 /**
  * Tiles outside the stitched 3×3, drawn from low-detail copies so explored terrain and the
- * ghosts ahead stay on screen: key -> { sig, mesh, mat, textures, lake, props }.
+ * ghosts ahead stay on screen: key -> { sig, mesh, mat, textures, lake, props, tile }. tile: the
+ * copy its own lakes and trees are still to be built from (dressFarTiles), then null.
  */
 const farDecor = new Map();
-/** Far tiles still to build after a rebuildChart (topUpFarTiles, a few a frame). */
+/** Is there tile decor still to build after a rebuildChart (rebuildTileDecor, some each frame)? */
+let decorPending = false;
+/** How long a frame may spend on it. One tile takes 5 to 100 ms, and a move can need all nine. */
+const DECOR_MS = 8;
+/** Are there far tiles still to build or dress after a rebuildChart (topUpFarTiles, a few a frame)? */
 let farPending = false;
 const FAR_TILES_PER_FRAME = 4;
 let farGeo = null;
@@ -1278,6 +1288,12 @@ function restitchChart() {
   if (!world || !tileStream?.isLive() || !terrainMat) return;
   const t0 = performance.now();
   const win = chartWindow();
+  if (atlas && (!atlas.plain || iceWorkerRecord.givenUp) && sameWindow(win, atlasWin)) {
+    // Only tiles further off have come: the ground on screen is up to date
+    farPending = true;
+    settleOnGround();
+    return;
+  }
   let stitched;
   try {
     stitched = stitchAtlas(win);
@@ -1287,7 +1303,7 @@ function restitchChart() {
   }
   if (!stitched.meta.hasIce || iceWorkerRecord.givenUp) {
     stitched.front = null;
-    rebuildChart(stitched, win, { t0 });
+    chartReady = { stitched, win, t0 };
     return;
   }
   const lift = { plainAt: t0 + PLAIN_AFTER_MS, plainShown: false, stale: false };
@@ -1303,6 +1319,13 @@ function restitchChart() {
       if (lift.stale) atlasDirty = true; // newer ground is on screen: raise that
       else rebuildChart(lifted, win);
     }, chartFailed);
+}
+
+/** Put on screen what restitchChart stitched a frame ago. */
+function showReadyChart() {
+  const { stitched, win, t0 } = chartReady;
+  chartReady = null;
+  rebuildChart(stitched, win, { t0 });
 }
 
 /**
@@ -1325,12 +1348,14 @@ function showPlainChart() {
     return;
   }
   plain.front = null;
+  plain.plain = true;
   rebuildChart(plain, win);
 }
 
 /**
- * Put a stitched atlas on screen and rebuild whatever decor it invalidated.
- * @param {object} stitched  the atlas
+ * Put a stitched atlas on screen. The decor it made out of date is rebuilt in the frames after
+ * (rebuildTileDecor).
+ * @param {object} stitched  the atlas. `plain`: its ice is still to be raised, so stitch it again
  * @param {object} win  the window it was stitched from
  * @param {number} [opts.farLimit]  build this many far tiles now. By default only those whose ground
  *        was on screen (farTilesNow): one new to it can take half a second, on top of the decor's
@@ -1341,6 +1366,7 @@ function showPlainChart() {
 function rebuildChart(stitched, win, { farLimit = 0, newMap = false, t0 = performance.now() } = {}) {
   const span = world.meta.worldSpan;
   const entering = !atlas;
+  if (newMap) clearTileDecor(); // the same keys are other places now
   atlas = stitched;
   const shown = newMap ? null : new Set(atlasWin?.tiles.keys());
   atlasWin = win;
@@ -1413,27 +1439,50 @@ function rebuildChart(stitched, win, { farLimit = 0, newMap = false, t0 = perfor
     gu.uTexOrigin.value.set(centerX, centerZ);
   }
 
-  const built = rebuildTileDecor(win);
-  const farBuilt = rebuildFarTiles(farLimit, shown);
-  for (const d of tileDecor.values()) {
-    if (!d.lake) continue;
-    const lu = d.lake.material.uniforms;
-    lu.uHeightTex.value = heightFloatTex;
-    lu.uMasks.value = maskTex;
-    lu.uWorldSpan.value = atlasSpan;
-    lu.uTexOrigin.value.set(centerX, centerZ);
-  }
-  updateSun();
+  const farBuilt = rebuildFarTiles(farLimit, shown); // first: it hands over what the window's tiles had as far ones
+  // The window's old decor, or what the far tiles handed over, does for a frame. (After a map switch
+  // there is none, but that frame is long enough.) At first the nearest tile's is built now
+  let built = 0;
+  if (entering) built = rebuildTileDecor(win);
+  else decorPending = true;
+  for (const d of tileDecor.values()) if (d.lake) layOnAtlas(d.lake);
   setStyleMode(state.styleMode);
-  syncFogDensity();
-  updatePropsTransformAll();
-  if (player.grounded) player.pos.y = standHeight(player.pos.x, player.pos.z);
-  vehicles.reground();
-  refreshVolcanoFx();
+  showNewDecor();
+  settleOnGround();
   console.info(
     `[seam-atlas] centre ${win.centerQi},${win.centerQj} · ${win.tiles.size} tiles · ` +
       `${built} decor rebuilt · ${farDecor.size} far tiles (${farBuilt} new) · ${(performance.now() - t0).toFixed(0)} ms`
   );
+}
+
+/** Have a lake read its depth from the atlas that is on screen. */
+function layOnAtlas(lake) {
+  const { atlasSpan, centerX, centerZ } = atlas.meta;
+  const lu = lake.material.uniforms;
+  lu.uHeightTex.value = heightFloatTex;
+  lu.uMasks.value = maskTex;
+  lu.uWorldSpan.value = atlasSpan;
+  lu.uTexOrigin.value.set(centerX, centerZ);
+}
+
+/** Give tiles and decor just built the looks of the rest: light, fog and style. */
+function showNewDecor() {
+  updateSun();
+  syncFogDensity();
+  for (const m of farMats()) m.uniforms.uStyleMode.value = state.styleMode;
+  const shown = state.styleMode !== 2;
+  for (const o of [...allRivers(), ...allLakes()]) {
+    o.material.uniforms.uStyleMode.value = state.styleMode;
+    o.mesh.visible = shown;
+  }
+  for (const g of allProps()) g.visible = shown;
+}
+
+/** Tiles came or changed: stand the explorer and vehicle on them, and light their volcanoes. */
+function settleOnGround() {
+  if (player.grounded) player.pos.y = standHeight(player.pos.x, player.pos.z);
+  vehicles.reground();
+  refreshVolcanoFx();
 }
 
 /** The atlas's ice walls: the wall itself, and where the ground stops at it and the sea begins. */
@@ -1548,8 +1597,19 @@ function rebuildFarTiles(limit, shown = new Set()) {
   const span = world.meta.worldSpan;
   const hasFloatLinear = renderer.extensions.has('OES_texture_float_linear');
   const want = new Map(tileStream.getFarTiles(atlasWin).map((e) => [e.key, e]));
+  const kept = new Map(); // lakes and trees of tiles loaded again: they stay until the new ones are built
   for (const [key, d] of farDecor) {
     if (want.get(key)?.version !== d.sig) {
+      if (want.has(key)) {
+        kept.set(key, { lake: d.lake, props: d.props });
+        d.lake = null;
+        d.props = null;
+      } else if (atlasWin.tiles.has(key) && !tileDecor.has(key)) {
+        // Now in the window: its lakes and trees stay until the full tile's own are built
+        tileDecor.set(key, { sig: null, river: null, lake: d.lake, props: d.props });
+        d.lake = null;
+        d.props = null;
+      }
       disposeFar(d);
       farDecor.delete(key);
       shown?.add(key);
@@ -1558,7 +1618,6 @@ function rebuildFarTiles(limit, shown = new Set()) {
   if (!farGeo) farGeo = buildTerrainClipmapGeometry(span, 256, 64);
   const missing = [...want.values()].filter((e) => !farDecor.has(e.key));
   const now = farTilesNow(missing, atlasWin, limit, shown ?? undefined);
-  farPending = missing.length > now.length;
   let built = 0;
   for (const e of now) {
     const { key } = e;
@@ -1624,34 +1683,81 @@ function rebuildFarTiles(limit, shown = new Set()) {
     mesh.frustumCulled = false;
     scene.add(mesh);
 
-    const d = { sig: e.version, mesh, mat, textures: [hTex, mTex, cTex, rTex, iTex].filter(Boolean), lake: null, props: null };
-    if (!e.ghost) {
-      if (e.lakes?.length) {
-        d.lake = buildLakeSystem(e.lakes, e.meta.lakeGridSize || e.meta.size, span, hTex, mTex);
-        d.lake.mesh.position.set(ox, 0, oz);
-        d.lake.mesh.scale.y = state.vScale;
-        d.lake.material.uniforms.uVScale.value = state.vScale;
-        d.lake.material.uniforms.uTexOrigin.value.set(ox, oz);
-        scene.add(d.lake.mesh);
-      }
-      d.props = buildWorldProps(
-        {
-          meta: { ...e.meta, size: n, climateSize: cn, hasClimate: Boolean(e.climate) },
-          heights: e.heights,
-          masks,
-          climate: e.climate,
-          rock: e.rock,
-          ice: e.ice,
-        },
-        state.vScale,
-        { originX: ox, originZ: oz, seed: (4242 + e.qi * 7919 + e.qj * 104729) >>> 0, density: 0.3 }
-      );
-      scene.add(d.props);
+    const d = { sig: e.version, mesh, mat, textures: [hTex, mTex, cTex, rTex, iTex].filter(Boolean), lake: null, props: null, tile: e.ghost ? null : { ...e, masks } };
+    if (tileDecor.has(key) && !atlasWin.tiles.has(key)) {
+      // Just out of the window: the full tile's lakes and trees stay until its own are built. Its entry
+      // must go: were the window to move straight back, it would pass for a tile that has them
+      const { river, lake, props } = tileDecor.get(key);
+      disposeDecor({ river });
+      tileDecor.delete(key);
+      kept.set(key, { lake, props });
     }
+    const had = kept.get(key);
+    if (had?.lake) {
+      const lu = had.lake.material.uniforms;
+      lu.uHeightTex.value = hTex;
+      lu.uMasks.value = mTex;
+      lu.uWorldSpan.value = span;
+      lu.uTexOrigin.value.set(ox, oz);
+    }
+    if (had) Object.assign(d, had);
     farDecor.set(key, d);
     built++;
   }
+  farPending = missing.length > now.length || undressedFar().length > 0;
   return built;
+}
+
+/** The far tiles whose own lakes and trees are still to be built. */
+function undressedFar() {
+  return [...farDecor.values()].filter((d) => d.tile);
+}
+
+/**
+ * Build the lakes and the thinned-out trees and rocks of far tiles that have only their ground,
+ * nearest first, for DECOR_MS.
+ * @returns {number} how many tiles were dressed
+ */
+function dressFarTiles() {
+  const span = world.meta.worldSpan;
+  const dress = ({ d }) => {
+    const e = d.tile;
+    const [hTex, mTex] = d.textures;
+    const ox = e.qi * span;
+    const oz = e.qj * span;
+    d.tile = null;
+    disposeDecor({ lake: d.lake, props: d.props });
+    d.lake = null;
+    if (e.lakes?.length) {
+      d.lake = buildLakeSystem(e.lakes, e.meta.lakeGridSize || e.meta.size, span, hTex, mTex);
+      d.lake.mesh.position.set(ox, 0, oz);
+      d.lake.mesh.scale.y = state.vScale;
+      d.lake.material.uniforms.uVScale.value = state.vScale;
+      d.lake.material.uniforms.uTexOrigin.value.set(ox, oz);
+      scene.add(d.lake.mesh);
+    }
+    d.props = buildWorldProps(
+      {
+        meta: { ...e.meta, size: e.size, climateSize: e.climateSize, hasClimate: Boolean(e.climate) },
+        heights: e.heights,
+        masks: e.masks,
+        climate: e.climate,
+        rock: e.rock,
+        ice: e.ice,
+      },
+      state.vScale,
+      { originX: ox, originZ: oz, seed: (4242 + e.qi * 7919 + e.qj * 104729) >>> 0, density: 0.3 }
+    );
+    sizeNewProps(d.props);
+    scene.add(d.props);
+  };
+  const jobs = undressedFar().map((d) => ({ d, qi: d.tile.qi, qj: d.tile.qj }));
+  return buildWithin(nearestFirst(jobs, viewFocus(), span), dress, DECOR_MS);
+}
+
+/** What the view is about: the middle of the isometric view, else the explorer. */
+function viewFocus() {
+  return state.camMode === 'diorama' ? camRig.dioramaCenter : player.pos;
 }
 
 /** A few more of the far tiles a rebuildChart left out, with the looks rebuildChart gives. */
@@ -1660,16 +1766,17 @@ function topUpFarTiles() {
     farPending = false;
     return;
   }
-  if (!rebuildFarTiles(FAR_TILES_PER_FRAME)) return;
-  updateSun();
-  syncFogDensity();
-  const hidden = state.styleMode === 2;
-  for (const d of farDecor.values()) {
-    d.mat.uniforms.uStyleMode.value = state.styleMode;
-    if (d.lake) d.lake.mesh.visible = !hidden;
-    if (d.props) d.props.visible = !hidden;
+  // Ground first: a tile without its trees is better than a hole
+  if (rebuildFarTiles(FAR_TILES_PER_FRAME) || dressFarTiles()) showNewDecor();
+}
+
+/** Some more of the tile decor a rebuildChart left out. */
+function topUpTileDecor() {
+  if (!world || !atlas) {
+    decorPending = false;
+    return;
   }
-  updatePropsTransformAll();
+  if (rebuildTileDecor(atlasWin)) showNewDecor();
 }
 
 /** Terrain materials of the far tiles (the stitched terrain's own is `terrainMat`). */
@@ -1681,7 +1788,9 @@ function farMats() {
 
 /**
  * Rivers, lakes and props for every real tile in the window, positioned on the stitched
- * surface. A tile is rebuilt only when it or a neighbour changed (neighbours move its seams).
+ * surface. A tile is rebuilt only when it or a neighbour changed (neighbours move its seams): the
+ * nearest first, for DECOR_MS a call. The others keep the decor they have until their turn.
+ * @returns {number} how many tiles were built
  */
 function rebuildTileDecor(win) {
   const span = world.meta.worldSpan;
@@ -1689,24 +1798,18 @@ function rebuildTileDecor(win) {
     const h = sampleAtlasHeight(atlas, x, z);
     return h == null ? 0 : h;
   };
-  let built = 0;
   for (const [key, d] of tileDecor) {
     if (!win.tiles.has(key) || win.tiles.get(key).ghost) {
       disposeDecor(d);
       tileDecor.delete(key);
     }
   }
-  for (const [key, e] of win.tiles) {
-    if (e.ghost) continue;
-    let sig = `${e.version}${atlas.front ? ' raised' : ''}`; // the same tiles are plain if the worker failed
-    for (let dj = -1; dj <= 1; dj++) {
-      for (let di = -1; di <= 1; di++) {
-        if (di === 0 && dj === 0) continue;
-        sig += `|${win.tiles.get(`${e.qi + di},${e.qj + dj}`)?.version ?? '-'}`;
-      }
-    }
+  const signature = (e) => decorSignature(win.tiles, e, Boolean(atlas.front));
+  const missing = [...win.tiles.values()].filter((e) => !e.ghost && tileDecor.get(e.key)?.sig !== signature(e));
+  const build = (e) => {
+    const { key } = e;
+    const sig = signature(e);
     const prev = tileDecor.get(key);
-    if (prev?.sig === sig) continue;
     if (prev) disposeDecor(prev);
 
     const ox = e.qi * span;
@@ -1734,6 +1837,7 @@ function rebuildTileDecor(win) {
       d.lake.mesh.position.set(ox, 0, oz);
       d.lake.mesh.scale.y = state.vScale;
       d.lake.material.uniforms.uVScale.value = state.vScale;
+      layOnAtlas(d.lake);
       scene.add(d.lake.mesh);
     }
 
@@ -1749,11 +1853,13 @@ function rebuildTileDecor(win) {
       state.vScale,
       { originX: ox, originZ: oz, surfaceAt: surface, seed: (4242 + e.qi * 7919 + e.qj * 104729) >>> 0 }
     );
+    sizeNewProps(d.props);
     scene.add(d.props);
 
     tileDecor.set(key, d);
-    built++;
-  }
+  };
+  const built = buildWithin(nearestFirst(missing, viewFocus(), span), build, DECOR_MS);
+  decorPending = built < missing.length;
   return built;
 }
 
@@ -1775,6 +1881,11 @@ function allProps() {
   for (const d of tileDecor.values()) if (d.props) out.push(d.props);
   for (const d of farDecor.values()) if (d.props) out.push(d.props);
   return out;
+}
+
+/** Trees and rocks are built as the walking views show them; the isometric view has them larger. */
+function sizeNewProps(group) {
+  if (state.camMode === 'diorama') updatePropsTransform(group, state.vScale, true);
 }
 
 function updatePropsTransformAll() {
@@ -1911,6 +2022,7 @@ function disposeWorldScene() {
   }
   volcanoFx.dispose();
   if (tileStream) tileStream.stop();
+  chartReady = null;
   chartIceFronts.cancel();
   atlas = null;
   atlasWin = null;
@@ -2374,9 +2486,6 @@ function checkMapSwitch() {
     });
 }
 
-/** Let the browser draw a frame between pieces of preparation. */
-const nextTask = () => new Promise((resolve) => window.setTimeout(resolve, 0));
-
 /** What swapWorld needs, made off the frame it runs on: the tiles around (x, z) of a home
  *  tile's map, and their stitched atlas, its ice raised. */
 async function prepareSwap(data, rock, { x, z }) {
@@ -2406,6 +2515,7 @@ async function prepareSwap(data, rock, { x, z }) {
     relift = true;
     stitched = stitchAtlas(win);
     stitched.front = null;
+    stitched.plain = true;
   }
   await nextTask();
   return { rock, home, staged, win, stitched, relift, meanClimate };
@@ -2480,6 +2590,7 @@ function swapWorld(worldId, data, swap) {
   url.searchParams.set('at', `${at.lat.toFixed(5)},${at.lon.toFixed(5)}`);
   window.history.replaceState(null, '', `${url.pathname}?${url.searchParams.toString()}`);
   homeMeanClimate = swap.meanClimate;
+  chartReady = null;
   chartIceFronts.cancel(); // what it is raising is the old map
   bergs.clear(); // and so are the places of the calved bergs, and of what is breaking off
   calving.clear();
@@ -3589,8 +3700,10 @@ function animate() {
   const t = clock.elapsedTime;
 
   // Tiles landed or the player crossed into a new tile: re-stitch before this frame draws
-  if (atlasDirty && !chartLifting && performance.now() >= chartRetryAt) restitchChart();
+  if (chartReady) showReadyChart();
+  else if (atlasDirty && !chartLifting && performance.now() >= chartRetryAt) restitchChart();
   else if (chartLifting && !atlas?.front && performance.now() >= chartLifting.plainAt && (atlasDirty || !chartLifting.plainShown)) showPlainChart();
+  else if (decorPending) topUpTileDecor();
   else if (farPending) topUpFarTiles();
   bergs.step(dt, t);
   updateCalving(dt, t);

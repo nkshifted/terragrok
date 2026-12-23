@@ -1,11 +1,10 @@
 import { farIce, oneCellIce, tileIce } from './iceLayer.js';
+import { nextTask } from './nextTask.js';
 import { prepareTileSlot, tileAt, tileKey } from './seamAtlas.js';
 import { loadTileRasters } from './tilePack.js';
 import { worldsUrl } from './worldsUrl.js';
 
 const HEARTBEAT_MS = 2000;
-/** Let the browser draw a frame between pieces of work done ahead of the map switch. */
-const nextTask = () => new Promise((resolve) => setTimeout(resolve, 0));
 const ATLAS_TILE_N = 1024;
 const ATLAS_CLIM_N = 512;
 /** Recentre the 3×3 window once the player is this far (in tiles) past the centre tile's middle. */
@@ -280,9 +279,11 @@ export function createTileStreamController({ onChange, getPlayerPos, serverTiles
       meta.hasRock ? fetchBytes(`${base}.rock.u8`, Uint8Array, climateSize * climateSize * 4) : null,
     ]);
     const raw = { heights, size, masks, climate, climateSize, rock, ice: tileIce(meta, ice) };
+    await nextTask();
     entry.slot = prepareTileSlot(raw, ATLAS_TILE_N, ATLAS_CLIM_N);
     entry.rivers = rivers;
     entry.lakes = lakes;
+    await nextTask(); // the caller makes its far copy
     return entry;
   }
 

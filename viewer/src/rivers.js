@@ -369,6 +369,141 @@ export function buildRiverSystem(riversData, sampleMeshHeight = null, notSea = n
   return { mesh, material: mat };
 }
 
+/** An array of the same type and values with room for at least `n`. */
+function grown(array, n) {
+  if (array.length >= n) return array;
+  const bigger = new array.constructor(Math.max(n, array.length * 2));
+  bigger.set(array);
+  return bigger;
+}
+
+/**
+ * The arrays of buildLakeSystem's mesh. A tile can have half a million lake cells, so all of this
+ * is flat arrays: with a Map entry a cell such a tile took 0.4 s, and the page stood still.
+ */
+function lakeSheets(lakesData, gridSize, worldSpan) {
+  let positions = new Float32Array(3 << 12);
+  let levels = new Float32Array(1 << 12);
+  let edgeFades = new Float32Array(1 << 12);
+  let hots = new Float32Array(1 << 12);
+  let indices = new Uint32Array(6 << 12);
+  let vertCount = 0;
+  let indexCount = 0;
+  // Per lake, over the box it lies in with its pad and a rim of one cell more, which stays 0:
+  let rings = new Uint8Array(0); // 0 outside the sheet, else 1 + how many cells from the lake
+  let verts = new Int32Array(0); // 1 + the vertex at a cell's north-west corner, 0 for none yet
+  let cells = new Int32Array(0); // the sheet's cells, the lake's own first, then ring by ring
+
+  for (const lake of lakesData) {
+    if (!lake.cells || lake.cells.length === 0) continue;
+    let minR = Infinity;
+    let maxR = -Infinity;
+    let minC = Infinity;
+    let maxC = -Infinity;
+    for (const [r, c] of lake.cells) {
+      if (r < minR) minR = r;
+      if (r > maxR) maxR = r;
+      if (c < minC) minC = c;
+      if (c > maxC) maxC = c;
+    }
+    const r0 = minR - 3;
+    const c0 = minC - 3;
+    const w = maxC - minC + 7;
+    const size = w * (maxR - minR + 7);
+    if (rings.length < size) {
+      rings = new Uint8Array(size);
+      verts = new Int32Array(size);
+      cells = new Int32Array(size);
+    } else {
+      rings.fill(0, 0, size);
+      verts.fill(0, 0, size);
+    }
+
+    // Pad lake footprint by 2 cells so organic shorelines (depth -> 0) never hit a hard
+    // polygon cutoff, while outer pad vertices carry aEdgeFade -> 0 so spillway outlets
+    // cross-fade seamlessly into outgoing rivers (zero sharp geometric cyan edges!).
+    let count = 0;
+    for (const [r, c] of lake.cells) {
+      const k = (r - r0) * w + (c - c0);
+      if (rings[k]) continue;
+      rings[k] = 1;
+      cells[count++] = k;
+    }
+    for (let ring = 1, from = 0; ring <= 2; ring++) {
+      const to = count;
+      for (; from < to; from++) {
+        const br = Math.floor(cells[from] / w);
+        const bc = cells[from] - br * w;
+        for (let nr = br - 1; nr <= br + 1; nr++) {
+          if (nr + r0 < 0 || nr + r0 >= gridSize) continue;
+          for (let nc = bc - 1; nc <= bc + 1; nc++) {
+            if (nc + c0 < 0 || nc + c0 >= gridSize) continue;
+            const k = nr * w + nc;
+            if (rings[k]) continue;
+            rings[k] = ring + 1;
+            cells[count++] = k;
+          }
+        }
+      }
+    }
+
+    const y = lake.level;
+    const hot = lake.hotSpring ? 1 : 0;
+    const mostVerts = vertCount + Math.min(count * 4, size); // no corner lies outside the box
+    positions = grown(positions, mostVerts * 3);
+    levels = grown(levels, mostVerts);
+    edgeFades = grown(edgeFades, mostVerts);
+    hots = grown(hots, mostVerts);
+    indices = grown(indices, indexCount + count * 6);
+
+    // Grid corners are shared within this lake so adjacent cells share exact edges (zero
+    // double-blended alpha seams, strictly disjoint from other lakes).
+    const corner = (br, bc) => {
+      const k = br * w + bc;
+      if (verts[k]) return verts[k] - 1;
+      const v = vertCount++;
+      verts[k] = v + 1;
+      positions[v * 3] = ((bc + c0 - 0.5) / (gridSize - 1) - 0.5) * worldSpan;
+      positions[v * 3 + 1] = y;
+      positions[v * 3 + 2] = ((br + r0 - 0.5) / (gridSize - 1) - 0.5) * worldSpan;
+      levels[v] = y;
+      hots[v] = hot;
+      // Smooth fade, by the four cells round the corner: 1 if it touches the lake itself, 0.65 if
+      // the ring next to it, 0 on the outermost rim -> guaranteed zero hard mesh edges!
+      const a = rings[k - w - 1];
+      const b = rings[k - w];
+      const c = rings[k - 1];
+      const d = rings[k];
+      const nearest = Math.min(a, b, c, d);
+      edgeFades[v] = nearest === 1 ? 1 : nearest === 2 ? 0.65 : 0;
+      return v;
+    };
+
+    for (let i = 0; i < count; i++) {
+      const br = Math.floor(cells[i] / w);
+      const bc = cells[i] - br * w;
+      const v00 = corner(br, bc);
+      const v10 = corner(br, bc + 1);
+      const v01 = corner(br + 1, bc);
+      const v11 = corner(br + 1, bc + 1);
+      indices[indexCount++] = v00;
+      indices[indexCount++] = v01;
+      indices[indexCount++] = v10;
+      indices[indexCount++] = v10;
+      indices[indexCount++] = v01;
+      indices[indexCount++] = v11;
+    }
+  }
+
+  return {
+    positions: positions.slice(0, vertCount * 3),
+    levels: levels.slice(0, vertCount),
+    edgeFades: edgeFades.slice(0, vertCount),
+    hots: hots.slice(0, vertCount),
+    indices: vertCount > 65535 ? indices.slice(0, indexCount) : Uint16Array.from(indices.subarray(0, indexCount)),
+  };
+}
+
 /**
  * Builds seamless, zero-seam 3D flat alpine & valley lake water sheets sitting
  * at each basin's exact Barnes Priority-Flood spillway elevation.
@@ -379,115 +514,14 @@ export function buildRiverSystem(riversData, sampleMeshHeight = null, notSea = n
  * the Float32 height texture so shorelines hug the 3D terrain smoothly!
  */
 export function buildLakeSystem(lakesData, gridSize, worldSpan, heightFloatTex, maskTex) {
-  const positions = [];
-  const levels = [];
-  const edgeFades = [];
-  const hots = [];
-  const indices = [];
-
-  for (const lake of lakesData) {
-    if (!lake.cells || lake.cells.length === 0) continue;
-    const y = lake.level;
-
-    // Pad lake footprint by 2 cells so organic shorelines (depth -> 0) never hit a hard
-    // polygon cutoff, while outer pad vertices carry aEdgeFade -> 0 so spillway outlets
-    // cross-fade seamlessly into outgoing rivers (zero sharp geometric cyan edges!).
-    const cellDist = new Map();
-    const coreSet = new Set();
-    for (const [r, c] of lake.cells) {
-      const k = r * gridSize + c;
-      coreSet.add(k);
-      cellDist.set(k, 0);
-    }
-    // Ring 1 & Ring 2 dilation
-    for (let ring = 1; ring <= 2; ring++) {
-      const prevKeys = Array.from(cellDist.entries())
-        .filter(([, d]) => d === ring - 1)
-        .map(([k]) => k);
-      for (const k of prevKeys) {
-        const r = Math.floor(k / gridSize);
-        const c = k % gridSize;
-        for (let dr = -1; dr <= 1; dr++) {
-          for (let dc = -1; dc <= 1; dc++) {
-            const nr = r + dr;
-            const nc = c + dc;
-            if (nr < 0 || nr >= gridSize || nc < 0 || nc >= gridSize) continue;
-            const nk = nr * gridSize + nc;
-            if (!cellDist.has(nk)) cellDist.set(nk, ring);
-          }
-        }
-      }
-    }
-
-    // Determine smooth fade per grid corner (vr, vc):
-    //   1.0 if corner touches any core lake cell (ring 0)
-    //   0.55 if corner touches ring 1 (and not ring 0)
-    //   0.0 on the outermost rim of ring 2 -> guaranteed zero hard mesh edges!
-    const vertFade = (vr, vc) => {
-      let minRing = 99;
-      for (let dr = -1; dr <= 0; dr++) {
-        for (let dc = -1; dc <= 0; dc++) {
-          const r = vr + dr;
-          const c = vc + dc;
-          if (r < 0 || r >= gridSize || c < 0 || c >= gridSize) continue;
-          const d = cellDist.get(r * gridSize + c);
-          if (d !== undefined && d < minRing) minRing = d;
-        }
-      }
-      // Corner is on the exterior boundary if any of its 4 adjacent cells isn't in cellDist
-      let touchesOutside = false;
-      for (let dr = -1; dr <= 0; dr++) {
-        for (let dc = -1; dc <= 0; dc++) {
-          const r = vr + dr;
-          const c = vc + dc;
-          if (r < 0 || r >= gridSize || c < 0 || c >= gridSize || !cellDist.has(r * gridSize + c)) {
-            touchesOutside = true;
-          }
-        }
-      }
-      if (touchesOutside) return 0.0;
-      if (minRing === 0) return 1.0;
-      if (minRing === 1) return 0.65;
-      return 0.0;
-    };
-
-    // Deduplicate grid-corner vertices (vr, vc) within this lake so adjacent cells share
-    // exact edges (zero double-blended alpha seams, strictly disjoint from other lakes).
-    const vertMap = new Map();
-    const getVert = (vr, vc) => {
-      const key = vr * (gridSize + 2) + vc;
-      let idx = vertMap.get(key);
-      if (idx === undefined) {
-        idx = positions.length / 3;
-        const wx = ((vc - 0.5) / (gridSize - 1) - 0.5) * worldSpan;
-        const wz = ((vr - 0.5) / (gridSize - 1) - 0.5) * worldSpan;
-        positions.push(wx, y, wz);
-        levels.push(y);
-        edgeFades.push(vertFade(vr, vc));
-        hots.push(lake.hotSpring ? 1 : 0);
-        vertMap.set(key, idx);
-      }
-      return idx;
-    };
-
-    for (const k of cellDist.keys()) {
-      const r = Math.floor(k / gridSize);
-      const c = k % gridSize;
-      const v00 = getVert(r, c);
-      const v10 = getVert(r, c + 1);
-      const v01 = getVert(r + 1, c);
-      const v11 = getVert(r + 1, c + 1);
-      indices.push(v00, v01, v10, v10, v01, v11);
-    }
-  }
-
+  const sheets = lakeSheets(lakesData, gridSize, worldSpan);
   const geo = new THREE.BufferGeometry();
-  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
-  geo.setAttribute('aLevel', new THREE.Float32BufferAttribute(levels, 1));
-  geo.setAttribute('aEdgeFade', new THREE.Float32BufferAttribute(edgeFades, 1));
+  geo.setAttribute('position', new THREE.BufferAttribute(sheets.positions, 3));
+  geo.setAttribute('aLevel', new THREE.BufferAttribute(sheets.levels, 1));
+  geo.setAttribute('aEdgeFade', new THREE.BufferAttribute(sheets.edgeFades, 1));
   // 1 on a volcano's hot spring pool (see fill_hot_springs in experiments/volcano.py)
-  geo.setAttribute('aHot', new THREE.Float32BufferAttribute(hots, 1));
-  geo.setIndex(indices);
+  geo.setAttribute('aHot', new THREE.BufferAttribute(sheets.hots, 1));
+  geo.setIndex(new THREE.BufferAttribute(sheets.indices, 1));
 
   const mat = new THREE.ShaderMaterial({
     transparent: true,

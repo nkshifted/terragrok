@@ -3,6 +3,8 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
+import { buildWithin, decorSignature, nearestFirst } from '../src/chartWork.js';
+import { farTilesNow } from '../src/tileStream.js';
 
 const main = readFileSync(new URL('../src/main.js', import.meta.url), 'utf8').replace(/(^|\s)\/\/.*$/gm, '$1');
 
@@ -40,7 +42,8 @@ test("a far tile's ground and trees have its ice", () => {
   const code = source('rebuildFarTiles');
   assert.match(code, /\biTex = makeIceTexture\(e\.ice\);/);
   assert.match(code, /\bmat\.uniforms\.uIceLayer\.value = iTex \?\? oneCellIceTexture\(e\.ice\.data\[0\]\);/);
-  const props = objectsGivenTo('buildWorldProps', code);
+  assert.match(code, /\btile: e\.ghost \? null : \{ \.\.\.e, masks \}/);
+  const props = objectsGivenTo('buildWorldProps', source('dressFarTiles'));
   assert.equal(props.length, 1);
   assert.match(props[0], /\bice: e\.ice,/);
 });
@@ -76,4 +79,108 @@ test('a rebuild draws the far ground that was on screen at once, so a move leave
   assert.match(source('rebuildChart'), /\brebuildFarTiles\(farLimit, shown\);/);
   assert.match(source('rebuildFarTiles'), /disposeFar\(d\);\s*farDecor\.delete\(key\);\s*shown\?\.add\(key\);/);
   assert.match(main, /\brebuildChart\(swap\.stitched, swap\.win, \{[^}]*\bnewMap: true\b[^}]*\}\);/);
+});
+
+test('ground whose own tiles did not change is not stitched again', () => {
+  const code = source('restitchChart');
+  assert.match(code, /if \(atlas && \(!atlas\.plain \|\| iceWorkerRecord\.givenUp\) && sameWindow\(win, atlasWin\)\) \{\s*farPending = true;[^}]*return;\s*\}[^]*stitchAtlas\(win\)/);
+  // Ground shown before its ice was raised must be, though its tiles are the same
+  assert.match(source('showPlainChart'), /plain\.plain = true;\s*rebuildChart\(plain, win\);/);
+  assert.match(source('prepareSwap'), /stitched\.front = null;\s*stitched\.plain = true;/);
+});
+
+test("a tile that comes into the window keeps its far copy's lakes and trees until its own are built", () => {
+  const code = source('rebuildChart');
+  assert.ok(code.indexOf('rebuildFarTiles(') < code.indexOf('rebuildTileDecor('), 'the far tiles hand them over first');
+  assert.match(source('rebuildFarTiles'), /if \(atlasWin\.tiles\.has\(key\) && !tileDecor\.has\(key\)\) \{[^]*?sig: null[^]*?d\.lake = null;\s*d\.props = null;\s*\}\s*disposeFar\(d\);/);
+  assert.match(code, /if \(newMap\) clearTileDecor\(\);/);
+});
+
+test('the decor a rebuild leaves out is built in the frames after it', () => {
+  assert.match(source('rebuildTileDecor'), /decorPending = built < missing\.length;/);
+  assert.match(source('rebuildChart'), /if \(entering\) built = rebuildTileDecor\(win\);\s*else decorPending = true;/);
+  assert.match(source('rebuildFarTiles'), /farPending = missing\.length > now\.length \|\| undressedFar\(\)\.length > 0;/);
+  assert.match(source('topUpFarTiles'), /rebuildFarTiles\(FAR_TILES_PER_FRAME\) \|\| dressFarTiles\(\)/);
+  assert.match(source('topUpTileDecor'), /if \(rebuildTileDecor\(atlasWin\)\) showNewDecor\(\);/);
+  assert.match(source('animate'), /else if \(decorPending\) topUpTileDecor\(\);\s*else if \(farPending\) topUpFarTiles\(\);/);
+});
+
+/** main.js's own far and window decor, with stand-ins for what draws. A lake and trees are {of, gone}. */
+function decorOfMain() {
+  const any = () => new Proxy(function () {}, { get: (_, k) => (k === Symbol.toPrimitive ? () => 0 : any()), apply: any, construct: any, set: () => true });
+  const names = ['disposeDecor', 'disposeFar', 'undressedFar', 'rebuildFarTiles', 'rebuildTileDecor'];
+  return new Function('any', 'decorSignature', 'nearestFirst', 'buildWithin', 'farTilesNow', `
+    const THREE = any(), scene = any(), renderer = any(), world = { meta: { worldSpan: 10 } }, state = { vScale: 1 };
+    const DECOR_MS = 1e9, atlas = { front: null }, tileDecor = new Map(), farDecor = new Map(), far = new Map(), near = new Map();
+    let atlasWin, farPending, decorPending, farGeo = 1, homeMeanClimate = [0, 0, 0], heightFloatTex, maskTex, notSea;
+    const tileStream = { getFarTiles: (w) => [...far.values()].filter((e) => !w.tiles.has(e.key)) };
+    const makeAtlasTexture = any, makeIceTexture = any, createTerrainMaterial = any, oneCellIceTexture = any, isEarthIce = () => true;
+    const layOnAtlas = any, sizeNewProps = any, seamOffsetAt = () => 0, liftAt = () => 0, viewFocus = () => ({ x: 0, z: 0 });
+    const drawn = () => { const o = { gone: false, material: any(), mesh: { position: any(), scale: any(), geometry: { dispose() { o.gone = true; } } } }; return o; };
+    const buildRiverSystem = drawn, buildLakeSystem = drawn;
+    const buildWorldProps = () => { const o = { gone: false, traverse() { o.gone = true; } }; return o; };
+    ${names.map(source).join('\n')}
+    for (let qi = -3; qi <= 3; qi++) for (let qj = -3; qj <= 3; qj++) {
+      const e = { key: qi + ',' + qj, qi, qj, version: 1, ghost: false, rivers: [[[0, 0, 0]]], lakes: [{ level: 1, cx: 0, cz: 0 }], meta: { size: 4 }, slot: {} };
+      near.set(e.key, e);
+      far.set(e.key, { ...e, size: 4, climateSize: 4, heights: 0, ice: { data: [1] } });
+    }
+    return {
+      far, tileDecor, farDecor,
+      build: () => rebuildTileDecor(atlasWin),
+      topUp: () => rebuildFarTiles(4),
+      show(q) {
+        const shown = new Set(atlasWin?.tiles.keys());
+        atlasWin = { centerQi: q, centerQj: 0, tiles: new Map([...near].filter(([, e]) => Math.abs(e.qi - q) <= 1 && Math.abs(e.qj) <= 1)) };
+        rebuildFarTiles(0, shown);
+      },
+    };`)(any, decorSignature, nearestFirst, buildWithin, farTilesNow);
+}
+const dressed = (d) => Boolean(d?.lake && !d.lake.gone && d.props && !d.props.gone);
+
+test("a tile that leaves the window keeps its lakes and trees until its far copy's are built", () => {
+  const m = decorOfMain();
+  m.show(0);
+  m.build();
+  const { river, lake, props } = m.tileDecor.get('-1,0');
+  m.show(1);
+  assert.equal(m.farDecor.get('-1,0').lake, lake);
+  assert.equal(m.farDecor.get('-1,0').props, props);
+  assert.ok(dressed(m.farDecor.get('-1,0')));
+  assert.ok(river.gone, 'far tiles have no rivers');
+  assert.match(source('rebuildFarTiles'), /uHeightTex\.value = hTex;\s*lu\.uMasks\.value = mTex;/);
+});
+
+test('a window that moves away and straight back has all its lakes and trees', () => {
+  for (const between of [false, true]) {
+    const m = decorOfMain();
+    m.show(0);
+    m.build();
+    m.show(1);
+    if (between) m.build();
+    m.show(0);
+    for (const [key, d] of m.tileDecor) assert.ok(dressed(d), `${key} at once`);
+    m.build();
+    assert.equal(m.tileDecor.size, 9);
+    for (const [key, d] of m.tileDecor) assert.ok(dressed(d) && d.river, key);
+  }
+});
+
+test('a far tile that is loaded again keeps its lakes and trees until its new ones are built', () => {
+  const m = decorOfMain();
+  m.show(0);
+  m.build();
+  m.show(1);
+  const { lake, props } = m.farDecor.get('-1,0');
+  m.far.get('-1,0').version = 2;
+  m.topUp();
+  assert.equal(m.farDecor.get('-1,0').sig, 2);
+  assert.equal(m.farDecor.get('-1,0').lake, lake);
+  assert.equal(m.farDecor.get('-1,0').props, props);
+  assert.ok(dressed(m.farDecor.get('-1,0')));
+});
+
+test('an atlas waiting for its frame is dropped with the world, or the map, it is of', () => {
+  assert.match(source('animate'), /if \(chartReady\) showReadyChart\(\);\s*else if \(atlasDirty/);
+  for (const fn of ['disposeWorldScene', 'swapWorld']) assert.match(source(fn), /chartReady = null;\s*chartIceFronts\.cancel\(\);/);
 });

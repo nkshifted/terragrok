@@ -24,7 +24,7 @@
 
 import { iceShareOfCode, isMapped, isMountainIce, oneCellIce } from './iceLayer.js';
 import { iceCoverFromAlpha } from './iceShading.js';
-import { underSea } from './vehiclePhysics.js';
+import { SEA_DEPTH, underSea } from './vehiclePhysics.js';
 
 export const ATLAS_TILES = 3;
 const HALF = (ATLAS_TILES - 1) / 2;
@@ -306,6 +306,8 @@ export function buildSeamAtlas({
     dE[k] = falloff((tileN - k - 0.5) / detailPx);
   }
 
+  const falloffs = { fW, fE, dW, dE };
+
   for (let sj = 0; sj < ATLAS_TILES; sj++) {
     for (let si = 0; si < ATLAS_TILES; si++) {
       const qi = centerQi + si - HALF;
@@ -362,39 +364,7 @@ export function buildSeamAtlas({
       const slot = { qi, qj, ghost: !!t.ghost, pW, pE, pN, pS, cOff };
       slots.set(tileKey(qi, qj), slot);
 
-      const g = own.grid;
-      for (let r = 0; r < tileN; r++) {
-        const fN = fW[r];
-        const fS = fE[r];
-        const dN = dW[r];
-        const dS = dE[r];
-        const lowWr = pW.low[r];
-        const lowEr = pE.low[r];
-        const highWr = pW.high[r];
-        const highEr = pE.high[r];
-        const cornerN = fN * cOff.NW;
-        const cornerNE = fN * cOff.NE;
-        const cornerS = fS * cOff.SW;
-        const cornerSE = fS * cOff.SE;
-        let di = (r0 + r) * W + c0;
-        let si2 = r * tileN;
-        for (let c = 0; c < tileN; c++, di++, si2++) {
-          const a = fW[c];
-          const b = fE[c];
-          const corr =
-            a * lowWr +
-            b * lowEr +
-            fN * pN.low[c] +
-            fS * pS.low[c] -
-            a * (cornerN + cornerS) -
-            b * (cornerNE + cornerSE) +
-            dW[c] * highWr +
-            dE[c] * highEr +
-            dN * pN.high[c] +
-            dS * pS.high[c];
-          heights[di] = g[si2] + corr;
-        }
-      }
+      layHeights(heights, W, c0, r0, tileN, own.grid, slot, falloffs);
       fillMasks(masks, W, c0, r0, tileN, own.masks);
       const alpha = t.ghost ? blankAlpha : keepClimateAlpha && own.climate ? null : 255;
       fillClimate(climate, CW, si * climN, sj * climN, climN, own.climate, fallbackClimate, alpha);
@@ -429,6 +399,50 @@ export function buildSeamAtlas({
   return { heights, masks, climate, rock, ice, hasRock, meta, slots };
 }
 
+/**
+ * Lay a tile's heights in its slot, corrected so that its edges meet its neighbours'. A function of
+ * its own, though called in one place: inside buildSeamAtlas the browser now and then dropped its
+ * fast code for this loop halfway, and a stitch took 0.2 s for 0.05.
+ */
+function layHeights(heights, W, c0, r0, tileN, g, { pW, pE, pN, pS, cOff }, { fW, fE, dW, dE }) {
+  const lowN = pN.low;
+  const lowS = pS.low;
+  const highN = pN.high;
+  const highS = pS.high;
+  for (let r = 0; r < tileN; r++) {
+    const fN = fW[r];
+    const fS = fE[r];
+    const dN = dW[r];
+    const dS = dE[r];
+    const lowWr = pW.low[r];
+    const lowEr = pE.low[r];
+    const highWr = pW.high[r];
+    const highEr = pE.high[r];
+    const cornerN = fN * cOff.NW;
+    const cornerNE = fN * cOff.NE;
+    const cornerS = fS * cOff.SW;
+    const cornerSE = fS * cOff.SE;
+    let di = (r0 + r) * W + c0;
+    let si = r * tileN;
+    for (let c = 0; c < tileN; c++, di++, si++) {
+      const a = fW[c];
+      const b = fE[c];
+      const corr =
+        a * lowWr +
+        b * lowEr +
+        fN * lowN[c] +
+        fS * lowS[c] -
+        a * (cornerN + cornerS) -
+        b * (cornerNE + cornerSE) +
+        dW[c] * highWr +
+        dE[c] * highEr +
+        dN * highN[c] +
+        dS * highS[c];
+      heights[di] = g[si] + corr;
+    }
+  }
+}
+
 /** Is there sea in a slot whose ground is known? */
 function hasSea(heights, masks, W, tileN, known) {
   const ground = { height: (i) => heights[i], lake: (i) => masks[i * 4 + 1] / 255 };
@@ -437,7 +451,8 @@ function hasSea(heights, masks, W, tileN, known) {
     const c0 = (slot % ATLAS_TILES) * tileN;
     const r0 = Math.floor(slot / ATLAS_TILES) * tileN;
     for (let r = r0; r < r0 + tileN; r++) {
-      for (let i = r * W + c0; i < r * W + c0 + tileN; i++) if (underSea(ground, i, 0)) return true;
+      // Most cells are land, so that is seen first, without a call: there are nine million of them
+      for (let i = r * W + c0; i < r * W + c0 + tileN; i++) if (heights[i] < SEA_DEPTH && underSea(ground, i, 0)) return true;
     }
   }
   return false;

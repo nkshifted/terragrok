@@ -2,6 +2,8 @@
 // writer and documents the format; the two must agree. No three.js or DOM here: this runs
 // under node for the tests.
 
+import { nextTask } from './nextTask.js';
+
 /** gzip bytes -> Uint8Array */
 export async function gunzip(buffer) {
   const stream = new Blob([buffer]).stream().pipeThrough(new DecompressionStream('gzip'));
@@ -68,12 +70,12 @@ export async function loadTileRasters(base, meta, get) {
     meta.hasClimate ? get(`${base}.climate.u8z`).then(gunzip) : null,
     meta.iceSize ? loadIce(`${base}.ice.u8z`, meta.iceSize, get) : null,
   ]);
-  return {
-    heights: decodeHeights(h, n, heightOffset, heightStep),
-    masks: decodePlanes(m, n, 4),
-    climate: c ? decodePlanes(c, cn, 4) : null,
-    ice,
-  };
+  // One at a time, with a chance to draw between: together they take 40 ms, and tiles come by the dozen
+  const heights = decodeHeights(h, n, heightOffset, heightStep);
+  await nextTask();
+  const masks = decodePlanes(m, n, 4);
+  await nextTask();
+  return { heights, masks, climate: c ? decodePlanes(c, cn, 4) : null, ice };
 }
 
 /** A tile's mapped ice (iceLayer.js), asked for once more if that fails, or null and a warning. */
