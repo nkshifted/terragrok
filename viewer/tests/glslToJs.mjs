@@ -1,5 +1,5 @@
-// Runs scalar GLSL as JavaScript, so that a test can check values and not only text: floats, ifs
-// and returns, no vectors.
+// Runs GLSL as JavaScript, so that a test can check values and not only text: floats, vectors, ifs
+// and returns.
 import { ICE_GLSL } from '../src/iceShading.js';
 
 const BUILT_IN = `

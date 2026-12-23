@@ -43,12 +43,14 @@ test('loads a packed tile and an unpacked one through the same call', async () =
   assert.equal(raw.climate, null);
 });
 
-/** A packed 8 x 8 tile that says it has 2 x 2 ice, and `ice` as its file (none if not given). */
-function loadWithIce(ice, meta = { iceSize: 2 }) {
+/** A packed 8 x 8 tile that says it has 2 x 2 ice, and `ice` as its file (none if not given), whose
+ *  first `failures` requests fail. */
+function loadWithIce(ice, meta = { iceSize: 2 }, failures = 0) {
   const files = { 'p.height.u16z': bytes(fx.heights), 'p.masks.u8z': bytes(fx.planes), 'p.ice.u8z': ice };
   const asked = [];
   const get = async (url) => {
     asked.push(url);
+    if (url.includes('.ice.') && failures-- > 0) throw new Error('connection lost');
     return files[url] ?? Promise.reject(new Error(`missing ${url}`));
   };
   const packed = { heightOffset: -64, heightStep: 1 / 128 };
@@ -68,12 +70,21 @@ test("reads a tile's ice, and does not ask for it where there is none", async (t
   assert.equal(warn.callCount(), 0);
 });
 
-test('a tile whose ice is missing or broken loads without it, with one warning', async (t) => {
+test('a request for the ice that fails once is made again, without a warning', async (t) => {
+  const warn = t.mock.method(console, 'warn', () => {}).mock;
+  const { ice, asked } = await loadWithIce(zipped(1, 254, 128, 0), undefined, 1);
+  assert.deepEqual(ice, Uint8Array.of(1, 255, 128, 128));
+  assert.equal(asked.filter((url) => url.includes('.ice.')).length, 2);
+  assert.equal(warn.callCount(), 0);
+});
+
+test('a tile whose ice is missing or broken loads without it, after two tries and with one warning', async (t) => {
   const warn = t.mock.method(console, 'warn', () => {}).mock;
   const broken = [undefined, zipped(1, 2, 3), Uint8Array.of(1, 2, 3).buffer];
   for (const [i, file] of broken.entries()) {
-    const { ice, heights } = await loadWithIce(file);
+    const { ice, heights, asked } = await loadWithIce(file);
     assert.equal(ice, null);
+    assert.equal(asked.filter((url) => url.includes('.ice.')).length, 2);
     assert.equal(heights.length, 64);
     assert.equal(warn.callCount(), i + 1);
   }

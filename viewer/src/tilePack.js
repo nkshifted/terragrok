@@ -76,10 +76,11 @@ export async function loadTileRasters(base, meta, get) {
   };
 }
 
-/** A tile's mapped ice (iceLayer.js), or null and a warning. */
+/** A tile's mapped ice (iceLayer.js), asked for once more if that fails, or null and a warning. */
 async function loadIce(url, n, get) {
+  const load = async () => decodePlanes(await gunzip(await get(url)), n, 1);
   try {
-    return decodePlanes(await gunzip(await get(url)), n, 1);
+    return await load().catch(load);
   } catch (err) {
     console.warn('[tile-pack] no mapped ice:', err.message);
     return null;

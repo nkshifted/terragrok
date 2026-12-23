@@ -178,8 +178,10 @@ const CREDITS = [
   {
     what: 'Lakes',
     text:
-      'HydroLAKES (CC BY 4.0): Messager, M.L., Lehner, B., Grill, G., Nedeva, I., Schmitt, O. (2016), Nature ' +
-      'Communications 7: 13603.',
+      'HydroLAKES (CC BY 4.0, https://creativecommons.org/licenses/by/4.0/): Messager, M.L., Lehner, B., Grill, G., ' +
+      'Nedeva, I., Schmitt, O. (2016), Nature Communications 7: 13603. Changed here: lakes under 1 km² are left out; ' +
+      'the outlines are simplified and rasterised, without thin strips, ponds on the ice shelves and parts in our sea; ' +
+      'surface heights are scaled with the ground, and the lake beds are our own, from the average depths.',
     url: 'https://www.hydrosheds.org/products/hydrolakes',
   },
   {
@@ -202,7 +204,9 @@ const CREDITS = [
     what: 'Glaciers',
     text:
       'RGI 7.0 Consortium, 2023. Randolph Glacier Inventory - A Dataset of Global Glacier Outlines, Version 7.0 ' +
-      '(CC BY 4.0). Boulder, Colorado USA. NSIDC: National Snow and Ice Data Center. doi:10.5067/f6jmovy5navz',
+      '(CC BY 4.0, https://creativecommons.org/licenses/by/4.0/). Boulder, Colorado USA. NSIDC: National Snow and Ice ' +
+      'Data Center. doi:10.5067/f6jmovy5navz. Changed here: the outlines are rasterised and cut to our land and lakes, ' +
+      'and give way to the ice sheet data where that covers the ground.',
     url: 'https://nsidc.org/data/nsidc-0770/versions/7',
   },
   {

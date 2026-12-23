@@ -91,6 +91,17 @@ test('both pages credit every Earth data source in every mode, with a link to ea
   }
 });
 
+test('the CC BY credits link the licence and say what was changed', () => {
+  const { credits } = helpContent(mode('earth'), 'explorer');
+  const by = (what) => credits.find((c) => c.what === what).text;
+  for (const what of ['Lakes', 'Glaciers']) {
+    assert.match(by(what), /CC BY 4\.0, https:\/\/creativecommons\.org\/licenses\/by\/4\.0\//, what);
+    assert.match(by(what), /Changed here: /, what);
+  }
+  assert.match(by('Lakes'), /1 km².*simplified.*thin.*ice shelves.*beds/);
+  assert.match(by('Glaciers'), /rasterised.*cut to our land and lakes/);
+});
+
 test('the credits line, shown while the credits are folded, names every source', () => {
   const { creditsSummary } = helpContent(mode('earth'), 'explorer');
   for (const want of [/Copernicus/, /GEBCO/, /HydroSHEDS © WWF/, /CHELSA/, /BedMachine/, /Randolph Glacier Inventory/]) assert.match(creditsSummary, want);

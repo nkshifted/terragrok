@@ -2006,7 +2006,8 @@ async function fetchWorldData(worldId) {
   const readJson = (suffix) =>
     local
       ? getLocal(suffix).then((b) => JSON.parse(new TextDecoder().decode(b)))
-      : fetch(worldsUrl(`${worldId}.${suffix}`)).then((r) => r.json());
+      : // no-cache: after a new bake the browser's copy, good for an hour, would hide a tile's new files
+        fetch(worldsUrl(`${worldId}.${suffix}`), { cache: 'no-cache' }).then((r) => r.json());
   const meta = await readJson('json');
   const getBuffer = (url) =>
     local
