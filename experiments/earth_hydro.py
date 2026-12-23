@@ -808,6 +808,13 @@ SLOPE_CONTEXT = 12
 MAX_RIVER_WIDTH_M = 60.0
 RIVER_RECESS_M = 0.15  # the drawn water sits this far below the bed's rim
 VALLEY_SCAN_M = 72.0
+# HydroRIVERS runs some rivers on over what our ground has as sea, along beds that glaciers have left
+# since its own ground was measured. This near a mapped glacier (of RIVER_MAX_ICE or more), a river's
+# water is drawn only SEA_MOUTH_PX of its course beyond open ground. Both in pixels. GLACIER_SEA_PX is
+# within a tile's margin, so a tile this changes has the glacier on its padded ground:
+# earth_bake.changed_since_17 finds it by that.
+GLACIER_SEA_PX = 80
+SEA_MOUTH_PX = 16
 
 
 def network_reach_px(world_m_per_px: float) -> int:
@@ -837,6 +844,8 @@ def network_rivers(
     margin: int,
     world_m_per_px: float,
     ice: np.ndarray | None = None,
+    land: np.ndarray | None = None,
+    glacier: np.ndarray | None = None,
 ) -> tuple[list[tuple[np.ndarray, np.ndarray, np.ndarray]], list[dict]]:
     """The rivers of a padded tile placed on the globe by `frame` (earth_frame.TileFrame), from
     the global network.
@@ -845,6 +854,10 @@ def network_rivers(
     explorer to draw as water, in tile world coordinates).
     `ice`: the larger of BedMachine's fraction and the mapped glaciers' share per pixel. No water is drawn on lasting ice, as no bed is cut there
     (carve_block): a river that runs onto a glacier ends at its edge.
+    `land` (what is not sea) and `glacier` (the mapped glaciers' share alone), per pixel: with both, no
+    water is drawn in the sea near a glacier, but for a short mouth (SEA_MOUTH_PX). The bed is still
+    cut there, under the sea: HydroLAKES has lakes in that sea too, and one whose raised shore no river
+    cuts through would stand in it as a ring of land with a lake inside.
     """
     net = load_map_rivers()
     off, xy, q, down, up_off, up_idx = (net[k] for k in ("off", "xy", "q", "down", "up_off", "up_idx"))
@@ -928,8 +941,43 @@ def network_rivers(
             out |= (along >= a - LAKE_GAP_END_SLACK) & (along <= b + LAKE_GAP_END_SLACK) if s[-1] > 0.0 else True
         return binary_dilation(out, iterations=2)
 
+    iced = None if ice is None else _lasting_ice(ice)
+    glacier_sea = open_ground = None
+    if land is not None and glacier is not None:
+        on_glacier = _lasting_ice(glacier)
+        if on_glacier.any():
+            glacier_sea = ~land & (distance_transform_edt(~on_glacier) <= GLACIER_SEA_PX)
+            open_ground = land if iced is None else land & ~iced
+
+    def _at_points(r: int, where: np.ndarray) -> np.ndarray:
+        """`where` at the pixel of each of the reach's points; False outside the tile's view."""
+        # Halves round up, the same way in every tile (see carve_channels)
+        rc = np.floor(course(r) + (0.5 + 1e-6)).astype(np.int64)
+        ok = ((rc >= 0) & (rc < pad_n)).all(axis=1)
+        out = np.zeros(len(rc), dtype=bool)
+        out[ok] = where[rc[ok, 0], rc[ok, 1]]
+        return out
+
+    def _out_at_sea(r: int) -> np.ndarray:
+        """The reach's points in the sea near a glacier with no open ground within SEA_MOUTH_PX along
+        the course, up or down it. Ground under ice does not count: its river is not drawn, so one
+        that comes out of the ice's front would start in the water."""
+        if glacier_sea is None:
+            return np.zeros(len(course(r)), dtype=bool)
+        sea = _at_points(r, glacier_sea)
+        if not sea.any():
+            return sea
+        ext, i0, m = with_context(r, lambda u: cached("open", u, lambda u: _at_points(u, open_ground)), SEA_MOUTH_PX)
+        return sea & ~binary_dilation(ext, iterations=SEA_MOUTH_PX)[i0 : i0 + m]
+
+    def out_at_sea(r: int) -> np.ndarray:
+        return cached("at_sea", r, _out_at_sea)
+
+    def cut_water(r: int) -> np.ndarray:
+        return cached("cut", r, lambda r: np.where(_skipped(r), np.inf, water(r)))
+
     def shown_water(r: int) -> np.ndarray:
-        return cached("shown", r, lambda r: np.where(_skipped(r), np.inf, water(r)))
+        return np.where(out_at_sea(r), np.inf, cut_water(r))
 
     def _snapped(r: int) -> np.ndarray:
         px, s, t = _line(r)
@@ -1069,7 +1117,7 @@ def network_rivers(
         return cached("width", r, _width)
 
     order = hits[np.lexsort((net["id"][hits], q[hits]))]  # the biggest stamped last, on top
-    courses = [(course(int(r)), shown_water(int(r)), width(int(r))) for r in order]
+    courses = [(course(int(r)), cut_water(int(r)), width(int(r))) for r in order]
 
     # ---- The water the explorer draws: reaches joined into long runs, cut to this tile
     in_tile = set(int(r) for r in hits)
@@ -1081,7 +1129,6 @@ def network_rivers(
     continued = {carries_on(r) for r in in_tile}
     lo, hi = margin - 1.0, margin + n
     span = world_m_per_px * (n - 1)
-    iced = None if ice is None else _lasting_ice(ice)
     rivers: list[dict] = []
     for start in sorted(in_tile - continued, key=lambda r: (-float(q[r]), int(net["id"][r]))):
         chain, r = [], start
@@ -1092,6 +1139,7 @@ def network_rivers(
         wy = np.concatenate([shown_water(r)[(1 if k else 0) :] for k, r in enumerate(chain)])
         wd = np.concatenate([width(r)[(1 if k else 0) :] for k, r in enumerate(chain)])
         sl = np.concatenate([cached("slope", r, _slope)[(1 if k else 0) :] for k, r in enumerate(chain)])
+        at_sea = np.concatenate([out_at_sea(r)[(1 if k else 0) :] for k, r in enumerate(chain)])
         ir = np.clip(np.rint(rc[:, 0]).astype(np.int64), 0, pad_n - 1)
         ic = np.clip(np.rint(rc[:, 1]).astype(np.int64), 0, pad_n - 1)
         inside = (rc[:, 0] >= lo) & (rc[:, 0] <= hi) & (rc[:, 1] >= lo) & (rc[:, 1] <= hi) & np.isfinite(wy)
@@ -1118,7 +1166,7 @@ def network_rivers(
             elif b == len(show):
                 dest = "sea" if dn(chain[-1]) < 0 and wy[-1] <= 0.0 else "confluence"
             else:
-                dest = "edge"
+                dest = "sea" if at_sea[b] else "edge"
             pts = [
                 [
                     round(((rc[i, 1] - margin) / (n - 1) - 0.5) * span, 2),

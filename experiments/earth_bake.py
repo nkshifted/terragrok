@@ -434,7 +434,7 @@ def bake_tile(frame: TileFrame, n: int = TILE_PX, worlds_dir: Path = VIEWER_WORL
     ice_pad = None if ice is None else ice.ice
     if glacier is not None:
         ice_pad = glacier if ice_pad is None else np.fmax(glacier, ice_pad)
-    courses, rivers_data = network_rivers(elev, lake_pad, level_pad, frame, n, margin, world_m_per_px, ice=ice_pad)
+    courses, rivers_data = network_rivers(elev, lake_pad, level_pad, frame, n, margin, world_m_per_px, ice=ice_pad, land=land, glacier=glacier)
     elev, wet = carve_channels(elev, courses, world_m_per_px, blocked=carve_block(lake_pad, ice_pad))
 
     # The refinement smooths ground colder than -2.5 C into snowfields, which suits invented

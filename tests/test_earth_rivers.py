@@ -315,6 +315,81 @@ def test_water_starts_at_the_ice_edge(monkeypatch):
     assert (ground - carved)[margin + 128, margin + 200] > 0.3
 
 
+def _sea_tile(gi: int, land_px, ice_px, n: int = 257, margin: int = 112):
+    """A river running east along row 128 of tile (gi, 40), from pixel 20 of tile (40, 40) to pixel 480,
+    over ground that is land where `land_px(x)` and glacier where `ice_px(x)`, x being pixels of tile
+    (40, 40). Returns (ground, land, glacier, frame, n, margin, x of each padded column)."""
+    x = np.arange(-margin, n + margin, dtype=np.float64) + (gi - 40) * (n - 1)
+    xx = np.broadcast_to(x, (len(x), len(x)))
+    land = land_px(xx)
+    ground = np.where(land, 3.0 + 0.0 * xx, -4.0).astype(np.float32)
+    return ground, land, (ice_px(xx) & land).astype(np.float32), MercatorFrame(gi, 40), n, margin, x
+
+
+def _run_to_sea(monkeypatch, gi: int, land_px, ice_px, glaciers: bool = True):
+    """(cut depth of the padded tile, the x of every point drawn, rivers) for _sea_tile's river."""
+    import earth_hydro
+    from earth_grid import GRID, merc_to_lonlat
+    from river_carve import carve_channels
+
+    ground, land, glacier, frame, n, margin, x = _sea_tile(gi, land_px, ice_px)
+    x0 = y0 = 40 * (n - 1)
+    ends = [merc_to_lonlat(v / (n - 1) / GRID, (y0 + 128) / (n - 1) / GRID) for v in (x0 + 20, x0 + 250, x0 + 480)]
+    net = earth_hydro.build_network([np.array(ends[:2]), np.array(ends[1:])], [80.0, 80.0], [1, 2], [2, 0])
+    net["summer_c"][:] = 6.0
+    monkeypatch.setattr(earth_hydro, "_MAP_RIVERS", net)
+    no_lake = np.zeros(ground.shape, dtype=bool)
+    near = {"land": land, "glacier": glacier} if glaciers else {}
+    courses, rivers = earth_hydro.network_rivers(ground, no_lake, np.zeros(ground.shape, np.float32), frame, n, margin, 2.34, ice=glacier, **near)
+    carved, _ = carve_channels(ground, courses, 2.34, blocked=earth_hydro.carve_block(no_lake, glacier))
+    span = 2.34 * (n - 1)
+    xs = np.array([(p[0] / span + 0.5) * (n - 1) + (gi - 40) * (n - 1) for r in rivers for p in r["points"]])
+    return ground - carved, xs, rivers
+
+
+def test_a_river_near_a_glacier_ends_a_short_way_out_to_sea(monkeypatch):
+    from earth_hydro import GLACIER_SEA_PX, SEA_MOUTH_PX
+
+    cut, xs, rivers = _run_to_sea(monkeypatch, 40, lambda x: x < 100, lambda x: x < 90)
+    near = xs[xs < 90 + GLACIER_SEA_PX - 2]
+    assert 88 <= near.min() < 94 and 100 + SEA_MOUTH_PX - 3 <= near.max() <= 100 + SEA_MOUTH_PX
+    assert rivers[0]["dest"] == "sea", "its water fades out into the sea there"
+    before = _run_to_sea(monkeypatch, 40, lambda x: x < 100, lambda x: x < 90, glaciers=False)
+    assert np.array_equal(cut, before[0]), "only the water drawn changes: a lake's shore in the sea is still cut through"
+
+
+def test_no_river_starts_in_the_sea_off_a_glaciers_front(monkeypatch):
+    from earth_hydro import GLACIER_SEA_PX
+
+    _, xs, _ = _run_to_sea(monkeypatch, 40, lambda x: x < 100, lambda x: x < 100)
+    assert xs.min() > 100 + GLACIER_SEA_PX - 2, "the glacier's edge is the shore: no open ground feeds the water off it"
+
+
+def test_a_river_far_from_glaciers_runs_on_over_the_sea_as_before(monkeypatch):
+    from earth_hydro import GLACIER_SEA_PX
+
+    no_ice = lambda x: np.zeros(x.shape, dtype=bool)  # noqa: E731
+    shore = lambda x: x < 100  # noqa: E731
+    before = _run_to_sea(monkeypatch, 40, shore, no_ice, glaciers=False)
+    after = _run_to_sea(monkeypatch, 40, shore, no_ice)
+    assert np.array_equal(before[0], after[0]) and before[2] == after[2]
+    # The ice must be this near the water, not just somewhere on the tile
+    far = lambda x: x < 100 - GLACIER_SEA_PX - 2  # noqa: E731
+    before = _run_to_sea(monkeypatch, 40, shore, far, glaciers=False)
+    after = _run_to_sea(monkeypatch, 40, shore, far)
+    assert np.array_equal(before[0], after[0]) and before[2] == after[2]
+
+
+@pytest.mark.parametrize("shore", [215, 235, 245, 256, 262, 290])
+def test_neighbours_agree_where_a_river_ends_in_the_sea(monkeypatch, shore):
+    """The end of the river, and of the ice's say, on or near the tiles' shared edge (x = 256)."""
+    west, xw, _ = _run_to_sea(monkeypatch, 40, lambda x: x < shore, lambda x: x < shore - 20)
+    east, xe, _ = _run_to_sea(monkeypatch, 41, lambda x: x < shore, lambda x: x < shore - 20)
+    assert np.array_equal(west[:, 112 + 256], east[:, 112])
+    both = lambda x: np.unique(np.round(x[(x > 255.5) & (x < 256.5)], 1))  # noqa: E731
+    assert np.array_equal(both(xw), both(xe))
+
+
 def _shares(folder: Path, size: int = 1):
     """Built shares with ice from 10 to 10.5 E and 46 to 47 N; `size` stands for the outlines' file size."""
     import earth_glaciers
