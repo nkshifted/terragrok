@@ -191,6 +191,38 @@ def test_ice_file_and_meta_written(monkeypatch, tmp_path):
     assert h[58:70, :64].min() == h[100, 10] and h[58:70, 66:].min() < h[100, 100] - 0.1
 
 
+@pytest.mark.parametrize("outside", [np.nan, 0.0])
+def test_a_bake_with_both_kinds_of_ice(monkeypatch, tmp_path, outside):
+    """From west to east: BedMachine's ice, a glacier beyond its cover, bare ground it covers under the
+    same outline, that glacier again, and open ground. The river crosses them all."""
+    _stand_ins(monkeypatch)
+    _use(monkeypatch, BoxShares((MID_LON - 1.6, 30.0, MID_LON, 60.0)))
+
+    def ice(self, n, margin, grids=None):
+        lon, _ = self.lonlat(n, margin)
+        sheet, bare = lon < MID_LON - 1.6, (lon >= MID_LON - 1.2) & (lon < MID_LON - 0.2)
+        s = _bedmachine(np.where(sheet | bare, 1.0, outside), np.where(sheet, 1.0, np.where(bare, 0.0, outside)))
+        s.surface_m = np.full(lon.shape, 1500.0, np.float32)
+        return s
+
+    monkeypatch.setattr(MercatorFrame, "ice", ice)
+    if np.isnan(outside):  # the heights need numbers (sample_grid gives 0); the ice's readers allow NaN
+        monkeypatch.setattr(eb, "apply_ice", lambda elev_m, s: (elev_m, np.zeros(elev_m.shape, dtype=bool)))
+    n = 128
+    meta = eb.bake_tile(ALPS, n=n, worlds_dir=tmp_path)
+    codes = unpack_planes((tmp_path / f"{ALPS.id}.ice.u8z").read_bytes(), meta["iceSize"], 1)[..., 0]
+    south = codes[40:]  # clear of the lake
+    assert (south[:, :14] == 255).all() and (south[:, 16:28] == 1).all()  # 14.8 and 28.9 are the bare ground's ends
+    assert (south[:, 30:31] == 255).all() and (south[:, 32:] == 1).all()
+    river = unpack_planes((tmp_path / f"{ALPS.id}.masks.u8z").read_bytes(), n)[..., 0]
+    assert not river[:, :29].any() and not river[:, 59:63].any()
+    assert river[:, 32:56].max() == 255 and river[:, 66:].max() == 255
+    drawn = [x for r in json.loads((tmp_path / f"{ALPS.id}.rivers.json").read_text()) for x, *_ in r["points"]]
+    col = np.array(drawn) / eb.WORLD_SPAN_M * (n - 1) + (n - 1) / 2.0
+    on_bare, on_open = (col > 28.5) & (col < 59.0), col > 62.5
+    assert on_bare.any() and on_open.any() and (on_bare | on_open).all()
+
+
 def test_the_full_size_is_1024():
     codes = eb.ice_codes(np.ones((eb.TILE_PX,) * 2, np.float32), None)
     assert codes.shape == (1024, 1024, 1)
@@ -279,6 +311,17 @@ def test_an_overview_pixel_averages_the_ice_in_it(monkeypatch):
     assert got.shape == (size, size)
     assert (got[138:140, 190] == 1.0).all() and (got[138:140, 191] == 0.25).all()
     assert got.sum() == 2.5
+
+
+def test_no_glacier_white_on_sea_that_stands_above_zero(monkeypatch, tmp_path):
+    """Thin BedMachine cover can lift a sea pixel's height over 0; the land mask still says sea."""
+    monkeypatch.setattr(eb, "CACHE_DIR", tmp_path / "none")
+    land = np.zeros((8, 8), dtype=bool)
+    land[:, 4:] = True
+    zero, sample = np.zeros((8, 8)), _bedmachine(np.full((8, 8), 0.4), 0.4)
+    img, bare = (eb._relief_colours(np.full((8, 8), 50.0), land, zero, sample, g, zero, zero, 900.0) for g in (np.ones((8, 8)), zero))
+    np.testing.assert_array_equal(img[:, :4], bare[:, :4])
+    assert (img[:, 4:] > 230).all()
 
 
 def test_the_overviews_ice_leaves_bedmachines_ground_alone(monkeypatch, tmp_path):

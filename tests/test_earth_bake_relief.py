@@ -163,6 +163,25 @@ def test_upgrade_bakes_the_changed_tiles_and_marks_the_rest(monkeypatch, tmp_pat
     assert bake["earth_x01_y02"] == 17  # the stand-in bake writes nothing
 
 
+def test_an_interrupted_mark_leaves_the_tiles_json_whole(monkeypatch, tmp_path):
+    path = tmp_path / "earth_x03_y02.json"
+    path.write_text(json.dumps({"id": path.stem, "earth": {"bake": 17, "gi": 3, "gj": 2}}))
+    before, write = path.read_text(), Path.write_text
+    monkeypatch.setattr(eb, "changed_since_17", lambda frame: False)
+
+    def interrupted(self, text, *args, **kwargs):
+        write(self, text[: len(text) // 2])
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as m:
+        m.setattr(Path, "write_text", interrupted)
+        with pytest.raises(KeyboardInterrupt):
+            eb._upgrade_tile(path, tmp_path, 0.0)
+    assert path.read_text() == before
+    assert eb._upgrade_tile(path, tmp_path, 0.0) == "marked"
+    assert json.loads(path.read_text())["earth"]["bake"] == eb.BAKE_VERSION
+
+
 def test_upgrade_stops_before_any_tile_without_the_glacier_outlines(monkeypatch, tmp_path):
     (tmp_path / "earth_x01_y02.json").write_text(json.dumps({"earth": {"bake": 17, "gi": 1, "gj": 2}}))
     monkeypatch.setattr(eb.earth_source, "ground", lambda *_: None)

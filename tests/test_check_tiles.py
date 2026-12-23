@@ -46,13 +46,13 @@ def test_edge_diff_counts_flips_and_the_largest_step():
     assert ct.edge_diff(a_h, a_land, b_h, b_land) == (4.0, 1)
 
 
-def _write(worlds: Path, gi: int, gj: int, h: np.ndarray, lake: np.ndarray | None = None, pole: str = "", ice: np.ndarray | None = None) -> str:
+def _write(worlds: Path, gi: int, gj: int, h: np.ndarray, lake: np.ndarray | None = None, pole: str = "", ice: np.ndarray | None = None, bake: int = 17) -> str:
     n = h.shape[0]
     masks = np.zeros((n, n, 4), dtype=np.uint8)
     if lake is not None:
         masks[..., 1] = lake
     tid = polar_id(pole, gi, gj) if pole else tile_id(gi, gj)
-    meta = {"size": n, "packed": {"heightOffset": OFFSET, "heightStep": STEP}}
+    meta = {"size": n, "packed": {"heightOffset": OFFSET, "heightStep": STEP}, "earth": {"bake": bake}}
     if ice is not None:
         meta["iceSize"] = ice.shape[0]
         (worlds / f"{tid}.ice.u8z").write_bytes(tile_pack.pack_planes(ice[..., None]))
@@ -174,6 +174,31 @@ def test_ice_is_compared_where_both_tiles_have_it(tmp_path, monkeypatch, capsys)
         "3 pairs checked, worst difference 0.0000 m, 0 flips, 0 failing",
         "ice: 2 pairs compared, worst difference 70 codes, 1 over 64",
     ]
+
+
+def test_a_missing_ice_file_counts_as_no_ice(tmp_path, monkeypatch, capsys):
+    h = np.full((4, 4), 1.0, dtype=np.float32)
+    ice = np.full((2, 2), 200, dtype=np.uint8)
+    _write(tmp_path, 1, 1, h, ice=ice, bake=18)
+    _write(tmp_path, 2, 1, h, bake=18)  # no glacier, or a lost file
+    _write(tmp_path, 3, 1, h, bake=18)  # nor here: nothing to compare
+    _write(tmp_path, 1, 2, h, bake=17)  # older: it never had one
+    assert _run(tmp_path, monkeypatch, capsys) == (0, [
+        "  earth_x01_y01 | earth_x02_y01: ice differs by up to 199 codes (no ice file: earth_x02_y01)",
+        "3 pairs checked, worst difference 0.0000 m, 0 flips, 0 failing",
+        "ice: 1 pairs compared, worst difference 199 codes, 1 over 64",
+    ])  # fmt: skip
+
+
+def test_an_ice_file_the_json_names_is_missed_whatever_the_neighbour(tmp_path, monkeypatch, capsys):
+    h = np.full((4, 4), 1.0, dtype=np.float32)
+    _write(tmp_path, 1, 1, h, ice=np.ones((2, 2), dtype=np.uint8), bake=18)
+    _write(tmp_path, 2, 1, h, bake=18)
+    (tmp_path / "earth_x01_y01.ice.u8z").unlink()
+    code, out = _run(tmp_path, monkeypatch, capsys)
+    assert code == 0 and out[0] == (
+        "  earth_x01_y01 | earth_x02_y01: ice differs by up to 0 codes (no ice file: earth_x01_y01, though its JSON names one, earth_x02_y01)"
+    )
 
 
 def test_the_report_is_as_before_without_ice_files(tmp_path, monkeypatch, capsys):

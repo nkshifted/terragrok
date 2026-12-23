@@ -781,7 +781,7 @@ def real_lakes(
 # that, so two tiles work out the same river where they meet.
 
 def _lasting_ice(ice: np.ndarray) -> np.ndarray:
-    """Pixels under lasting ice, from BedMachine's fraction (NaN, where it does not speak, is none)."""
+    """Pixels under lasting ice, from the ice fraction carve_block takes (NaN, where nothing is known, is none)."""
     return np.nan_to_num(ice, nan=0.0) >= CARVE_MAX_ICE
 
 
@@ -789,7 +789,8 @@ def carve_block(lake: np.ndarray, ice: np.ndarray | None) -> np.ndarray | None:
     """Pixels no river bed is cut into (river_carve.carve_channels): lakes with a pixel around them,
     and lasting ice. A reach is drawn or not by the ice at its head, so one that starts on open ground
     runs on over a glacier or an ice shelf, and its bed there would be a slot of sea in the shelf.
-    `ice` is BedMachine's fraction per pixel (NaN or None where it does not speak), so tiles agree."""
+    `ice` is the larger of BedMachine's fraction and the mapped glaciers' share per pixel (NaN or None
+    where neither speaks), so tiles agree."""
     block = binary_dilation(lake, iterations=1) if lake.any() else np.zeros(lake.shape, dtype=bool)
     if ice is not None:
         block = block | _lasting_ice(ice)
@@ -842,7 +843,7 @@ def network_rivers(
 
     Returns (courses for river_carve.carve_channels, smallest first; the tile's rivers for the
     explorer to draw as water, in tile world coordinates).
-    `ice`: BedMachine's fraction per pixel. No water is drawn on lasting ice, as no bed is cut there
+    `ice`: the larger of BedMachine's fraction and the mapped glaciers' share per pixel. No water is drawn on lasting ice, as no bed is cut there
     (carve_block): a river that runs onto a glacier ends at its edge.
     """
     net = load_map_rivers()

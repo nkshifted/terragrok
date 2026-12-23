@@ -88,7 +88,9 @@ def frame_of(earth: dict) -> TileFrame:
 def changed_since_17(frame: TileFrame, n: int = TILE_PX, margin: int = MARGIN_PX) -> bool:
     """May bake 18 draw this tile differently from bake 17? It does where the padded tile has any
     mapped glacier, or a river that the glaciers change (load_map_rivers). The glacier is taken before
-    it is cut to land, lakes and BedMachine's ground, so this errs toward yes."""
+    it is cut to land, lakes and BedMachine's ground, so this errs toward yes. One thing it lets by:
+    runs of river join by bounding box, so where a changed reach joins one just outside the padded tile,
+    a tile this says no to may have an older `q` or order of rivers in its rivers.json, which nothing reads."""
     bounds = frame.bounds(n, margin)
     if len(_hits(load_map_rivers()["changed_bbox"], bounds)):
         return True
@@ -118,14 +120,17 @@ def _upgrade_tile(path: Path, worlds_dir: Path, min_free_gb: float) -> str:
     except Exception as exc:  # one bad tile must not end the run
         return f"{path.stem}: {type(exc).__name__}: {exc}"
     meta["earth"]["bake"] = BAKE_VERSION
-    path.write_text(json.dumps(meta, indent=2))
+    tmp = path.with_name(f"{path.stem}.{os.getpid()}.tmp")  # moved in whole: a run may be stopped here
+    tmp.write_text(json.dumps(meta, indent=2))
+    tmp.replace(path)
     return "marked"
 
 
 def upgrade_touched(min_free_gb: float = 15.0, worlds_dir: Path = VIEWER_WORLDS_DIR, jobs: int = 1) -> None:
     """Bring the tiles of bake 17 in `worlds_dir` (Mercator and polar) to this BAKE_VERSION without
     baking all of them again: those it changed are baked, the others are the same under both and are
-    just marked. Older tiles are left for `bake_all`. Safe to stop and run again."""
+    just marked (but for a `q` or the rivers' order in a rivers.json, which nothing reads: changed_since_17).
+    Older tiles are left for `bake_all`. Safe to stop and run again."""
     from concurrent.futures import ProcessPoolExecutor, as_completed
 
     problems = earth_source.prepared_sets_complete(earth_source.ground("90"), earth_source.depth())
@@ -782,7 +787,8 @@ def _relief_colours(
         [[8, 22, 48], [14, 40, 84], [34, 84, 138], [70, 132, 176], [96, 132, 84], [122, 148, 92],
          [164, 160, 104], [158, 132, 96], [136, 116, 100], [206, 204, 204], [250, 250, 252]], dtype=np.float32)  # fmt: skip
     rgb = np.stack([np.interp(elev, stops_m, stops_rgb[:, c]) for c in range(3)], axis=-1)
-    rgb = _tint_permanent_ice(rgb, elev, elev.shape[0], ice, glacier, lon2, lat2)
+    # By the land mask, not the height: thin BedMachine cover can lift a sea pixel above 0
+    rgb = _tint_permanent_ice(rgb, elev, elev.shape[0], ice, np.where(land, glacier, 0.0), lon2, lat2)
     rgb = rgb * (1.0 - lake[..., None]) + np.array(LAKE_RGB, dtype=np.float32) * lake[..., None]
     gy, gx = np.gradient(np.where(elev > 0, elev, elev * 0.15))
     shade = np.clip(1.0 + (-gx - gy) / shade_m, 0.55, 1.35)
@@ -897,11 +903,9 @@ def _tint_permanent_ice(
     rgb: np.ndarray, elev: np.ndarray, size: int, sample: IceSample | None, glacier: np.ndarray, lon2: np.ndarray, lat2: np.ndarray
 ) -> np.ndarray:
     """Whiten land that stays frozen through its summer (_frozen_land) or lies under mapped glaciers
-    (`glacier`, glacier_cover's share), whichever is more; where BedMachine covers the ground (`sample`)
+    (`glacier`, glacier_cover's share, 0 on sea), whichever is more; where BedMachine covers the ground (`sample`)
     the glaciers have no say."""
-    mapped = np.where(elev > 0.0, glacier, 0.0)
-    if sample is not None:
-        mapped = np.where(_bedmachine_covers(sample), 0.0, mapped)
+    mapped = glacier if sample is None else np.where(_bedmachine_covers(sample), 0.0, glacier)
     ice = np.maximum(_frozen_land(elev, size, sample, lon2, lat2), mapped.astype(np.float32))[..., None]
     return rgb * (1.0 - ice) + np.array(WHITE_ICE_RGB, dtype=np.float32) * ice
 
