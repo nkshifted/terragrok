@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { ICE_GLSL } from './iceShading.js';
-import { blankRockTexture } from './terrainShader.js';
+import { blankRockTexture, oneCellIceTexture } from './terrainShader.js';
 
 /**
  * GPU-Instanced 3D Wind-Swaying Grass Field (45,000+ curved blades in 1 draw call).
@@ -88,6 +88,7 @@ export function createGrassField(
       uPrecipRange: { value: new THREE.Vector2(climate.precipRange[0], climate.precipRange[1]) },
       uSnowShiftC: { value: 0.0 }, // as the terrain's
       uEarthIce: { value: 0 }, // as the terrain's: no blades on Earth's ice
+      uIceLayer: { value: oneCellIceTexture() }, // as the terrain's
       uBladeHeight: { value: BLADE_HEIGHT },
       uVScale: { value: 1.0 },
       uRingSize: { value: ringSize },
@@ -115,6 +116,7 @@ export function createGrassField(
       uniform vec2 uPrecipRange;
       uniform float uSnowShiftC;
       uniform int uEarthIce;
+      uniform sampler2D uIceLayer;
       uniform float uBladeHeight;
       uniform float uVScale;
       uniform float uRingSize;
@@ -224,7 +226,10 @@ ${ICE_GLSL}
           vigour = (1.0 - 0.55 * cold) * (1.0 - 0.45 * warmDry);
           if (uEarthIce == 1) {
             float wobble = iceEdgeWobble(fbm3(wxz * 0.008), fbm3(wxz * 0.045));
-            valid *= 1.0 - earthIceMask(cl.a, iceSummerC(tempC, cl.b), wobble);
+            float summerC = iceSummerC(tempC, cl.b);
+            float iceCode = texture2D(uIceLayer, uv).r;
+            float iceMask = earthIceMask(cl.a, iceCode, summerC, wobble);
+            valid *= 1.0 - iceMask - coldGroundSnow(cl.a, iceCode, summerC, wobble, iceMask);
           }
         } else {
           // No climate rasters: snow is taken to start high on this world's own relief

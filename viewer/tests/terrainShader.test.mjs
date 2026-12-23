@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
+import { createGrassField } from '../src/grass.js';
 import { ICE_GLSL } from '../src/iceShading.js';
-import { createTerrainMaterial, createWaterMaterial } from '../src/terrainShader.js';
+import { createTerrainMaterial, createWaterMaterial, oneCellIceTexture } from '../src/terrainShader.js';
 
 const frag = createTerrainMaterial(null, null, 1, 1, 1).fragmentShader;
 const own = frag.replace(ICE_GLSL, '');
@@ -96,4 +97,39 @@ test('the cap on a wall reads the edge and is not cut off at it', () => {
   const cap = preprocess(createTerrainMaterial(null, null, 1, 1, 1).fragmentShader, ['ICE_CAP']);
   assert.match(cap, /texture2D\(uEdge/);
   assert.doesNotMatch(cap, /\bdiscard\b/);
+});
+
+test('ground and grass read the mapped ice, and have none mapped until they are given it', () => {
+  const ground = createTerrainMaterial(null, null, 1, 1, 1);
+  const grass = createGrassField(null, null, 1, 1, 1).material;
+  for (const [mat, source] of [[ground, ground.fragmentShader], [grass, grass.vertexShader]]) {
+    assert.deepEqual([...mat.uniforms.uIceLayer.value.image.data], [0]);
+    assert.match(source, /uniform sampler2D uIceLayer;/);
+    assert.match(source, /texture2D\(uIceLayer, (vUv|uv)\)\.r/);
+    assert.match(source, /coldGroundSnow\(/);
+  }
+});
+
+test('one-cell ice textures are shared, one for each code', () => {
+  assert.equal(oneCellIceTexture(1), oneCellIceTexture(1));
+  assert.deepEqual([...oneCellIceTexture(1).image.data], [1]);
+  assert.deepEqual([...oneCellIceTexture(0).image.data], [0]);
+});
+
+test('mapped glaciers: only the steepest faces show rock, on the ice sheets as before', () => {
+  assert.match(iceBlock, /smoothstep\(0\.30, 0\.48, baseSlope\)/);
+  assert.match(iceBlock, /smoothstep\(0\.60, 0\.72, baseSlope\)/);
+});
+
+test('mapped glaciers: cold ground off them is snow on what the ice sheets keep white, and tints the ground', () => {
+  assert.match(own, /glacierMask = iceMask \+ coldSnow;/);
+  const snow = own.slice(own.indexOf('float alpineSnow'), own.indexOf('albedo = mix(albedo, snowCol, snowMask)'));
+  assert.match(snow, /coldSnow \* \(1\.0 - smoothstep\(0\.30, 0\.48, baseSlope\)\)/);
+  // Off Earth, and where there is no map, it stays 0
+  assert.match(own, /float coldSnow = 0\.0;/);
+});
+
+test('no shader here reads more textures than a phone has units for (16)', () => {
+  const source = preprocess(createTerrainMaterial(null, null, 1, 1, 1).fragmentShader, ['ICE_FRONT']);
+  assert.ok(source.match(/uniform sampler2D/g).length <= 16);
 });

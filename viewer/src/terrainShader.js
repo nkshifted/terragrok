@@ -11,6 +11,21 @@ export function blankRockTexture() {
   return blankRock;
 }
 
+const oneCellIceTextures = new Map();
+/**
+ * A 1×1 ice layer of one code (iceLayer.js), for ground whose ice is the same all over; 0 is "not
+ * mapped". Shared by all that ask for it: never dispose of one.
+ */
+export function oneCellIceTexture(code = 0) {
+  let tex = oneCellIceTextures.get(code);
+  if (!tex) {
+    tex = new THREE.DataTexture(new Uint8Array([code]), 1, 1, THREE.RedFormat, THREE.UnsignedByteType);
+    tex.needsUpdate = true;
+    oneCellIceTextures.set(code, tex);
+  }
+  return tex;
+}
+
 let blankEdge = null;
 /** A 1×1 edge map with no wall in it, for ground that has no ice front (iceFront.js). */
 export function blankEdgeTexture() {
@@ -56,6 +71,8 @@ export function createTerrainMaterial(
       // grid; set by the caller when the world has a rock map
       uRock: { value: blankRockTexture() },
       uHasRock: { value: 0 },
+      // The ice mapped on the ground (iceLayer.js), read on Earth; set by the caller
+      uIceLayer: { value: oneCellIceTexture() },
       // Where ice walls stand (iceFront.js's edge, on the height grid): r is the side (under 0.5
       // sea, over it land), g is 1 near a wall. Read only with ICE_FRONT defined
       uEdge: { value: blankEdgeTexture() },
@@ -180,6 +197,7 @@ export function createTerrainMaterial(
       uniform int uHasClimate;
       uniform sampler2D uRock;
       uniform int uHasRock;
+      uniform sampler2D uIceLayer;
 #if defined(ICE_FRONT) || defined(ICE_CAP)
       uniform sampler2D uEdge;
       uniform int uHasEdge;
@@ -465,12 +483,14 @@ ${ICE_GLSL}
 
         float desertMask = 0.0;
         float glacierMask = 0.0;
-        // Earth only (uEarthIce): warmest month, ice from the ice class, and the edge's wobble
+        // Earth only (uEarthIce): warmest month, ice from the ice class or the map, and the edge's wobble
         float summerC = 20.0;
         float iceMask = 0.0;
+        float coldSnow = 0.0; // cold ground beside mapped glaciers: snow, not ice
         float bareGroundEarth = 0.0; // ground BedMachine maps as free of ice
         float edgeWobble = 0.0;
         float iceAlpha = 1.0;
+        float iceCode = 0.0;
         vec3 grassCol = mix(warmGround, lushGround, smoothstep(0.30, 0.65, effMoist));
         if (uHasClimate == 1) {
           // True Hot Sand Desert (Sahara / Namib / Arabian ergs with subtle wind ripples!)
@@ -487,18 +507,21 @@ ${ICE_GLSL}
           float coldTundra = 1.0 - smoothstep(-1.5, 4.2, tempC);
           grassCol = mix(grassCol, mix(tundraMoss, alpineTund, midNoise), coldTundra * 0.85);
           if (uEarthIce == 1) {
-            // Earth: the ice sheets as BedMachine maps them, elsewhere where summer stays cold
+            // Earth: the ice sheets as BedMachine maps them, elsewhere the mapped glaciers or, on a
+            // tile without a map, where summer stays cold
             vec4 clI = texture2D(uClimate, vUv);
             summerC = iceSummerC(tempC, clI.b);
             edgeWobble = iceEdgeWobble(macroNoise, midNoise);
             iceAlpha = clI.a;
-            iceMask = earthIceMask(iceAlpha, summerC, edgeWobble);
+            iceCode = texture2D(uIceLayer, vUv).r;
+            iceMask = earthIceMask(iceAlpha, iceCode, summerC, edgeWobble);
             // At the water the ice class is blended with the sea's: some ice there is ice
-            if (byWall > 0.0) iceMask = max(iceMask, smoothstep(0.0, 0.1, iceCoverFromAlpha(iceAlpha)));
+            if (byWall > 0.0) iceMask = max(iceMask, smoothstep(0.0, 0.1, iceShareAt(iceAlpha, iceCode)));
 #ifdef ICE_CAP
             iceMask = max(iceMask, vRim);
 #endif
-            glacierMask = iceMask;
+            coldSnow = coldGroundSnow(iceAlpha, iceCode, summerC, edgeWobble, iceMask);
+            glacierMask = iceMask + coldSnow;
             bareGroundEarth = earthBareGround(iceAlpha, iceMask);
           } else {
             // Polar frozen ice sheet / glacier (right down to sea level!)
@@ -566,7 +589,7 @@ ${ICE_GLSL}
         rockCol *= (0.72 + 0.42 * curvAO);
         // Steep slopes on polar ice sheets expose gleaming pale-blue glacier ice + dark nunatak rock
         vec3 glacialSlope = mix(glacierIce, rockCol, smoothstep(0.28, 0.52, baseSlope));
-        rockCol = mix(rockCol, glacialSlope, glacierMask * 0.82);
+        rockCol = mix(rockCol, glacialSlope, (glacierMask - coldSnow) * 0.82); // no blue ice under plain snow
         // High-altitude rocky scree even on moderate slopes (suppressed on flat sandy deserts & glaciers)
         float screeMask = clamp(rockMask * (1.0 - desertMask * 0.45) + smoothstep(0.58, 0.82, hNorm) * 0.65 * (1.0 - desertMask * 0.6), 0.0, 1.0);
         // Granite and limestone crop out through thin soil; a young cone is bare all over
@@ -611,6 +634,10 @@ ${ICE_GLSL}
           float polarSnow = glacierMask * smoothstep(0.4, 3.5, elev);
           snowMask = max(alpineSnow, polarSnow);
           snowMask *= (1.0 - smoothstep(0.22, 0.44, baseSlope));
+          // Beside mapped glaciers cold ground stays white where the guess had ice on it: on the ice
+          // sheets' slopes, above the sea and off the lakes
+          coldSnow = coldSnow * (1.0 - smoothstep(0.30, 0.48, baseSlope)) * smoothstep(-0.3, 0.6, elev) * (1.0 - smoothstep(0.35, 0.6, lake));
+          snowMask = max(snowMask, coldSnow);
         } else {
           float snowLine = 0.62 + (macroNoise - 0.5) * 0.10 + (1.0 - moisture) * 0.06;
           snowMask = smoothstep(snowLine, snowLine + 0.13, hNorm) * (1.0 - smoothstep(0.18, 0.36, baseSlope));
@@ -628,9 +655,13 @@ ${ICE_GLSL}
           float crevFw = fwidth(crevPhase);
           // Nunataks: steep rock pokes through the ice (not the calving face)
           float cliffFace = iceCliffFace(baseSlope, elev);
-          float nunatak = smoothstep(0.30, 0.48, baseSlope) * (1.0 - cliffFace);
+          float steep = smoothstep(0.30, 0.48, baseSlope) * (1.0 - cliffFace);
+          float nunatak = steep;
+          // Mountains are drawn steeper than they are, and the glacier outlines leave the rock out
+          // already: only the very steepest ice shows it
+          if (isInventory(iceAlpha, iceCode) > 0.5) nunatak = smoothstep(0.60, 0.72, baseSlope) * (1.0 - cliffFace);
 #ifdef ICE_CAP
-          if (vRim > 0.0) nunatak = 0.0; // the broken edge is steep too, but it is ice
+          if (vRim > 0.0) steep = nunatak = 0.0; // the broken edge is steep too, but it is ice
 #endif
           // The surface's noise only where there is ice (most of Earth has none)
           if (iceMask > 0.001) {
@@ -644,11 +675,12 @@ ${ICE_GLSL}
           // Moraine is on land and outside full ice: the sea and the ice interior skip its taps
           if (elev > 0.5 && iceMask < 0.99) {
             float bandPos;
-            float moraine = moraineAmount(uClimate, vUv, 1.0 / uWorldSpan, iceMask, iceAlpha,
-                                          summerC, edgeWobble, elev, bandPos);
+            float moraine = moraineAmount(uClimate, uIceLayer, vUv, 1.0 / uWorldSpan, iceMask, iceAlpha,
+                                          iceCode, summerC, edgeWobble, elev, bandPos);
+            moraine *= 1.0 - coldSnow; // where the ground is under snow, so is the rubble
             if (moraine > 0.01) {
               float flowAmt = smoothstep(0.004, 0.03, length(baseN.xz));
-              albedo = mix(albedo, moraineColor(vWorldPos.xz, bandPos, flowAmt), moraine * (1.0 - nunatak * 0.5));
+              albedo = mix(albedo, moraineColor(vWorldPos.xz, bandPos, flowAmt), moraine * (1.0 - steep * 0.5));
             }
           }
         }

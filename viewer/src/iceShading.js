@@ -1,5 +1,6 @@
 // Ice class carried in the climate raster's alpha (see experiments/chart.py pack_climate):
 // 255 = no BedMachine coverage, otherwise 254 - round(254 * ice/cover) (254 bare, 0 all ice).
+// The glaciers mapped outside it come in a layer of their own (iceLayer.js says what its codes mean).
 // Pure: no three.js, no DOM.
 
 /** Ice fraction 0..1 from a 0..255 alpha, or null where BedMachine does not cover the point. */
@@ -34,12 +35,43 @@ float iceEdgeWobble(float macroNoise, float midNoise) {
   return (macroNoise - 0.5) * 1.4 + (midNoise - 0.5) * 0.6;
 }
 
-// 0..1 ice. Where BedMachine covers the point, its ice fraction (the edge nudged by the wobble);
-// elsewhere (Svalbard, Arctic Canada, Iceland, Patagonia...) ice wherever summer stays below ~4 C
-float earthIceMask(float alpha01, float summerC, float wobble) {
+// Takes the ice layer's 0..1 code (iceLayer.js), returns -1.0 for "not mapped"
+float iceShareOfCode(float code01) {
+  float code = code01 * 255.0;
+  if (code < 0.5) return -1.0;
+  return clamp((code - 1.0) / 254.0, 0.0, 1.0);
+}
+
+// 0..1 share of ice from whichever knows, the climate's alpha first; -1.0 where neither does
+float iceShareAt(float alpha01, float code01) {
   float cover = iceCoverFromAlpha(alpha01);
-  if (cover < 0.0) return 1.0 - smoothstep(3.7, 4.3, summerC + wobble);
-  return smoothstep(0.38, 0.62, cover + wobble * 0.22);
+  if (cover < 0.0) return iceShareOfCode(code01);
+  return cover;
+}
+
+// 1.0 where the glacier inventory answers: the tile is mapped, and BedMachine does not cover the point
+float isInventory(float alpha01, float code01) {
+  if (iceCoverFromAlpha(alpha01) >= 0.0) return 0.0;
+  if (iceShareOfCode(code01) < 0.0) return 0.0;
+  return 1.0;
+}
+
+// 0..1 ice. Where BedMachine covers the point, its ice fraction (the edge nudged by the wobble);
+// elsewhere the mapped glaciers' (nudged less, or a narrow tongue would break up); on a tile
+// without a map, ice wherever summer stays below ~4 C
+float earthIceMask(float alpha01, float code01, float summerC, float wobble) {
+  float cover = iceCoverFromAlpha(alpha01);
+  if (cover >= 0.0) return smoothstep(0.38, 0.62, cover + wobble * 0.22);
+  float share = iceShareOfCode(code01);
+  if (share >= 0.0) return smoothstep(0.38, 0.62, share + wobble * 0.05);
+  return 1.0 - smoothstep(3.7, 4.3, summerC + wobble);
+}
+
+// 0..1 ground that the guess by summer warmth whitens and the inventory calls free of ice: it is
+// drawn as plain snow. 0 where the inventory does not answer.
+float coldGroundSnow(float alpha01, float code01, float summerC, float wobble, float iceMask) {
+  if (isInventory(alpha01, code01) < 0.5) return 0.0;
+  return (1.0 - smoothstep(3.7, 4.3, summerC + wobble)) * (1.0 - iceMask);
 }
 
 // 0..1 how much BedMachine says the ground here is free of ice: rock (nunataks, dry valleys, the
@@ -108,12 +140,15 @@ vec3 iceSurfaceColor(vec3 wp, vec3 fw, float crevPhase, float crevFw, vec3 n, fl
 
 // 0..1 moraine: a band of rubble just outside the ice, on land. Where BedMachine covers the
 // point, "just outside" is ice within ~3 climate texels (eight taps of the raster around uv;
-// uvPerM converts world units to uv); elsewhere a band of summer warmth above the ice's.
+// uvPerM converts world units to uv); by mapped glaciers it is nearer, in taps of the ice layer;
+// without a map, a band of summer warmth above the ice's.
 // bandPos (out): 0 at the ice, 1 at the band's outer edge.
-float moraineAmount(sampler2D clim, vec2 uv, float uvPerM, float iceHere, float alpha01,
-                    float summerC, float wobble, float elev, out float bandPos) {
+float moraineAmount(sampler2D clim, sampler2D iceLayer, vec2 uv, float uvPerM, float iceHere,
+                    float alpha01, float code01, float summerC, float wobble, float elev,
+                    out float bandPos) {
   float land = smoothstep(0.5, 2.0, elev);
-  if (iceCoverFromAlpha(alpha01) < 0.0) {
+  bool mapped = isInventory(alpha01, code01) > 0.5;
+  if (!mapped && iceCoverFromAlpha(alpha01) < 0.0) {
     float sW = summerC + wobble;
     bandPos = clamp((sW - 3.9) / 1.4, 0.0, 1.0);
     return smoothstep(3.9, 4.25, sW) * (1.0 - smoothstep(4.4, 5.3, sW)) * land;
@@ -121,8 +156,9 @@ float moraineAmount(sampler2D clim, vec2 uv, float uvPerM, float iceHere, float 
   float near = 0.0;
   for (int k = 0; k < 8; k++) {
     float ang = float(k) * 0.785398 + (k >= 4 ? 0.392699 : 0.0);
-    float r = (k >= 4 ? 28.0 : 14.0) * uvPerM;
-    float c = iceCoverFromAlpha(texture2D(clim, uv + r * vec2(cos(ang), sin(ang))).a);
+    float r = (mapped ? (k >= 4 ? 12.0 : 6.0) : (k >= 4 ? 28.0 : 14.0)) * uvPerM;
+    vec2 at = uv + r * vec2(cos(ang), sin(ang));
+    float c = mapped ? iceShareOfCode(texture2D(iceLayer, at).r) : iceCoverFromAlpha(texture2D(clim, at).a);
     near += max(c, 0.0) * (k >= 4 ? 0.6 : 1.0);
   }
   near /= 6.4;
