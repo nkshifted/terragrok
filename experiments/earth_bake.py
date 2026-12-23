@@ -13,6 +13,7 @@ Sources (the climate is fetched on demand and cached under out/earth_cache/):
              under out/closeup_pieces/ and read by earth_source.py (land and sea come from there);
              BedMachine for Greenland and Antarctica (earth_ice.py)
   water      HydroRIVERS and HydroLAKES (see earth_hydro.py)
+  glaciers   the Randolph Glacier Inventory 7.0, outside BedMachine (earth_glaciers.py)
   climate    CHELSA V2.1 climatologies 1981-2010, bio1 / bio4 / bio12: https://chelsa-climate.org
 
 What every Earth tile must share, for the same reason chart tiles do (see AGENTS.md): the grid,
@@ -48,7 +49,8 @@ import earth_ice  # noqa: E402
 import earth_source
 from earth_frame import MercatorFrame, PolarFrame, TileFrame  # noqa: E402
 from earth_polar import POLAR_GRID, POLE_TILE, PROJ_M_PER_UNIT, ground_m_per_unit, lonlat_to_xz, xz_to_lonlat  # noqa: E402
-from earth_hydro import carve_block, network_reach_px, network_rivers, real_lakes, seeded_lakes  # noqa: E402
+from earth_glaciers import load_shares  # noqa: E402
+from earth_hydro import _hits, carve_block, load_map_rivers, network_reach_px, network_rivers, real_lakes, seeded_lakes  # noqa: E402
 from earth_ice import RELIEF_K_MAX, RELIEF_TARGET, IceSample, apply_ice, base_exaggeration, ice_at, ice_tiles  # noqa: E402
 from river_carve import carve_channels  # noqa: E402
 from paths import OUT_DIR, VIEWER_WORLDS_DIR  # noqa: E402
@@ -71,35 +73,11 @@ MAX_SLOPE_DEG = 72.0
 MANIFEST_NAME = "earth_manifest.json"
 # Raised whenever a change here or in the steps a tile goes through alters what is baked. A tile
 # of an older version is baked again by the next run, so a planet is never left half and half.
-BAKE_VERSION = 17  # 11: flat sea from the old source's coarse soundings (since removed), rivers stamped segment by segment; 12: those stamps rounded alike in every tile; 13: river slopes, climate and refinement alike in neighbouring tiles; 14: rivers and lakes cut before the desert dunes, which keep away from them; lake strips too thin to draw left to the river; 15: ground, sea and land from the Copernicus and GEBCO chunk sets, the sea floor's whole depth, heights packed over a wider range; 16: no river where its line runs between two visits to one lake (over an island or a headland); 17: slopes relaxed pixel by pixel, not by a test over the whole window; no river cut where the ice lasts; ground never read finer than a source pixel (near the poles)
+BAKE_VERSION = 18  # 11: flat sea from the old source's coarse soundings (since removed), rivers stamped segment by segment; 12: those stamps rounded alike in every tile; 13: river slopes, climate and refinement alike in neighbouring tiles; 14: rivers and lakes cut before the desert dunes, which keep away from them; lake strips too thin to draw left to the river; 15: ground, sea and land from the Copernicus and GEBCO chunk sets, the sea floor's whole depth, heights packed over a wider range; 16: no river where its line runs between two visits to one lake (over an island or a headland); 17: slopes relaxed pixel by pixel, not by a test over the whole window; no river cut where the ice lasts; ground never read finer than a source pixel (near the poles); 18: mapped mountain glaciers: an ice file for the tiles that have them, no river on them, and rivers that start at their edge
 # The map tile's height file spans the deepest trench (-10935 m is -547 here) to above the highest
 # ice (448): 1/64 m a step. Close-ups pack with tile_pack's own, narrower range.
 MAP_HEIGHT_OFFSET = -576.0
 MAP_HEIGHT_STEP = 1.0 / 64.0
-
-
-def _relax_as_bake16(elev: np.ndarray, cell_size_m: float) -> np.ndarray:
-    """stage2_server._relax_angle_of_repose as it was up to bake 16, to tell which tiles the change
-    touched: every excess gave way, however small, but only while some pixel of the window was
-    more than 0.25 over."""
-    out = elev.astype(np.float32, copy=True)
-    limit = float(np.tan(np.deg2rad(MAX_SLOPE_DEG)) * cell_size_m)
-    for _ in range(6):
-        p = np.pad(out, 1, mode="edge")
-        low = np.minimum(np.minimum(p[:-2, 1:-1], p[2:, 1:-1]), np.minimum(p[1:-1, :-2], p[1:-1, 2:]))
-        excess = np.maximum(out - np.maximum(low + limit, 0.0), 0.0)
-        land = out > 0.0
-        if not (excess[land] > 0.25).any():
-            break
-        out = np.where(land, out - excess * 0.42, out)
-        c = out[1:-1, 1:-1]
-        low = np.minimum(np.minimum(out[:-2, :-2], out[:-2, 2:]), np.minimum(out[2:, :-2], out[2:, 2:]))
-        excess = np.maximum(c - np.maximum(low + limit * 1.4142135, 0.0), 0.0)
-        out[1:-1, 1:-1] = np.where(land[1:-1, 1:-1], c - excess * 0.28, c)
-    return out
-
-
-FINEST_SOURCE_M = 100.0  # a GLO-90 pixel is at most 95 m across either way, at any latitude: wider pixels read as before
 
 
 def frame_of(earth: dict) -> TileFrame:
@@ -107,36 +85,31 @@ def frame_of(earth: dict) -> TileFrame:
     return PolarFrame(earth["polar"], earth["pi"], earth["pj"]) if "polar" in earth else MercatorFrame(earth["gi"], earth["gj"])
 
 
-def changed_since_16(frame: TileFrame, n: int = TILE_PX, margin: int = MARGIN_PX) -> bool:
-    """May bake 17 draw this tile differently from bake 16? It changed the slope relaxation, and
-    where a river meets lasting ice, and the ground where a pixel is finer than the source's. Errs
-    toward yes."""
-    from earth_hydro import CARVE_MAX_ICE, _hits, load_rivers
-    from stage2_server import _relax_angle_of_repose
-
-    elev_m, src_land = read_ground(frame, n, margin)
-    ice = frame.ice(n, margin)
-    if ice is not None and (np.nan_to_num(ice.ice, nan=0.0) >= CARVE_MAX_ICE).any() and len(_hits(load_rivers()["bbox"], frame.bounds(n, margin))):
+def changed_since_17(frame: TileFrame, n: int = TILE_PX, margin: int = MARGIN_PX) -> bool:
+    """May bake 18 draw this tile differently from bake 17? It does where the padded tile has any
+    mapped glacier, or a river that the glaciers change (load_map_rivers). The glacier is taken before
+    it is cut to land, lakes and BedMachine's ground, so this errs toward yes."""
+    bounds = frame.bounds(n, margin)
+    if len(_hits(load_map_rivers()["changed_bbox"], bounds)):
         return True
-    elev_m, ice_land = apply_ice(elev_m, ice)
-    _, lat2 = frame.lonlat(n, margin)
-    if frame.footprint_m(n, lat2).min() < FINEST_SOURCE_M:
-        old_m, old_land = read_ground(frame, n, margin, min_px=False)
-        if not (np.array_equal(src_land, old_land) and np.array_equal(elev_m, apply_ice(old_m, ice)[0])):
-            return True
-    elev = to_world_heights(elev_m, final_land(src_land, ice, ice_land), relief=frame.relief(ice, n, margin, V_SCALE))
-    now = _relax_angle_of_repose(elev, cell_size_m=WORLD_SPAN_M / n, max_slope_deg=MAX_SLOPE_DEG, iterations=6)
-    return not np.array_equal(now, _relax_as_bake16(elev, WORLD_SPAN_M / n))
+    shares = load_shares()
+    lon2, lat2 = frame.lonlat(n, margin)
+    foot2 = frame.footprint_m(n, lat2)
+    if not shares.any_in(bounds, float(foot2.max())):
+        return False
+    # In bands of rows, to stop at the first ice: reading a whole tile takes seconds
+    bands = (slice(r, r + 128) for r in range(0, len(lat2), 128))
+    return any(shares.at(lon2[b], lat2[b], foot2[b]).any() for b in bands)
 
 
 def _upgrade_tile(path: Path, worlds_dir: Path, min_free_gb: float) -> str:
-    """Bake or mark one tile of bake 16: "baked", "marked", or what stopped it."""
+    """Bake or mark one tile of bake 17: "baked", "marked", or what stopped it."""
     import shutil
 
     meta = json.loads(path.read_text())
     frame = frame_of(meta["earth"])
     try:
-        if changed_since_16(frame):
+        if changed_since_17(frame):
             free_gb = shutil.disk_usage(worlds_dir).free / 1e9
             if free_gb < min_free_gb:
                 return f"{path.stem}: {free_gb:.1f} GB free is under --min-free-gb {min_free_gb}"
@@ -150,7 +123,7 @@ def _upgrade_tile(path: Path, worlds_dir: Path, min_free_gb: float) -> str:
 
 
 def upgrade_touched(min_free_gb: float = 15.0, worlds_dir: Path = VIEWER_WORLDS_DIR, jobs: int = 1) -> None:
-    """Bring the tiles of bake 16 in `worlds_dir` (Mercator and polar) to this BAKE_VERSION without
+    """Bring the tiles of bake 17 in `worlds_dir` (Mercator and polar) to this BAKE_VERSION without
     baking all of them again: those it changed are baked, the others are the same under both and are
     just marked. Older tiles are left for `bake_all`. Safe to stop and run again."""
     from concurrent.futures import ProcessPoolExecutor, as_completed
@@ -158,16 +131,20 @@ def upgrade_touched(min_free_gb: float = 15.0, worlds_dir: Path = VIEWER_WORLDS_
     problems = earth_source.prepared_sets_complete(earth_source.ground("90"), earth_source.depth())
     if problems:
         raise SystemExit("the prepared sets are not complete, nothing baked:\n  " + "\n  ".join(problems))
+    # Once here, before the workers: they find the rivers' cache built, and without the glacier
+    # outlines the run stops now
+    load_shares()
+    load_map_rivers()
     todo, older = [], 0
     for path in sorted(worlds_dir.glob("earth_*x*_y*.json")):
         if path.name.count(".") != 1:
             continue  # the tile's rivers / lakes files
         bake = (json.loads(path.read_text()).get("earth") or {}).get("bake")
-        if bake == 16:
+        if bake == 17:
             todo.append(path)
-        elif bake is not None and bake < 16:
+        elif bake is not None and bake < 17:
             older += 1
-    print(f"{len(todo)} tiles of bake 16 to look at, {older} older ones left for --all", flush=True)
+    print(f"{len(todo)} tiles of bake 17 to look at, {older} older ones left for --all", flush=True)
     counts, failures = {"baked": 0, "marked": 0}, []
     with ProcessPoolExecutor(jobs) as pool:
         for k, fut in enumerate(as_completed([pool.submit(_upgrade_tile, p, worlds_dir, min_free_gb) for p in todo]), 1):
@@ -187,13 +164,13 @@ def upgrade_touched(min_free_gb: float = 15.0, worlds_dir: Path = VIEWER_WORLDS_
 SEA_MIN_DEPTH = 0.2  # world metres
 
 
-def read_ground(frame: TileFrame, n: int = TILE_PX, margin: int = MARGIN_PX, min_px: bool = True) -> tuple[np.ndarray, np.ndarray]:
+def read_ground(frame: TileFrame, n: int = TILE_PX, margin: int = MARGIN_PX) -> tuple[np.ndarray, np.ndarray]:
     """`(elev_m float32, land bool)` at the tile's samples plus `margin` around, from the prepared
     ground and depth sets (earth_source.sample): each sample averages the ground under its own
     pixel, so the source's resolution never shows through, and land is decided there, not by height."""
     lon2, lat2 = frame.lonlat(n, margin)
     foot2 = frame.footprint_m(n, lat2)
-    elev, land = earth_source.sample(lon2.ravel(), lat2.ravel(), foot2.ravel(), earth_source.ground("90"), earth_source.depth(), min_px=min_px)
+    elev, land = earth_source.sample(lon2.ravel(), lat2.ravel(), foot2.ravel(), earth_source.ground("90"), earth_source.depth())
     return elev.reshape(lon2.shape), land.reshape(lon2.shape)
 
 
@@ -203,6 +180,45 @@ def final_land(land: np.ndarray, ice: IceSample | None, ice_land: np.ndarray | N
     if ice is None or ice_land is None:
         return land
     return (land & ~(ice.ocean >= 0.5)) | ice_land
+
+
+ICE_PX = 1024  # the ice file's samples a side: the resolution the ground around the player is drawn at
+
+
+def glacier_on_tile(frame: TileFrame, n: int, margin: int, land: np.ndarray, lake: np.ndarray, ice: IceSample | None) -> np.ndarray | None:
+    """The mapped glaciers' share (0..1) of each padded pixel, or None when they have none of the tile.
+    The outlines are from about 2000, older than the ground: sea (`land` False) and mapped lakes
+    (`lake`) keep their place. Where BedMachine covers the ground (`ice`) its answer stands, ice or
+    not. All of it per pixel, so neighbours agree."""
+    shares = load_shares()
+    lon2, lat2 = frame.lonlat(n, margin)
+    foot2 = frame.footprint_m(n, lat2)
+    if not shares.any_in(frame.bounds(n, margin), float(foot2.max())):
+        return None
+    free = land & ~lake
+    if ice is not None:
+        free = free & ~_bedmachine_covers(ice)
+    out = np.zeros(land.shape, dtype=np.float32)
+    out[free] = shares.at(lon2[free], lat2[free], foot2[free])
+    return out if out.any() else None
+
+
+def _bedmachine_covers(ice: IceSample) -> np.ndarray:
+    """Where BedMachine decides what is ice, and the glacier outlines do not (NaN: it does not speak)."""
+    return np.nan_to_num(ice.cover, nan=0.0) >= 0.5
+
+
+def ice_codes(glacier: np.ndarray | None, ice: IceSample | None, n_out: int = ICE_PX) -> np.ndarray | None:
+    """The ice file's bytes, (n_out, n_out, 1), from the tile's own pixels (no margin; a whole number of
+    them to a sample a side): the mean share of ice, BedMachine's where it covers the ground and the
+    glaciers' elsewhere, as 1 (none) to 255 (all ice). 0 is never written: the explorer reads it as
+    "not mapped". None, for no file, when the tile has no glacier: the climate raster has the ice sheets."""
+    if glacier is None or not glacier.any():
+        return None
+    share = glacier if ice is None else np.where(_bedmachine_covers(ice), np.nan_to_num(ice.ice, nan=0.0), glacier)
+    k = share.shape[0] // n_out
+    mean = share.reshape(n_out, k, n_out, k).mean(axis=(1, 3), dtype=np.float64)
+    return (1 + np.rint(np.clip(mean, 0.0, 1.0) * 254.0)).astype(np.uint8)[..., None]
 
 
 def candidate_tiles(ground_tiles: Iterable[str]) -> np.ndarray:
@@ -408,8 +424,13 @@ def bake_tile(frame: TileFrame, n: int = TILE_PX, worlds_dir: Path = VIEWER_WORL
         elev, frame, n, margin, v_scale=V_SCALE, ice=None if ice is None else ice.ice, relief_at=lambda lon, lat: frame.relief_at(lon, lat, V_SCALE),
         inland_lake=earth_source.lake_is_inland,
     )
-    courses, rivers_data = network_rivers(elev, lake_pad, level_pad, frame, n, margin, world_m_per_px, ice=None if ice is None else ice.ice)
-    elev, wet = carve_channels(elev, courses, world_m_per_px, blocked=carve_block(lake_pad, None if ice is None else ice.ice))
+    # After the lakes, which win over the glaciers (and lose to BedMachine's ice, above)
+    glacier = glacier_on_tile(frame, n, margin, land, lake_pad, ice)
+    ice_pad = None if ice is None else ice.ice
+    if glacier is not None:
+        ice_pad = glacier if ice_pad is None else np.fmax(glacier, ice_pad)
+    courses, rivers_data = network_rivers(elev, lake_pad, level_pad, frame, n, margin, world_m_per_px, ice=ice_pad)
+    elev, wet = carve_channels(elev, courses, world_m_per_px, blocked=carve_block(lake_pad, ice_pad))
 
     # The refinement smooths ground colder than -2.5 C into snowfields, which suits invented
     # terrain; real ice is already in the heights, and smoothing it flattens every high summit
@@ -439,6 +460,10 @@ def bake_tile(frame: TileFrame, n: int = TILE_PX, worlds_dir: Path = VIEWER_WORL
         # shelves. Finite only: a NaN would pack as full ice
         ice_cover = np.nan_to_num(np.ascontiguousarray(ice.cover[crop, crop]), nan=0.0)
         ice_frac = np.nan_to_num(np.ascontiguousarray(ice.ice[crop, crop]), nan=0.0)
+    ice_u8 = None
+    if glacier is not None:
+        ice_core = None if ice is None else IceSample(**{k: v[crop, crop] for k, v in vars(ice).items()})
+        ice_u8 = ice_codes(glacier[crop, crop], ice_core, min(ICE_PX, n // 2))
 
     hydro_prof = compute_biome_hydrology_profile(carved, temp_c, precip_mm, (n / 512.0) ** 2)
     lak_u8, lakes_data, lake_grid = tile_lakes(
@@ -447,7 +472,7 @@ def bake_tile(frame: TileFrame, n: int = TILE_PX, worlds_dir: Path = VIEWER_WORL
     carved, _salt = dry_landlocked_basins(carved, lak_u8)
     return _write_tile(
         frame, n, worlds_dir, carved, riv_u8, lak_u8, lakes_data, lake_grid, rivers_data,
-        temp_c, precip_mm, t_season, ice_frac, ice_cover, hydro_prof, t0, t_elev,
+        temp_c, precip_mm, t_season, ice_frac, ice_cover, ice_u8, hydro_prof, t0, t_elev,
     )
 
 
@@ -469,7 +494,7 @@ def _bake_flat_sea(frame: TileFrame, n: int, worlds_dir: Path, t0: float) -> dic
     none = np.zeros((n, n), dtype=bool)
     lak_u8, lakes_data, lake_grid = tile_lakes(carved, none, np.zeros((n, n), np.float32), none, carved)
     riv_u8 = np.zeros((n, n), dtype=np.uint8)
-    return _write_tile(frame, n, worlds_dir, carved, riv_u8, lak_u8, lakes_data, lake_grid, [], temp_c, precip_mm, t_season, None, None, hydro_prof, t0, 0.0)
+    return _write_tile(frame, n, worlds_dir, carved, riv_u8, lak_u8, lakes_data, lake_grid, [], temp_c, precip_mm, t_season, None, None, None, hydro_prof, t0, 0.0)
 
 
 def _write_tile(
@@ -487,11 +512,13 @@ def _write_tile(
     t_season: np.ndarray,
     ice_frac: np.ndarray | None,
     ice_cover: np.ndarray | None,
+    ice_u8: np.ndarray | None,
     hydro_prof: dict,
     t0: float,
     t_elev: float,
 ) -> dict:
-    """The tile's masks, packed rasters, rivers, lakes and meta, from its finished heights."""
+    """The tile's masks, packed rasters, rivers, lakes and meta, from its finished heights. `ice_u8`:
+    its ice file (ice_codes), or None for none, and then an earlier bake's is taken away."""
     from chart import CLIMATE_PRECIP_RANGE, CLIMATE_TEMP_RANGE, CLIMATE_VERSION, pack_climate
     from export_viewer_worlds import compute_curvature_ao, find_landmarks
 
@@ -515,6 +542,10 @@ def _write_tile(
     (worlds_dir / f"{world_id}.climate.u8z").write_bytes(pack_planes(clim_rgba))
     (worlds_dir / f"{world_id}.height.u16z").write_bytes(pack_heights(carved, MAP_HEIGHT_OFFSET, MAP_HEIGHT_STEP))
     (worlds_dir / f"{world_id}.masks.u8z").write_bytes(pack_planes(masks.astype(np.uint8)))
+    if ice_u8 is None:
+        (worlds_dir / f"{world_id}.ice.u8z").unlink(missing_ok=True)
+    else:
+        (worlds_dir / f"{world_id}.ice.u8z").write_bytes(pack_planes(ice_u8))
     for old in ("climate.u8", "height.f32", "masks.u8"):  # an earlier, unpacked bake of this tile
         (worlds_dir / f"{world_id}.{old}").unlink(missing_ok=True)
     (worlds_dir / f"{world_id}.rivers.json").write_text(json.dumps(rivers_data))
@@ -529,6 +560,7 @@ def _write_tile(
         "subtitle": f"{hydro_prof['biome']} ({hydro_prof['mean_t']:.0f}°C, {hydro_prof['mean_p']:.0f}mm) · real terrain, {m_per_px:.0f} m/px",
         "size": n,
         "climateSize": climate_n,
+        **({} if ice_u8 is None else {"iceSize": ice_u8.shape[0]}),
         "lakeGridSize": lake_grid,
         "resolution": f"{n // 1024}K",
         "biome": hydro_prof["biome"],
@@ -718,17 +750,25 @@ def write_overview(worlds_dir: Path = VIEWER_WORLDS_DIR, size: int = 4096) -> Pa
 
     lat2 = np.broadcast_to(lats[:, None], (size, size))
     lon2 = np.broadcast_to(lons[None, :], (size, size))
-    out = _relief_colours(elev, final_land(src_land, ice, ice_land), _lake_coverage(size), ice, lon2, lat2, 900.0 * 2048.0 / size)
+    glacier = glacier_cover(lon2, lat2, lambda x, y: (x / size * 360.0 - 180.0, np.degrees(np.arctan(np.sinh(np.pi * (1.0 - 2.0 * y / size))))))
+    out = _relief_colours(elev, final_land(src_land, ice, ice_land), _lake_coverage(size), ice, glacier, lon2, lat2, 900.0 * 2048.0 / size)
     dest = worlds_dir / "earth_overview.jpg"
     Image.fromarray(out).save(dest, quality=86)
     return dest
 
 
 def _relief_colours(
-    elev: np.ndarray, land: np.ndarray, lake: np.ndarray, ice: IceSample | None, lon2: np.ndarray, lat2: np.ndarray, shade_m: float
+    elev: np.ndarray,
+    land: np.ndarray,
+    lake: np.ndarray,
+    ice: IceSample | None,
+    glacier: np.ndarray,
+    lon2: np.ndarray,
+    lat2: np.ndarray,
+    shade_m: float,
 ) -> np.ndarray:
     """An overview's shaded relief (uint8 RGB) from its heights (metres, BedMachine applied), land,
-    lake cover (0..1) and the lon/lat of each pixel. `shade_m` is the height step across a pixel
+    lake cover and glacier cover (0..1) and the lon/lat of each pixel. `shade_m` is the height step across a pixel
     that shades it fully (scale it with the ground a pixel spans, so relief looks alike at any size)."""
     # Land below sea level (a dry basin) is land, not the sea its height suggests; and land under a
     # metre sits at the tint's green stop, not between it and the sea's blue
@@ -742,7 +782,7 @@ def _relief_colours(
         [[8, 22, 48], [14, 40, 84], [34, 84, 138], [70, 132, 176], [96, 132, 84], [122, 148, 92],
          [164, 160, 104], [158, 132, 96], [136, 116, 100], [206, 204, 204], [250, 250, 252]], dtype=np.float32)  # fmt: skip
     rgb = np.stack([np.interp(elev, stops_m, stops_rgb[:, c]) for c in range(3)], axis=-1)
-    rgb = _tint_permanent_ice(rgb, elev, elev.shape[0], ice, lon2, lat2)
+    rgb = _tint_permanent_ice(rgb, elev, elev.shape[0], ice, glacier, lon2, lat2)
     rgb = rgb * (1.0 - lake[..., None]) + np.array(LAKE_RGB, dtype=np.float32) * lake[..., None]
     gy, gx = np.gradient(np.where(elev > 0, elev, elev * 0.15))
     shade = np.clip(1.0 + (-gx - gy) / shade_m, 0.55, 1.35)
@@ -778,7 +818,8 @@ def write_polar_overview(pole: str, worlds_dir: Path = VIEWER_WORLDS_DIR, size: 
     lake = _polar_lake_coverage(pole, size, half)
     # The shading's full step scales with the ground a pixel spans, as write_overview's does
     shade_m = 900.0 * 2048.0 * (PROJ_M_PER_UNIT * px_units) / EARTH_CIRCUMFERENCE_M
-    out = _relief_colours(elev, final_land(src_land, ice, ice_land), lake, ice, lon2, lat2, shade_m)
+    glacier = glacier_cover(lon2, lat2, lambda x, y: xz_to_lonlat(pole, (x / size * 2.0 - 1.0) * half, (y / size * 2.0 - 1.0) * half))
+    out = _relief_colours(elev, final_land(src_land, ice, ice_land), lake, ice, glacier, lon2, lat2, shade_m)
     dest = worlds_dir / f"earth_overview_{pole}.jpg"
     dest.parent.mkdir(parents=True, exist_ok=True)
     Image.fromarray(out).save(dest, quality=86)
@@ -831,15 +872,47 @@ def _lake_coverage(size: int) -> np.ndarray:
     return (np.asarray(img, dtype=np.float32) / 255.0).reshape(size, 2, size, 2).mean(axis=(1, 3))
 
 
+def glacier_cover(lon2: np.ndarray, lat2: np.ndarray, lonlat_at: Callable[[np.ndarray, np.ndarray], tuple[np.ndarray, np.ndarray]]) -> np.ndarray:
+    """The mapped glaciers' share of each pixel of an overview, the mean of 8 x 8 points spread over it.
+    `lon2` / `lat2` are the pixels' centres, and `lonlat_at(x, y)` the lon/lat of points in pixels
+    from the map's top left corner. Only pixels near ice are read, some rows at a time: one kilometre
+    points all over the globe would be a billion."""
+    shares = load_shares()
+    # Degree squares with ice in or beside them: a pixel is under 2 degrees wide, so its box is in these
+    near = np.array([[shares.any_in((w - 1.0, s - 1.0, w + 2.0, s + 2.0)) for w in range(-180, 180)] for s in range(-90, 90)])
+    near = near[np.clip(np.floor(lat2 + 90.0).astype(int), 0, 179), np.floor(lon2 + 180.0).astype(int) % 360]
+    points = (np.arange(8) + 0.5) / 8.0
+    out = np.zeros(lon2.shape, dtype=np.float32)
+    for r0 in range(0, len(out), 16):
+        r, c = np.nonzero(near[r0 : r0 + 16])
+        lon, lat = lonlat_at(c[:, None, None] + points[None, None, :], r[:, None, None] + r0 + points[None, :, None])
+        out[r + r0, c] = shares.at(lon, lat).mean(axis=(1, 2))
+    return out
+
+
+WHITE_ICE_RGB = (236.0, 242.0, 248.0)
+
+
 def _tint_permanent_ice(
-    rgb: np.ndarray, elev: np.ndarray, size: int, sample: IceSample | None, lon2: np.ndarray, lat2: np.ndarray
+    rgb: np.ndarray, elev: np.ndarray, size: int, sample: IceSample | None, glacier: np.ndarray, lon2: np.ndarray, lat2: np.ndarray
 ) -> np.ndarray:
-    """Whiten land that stays frozen through its summer (ice sheets, ice caps and shelves).
+    """Whiten land that stays frozen through its summer (_frozen_land) or lies under mapped glaciers
+    (`glacier`, glacier_cover's share), whichever is more; where BedMachine covers the ground (`sample`)
+    the glaciers have no say."""
+    mapped = np.where(elev > 0.0, glacier, 0.0)
+    if sample is not None:
+        mapped = np.where(_bedmachine_covers(sample), 0.0, mapped)
+    ice = np.maximum(_frozen_land(elev, size, sample, lon2, lat2), mapped.astype(np.float32))[..., None]
+    return rgb * (1.0 - ice) + np.array(WHITE_ICE_RGB, dtype=np.float32) * ice
+
+
+def _frozen_land(elev: np.ndarray, size: int, sample: IceSample | None, lon2: np.ndarray, lat2: np.ndarray) -> np.ndarray:
+    """How white (0..1) the summer's cold makes each pixel: ice sheets, ice caps and shelves.
     Height alone cannot show them: Greenland's ice is no higher than the Rockies. `lon2` / `lat2`
-    place each pixel. Needs the local CHELSA files; without them the map is left as it is."""
+    place each pixel. Needs the local CHELSA files; without them it is 0 everywhere."""
     files = {k: CACHE_DIR / "chelsa" / CHELSA_URL.format(name=k).rsplit("/", 1)[1] for k in ("bio1", "bio4")}
     if not all(p.exists() for p in files.values()):
-        return rgb
+        return np.zeros(elev.shape, dtype=np.float32)
     import rasterio
     from rasterio.enums import Resampling
 
@@ -870,8 +943,7 @@ def _tint_permanent_ice(
     if sample is not None:
         cover = np.nan_to_num(sample.cover, nan=0.0)
         frozen = np.where(cover >= 0.5, np.nan_to_num(sample.ice, nan=0.0) >= 0.5, frozen)
-    ice = gaussian_filter(frozen.astype(np.float32), sigma=1.2 * size / 2048.0)[..., None]
-    return rgb * (1.0 - ice) + np.array([236.0, 242.0, 248.0], dtype=np.float32) * ice
+    return gaussian_filter(frozen.astype(np.float32), sigma=1.2 * size / 2048.0)
 
 
 def _is_baked(wid: str, worlds_dir: Path = VIEWER_WORLDS_DIR) -> bool:
@@ -1017,7 +1089,7 @@ def main() -> None:
     ap.add_argument("--tile", help="gi,gj of the tile to bake")
     ap.add_argument("--ring", type=int, default=0, help="also bake this many rings of tiles around it")
     ap.add_argument("--force", action="store_true", help="re-bake tiles that already exist (also with --polar)")
-    ap.add_argument("--upgrade", action="store_true", help="bring the bake 16 tiles of --worlds, Mercator and polar, to this bake: re-bake only those it changed and mark the rest as current; older tiles are left for --all")
+    ap.add_argument("--upgrade", action="store_true", help="bring the bake 17 tiles of --worlds, Mercator and polar, to this bake: re-bake only those it changed and mark the rest as current; older tiles are left for --all")
     ap.add_argument("--jobs", type=int, default=1, help="with --upgrade: tiles worked on at once")
     ap.add_argument("--worlds", type=Path, default=VIEWER_WORLDS_DIR, help="the folder the tiles are baked into and read from")
     ap.add_argument("--overview", action="store_true", help="write the map the globe page's Earth picker shows")

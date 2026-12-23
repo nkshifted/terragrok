@@ -10,6 +10,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "experiments"))
 import check_tiles as ct
 import tile_pack
 from earth_grid import GRID, tile_id
+from earth_polar import POLAR_GRID
+from earth_polar import tile_id as polar_id
 
 OFFSET, STEP = -576.0, 1.0 / 64.0
 
@@ -44,13 +46,17 @@ def test_edge_diff_counts_flips_and_the_largest_step():
     assert ct.edge_diff(a_h, a_land, b_h, b_land) == (4.0, 1)
 
 
-def _write(worlds: Path, gi: int, gj: int, h: np.ndarray, lake: np.ndarray | None = None) -> str:
+def _write(worlds: Path, gi: int, gj: int, h: np.ndarray, lake: np.ndarray | None = None, pole: str = "", ice: np.ndarray | None = None) -> str:
     n = h.shape[0]
     masks = np.zeros((n, n, 4), dtype=np.uint8)
     if lake is not None:
         masks[..., 1] = lake
-    tid = tile_id(gi, gj)
-    (worlds / f"{tid}.json").write_text(json.dumps({"size": n, "packed": {"heightOffset": OFFSET, "heightStep": STEP}}))
+    tid = polar_id(pole, gi, gj) if pole else tile_id(gi, gj)
+    meta = {"size": n, "packed": {"heightOffset": OFFSET, "heightStep": STEP}}
+    if ice is not None:
+        meta["iceSize"] = ice.shape[0]
+        (worlds / f"{tid}.ice.u8z").write_bytes(tile_pack.pack_planes(ice[..., None]))
+    (worlds / f"{tid}.json").write_text(json.dumps(meta))
     (worlds / f"{tid}.height.u16z").write_bytes(tile_pack.pack_heights(h, OFFSET, STEP))
     (worlds / f"{tid}.masks.u8z").write_bytes(tile_pack.pack_planes(masks))
     return tid
@@ -124,3 +130,53 @@ def test_edges_keeps_only_edge_vectors_and_loads_each_tile_once(tmp_path, monkey
     monkeypatch.setattr(ct, "load", lambda w, t: calls.append(t) or real(w, t))
     assert len(ct.edges(tmp_path)) == 4
     assert len(calls) == 4 == len(set(calls))
+
+
+def test_polar_tiles_meet_their_own_maps_neighbours_and_do_not_wrap(tmp_path):
+    h = np.full((3, 3), 1.0, dtype=np.float32)
+    last = POLAR_GRID - 1
+    for pole, i, j in (("n", 16, 17), ("n", 17, 17), ("n", 17, 18), ("s", 18, 17), ("n", 0, 5), ("n", last, 5)):
+        _write(tmp_path, i, j, h, pole=pole)
+    _write(tmp_path, 18, 17, h)  # a Mercator tile at a polar neighbour's place
+    pairs = [(p["a"], p["b"]) for p in ct.edges(tmp_path)]
+    assert pairs == [("earth_n_x16_y17", "earth_n_x17_y17"), ("earth_n_x17_y17", "earth_n_x17_y18")]
+
+
+def _run(worlds, monkeypatch, capsys):
+    monkeypatch.setattr(sys, "argv", ["check_tiles.py", "--worlds", str(worlds), "--edges"])
+    return ct.main(), capsys.readouterr().out.splitlines()
+
+
+def test_a_polar_gap_fails_the_check(tmp_path, monkeypatch, capsys):
+    _write(tmp_path, 4, 4, np.full((3, 3), 1.0, dtype=np.float32), pole="s")
+    _write(tmp_path, 4, 5, np.full((3, 3), 3.0, dtype=np.float32), pole="s")
+    code, out = _run(tmp_path, monkeypatch, capsys)
+    assert code == 1 and out[-1] == "1 pairs checked, worst difference 2.0000 m, 0 flips, 1 failing"
+
+
+def test_ice_is_compared_where_both_tiles_have_it(tmp_path, monkeypatch, capsys):
+    h = np.full((4, 4), 1.0, dtype=np.float32)
+    a, b, c = (np.full((2, 2), v, dtype=np.uint8) for v in (200, 100, 100))
+    a[:, 0] = 7  # not the shared column
+    b[0, 0] = 190
+    b[1, 0] = 0  # not mapped
+    c[0] = [170, 30]  # b's last row is 190, 100
+    _write(tmp_path, 1, 1, h, ice=a)
+    _write(tmp_path, 2, 1, h, ice=b)
+    _write(tmp_path, 3, 1, h)  # no ice file
+    assert [p["iceDiff"] for p in ct.edges(tmp_path)] == [10, None]
+    _write(tmp_path, 2, 2, h, ice=c)
+    b[1] = [190, 100]
+    _write(tmp_path, 2, 1, h, ice=b)
+    code, out = _run(tmp_path, monkeypatch, capsys)
+    assert code == 0 and out == [
+        "  earth_x02_y01 | earth_x02_y02: ice differs by up to 70 codes",
+        "3 pairs checked, worst difference 0.0000 m, 0 flips, 0 failing",
+        "ice: 2 pairs compared, worst difference 70 codes, 1 over 64",
+    ]
+
+
+def test_the_report_is_as_before_without_ice_files(tmp_path, monkeypatch, capsys):
+    edge = np.array([5.0, 1.5, -2.0, 7.0], dtype=np.float32)
+    _pair(tmp_path, edge, edge)
+    assert _run(tmp_path, monkeypatch, capsys) == (0, ["1 pairs checked, worst difference 0.0000 m, 0 flips, 0 failing"])

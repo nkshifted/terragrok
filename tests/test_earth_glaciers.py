@@ -224,6 +224,14 @@ def test_a_large_read_loads_each_block_once(tmp_path, monkeypatch, footprint):
     assert len(loads) == len(set(loads)) == 6
 
 
+def test_each_point_may_have_a_footprint_of_its_own(tmp_path):
+    s = _built(tmp_path, [[_square(10.2, 46.2, 10.3, 46.3)]])
+    lon, wide = np.linspace(10.19, 10.21, 40), np.linspace(20.0, 2000.0, 40)
+    want = [s.at(x, 46.25, float(w)) for x, w in zip(lon, wide)]
+    np.testing.assert_array_equal(s.at(lon, 46.25, wide), want)
+    np.testing.assert_array_equal(s.at(np.stack([lon, lon]), 46.25, wide[None]), [want, want])
+
+
 @pytest.mark.parametrize("lat", [46.25, 80.25])
 def test_any_in_reaches_as_far_as_a_footprint_read(tmp_path, lat):
     """Ice just east of a whole degree: a box ending west of it, whose footprint reads take it in."""

@@ -238,7 +238,7 @@ class Shares:
             out[part] = self._block(int(key[part[0]]))[row[part] % CELLS, col[part] % CELLS]
         return out
 
-    def _mean(self, lon: np.ndarray, lat: np.ndarray, footprint_m: float | None) -> np.ndarray:
+    def _mean(self, lon: np.ndarray, lat: np.ndarray, footprint_m: np.ndarray | None) -> np.ndarray:
         """The share at each of some points (1-d), every cell they need looked up in one go."""
         if footprint_m is None:
             lons, lats = lon[None], lat[None]
@@ -260,12 +260,14 @@ class Shares:
         # Added row by row, so a point sums alike however many are read with it
         return sum(got.reshape(-1, len(lon))) / (255.0 * len(lons))
 
-    def at(self, lon: np.ndarray, lat: np.ndarray, footprint_m: float | None = None) -> np.ndarray:
+    def at(self, lon: np.ndarray, lat: np.ndarray, footprint_m: float | np.ndarray | None = None) -> np.ndarray:
         """The glacier share (0..1) at each point, in the shape lon and lat broadcast to. With
-        `footprint_m`, the mean of 3 x 3 points at the middles of the thirds of a square that wide."""
+        `footprint_m`, the mean of 3 x 3 points at the middles of the thirds of a square that wide: one
+        width, or one for each point."""
         lon, lat = np.broadcast_arrays(np.asarray(lon, dtype=np.float64), np.asarray(lat, dtype=np.float64))
         out = np.zeros(lon.shape, dtype=np.float32)
         flat_lon, flat_lat, flat = lon.ravel(), lat.ravel(), out.reshape(-1)
+        wide = None if footprint_m is None else np.broadcast_to(np.asarray(footprint_m, dtype=np.float64), lon.shape).ravel()
         j = np.clip(np.floor(flat_lat + 90.0).astype(np.int32), 0, 179)
         i = np.floor(flat_lon + 180.0).astype(np.int32) % 360
         sel = np.nonzero(self._near[j, i])[0]
@@ -274,7 +276,7 @@ class Shares:
             sel = sel[np.argsort(j[sel] * 360 + i[sel], kind="stable")]
         for start in range(0, len(sel), many):
             part = sel[start : start + many]
-            flat[part] = self._mean(flat_lon[part], flat_lat[part], footprint_m)
+            flat[part] = self._mean(flat_lon[part], flat_lat[part], None if wide is None else wide[part])
         return out
 
     def any_in(self, bounds: tuple[float, float, float, float], footprint_m: float | None = None) -> bool:

@@ -6,8 +6,8 @@ quarter of that:
   heights  16-bit steps of HEIGHT_STEP from HEIGHT_OFFSET (4 mm of error at most), differenced
            down and then across so smooth ground becomes small numbers, split into a low-byte
            and a high-byte plane, gzipped.                                   <id>.height.u16z
-  bytes    (masks, climate) one plane per channel, each differenced across, gzipped.
-                                                             <id>.masks.u8z, <id>.climate.u8z
+  bytes    (masks, climate, ice) one plane per channel, each differenced across, gzipped.
+                                                             <id>.masks.u8z, <id>.climate.u8z, <id>.ice.u8z
 
 Every tile of one world packs with the same offset and step, so two tiles that share an edge
 sample still share it exactly after packing. The defaults below are the generated worlds' and the

@@ -137,6 +137,15 @@ Earth's ground now comes only from Copernicus DEM (GLO-30, GLO-90) with GEBCO 20
 floor, read through `earth_source.py` from the pieces the cutters write; the earlier Terrarium
 source is gone.
 
+Mountain glaciers come from mapped outlines (RGI 7.0; `earth_glaciers.py`, `load_shares`), read by
+position and by the ground a pixel spans. `glacier_on_tile` cuts them to land, to ground off the mapped
+lakes and to where BedMachine has under half cover, per pixel; never decide any of it by the tile. No
+river is cut or drawn on them. A tile with glacier ice has one more file, `<id>.ice.u8z` (`iceSize` in
+its JSON), with BedMachine's ice in it too: 1 is no ice, 255 all ice, and 0, which the bake never
+writes, is what the explorer takes as "not mapped". Version 18 changed only the tiles with a glacier in
+their padded ground or a river the glaciers change (`changed_since_17`); `--upgrade` takes bake 17 to 18
+and leaves older tiles for `--all`. `check_tiles.py --edges` compares neighbours on all three maps.
+
 A lake's level comes from its HydroLAKES record, not from the tile's ground, so both tiles of
 a lake that crosses an edge agree. The solver's `lake_seed` argument and `HOLLOW_FOLLOW_M` were
 written for Earth and no world uses them now; they must stay a no-op for every other world.
@@ -162,7 +171,7 @@ both bakes' files into a new folder with one merged manifest, then `scripts/depl
 --worlds STAGE_DIR`. `deploy_tiles.py` refuses a manifest with no Mercator tiles, and polar files
 whose pole the manifest does not list.
 
-Earth tiles are stored packed (`*.height.u16z`, `*.masks.u8z`, `*.climate.u8z`; `packed` in
+Earth tiles are stored packed (`*.height.u16z`, `*.masks.u8z`, `*.climate.u8z`, `*.ice.u8z`; `packed` in
 the tile's JSON). `experiments/tile_pack.py` writes them and `viewer/src/tilePack.js` reads
 them; a fixture written by the Python tests is decoded by the node tests, so change both
 sides together. The height offset and step are the same for every tile: a per-tile range

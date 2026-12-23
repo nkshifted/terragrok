@@ -8,6 +8,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import numpy as np
+import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "experiments"))
 
@@ -107,9 +108,6 @@ def test_slope_relaxation_does_not_depend_on_the_window():
     whole, part = _relax(h), _relax(h[:, 60:])  # the part does not see the stacks
     assert (whole[:, :60] != h[:, :60]).any()
     np.testing.assert_array_equal(whole[:, 80:], part[:, 20:])
-    # ...which bake 16's did: the case is a real one
-    old = [eb._relax_as_bake16(a, eb.WORLD_SPAN_M / eb.TILE_PX) for a in (h, h[:, 60:])]
-    assert np.abs(old[0][:, 80:] - old[1][:, 20:]).max() > 0.05
 
 
 def test_slope_relaxation_leaves_a_low_shore_beside_deep_water():
@@ -141,17 +139,19 @@ def test_upgrade_bakes_the_changed_tiles_and_marks_the_rest(monkeypatch, tmp_pat
     def put(name, bake, **ids):
         (tmp_path / f"{name}.json").write_text(json.dumps({"id": name, "earth": {"bake": bake, **ids}}))
 
-    put("earth_x01_y02", 16, gi=1, gj=2)
-    put("earth_x03_y02", 16, gi=3, gj=2)
-    put("earth_n_x05_y06", 16, polar="n", pi=5, pj=6)
-    put("earth_x04_y02", 15, gi=4, gj=2)  # older: left for --all
+    put("earth_x01_y02", 17, gi=1, gj=2)
+    put("earth_x03_y02", 17, gi=3, gj=2)
+    put("earth_n_x05_y06", 17, polar="n", pi=5, pj=6)
+    put("earth_x04_y02", 16, gi=4, gj=2)  # older: left for --all
     put("earth_x05_y02", eb.BAKE_VERSION, gi=5, gj=2)
     (tmp_path / "earth_x01_y02.rivers.json").write_text("[]")
     monkeypatch.setattr(eb.earth_source, "ground", lambda *_: None)
     monkeypatch.setattr(eb.earth_source, "depth", lambda *_: None)
     monkeypatch.setattr(eb.earth_source, "prepared_sets_complete", lambda *_: [])
     monkeypatch.setattr("concurrent.futures.ProcessPoolExecutor", ThreadPoolExecutor)  # the patches reach the workers
-    monkeypatch.setattr(eb, "changed_since_16", lambda frame: frame.id != "earth_x03_y02")
+    monkeypatch.setattr(eb, "load_shares", lambda: None)
+    monkeypatch.setattr(eb, "load_map_rivers", lambda: None)
+    monkeypatch.setattr(eb, "changed_since_17", lambda frame: frame.id != "earth_x03_y02")
     baked = []
     monkeypatch.setattr(eb, "bake_tile", lambda frame, worlds_dir: baked.append((frame.id, worlds_dir)))
     eb.upgrade_touched(0.0, tmp_path)
@@ -159,7 +159,25 @@ def test_upgrade_bakes_the_changed_tiles_and_marks_the_rest(monkeypatch, tmp_pat
     assert len(ids) == 2 and "earth_x01_y02" in ids and ids != sorted(["earth_x01_y02", "earth_x03_y02"])
     assert {b[1] for b in baked} == {tmp_path}
     bake = {p.stem: json.loads(p.read_text())["earth"]["bake"] for p in tmp_path.glob("earth_*.json") if p.name.count(".") == 1}
-    assert bake["earth_x03_y02"] == eb.BAKE_VERSION == 17 and bake["earth_x04_y02"] == 15
+    assert bake["earth_x03_y02"] == eb.BAKE_VERSION == 18 and bake["earth_x04_y02"] == 16
+    assert bake["earth_x01_y02"] == 17  # the stand-in bake writes nothing
+
+
+def test_upgrade_stops_before_any_tile_without_the_glacier_outlines(monkeypatch, tmp_path):
+    (tmp_path / "earth_x01_y02.json").write_text(json.dumps({"earth": {"bake": 17, "gi": 1, "gj": 2}}))
+    monkeypatch.setattr(eb.earth_source, "ground", lambda *_: None)
+    monkeypatch.setattr(eb.earth_source, "depth", lambda *_: None)
+    monkeypatch.setattr(eb.earth_source, "prepared_sets_complete", lambda *_: [])
+    monkeypatch.setattr("concurrent.futures.ProcessPoolExecutor", lambda *_: pytest.fail("no tile may be looked at"))
+
+    def missing():
+        raise SystemExit("Glacier shares are not built")
+
+    monkeypatch.setattr(eb, "load_shares", missing)
+    monkeypatch.setattr(eb, "load_map_rivers", missing)
+    with pytest.raises(SystemExit, match="not built"):
+        eb.upgrade_touched(0.0, tmp_path)
+    assert json.loads((tmp_path / "earth_x01_y02.json").read_text())["earth"]["bake"] == 17
 
 
 def test_neighbours_read_the_same_climate_on_their_shared_edge():

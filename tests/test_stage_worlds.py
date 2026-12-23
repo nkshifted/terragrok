@@ -15,13 +15,13 @@ sys.path.insert(0, str(ROOT / "scripts"))
 from stage_worlds import stage  # noqa: E402
 
 MERC_FILES = [
-    "earth_x40_y30.json", "earth_x40_y30.height.u16z", "earth_overview.jpg", "earth_closeups.json",
+    "earth_x40_y30.json", "earth_x40_y30.height.u16z", "earth_x41_y28.ice.u8z", "earth_overview.jpg", "earth_closeups.json",
     "earth_closeup_fuji.json", "earth_closeup_fuji.height.u16z",
     # not the Earth's, or not deployable from here
     "catalog.json", "planet_s1_x.json", "tile_s1_x.json", "earth_n_x01_y01.json", "earth_x40_y30.json.123.tmp",
 ]  # fmt: skip
 POLAR_FILES = [
-    "earth_n_x17_y17.json", "earth_n_x17_y17.height.u16z", "earth_s_x03_y04.masks.u8z",
+    "earth_n_x17_y17.json", "earth_n_x17_y17.height.u16z", "earth_n_x01_y01.ice.u8z", "earth_s_x03_y04.masks.u8z",
     "earth_overview_n.jpg", "earth_overview_s.jpg",
     # the bake's bookkeeping, and things that are not polar tiles
     "polar_sea_n.json", "polar_sea_s.json", "earth_n_x17_y17.json.99.tmp", "earth_x40_y30.json", "earth_overview.jpg",
@@ -46,9 +46,9 @@ def test_stage_links_every_deployable_file_and_merges_the_manifest(tmp_path):
     counts = stage(merc, polar, out)
     names = sorted(p.name for p in out.iterdir())
     assert names == sorted([
-        "earth_x40_y30.json", "earth_x40_y30.height.u16z", "earth_overview.jpg", "earth_closeups.json",
+        "earth_x40_y30.json", "earth_x40_y30.height.u16z", "earth_x41_y28.ice.u8z", "earth_overview.jpg", "earth_closeups.json",
         "earth_closeup_fuji.json", "earth_closeup_fuji.height.u16z",
-        "earth_n_x17_y17.json", "earth_n_x17_y17.height.u16z", "earth_s_x03_y04.masks.u8z",
+        "earth_n_x17_y17.json", "earth_n_x17_y17.height.u16z", "earth_n_x01_y01.ice.u8z", "earth_s_x03_y04.masks.u8z",
         "earth_overview_n.jpg", "earth_overview_s.jpg", "earth_manifest.json",
     ])  # fmt: skip
     for p in out.iterdir():
@@ -61,7 +61,7 @@ def test_stage_links_every_deployable_file_and_merges_the_manifest(tmp_path):
         assert p.read_text() == f"{want}:{p.name}"
     manifest = json.loads((out / "earth_manifest.json").read_text())
     assert manifest == {**MERC_MANIFEST, "polar": POLAR_MANIFEST["polar"]}
-    assert counts == {"mercator": 6, "polar": 5, "tiles": 2, "polar_n": 1, "polar_s": 2}
+    assert counts == {"mercator": 7, "polar": 6, "tiles": 2, "polar_n": 1, "polar_s": 2}
     # The sources are untouched
     assert json.loads((merc / "earth_manifest.json").read_text()) == MERC_MANIFEST
     assert json.loads((polar / "earth_manifest.json").read_text()) == POLAR_MANIFEST
@@ -119,5 +119,5 @@ def test_the_command_prints_what_it_staged(tmp_path):
         [sys.executable, str(ROOT / "scripts" / "stage_worlds.py"), str(merc), str(polar), str(tmp_path / "stage")],
         capture_output=True, text=True, check=True,
     )  # fmt: skip
-    assert "staged 6 Mercator files and 5 polar files" in result.stdout
+    assert "staged 7 Mercator files and 6 polar files" in result.stdout
     assert "manifest: 2 tiles, polar tiles n: 1, s: 2" in result.stdout

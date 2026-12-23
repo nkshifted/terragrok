@@ -354,17 +354,19 @@ def test_full_deploy_sends_streams_pieces(tmp_path):
 def test_select_files_includes_polar_tiles_and_overviews_but_not_sea_logs():
     names = [
         "earth_n_x17_y17.json", "earth_n_x17_y17.rivers.json", "earth_s_x03_y04.height.u16z",
-        "earth_s_x03_y04.masks.u8z", "earth_overview_n.jpg", "earth_overview_s.jpg",
+        "earth_s_x03_y04.masks.u8z", "earth_x41_y28.ice.u8z", "earth_n_x01_y01.ice.u8z", "earth_overview_n.jpg", "earth_overview_s.jpg",
         "polar_sea_n.json", "polar_sea_s.json", "earth_manifest.json", "earth_overviewX.jpg",
         "earth_nx_y.json", "earth_notes.json",
     ]  # fmt: skip
     assert sorted(select_files(names, [])) == sorted([
         "earth_n_x17_y17.json", "earth_n_x17_y17.rivers.json", "earth_s_x03_y04.height.u16z",
-        "earth_s_x03_y04.masks.u8z", "earth_overview_n.jpg", "earth_overview_s.jpg", "earth_manifest.json",
+        "earth_s_x03_y04.masks.u8z", "earth_x41_y28.ice.u8z", "earth_n_x01_y01.ice.u8z", "earth_overview_n.jpg", "earth_overview_s.jpg", "earth_manifest.json",
     ])  # fmt: skip
 
 
 def test_upload_commands_cover_polar_files_with_content_types(tmp_path):
+    import fnmatch
+
     from deploy_tiles import upload_commands
 
     commands = upload_commands("b", "e", tmp_path, [], tmp_path)
@@ -380,6 +382,8 @@ def test_upload_commands_cover_polar_files_with_content_types(tmp_path):
     jpeg_sync = next(c for c in commands if c[2] == "sync" and ctype(c) == "image/jpeg")
     assert {"earth_n_x*.json", "earth_s_x*.json"} <= set(includes(json_sync))
     assert {"earth_n_x*", "earth_s_x*"} <= set(includes(octet_sync))
+    for name in ("earth_x41_y28.ice.u8z", "earth_n_x01_y01.ice.u8z"):
+        assert any(fnmatch.fnmatchcase(name, i) for i in includes(octet_sync))
     assert {"earth_overview_n.jpg", "earth_overview_s.jpg"} <= set(includes(jpeg_sync))
     assert not any("polar_sea" in a for c in commands for a in c)
 

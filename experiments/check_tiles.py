@@ -3,8 +3,11 @@
   uv run --extra diffusion python experiments/check_tiles.py --worlds DIR [--share ID ...] [--edges]
 
 Tiles share their edge samples: a tile's last column is its east neighbour's first column, and its last
-row its south neighbour's first row. `--edges` lists the pairs checked, the worst height difference and
-the number of land/sea flips, and exits 1 if any pair has a flip or a difference above 1/64 m.
+row its south neighbour's first row, on the Mercator map and on each polar one. `--edges` lists the
+pairs checked, the worst height difference and the number of land/sea flips, and exits 1 if any pair has a
+flip or a difference above 1/64 m. Where both tiles have an ice file it also gives the largest difference
+of their ice along the edge. That does not fail the check: an ice sample is the mean of 2 x 2 pixels, of
+which two tiles share only the edge's own, so a sharp edge of ice along the join differs by up to 127.
 """
 
 from __future__ import annotations
@@ -17,12 +20,15 @@ from pathlib import Path
 
 import numpy as np
 import tile_pack
+import earth_polar
 from earth_grid import GRID, tile_id
 
 TOLERANCE = 1.0 / 64.0  # world metres: one height step
 NOT_SEA_HEIGHT = -0.1  # the viewer's SEA_DEPTH: below this, with no lake mask, a point is sea
 NOT_SEA_LAKE = 12  # plane 1 of the masks (u8): above this (the viewer's 0.05) the ground is not sea
-_TILE = re.compile(r"earth_x(\d+)_y(\d+)")
+ICE_TOLERANCE = 64  # codes of the ice file (254 from no ice to all ice)
+_TILE = re.compile(r"earth_(?:([ns])_)?x(\d+)_y(\d+)")
+Key = tuple[str, int, int]  # the map ("" for Mercator, or the pole) and the tile's place on it
 
 
 def load(worlds: Path, tile_id: str) -> tuple[np.ndarray, np.ndarray, dict]:
@@ -78,42 +84,59 @@ def edge_diff(
     return float(diff.max()), int(np.count_nonzero(flips))
 
 
-def _baked(worlds: Path) -> set[tuple[int, int]]:
+def _id(key: Key) -> str:
+    pole, i, j = key
+    return earth_polar.tile_id(pole, i, j) if pole else tile_id(i, j)
+
+
+def _baked(worlds: Path) -> set[Key]:
     found = set()
-    for path in worlds.glob("earth_x*_y*.json"):
+    for path in worlds.glob("earth_*x*_y*.json"):
         m = _TILE.fullmatch(path.stem)
         if not m:
             continue
-        gi, gj = int(m[1]), int(m[2])
-        tid = tile_id(gi, gj)
-        if all((worlds / f"{tid}{ext}").exists() for ext in (".json", ".height.u16z", ".masks.u8z")):
-            found.add((gi, gj))
+        key = (m[1] or "", int(m[2]), int(m[3]))
+        if all((worlds / f"{_id(key)}{ext}").exists() for ext in (".json", ".height.u16z", ".masks.u8z")):
+            found.add(key)
     return found
 
 
-def _edge_vectors(worlds: Path, key: tuple[int, int]) -> dict[str, tuple[np.ndarray, np.ndarray, np.ndarray]]:
-    """A tile's four edges as (heights, land, not-sea flag): west and east are its first and last column, north and south its first and last row."""
-    h, m, _ = load(worlds, tile_id(*key))
+def _edge_vectors(worlds: Path, key: Key) -> dict[str, tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray | None]]:
+    """A tile's four edges as (heights, land, not-sea flag, ice codes or None): west and east are its first and last column, north and south its first and last row."""
+    h, m, meta = load(worlds, _id(key))
     land, flag = is_land(h, m), not_sea_flag(m)
+    ice = None
+    if "iceSize" in meta:
+        ice = tile_pack.unpack_planes((worlds / f"{_id(key)}.ice.u8z").read_bytes(), int(meta["iceSize"]), 1)[..., 0]
     sides = {"west": (slice(None), 0), "east": (slice(None), -1), "north": (0, slice(None)), "south": (-1, slice(None))}
-    return {name: (h[at].copy(), land[at].copy(), flag[at].copy()) for name, at in sides.items()}
+    return {name: (h[at].copy(), land[at].copy(), flag[at].copy(), None if ice is None else ice[at].copy()) for name, at in sides.items()}
+
+
+def ice_diff(a: np.ndarray | None, b: np.ndarray | None) -> int | None:
+    """The largest difference of two edges' ice codes where both are mapped (not 0), or None where nowhere is."""
+    if a is None or b is None:
+        return None
+    both = (a > 0) & (b > 0)
+    return int(np.abs(a[both].astype(int) - b[both].astype(int)).max()) if both.any() else None
 
 
 def edges(worlds: Path) -> list[dict]:
-    """Every pair of baked tiles that share an edge: east neighbours (wrapping at GRID) and south ones.
+    """Every pair of baked tiles that share an edge: east neighbours (wrapping at GRID on the Mercator
+    map; a polar map does not wrap) and south ones.
 
     Each tile is read once and only its four edge vectors are kept.
     """
     baked = sorted(_baked(worlds))
     kept = {key: _edge_vectors(worlds, key) for key in baked}
     out = []
-    for gi, gj in baked:
-        for nb, side_a, side_b in ((((gi + 1) % GRID, gj), "east", "west"), ((gi, gj + 1), "south", "north")):
+    for pole, i, j in baked:
+        east = i + 1 if pole else (i + 1) % GRID
+        for nb, side_a, side_b in (((pole, east, j), "east", "west"), ((pole, i, j + 1), "south", "north")):
             if nb not in kept:
                 continue
-            (a_h, a_land, a_flag), (b_h, b_land, b_flag) = kept[(gi, gj)][side_a], kept[nb][side_b]
+            (a_h, a_land, a_flag, a_ice), (b_h, b_land, b_flag, b_ice) = kept[(pole, i, j)][side_a], kept[nb][side_b]
             max_diff, flips = edge_diff(a_h, a_land, b_h, b_land, a_flag, b_flag)
-            out.append({"a": tile_id(gi, gj), "b": tile_id(*nb), "maxDiff": max_diff, "flips": flips})
+            out.append({"a": _id((pole, i, j)), "b": _id(nb), "maxDiff": max_diff, "flips": flips, "iceDiff": ice_diff(a_ice, b_ice)})
     return out
 
 
@@ -133,7 +156,13 @@ def main() -> int:
     bad = [p for p in pairs if p["flips"] or p["maxDiff"] > TOLERANCE]
     for p in bad:
         print(f"  {p['a']} | {p['b']}: maxDiff {p['maxDiff']:.4f} m, {p['flips']} flips")
+    iced = [p for p in pairs if p["iceDiff"] is not None]
+    far = [p for p in iced if p["iceDiff"] > ICE_TOLERANCE]
+    for p in far:
+        print(f"  {p['a']} | {p['b']}: ice differs by up to {p['iceDiff']} codes")
     print(f"{len(pairs)} pairs checked, worst difference {worst:.4f} m, {flips} flips, {len(bad)} failing")
+    if iced:
+        print(f"ice: {len(iced)} pairs compared, worst difference {max(p['iceDiff'] for p in iced)} codes, {len(far)} over {ICE_TOLERANCE}")
     return 1 if bad else 0
 
 

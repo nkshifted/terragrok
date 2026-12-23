@@ -4,6 +4,7 @@ agreeing with the Mercator map where both cover the ground."""
 import json
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -132,6 +133,7 @@ def test_heights_agree_at_the_switch(tmp_path, monkeypatch):
     monkeypatch.setattr(eb, "CLIMATE_CACHE_DIR", tmp_path / "climate")  # the prepared data stays as it is
     # No mapped river is this far south, and the glacier outlines may not be built here
     monkeypatch.setattr(earth_hydro, "load_map_rivers", earth_hydro.load_rivers)
+    monkeypatch.setattr(eb, "load_shares", lambda: SimpleNamespace(any_in=lambda bounds, footprint_m=None: False))
     n = 129
     lon0, lat0 = 40.0, -83.0
     merc = MercatorFrame(*merc_tile_at(lon0, lat0))

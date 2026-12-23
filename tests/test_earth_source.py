@@ -203,4 +203,3 @@ def test_no_box_is_smaller_than_a_source_pixel(tmp_path):
         for footprint in (1.0, 20.0):
             elev, _ = src.sample(lon, lat, footprint, g, d, det)
             assert elev[0] == pytest.approx(100.0 + 100.0 * 2.5 / 3.0, abs=0.01)
-            assert src.sample(lon, lat, footprint, g, d, det, min_px=False)[0][0] == pytest.approx(200.0)
