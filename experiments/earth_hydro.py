@@ -16,6 +16,7 @@ The shapefiles are slow to read, so the parts that matter are indexed once into 
 from __future__ import annotations
 
 import math
+import os
 import sys
 from collections.abc import Callable
 from pathlib import Path
@@ -460,18 +461,17 @@ def lake_gaps(net: dict[str, np.ndarray], lakes: dict[str, np.ndarray]) -> tuple
     return np.cumsum(gap_off), np.asarray(gaps, dtype=np.float32).reshape(-1, 2)
 
 
-def _with_lake_gaps(net: dict[str, np.ndarray], name: str = "rivers_lake_gaps.npz", rules: np.ndarray = _GAP_RULES) -> dict[str, np.ndarray]:
-    """`net` with `gap_off` and `gap` (see lake_gaps), from the cache `name` beside the network's,
-    rebuilt when `rules` change."""
-    cache = HYDRO_DIR / name
+def _with_lake_gaps(net: dict[str, np.ndarray]) -> dict[str, np.ndarray]:
+    """`net` with `gap_off` and `gap` (see lake_gaps), from a cache beside the network's."""
+    cache = HYDRO_DIR / "rivers_lake_gaps.npz"
     mark = np.array([len(net["q"]), int(net["id"].sum())], dtype=np.int64)
     if cache.exists():
         with np.load(cache) as z:
-            if np.array_equal(z["rules"], rules) and np.array_equal(z["network"], mark):
+            if np.array_equal(z["rules"], _GAP_RULES) and np.array_equal(z["network"], mark):
                 return {**net, "gap_off": z["gap_off"], "gap": z["gap"]}
     gap_off, gap = lake_gaps(net, load_lakes())
     print(f"  river network: {len(gap)} stretches between two visits to a lake are not drawn", flush=True)
-    np.savez(cache, rules=rules, network=mark, gap_off=gap_off, gap=gap)
+    np.savez(cache, rules=_GAP_RULES, network=mark, gap_off=gap_off, gap=gap)
     return {**net, "gap_off": gap_off, "gap": gap}
 
 
@@ -526,15 +526,53 @@ def load_rivers() -> dict[str, np.ndarray]:
 
 
 def _map_rules(shares: Shares) -> np.ndarray:
-    """What the map's network depends on: its rules and the outlines its glacier shares were built from."""
-    return np.concatenate([_MAP_RULES, np.frombuffer(shares.identity, dtype=np.uint8)])
+    """What the map's network and its lake gaps depend on: their rules and the outlines the glacier
+    shares were built from."""
+    return np.concatenate([_MAP_RULES, _GAP_RULES, np.frombuffer(shares.identity, dtype=np.uint8)])
+
+
+def _replace_npz(path: Path, **arrays: np.ndarray) -> None:
+    """Write an .npz whole or not at all, whatever stops it and whoever else writes or reads it."""
+    tmp = path.with_name(f"{path.stem}.{os.getpid()}.tmp.npz")
+    np.savez(tmp, **arrays)
+    tmp.replace(path)
+
+
+def _gaps_differ(old: np.ndarray, old_gaps: tuple, new: np.ndarray, new_gaps: tuple) -> np.ndarray:
+    """Which reaches have other lake gaps in one subset of the network than in the other. `old` and
+    `new` are the masks of the subsets' reaches, and the gaps are what lake_gaps gave for each."""
+
+    def stretches(keep: np.ndarray, gap_off: np.ndarray, gap: np.ndarray) -> set[tuple[int, float, float]]:
+        reach = np.repeat(np.nonzero(keep)[0], np.diff(gap_off))
+        return set(zip(reach.tolist(), gap[:, 0].tolist(), gap[:, 1].tolist()))
+
+    out = np.zeros(len(old), dtype=bool)
+    out[[r for r, _, _ in stretches(old, *old_gaps) ^ stretches(new, *new_gaps)]] = True
+    return out
+
+
+def _build_map_rivers(shares: Shares) -> tuple[dict[str, np.ndarray], dict[str, np.ndarray]]:
+    """The map's network with `changed_bbox`, and its lake gaps (see load_map_rivers)."""
+    full = _full_network()
+    full["on_glacier"] = _on_glacier(full, shares)
+    full["tail_summer_c"] = _summer_temperature(full["xy"][full["off"][1:] - 1])
+    lakes = load_lakes()
+    old, new = drawn_reaches(full, lakes, glaciers=False), drawn_reaches(full, lakes)
+    net = _subset(full, new)
+    gaps = lake_gaps(net, lakes)
+    changed = (old != new) | _gaps_differ(old, lake_gaps(_subset(full, old), lakes), new, gaps)
+    net["changed_bbox"] = full["bbox"][changed]
+    print(f"  the map's rivers: {int(new.sum())} of {len(new)} reaches are drawn, {int(changed.sum())} changed by glaciers", flush=True)
+    return net, {"gap_off": gaps[0], "gap": gaps[1]}
 
 
 def load_map_rivers() -> dict[str, np.ndarray]:
     """The rivers the map draws: a network like `load_rivers`, with mapped glaciers deciding which
     reaches are under ice too (see `_frozen`), and `changed_bbox` (k, 4), the lon/lat boxes of the
-    reaches drawn by one of the two rules and not by the other. Cached; changing a rule in
-    _MAP_RULES or the glacier outlines rebuilds it. Stops when the glacier shares are not built."""
+    reaches that this changes: drawn by one of the two rules and not by the other, or by both but
+    with other lake gaps, since those follow the river through its neighbours. Cached in two files,
+    built together and used only together; changing a rule in _MAP_RULES or _GAP_RULES or the
+    glacier outlines rebuilds them. Stops when the glacier shares are not built."""
     global _MAP_RIVERS
     if _MAP_RIVERS is not None:
         return _MAP_RIVERS
@@ -542,25 +580,17 @@ def load_map_rivers() -> dict[str, np.ndarray]:
 
     shares = load_shares()
     rules = _map_rules(shares)
-    cache = HYDRO_DIR / "rivers_map.npz"
-    out = None
-    if cache.exists():
-        with np.load(cache) as z:
-            if np.array_equal(z["drawn_rules"], rules):
-                out = {k: z[k] for k in z.files}
-    if out is None:
-        full = _full_network()
-        full["on_glacier"] = _on_glacier(full, shares)
-        full["tail_summer_c"] = _summer_temperature(full["xy"][full["off"][1:] - 1])
-        lakes = load_lakes()
-        keep = drawn_reaches(full, lakes)
-        changed = keep != drawn_reaches(full, lakes, glaciers=False)
-        out = _subset(full, keep)
-        out["changed_bbox"] = full["bbox"][changed]
-        out["drawn_rules"] = rules
-        print(f"  the map's rivers: {int(keep.sum())} of {len(keep)} reaches are drawn, {int(changed.sum())} changed by glaciers", flush=True)
-        np.savez(cache, **out)
-    _MAP_RIVERS = _with_lake_gaps(out, "rivers_map_lake_gaps.npz", np.concatenate([_GAP_RULES, rules]))
+    net_cache, gap_cache = HYDRO_DIR / "rivers_map.npz", HYDRO_DIR / "rivers_map_lake_gaps.npz"
+    if net_cache.exists() and gap_cache.exists():
+        with np.load(net_cache) as z, np.load(gap_cache) as g:
+            if np.array_equal(z["drawn_rules"], rules) and np.array_equal(g["rules"], rules):
+                _MAP_RIVERS = {**{k: z[k] for k in z.files}, "gap_off": g["gap_off"], "gap": g["gap"]}
+                return _MAP_RIVERS
+    net, gaps = _build_map_rivers(shares)
+    net["drawn_rules"] = rules
+    _replace_npz(net_cache, **net)
+    _replace_npz(gap_cache, rules=rules, **gaps)
+    _MAP_RIVERS = {**net, **gaps}
     return _MAP_RIVERS
 
 

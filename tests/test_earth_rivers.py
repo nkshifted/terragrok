@@ -362,6 +362,20 @@ def test_half_a_share_is_on_ice():
     assert _on_glacier(net, Even()).tolist() == [1, 0]
 
 
+def _hydrorivers(folder: Path, reaches: list) -> None:
+    """A HydroRIVERS shapefile under `folder` of (points, id, next id, discharge) reaches."""
+    import shapefile
+
+    (folder / "HydroRIVERS_x").mkdir(exist_ok=True)
+    with shapefile.Writer(str(folder / "HydroRIVERS_x" / "rivers"), shapeType=shapefile.POLYLINE) as w:
+        w.field("HYRIV_ID", "N")
+        w.field("NEXT_DOWN", "N")
+        w.field("DIS_AV_CMS", "N", decimal=3)
+        for pts, i, down, q in reaches:
+            w.line([pts])
+            w.record(i, down, q)
+
+
 @pytest.fixture
 def hydro(tmp_path, monkeypatch):
     """earth_hydro on a small HydroRIVERS under tmp_path, cold west of 10.6 E, with one far lake and
@@ -369,7 +383,6 @@ def hydro(tmp_path, monkeypatch):
     ends on the ice, 4 is a cold one far from any ice, 5 a warm stream."""
     import earth_glaciers
     import earth_hydro
-    import shapefile
 
     monkeypatch.setattr(earth_hydro, "HYDRO_DIR", tmp_path)
     for name in ("_RIVERS", "_STREAMS", "_MAP_RIVERS"):
@@ -387,14 +400,7 @@ def hydro(tmp_path, monkeypatch):
         ([(5.0, 46.5), (5.2, 46.5)], 4, 0, 50.0),
         ([(12.0, 46.5), (12.2, 46.5)], 5, 0, 2.0),
     ]
-    (tmp_path / "HydroRIVERS_x").mkdir()
-    with shapefile.Writer(str(tmp_path / "HydroRIVERS_x" / "rivers"), shapeType=shapefile.POLYLINE) as w:
-        w.field("HYRIV_ID", "N")
-        w.field("NEXT_DOWN", "N")
-        w.field("DIS_AV_CMS", "N", decimal=3)
-        for pts, i, down, q in reaches:
-            w.line([pts])
-            w.record(i, down, q)
+    _hydrorivers(tmp_path, reaches)
     yield earth_hydro
     earth_glaciers.load_shares.cache_clear()
 
@@ -406,6 +412,30 @@ def test_the_maps_rivers_follow_the_glaciers(hydro, tmp_path):
     assert np.allclose(net["changed_bbox"], [[10.2, 46.5, 10.7, 46.5], [10.4, 46.8, 10.7, 46.8]])
     assert net["gap_off"].tolist() == [0, 0, 0]
     assert {p.name for p in tmp_path.glob("*.npz")} == {"rivers_map.npz", "rivers_map_lake_gaps.npz"}
+
+
+def test_a_reach_whose_lake_gaps_change_is_listed_as_changed(hydro, tmp_path, monkeypatch):
+    """Reach 1 crosses a lake, 2 rises in the cold and comes off the ice, 3 takes the river back into
+    the lake. Only with 2 drawn does the water come back to the lake, which hides 1 below it and 3 above it."""
+    x0, y0, x1, y1 = 9.75, 46.45, 9.8, 46.65
+    ring = np.array([(x0, y0), (x1, y0), (x1, y1), (x0, y1), (x0, y0)])
+    lake = {**_island_lake(), "off": np.array([0, 5]), "xy": ring, "bbox": np.array([[x0, y0, x1, y1]]), "ring_lake": np.array([0])}
+    monkeypatch.setattr(hydro, "load_lakes", lambda: lake)
+    cold = lambda p: (p[:, 0] > 9.85) & (p[:, 1] < 46.55)  # noqa: E731
+    monkeypatch.setattr(hydro, "_summer_temperature", lambda p: np.where(cold(p), -3.0, 6.0).astype(np.float32))
+    reaches = [
+        ([(9.7, 46.5), (9.9, 46.5)], 1, 2, 50.0),
+        ([(9.9, 46.5), (10.02, 46.55), (9.9, 46.6)], 2, 3, 50.0),
+        ([(9.9, 46.6), (9.7, 46.6)], 3, 0, 50.0),
+        ([(5.0, 46.6), (5.2, 46.6)], 4, 0, 50.0),  # another river, the same by both rules
+    ]
+    _hydrorivers(tmp_path, reaches)
+    _shares(tmp_path / "shares")
+    net = hydro.load_map_rivers()
+    assert net["id"].tolist() == [1, 2, 3, 4] and net["gap_off"].tolist() == [0, 1, 2, 3, 3]
+    assert np.allclose(net["gap"], [[0.5, 1.0], [0.0, 2.0], [0.0, 0.5]], atol=0.01)
+    assert np.allclose(net["changed_bbox"], [[9.7, 46.5, 9.9, 46.5], [9.9, 46.5, 10.02, 46.6], [9.7, 46.6, 9.9, 46.6]])
+    assert not (tmp_path / "rivers_drawn.npz").exists() and not (tmp_path / "rivers_lake_gaps.npz").exists()
 
 
 def test_the_closeups_rivers_need_no_glaciers(hydro, tmp_path):
@@ -431,10 +461,40 @@ def test_the_maps_rivers_are_rebuilt_for_new_outlines_only(hydro, tmp_path, monk
         return hydro.load_map_rivers()
 
     first, again = load(1), load(1)
-    assert len(built) == len(gaps) == 1
+    assert len(built) == 1 and len(gaps) == 2  # the gaps by each rule
     assert first.keys() == again.keys() and all(np.array_equal(first[k], again[k], equal_nan=True) for k in first)
     load(2)
-    assert len(built) == len(gaps) == 2
+    assert len(built) == 2
+    # The gaps and the changed boxes are worked out together: neither is served without the other
+    (tmp_path / "rivers_map_lake_gaps.npz").unlink()
+    load(2)
+    assert len(built) == 3
+    monkeypatch.setattr(hydro, "_GAP_RULES", hydro._GAP_RULES + 1.0)
+    load(2)
+    load(2)
+    assert len(built) == 4
+
+
+@pytest.mark.parametrize("nth", [1, 2])
+def test_an_interrupted_write_leaves_no_broken_cache(hydro, tmp_path, monkeypatch, nth):
+    _shares(tmp_path / "shares")
+    savez, calls = np.savez, []
+
+    def interrupted(file, **arrays):
+        calls.append(file)
+        if len(calls) == nth:
+            Path(file).write_bytes(b"PK half a file")
+            raise KeyboardInterrupt
+        savez(file, **arrays)
+
+    with monkeypatch.context() as m:
+        m.setattr(np, "savez", interrupted)
+        with pytest.raises(KeyboardInterrupt):
+            hydro.load_map_rivers()
+    assert hydro.load_map_rivers()["id"].tolist() == [1, 2]
+    monkeypatch.setattr(hydro, "_MAP_RIVERS", None)
+    monkeypatch.setattr(hydro, "_full_network", lambda: pytest.fail("the caches were not written"))
+    assert hydro.load_map_rivers()["id"].tolist() == [1, 2]
 
 
 def test_the_maps_rivers_stop_without_glacier_shares(hydro):
