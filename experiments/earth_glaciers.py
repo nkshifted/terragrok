@@ -20,6 +20,7 @@ Put the region shapefiles (.shp, or the .zip each comes in) under RGI_DIR, then:
 from __future__ import annotations
 
 import argparse
+import hashlib
 import io
 import json
 import os
@@ -200,6 +201,8 @@ class Shares:
         self.regions = set(index.get("regions", ()))  # the RGI regions built in
         if index.get("rules") != RULES:
             raise SystemExit(f"Glacier shares are not built (or are out of date) in {self.folder}: run {BUILD_COMMAND}")
+        # Digest of the rules and outlines these were built from, for caches of what is worked out from them
+        self.identity = hashlib.sha256(json.dumps([index["rules"], index.get("sources")], sort_keys=True).encode()).digest()
         self._has = np.zeros((180, 360), dtype=bool)  # blocks holding ice
         for p in self.folder.glob("block_*.npz"):
             m = re.fullmatch(r"block_(\d{3})_(\d{3})\.npz", p.name)

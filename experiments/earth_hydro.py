@@ -19,6 +19,7 @@ import math
 import sys
 from collections.abc import Callable
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import numpy as np
 from scipy.ndimage import binary_dilation, binary_opening, distance_transform_edt, gaussian_filter1d, label, maximum_filter1d, zoom
@@ -27,6 +28,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from earth_frame import TileFrame  # noqa: E402
 from paths import OUT_DIR  # noqa: E402
+
+if TYPE_CHECKING:
+    from earth_glaciers import Shares
 
 HYDRO_DIR = OUT_DIR / "earth_cache" / "hydro"
 RIVER_MIN_CMS = 8.0  # smaller rivers are not drawn
@@ -42,6 +46,9 @@ HEAD_TO_LAKE_KM = 15.0
 # cache is rebuilt (4: the Greenland ice grid keeps off Ellesmere Island; 5: the ice is read by cubic
 # B-spline, earth_ice.READ_REACH, not bilinearly)
 _DRAWN_RULES = np.array([RIVER_MIN_CMS, RIVER_MIN_SUMMER_C, HEAD_TO_LAKE_KM, 5.0, RIVER_MAX_ICE], dtype=np.float64)
+# The rules of the map's own network, where glaciers have a say (load_map_rivers): the same, and a version
+# to raise when the glacier rule changes. The outlines are added to them (_map_rules)
+_MAP_RULES = np.append(_DRAWN_RULES, 1.0)
 # The streams the close-ups draw: every unfrozen reach the map does not, from a discharge that
 # grows with the square of the reach's length scale (q_min_cms) down to that of an 8 km stream.
 # Q0 = 0.5 m3/s at 45 km, chosen on real places (Task 6 of the real-streams plan): 0.1 drew 36 rivers
@@ -62,6 +69,7 @@ _STREAM_RULES = np.array([STREAMS_MIN_CMS, RIVER_MIN_SUMMER_C, RIVER_MAX_ICE, 1.
 LAKE_MIN_KM2 = 1.0
 _STREAMS: dict[str, np.ndarray] | None = None
 _RIVERS: dict[str, np.ndarray] | None = None
+_MAP_RIVERS: dict[str, np.ndarray] | None = None
 
 
 def ensure_data() -> None:
@@ -153,13 +161,43 @@ def _ice_fraction(lonlat: np.ndarray) -> np.ndarray:
     return out
 
 
-def _frozen(net: dict[str, np.ndarray]) -> np.ndarray:
-    """Reaches under ice that lasts the summer (the ice sheet model where it covers a reach, else the summer's warmth)."""
+def _on_glacier(net: dict[str, np.ndarray], shares: Shares) -> np.ndarray:
+    """How each reach meets mapped glacier ice (a share of RIVER_MAX_ICE or more at a vertex): 0 not
+    at all, 1 it touches the ice and its last vertex is off it, 2 its last vertex is on it."""
+    # Squares of 1 degree that reads of the shares can find ice in, added up from the south-west
+    # corner: a reach whose box meets none of them (nearly all) is answered without its vertices
+    near = np.array([[shares.any_in((x, y, x + 1, y + 1)) for x in range(-180, 180)] for y in range(-90, 90)])
+    total = np.pad(near.astype(np.int64).cumsum(axis=0).cumsum(axis=1), ((1, 0), (1, 0)))
+    cell = np.floor(net["bbox"]).astype(np.int64) + (180, 90, 180, 90)
+    west, south, east, north = np.clip(cell, 0, (359, 179, 359, 179)).T
+    found = total[north + 1, east + 1] - total[south, east + 1] - total[north + 1, west] + total[south, west]
+    reach = np.nonzero(found)[0]
+    out = np.zeros(len(net["q"]), dtype=np.uint8)
+    if len(reach) == 0:
+        return out
+    count = np.diff(net["off"])
+    lonlat = net["xy"][np.repeat(found > 0, count)]
+    on = shares.at(lonlat[:, 0], lonlat[:, 1]) >= RIVER_MAX_ICE
+    end = np.cumsum(count[reach])
+    touches = np.logical_or.reduceat(on, end - count[reach])
+    out[reach] = np.where(on[end - 1], 2, touches)
+    return out
+
+
+def _frozen(net: dict[str, np.ndarray], glaciers: bool = True) -> np.ndarray:
+    """Reaches under ice that lasts the summer: by the ice sheet model where it covers a reach's head, else
+    by the summer's warmth there. With `glaciers`, and a network that knows them (`on_glacier`), a reach
+    that ends on a glacier is under it too, and one that comes off a glacier onto ground warm enough for
+    rivers is not, however cold its head: its water starts at the ice's edge."""
     ice = net["ice"]
-    return np.where(np.isnan(ice), net["summer_c"] < RIVER_MIN_SUMMER_C, ice >= RIVER_MAX_ICE)
+    cold = net["summer_c"] < RIVER_MIN_SUMMER_C
+    if glaciers and "on_glacier" in net:
+        leaves = (net["on_glacier"] == 1) & (net["tail_summer_c"] >= RIVER_MIN_SUMMER_C)
+        cold = (net["on_glacier"] == 2) | (cold & ~leaves)
+    return np.where(np.isnan(ice), cold, ice >= RIVER_MAX_ICE)
 
 
-def drawn_reaches(net: dict[str, np.ndarray], lakes: dict[str, np.ndarray] | None) -> np.ndarray:
+def drawn_reaches(net: dict[str, np.ndarray], lakes: dict[str, np.ndarray] | None, glaciers: bool = True) -> np.ndarray:
     """Which reaches of the network are drawn. Decided here, once, for the whole planet: a tile
     must never decide it, or two tiles would disagree about a river they share.
 
@@ -167,10 +205,11 @@ def drawn_reaches(net: dict[str, np.ndarray], lakes: dict[str, np.ndarray] | Non
     - the stream draining a lake, however small, down to the first reach drawn anyway (a lake
       with nothing leaving it, and a small lake's creek, are what make lake country);
     - a river that gets big enough a short way below a lake, from that lake.
+
+    `glaciers` False leaves mapped glaciers out of what counts as permanent ice (see `_frozen`).
     """
     q, down, off, xy = net["q"], net["down"], net["off"], net["xy"]
-    # The ice sheet model decides where it covers a reach; elsewhere the summer's warmth does
-    frozen = _frozen(net)
+    frozen = _frozen(net, glaciers)
     drawn = (q >= RIVER_MIN_CMS) & ~frozen
     if lakes is None or len(q) == 0:
         return drawn
@@ -266,8 +305,9 @@ def _subset(net: dict[str, np.ndarray], keep: np.ndarray) -> dict[str, np.ndarra
     ids = net["id"][idx]
     nxt = np.where(net["down"][idx] >= 0, net["id"][np.maximum(net["down"][idx], 0)], 0)
     out = build_network(shapes, net["q"][idx], ids, nxt)
-    out["summer_c"] = net["summer_c"][idx]
-    out["ice"] = net["ice"][idx]
+    for k in ("summer_c", "ice", "on_glacier", "tail_summer_c"):  # the last two only where glaciers have a say
+        if k in net:
+            out[k] = net[k][idx]
     return out
 
 
@@ -420,17 +460,18 @@ def lake_gaps(net: dict[str, np.ndarray], lakes: dict[str, np.ndarray]) -> tuple
     return np.cumsum(gap_off), np.asarray(gaps, dtype=np.float32).reshape(-1, 2)
 
 
-def _with_lake_gaps(net: dict[str, np.ndarray]) -> dict[str, np.ndarray]:
-    """`net` with `gap_off` and `gap` (see lake_gaps), from a cache beside the network's."""
-    cache = HYDRO_DIR / "rivers_lake_gaps.npz"
+def _with_lake_gaps(net: dict[str, np.ndarray], name: str = "rivers_lake_gaps.npz", rules: np.ndarray = _GAP_RULES) -> dict[str, np.ndarray]:
+    """`net` with `gap_off` and `gap` (see lake_gaps), from the cache `name` beside the network's,
+    rebuilt when `rules` change."""
+    cache = HYDRO_DIR / name
     mark = np.array([len(net["q"]), int(net["id"].sum())], dtype=np.int64)
     if cache.exists():
         with np.load(cache) as z:
-            if np.array_equal(z["rules"], _GAP_RULES) and np.array_equal(z["network"], mark):
+            if np.array_equal(z["rules"], rules) and np.array_equal(z["network"], mark):
                 return {**net, "gap_off": z["gap_off"], "gap": z["gap"]}
     gap_off, gap = lake_gaps(net, load_lakes())
     print(f"  river network: {len(gap)} stretches between two visits to a lake are not drawn", flush=True)
-    np.savez(cache, rules=_GAP_RULES, network=mark, gap_off=gap_off, gap=gap)
+    np.savez(cache, rules=rules, network=mark, gap_off=gap_off, gap=gap)
     return {**net, "gap_off": gap_off, "gap": gap}
 
 
@@ -460,7 +501,8 @@ def _full_network() -> dict[str, np.ndarray]:
 
 
 def load_rivers() -> dict[str, np.ndarray]:
-    """The rivers that are drawn, as a network: vertices running downstream, `down` the index
+    """The rivers the close-ups start from (glaciers have no say in them; the map draws
+    `load_map_rivers`), as a network: vertices running downstream, `down` the index
     of the reach each one flows into (-1 at a mouth), `up_off` / `up_idx` the reaches flowing
     into each one. Built once from the whole of HydroRIVERS (see `drawn_reaches`) and cached;
     changing a rule in _DRAWN_RULES rebuilds it."""
@@ -481,6 +523,45 @@ def load_rivers() -> dict[str, np.ndarray]:
     np.savez(cache, **out)
     _RIVERS = _with_lake_gaps(out)
     return _RIVERS
+
+
+def _map_rules(shares: Shares) -> np.ndarray:
+    """What the map's network depends on: its rules and the outlines its glacier shares were built from."""
+    return np.concatenate([_MAP_RULES, np.frombuffer(shares.identity, dtype=np.uint8)])
+
+
+def load_map_rivers() -> dict[str, np.ndarray]:
+    """The rivers the map draws: a network like `load_rivers`, with mapped glaciers deciding which
+    reaches are under ice too (see `_frozen`), and `changed_bbox` (k, 4), the lon/lat boxes of the
+    reaches drawn by one of the two rules and not by the other. Cached; changing a rule in
+    _MAP_RULES or the glacier outlines rebuilds it. Stops when the glacier shares are not built."""
+    global _MAP_RIVERS
+    if _MAP_RIVERS is not None:
+        return _MAP_RIVERS
+    from earth_glaciers import load_shares
+
+    shares = load_shares()
+    rules = _map_rules(shares)
+    cache = HYDRO_DIR / "rivers_map.npz"
+    out = None
+    if cache.exists():
+        with np.load(cache) as z:
+            if np.array_equal(z["drawn_rules"], rules):
+                out = {k: z[k] for k in z.files}
+    if out is None:
+        full = _full_network()
+        full["on_glacier"] = _on_glacier(full, shares)
+        full["tail_summer_c"] = _summer_temperature(full["xy"][full["off"][1:] - 1])
+        lakes = load_lakes()
+        keep = drawn_reaches(full, lakes)
+        changed = keep != drawn_reaches(full, lakes, glaciers=False)
+        out = _subset(full, keep)
+        out["changed_bbox"] = full["bbox"][changed]
+        out["drawn_rules"] = rules
+        print(f"  the map's rivers: {int(keep.sum())} of {len(keep)} reaches are drawn, {int(changed.sum())} changed by glaciers", flush=True)
+        np.savez(cache, **out)
+    _MAP_RIVERS = _with_lake_gaps(out, "rivers_map_lake_gaps.npz", np.concatenate([_GAP_RULES, rules]))
+    return _MAP_RIVERS
 
 
 def stream_reaches(full: dict[str, np.ndarray], drawn_ids: np.ndarray, frozen: np.ndarray, min_cms: float) -> np.ndarray:
@@ -734,11 +815,11 @@ def network_rivers(
     `ice`: BedMachine's fraction per pixel. No water is drawn on lasting ice, as no bed is cut there
     (carve_block): a river that runs onto a glacier ends at its edge.
     """
-    net = load_rivers()
+    net = load_map_rivers()
     off, xy, q, down, up_off, up_idx = (net[k] for k in ("off", "xy", "q", "down", "up_off", "up_idx"))
     pad_n = ground.shape[0]
     # Which reaches exist is decided by the network alone, never by the tile
-    # load_rivers has already left out what is not drawn; a network built by hand has not
+    # load_map_rivers has already left out what is not drawn; a network built by hand has not
     drawn = np.ones(len(q), dtype=bool) if "drawn_rules" in net else drawn_reaches(net, None)
     hits = _hits(net["bbox"], frame.bounds(n, margin))
     hits = hits[drawn[hits]]

@@ -84,13 +84,15 @@ padded ground, before the crop, so both tiles see the same thing.
 
 No Earth tile decides its rivers. The hydrology solver is not used: a tile solved alone treats
 its edges as outlets and picks its rivers by its own statistics, so neighbours disagreed about
-most rivers they shared. Rivers come from the global network instead (`load_rivers`: HydroRIVERS
-reaches with their downstream links). `network_rivers` works out each reach's course, water
-height and width from the network and from the ground near it, and `carve_channels` cuts them:
+most rivers they shared. Rivers come from the global network instead (`load_map_rivers`:
+HydroRIVERS reaches with their downstream links; the close-ups read `load_rivers`, where glaciers
+have no say). `network_rivers` works out each reach's course, water height and width from the
+network and from the ground near it, and `carve_channels` cuts them:
 
 - Which reaches exist is decided once for the whole planet (`drawn_reaches`: big enough, not
   under permanent ice, or draining a lake). Never add a per-tile rule (a count, a percentile,
-  a biome) for what is drawn. Changing those rules rebuilds `rivers_drawn.npz` on the next run.
+  a biome) for what is drawn. Changing those rules rebuilds `rivers_drawn.npz` and
+  `rivers_map.npz` on the next run, and new glacier outlines the second.
 - Every step looks at a bounded stretch: the bed is the lowest ground over `RIVER_WINDOW_PX`
   of the course upstream, smoothing reaches `SMOOTH_CONTEXT` points. `network_reach_px` adds
   these up and `MARGIN_PX` must cover it (the bake asserts this). A step that follows a river

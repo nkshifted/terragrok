@@ -101,7 +101,7 @@ def _toy_world(monkeypatch, reaches, ground_at=None, ice_at=None):
     net = earth_hydro.build_network(
         [lonlat(r["px"]) for r in reaches], [r["q"] for r in reaches], [r["id"] for r in reaches], [r["down"] for r in reaches]
     )
-    monkeypatch.setattr(earth_hydro, "_RIVERS", net)
+    monkeypatch.setattr(earth_hydro, "_MAP_RIVERS", net)
 
     def ground(gi, gj):
         k = np.arange(-margin, n + margin, dtype=np.float64)

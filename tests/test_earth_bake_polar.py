@@ -124,11 +124,14 @@ def _have_local_data() -> bool:
 
 @pytest.mark.skipif(not _have_local_data(), reason="needs the prepared ground sets and the local CHELSA files")
 def test_heights_agree_at_the_switch(tmp_path, monkeypatch):
+    import earth_hydro
     from earth_grid import tile_at as merc_tile_at
     from earth_polar import tile_at as polar_tile_at
     from scipy.ndimage import map_coordinates
 
     monkeypatch.setattr(eb, "CLIMATE_CACHE_DIR", tmp_path / "climate")  # the prepared data stays as it is
+    # No mapped river is this far south, and the glacier outlines may not be built here
+    monkeypatch.setattr(earth_hydro, "load_map_rivers", earth_hydro.load_rivers)
     n = 129
     lon0, lat0 = 40.0, -83.0
     merc = MercatorFrame(*merc_tile_at(lon0, lat0))

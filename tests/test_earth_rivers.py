@@ -1,11 +1,13 @@
-"""Which HydroRIVERS reaches are drawn: the ice class where BedMachine covers, else summer warmth."""
+"""Which HydroRIVERS reaches are drawn: the ice class where BedMachine covers, else the glaciers and summer warmth."""
 
 from __future__ import annotations
 
+import json
 import sys
 from pathlib import Path
 
 import numpy as np
+import pytest
 from scipy.ndimage import binary_dilation
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "experiments"))
@@ -194,7 +196,7 @@ def test_a_marked_stretch_of_a_river_is_neither_cut_nor_drawn(monkeypatch):
     net = earth_hydro.build_network([line], [80.0], [1], [0])
     net["gap_off"] = np.array([0, 1], dtype=np.int64)
     net["gap"] = np.array([[0.4, 0.6]], dtype=np.float32)  # pixels 108..152 of the tile's row 128
-    monkeypatch.setattr(earth_hydro, "_RIVERS", net)
+    monkeypatch.setattr(earth_hydro, "_MAP_RIVERS", net)
     k = np.arange(-margin, n + margin, dtype=np.float64)
     _, xx = np.meshgrid(k, k, indexing="ij")
     ground = (60.0 - 0.02 * xx).astype(np.float32)
@@ -230,10 +232,211 @@ def test_a_point_on_the_end_of_a_marked_stretch_is_hidden_whatever_the_rounding(
         net = earth_hydro.build_network([line], [80.0], [1], [0])
         net["gap_off"] = np.array([0, 1], dtype=np.int64)
         net["gap"] = np.array([[start, 0.6]], dtype=np.float32)
-        monkeypatch.setattr(earth_hydro, "_RIVERS", net)
+        monkeypatch.setattr(earth_hydro, "_MAP_RIVERS", net)
         courses, _ = earth_hydro.network_rivers(ground, no_lake, np.zeros(ground.shape, np.float32), MercatorFrame(40, 40), n, margin, 2.34)
         return ~np.isfinite(courses[0][1])
 
     exact = hidden(0.5)  # the reach's middle point sits at 0.5
     assert exact.any()
     assert np.array_equal(hidden(0.5 + 2e-7), exact) and np.array_equal(hidden(0.5 - 2e-7), exact)
+
+
+def _frozen_one(head_c: float, tail_c: float, on_glacier: int, ice: float = np.nan, **kw) -> bool:
+    """Whether one big reach is frozen, given the summer warmth at its two ends and how it meets glacier ice."""
+    from earth_hydro import _frozen
+
+    net = {
+        "down": np.array([-1]),
+        "off": np.array([0, 2]),
+        "xy": np.zeros((2, 2), dtype=np.float32),
+        "q": np.array([50.0], dtype=np.float32),
+        "summer_c": np.array([head_c], dtype=np.float32),
+        "ice": np.array([ice], dtype=np.float32),
+        "on_glacier": np.array([on_glacier], dtype=np.uint8),
+        "tail_summer_c": np.array([tail_c], dtype=np.float32),
+    }
+    frozen = bool(_frozen(net, **kw)[0])
+    assert drawn_reaches(net, None, **kw).tolist() == [not frozen]
+    return frozen
+
+
+def test_reach_from_ice_to_warm_valley_is_kept():
+    assert not _frozen_one(-3.0, 6.0, 1)
+
+
+def test_reach_that_ends_on_ice_is_frozen():
+    assert _frozen_one(-3.0, 6.0, 2)
+    assert _frozen_one(5.0, 6.0, 2)
+
+
+def test_reach_from_ice_to_cold_ground_stays_frozen():
+    assert _frozen_one(-3.0, 0.0, 1)
+
+
+def test_cold_reach_far_from_ice_stays_frozen():
+    assert _frozen_one(-3.0, 6.0, 0)
+    assert not _frozen_one(5.0, 6.0, 0)
+
+
+def test_bedmachine_still_decides():
+    assert not _frozen_one(-3.0, -3.0, 2, ice=0.0)
+    assert _frozen_one(5.0, 6.0, 1, ice=0.9)
+
+
+def test_glaciers_false_is_the_old_rule():
+    assert _frozen_one(-3.0, 6.0, 1, glaciers=False)
+    assert not _frozen_one(5.0, 6.0, 2, glaciers=False)
+
+
+def test_water_starts_at_the_ice_edge(monkeypatch):
+    import earth_hydro
+    from earth_grid import GRID, merc_to_lonlat
+    from river_carve import carve_channels
+
+    n, margin, edge = 257, 96, 130
+    x0 = y0 = 40 * (n - 1)
+    line = np.array([merc_to_lonlat(x / (n - 1) / GRID, (y0 + 128) / (n - 1) / GRID) for x in (x0 + 20, x0 + 240)])
+    net = earth_hydro.build_network([line], [80.0], [1], [0])
+    net["summer_c"][:] = -3.0
+    net["on_glacier"] = np.array([1], dtype=np.uint8)
+    net["tail_summer_c"] = np.array([6.0], dtype=np.float32)
+    monkeypatch.setattr(earth_hydro, "_MAP_RIVERS", net)
+    k = np.arange(-margin, n + margin, dtype=np.float64)
+    _, xx = np.meshgrid(k, k, indexing="ij")
+    ground = (60.0 - 0.1 * xx).astype(np.float32)
+    ice = (xx < edge).astype(np.float32)
+    no_lake = np.zeros(ground.shape, dtype=bool)
+    courses, rivers = earth_hydro.network_rivers(ground, no_lake, np.zeros(ground.shape, np.float32), MercatorFrame(40, 40), n, margin, 2.34, ice=ice)
+    assert len(rivers) == 1
+    first = (rivers[0]["points"][0][0] / (2.34 * (n - 1)) + 0.5) * (n - 1)
+    assert edge - 0.51 <= first <= edge + 3  # a point belongs to the pixel it rounds to
+    carved, _ = carve_channels(ground, courses, 2.34, blocked=earth_hydro.carve_block(no_lake, ice))
+    assert np.array_equal(carved[ice > 0], ground[ice > 0])
+    assert (ground - carved)[margin + 128, margin + 200] > 0.3
+
+
+def _shares(folder: Path, size: int = 1):
+    """Built shares with ice from 10 to 10.5 E and 46 to 47 N; `size` stands for the outlines' file size."""
+    import earth_glaciers
+
+    folder.mkdir(exist_ok=True)
+    share = np.zeros((1200, 1200), dtype=np.uint8)
+    share[:, :600] = 255
+    np.savez_compressed(folder / "block_136_190.npz", share=share)
+    index = {"rules": earth_glaciers.RULES, "regions": list(range(1, 20)), "sources": {"RGI2000-v7.0-G-11_x.shp": size}}
+    (folder / "index.json").write_text(json.dumps(index))
+    return earth_glaciers.Shares(folder)
+
+
+def test_only_reaches_that_can_meet_ice_are_looked_up(tmp_path, monkeypatch):
+    from earth_hydro import _on_glacier, build_network
+
+    lines = [
+        [(10.2, 46.5), (10.7, 46.5)],  # off the ice
+        [(10.7, 46.5), (10.2, 46.5)],  # onto it
+        [(10.7, 46.5), (10.2, 46.5), (10.7, 46.6)],  # over it
+        [(10.7, 46.5), (10.8, 46.5)],  # beside it, in its block
+        [(7.5, 46.5), (10.2, 46.5), (13.5, 46.5)],  # over it, with both ends blocks away
+        [(100.0, 20.0), (100.1, 20.0), (100.2, 20.0)],  # far from any
+        [(179.9, -44.0), (180.0, -44.0)],  # on the date line
+    ]
+    net = build_network([np.array(p) for p in lines], [50.0] * 7, list(range(1, 8)), [0] * 7)
+    shares = _shares(tmp_path / "shares")
+    asked, at = [], shares.at
+    monkeypatch.setattr(shares, "at", lambda lon, lat: asked.append(len(lon)) or at(lon, lat))
+    assert _on_glacier(net, shares).tolist() == [1, 2, 1, 0, 1, 0, 0]
+    assert asked == [12]
+
+
+def test_half_a_share_is_on_ice():
+    from earth_hydro import _on_glacier, build_network
+
+    class Even:
+        def any_in(self, bounds):
+            return True
+
+        def at(self, lon, lat):
+            return np.where(lon < 10.0, np.float32(0.5), np.float32(0.49))
+
+    net = build_network([np.array([(9.0, 46.0), (11.0, 46.0)]), np.array([(10.5, 46.0), (11.0, 46.0)])], [50.0] * 2, [1, 2], [0, 0])
+    assert _on_glacier(net, Even()).tolist() == [1, 0]
+
+
+@pytest.fixture
+def hydro(tmp_path, monkeypatch):
+    """earth_hydro on a small HydroRIVERS under tmp_path, cold west of 10.6 E, with one far lake and
+    no glacier shares built. Reach 1 comes off the ice into the warm, 2 carries it on, 3 is warm and
+    ends on the ice, 4 is a cold one far from any ice, 5 a warm stream."""
+    import earth_glaciers
+    import earth_hydro
+    import shapefile
+
+    monkeypatch.setattr(earth_hydro, "HYDRO_DIR", tmp_path)
+    for name in ("_RIVERS", "_STREAMS", "_MAP_RIVERS"):
+        monkeypatch.setattr(earth_hydro, name, None)
+    monkeypatch.setattr(earth_glaciers, "SHARES_DIR", tmp_path / "shares")
+    earth_glaciers.load_shares.cache_clear()
+    monkeypatch.setattr(earth_hydro, "_summer_temperature", lambda p: np.where(p[:, 0] < 10.6, -3.0, 6.0).astype(np.float32))
+    monkeypatch.setattr(earth_hydro, "_ice_fraction", lambda p: np.full(len(p), np.nan, dtype=np.float32))
+    lake = _island_lake()
+    monkeypatch.setattr(earth_hydro, "load_lakes", lambda: {**lake, "xy": lake["xy"] + (50.0, 0.0), "bbox": lake["bbox"] + (50.0, 0.0, 50.0, 0.0)})
+    reaches = [
+        ([(10.2, 46.5), (10.7, 46.5)], 1, 2, 50.0),
+        ([(10.7, 46.5), (10.9, 46.5)], 2, 0, 60.0),
+        ([(10.7, 46.8), (10.4, 46.8)], 3, 0, 50.0),
+        ([(5.0, 46.5), (5.2, 46.5)], 4, 0, 50.0),
+        ([(12.0, 46.5), (12.2, 46.5)], 5, 0, 2.0),
+    ]
+    (tmp_path / "HydroRIVERS_x").mkdir()
+    with shapefile.Writer(str(tmp_path / "HydroRIVERS_x" / "rivers"), shapeType=shapefile.POLYLINE) as w:
+        w.field("HYRIV_ID", "N")
+        w.field("NEXT_DOWN", "N")
+        w.field("DIS_AV_CMS", "N", decimal=3)
+        for pts, i, down, q in reaches:
+            w.line([pts])
+            w.record(i, down, q)
+    yield earth_hydro
+    earth_glaciers.load_shares.cache_clear()
+
+
+def test_the_maps_rivers_follow_the_glaciers(hydro, tmp_path):
+    _shares(tmp_path / "shares")
+    net = hydro.load_map_rivers()
+    assert net["id"].tolist() == [1, 2] and net["down"].tolist() == [1, -1]
+    assert np.allclose(net["changed_bbox"], [[10.2, 46.5, 10.7, 46.5], [10.4, 46.8, 10.7, 46.8]])
+    assert net["gap_off"].tolist() == [0, 0, 0]
+    assert {p.name for p in tmp_path.glob("*.npz")} == {"rivers_map.npz", "rivers_map_lake_gaps.npz"}
+
+
+def test_the_closeups_rivers_need_no_glaciers(hydro, tmp_path):
+    rivers, streams = hydro.load_rivers(), hydro.load_streams()
+    assert rivers["id"].tolist() == [2, 3] and streams["id"].tolist() == [5]
+    assert "changed_bbox" not in rivers and "on_glacier" not in rivers
+    assert np.array_equal(rivers["drawn_rules"], hydro._DRAWN_RULES)
+    assert {p.name for p in tmp_path.glob("*.npz")} == {"rivers_drawn.npz", "rivers_lake_gaps.npz", "rivers_streams.npz"}
+
+
+def test_the_maps_rivers_are_rebuilt_for_new_outlines_only(hydro, tmp_path, monkeypatch):
+    import earth_glaciers
+
+    built, full, gaps, lake_gaps = [], hydro._full_network, [], hydro.lake_gaps
+    monkeypatch.setattr(hydro, "_full_network", lambda: built.append(1) or full())
+    monkeypatch.setattr(hydro, "lake_gaps", lambda *a: gaps.append(1) or lake_gaps(*a))
+
+    def load(size: int) -> dict:
+        """As a new process would, with outlines of this size."""
+        _shares(tmp_path / "shares", size)
+        earth_glaciers.load_shares.cache_clear()
+        monkeypatch.setattr(hydro, "_MAP_RIVERS", None)
+        return hydro.load_map_rivers()
+
+    first, again = load(1), load(1)
+    assert len(built) == len(gaps) == 1
+    assert first.keys() == again.keys() and all(np.array_equal(first[k], again[k], equal_nan=True) for k in first)
+    load(2)
+    assert len(built) == len(gaps) == 2
+
+
+def test_the_maps_rivers_stop_without_glacier_shares(hydro):
+    with pytest.raises(SystemExit, match="earth_glaciers.py --build"):
+        hydro.load_map_rivers()
