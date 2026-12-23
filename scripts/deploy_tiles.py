@@ -6,7 +6,8 @@ would be uploaded and touches neither the network nor tofu.
 The Mercator and polar bakes live in separate folders: stage them into one first with
 `scripts/stage_worlds.py MERCATOR_DIR POLAR_DIR STAGE_DIR`, then `--worlds STAGE_DIR`. The upload
 refuses, before any aws call, a manifest that lists no Mercator tiles, and polar files whose pole the
-manifest's "polar" key does not list.
+manifest's "polar" key does not list. Order: the tiles' data, the overviews, then the tiles' JSON, so a
+tile's JSON never names a file that is not there yet; the close-up list and the manifest go last.
 
 A close-up pieces release (--closeup-pieces) sends what the site reads: the tile pieces, ice/ and
 depth/, each ground set index7.json names (its chunks, its .entries and its index.json), and
@@ -100,7 +101,8 @@ def check_manifest(worlds: Path, selected: list[str]) -> dict:
 
 
 def upload_commands(bucket: str, endpoint: str, worlds: Path, ids: list[str], staged: Path) -> list[list[str]]:
-    """The aws calls, one include per pattern. Later filters win, so the order matters."""
+    """The aws calls, one include per pattern. Later filters win, so their order matters. So does the
+    calls' own: data, then the JSON that names it, then the close-up list and the manifest."""
     dest = f"s3://{bucket}/"
     common = ["--endpoint-url", endpoint, "--only-show-errors"]
 
@@ -112,16 +114,16 @@ def upload_commands(bucket: str, endpoint: str, worlds: Path, ids: list[str], st
 
     closeups = [f"earth_closeup_{i}.*" for i in ids]
     polar_json = [f"{p}*.json" for p in POLAR_TILES]
-    json_includes = ["earth_x*.json", *polar_json, "earth_manifest.json"] + [
+    json_includes = ["earth_x*.json", *polar_json] + [
         p for i in ids for p in (f"earth_closeup_{i}.json", f"earth_closeup_{i}.*.json")
     ]
     return [
-        sync(json_includes, "--content-type", "application/json"),
         sync(["earth_x*", *[f"{p}*" for p in POLAR_TILES], *closeups], "--exclude", "*.json", "--content-type", "application/octet-stream"),
         sync(["earth_overview.jpg", *POLAR_OVERVIEWS], "--content-type", "image/jpeg"),
-        ["aws", "s3", "cp", str(worlds / "earth_manifest.json"), dest + "earth_manifest.json", *common,
-         "--cache-control", "no-cache", "--content-type", "application/json"],
+        sync(json_includes, "--content-type", "application/json"),
         ["aws", "s3", "cp", str(staged / "earth_closeups.json"), dest + "earth_closeups.json", *common,
+         "--cache-control", "no-cache", "--content-type", "application/json"],
+        ["aws", "s3", "cp", str(worlds / "earth_manifest.json"), dest + "earth_manifest.json", *common,
          "--cache-control", "no-cache", "--content-type", "application/json"],
     ]  # fmt: skip
 

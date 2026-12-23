@@ -6,10 +6,11 @@ Tiles share their edge samples: a tile's last column is its east neighbour's fir
 row its south neighbour's first row, on the Mercator map and on each polar one. `--edges` lists the
 pairs checked, the worst height difference and the number of land/sea flips, and exits 1 if any pair has a
 flip or a difference above 1/64 m. Where a tile has an ice file it also gives the largest difference of
-the two tiles' ice along the edge. That does not fail the check: an ice sample is the mean of 2 x 2 pixels,
-of which two tiles share only the edge's own, so a sharp edge of ice along the join differs by up to 127.
-A neighbour with no ice file counts as no ice, and is named: the file may be lost, or the tile may have
-no glacier, only an ice sheet, and then it has no file by design. Tiles from before bake 18 are left out.
+the two tiles' ice along the edge. An ice sample is the mean of 2 x 2 pixels, of which two tiles share only
+the edge's own, so where both have a file a sharp edge of ice along the join differs by up to 127 codes, half
+the scale; more than that fails. A neighbour of bake 18 or later with no ice file counts as no ice, and is
+named. That does not fail, whatever the difference (up to 254): a tile with an ice sheet and no glacier has
+no file by design. A tile whose JSON names an ice file that is not there fails, neighbours or not.
 """
 
 from __future__ import annotations
@@ -30,7 +31,8 @@ NOT_SEA_HEIGHT = -0.1  # the viewer's SEA_DEPTH: below this, with no lake mask, 
 NOT_SEA_LAKE = 12  # plane 1 of the masks (u8): above this (the viewer's 0.05) the ground is not sea
 ICE_BAKE = 18  # the first bake that writes ice files
 NO_ICE_FILE = np.ones(1, dtype=np.uint8)  # an edge of a tile without one: no ice all along
-ICE_TOLERANCE = 64  # codes of the ice file (254 from no ice to all ice)
+ICE_TOLERANCE = 64  # codes of the ice file (254 from no ice to all ice): a larger difference is listed
+ICE_LIMIT = 127  # and above this it fails, if both tiles have a file: they share half of each sample's pixels
 _TILE = re.compile(r"earth_(?:([ns])_)?x(\d+)_y(\d+)")
 Key = tuple[str, int, int]  # the map ("" for Mercator, or the pole) and the tile's place on it
 
@@ -128,6 +130,12 @@ def ice_diff(a: np.ndarray | None, b: np.ndarray | None) -> int | None:
     return int(np.abs(a[both].astype(int) - b[both].astype(int)).max()) if both.any() else None
 
 
+def lost_ice(worlds: Path) -> list[str]:
+    """The baked tiles whose JSON names an ice file that is not there."""
+    ids = (_id(key) for key in sorted(_baked(worlds)))
+    return [t for t in ids if not (worlds / f"{t}.ice.u8z").exists() and "iceSize" in json.loads((worlds / f"{t}.json").read_text())]
+
+
 def edges(worlds: Path) -> list[dict]:
     """Every pair of baked tiles that share an edge: east neighbours (wrapping at GRID on the Mercator
     map; a polar map does not wrap) and south ones.
@@ -172,14 +180,18 @@ def main() -> int:
         print(f"  {p['a']} | {p['b']}: maxDiff {p['maxDiff']:.4f} m, {p['flips']} flips")
     iced = [p for p in pairs if p["iceDiff"] is not None]
     far = [p for p in iced if p["iceDiff"] > ICE_TOLERANCE]
+    bad_ice = [p for p in far if p["iceDiff"] > ICE_LIMIT and not p["noIceFile"]]
     for p in iced:
         if p["iceDiff"] > ICE_TOLERANCE or p["iceLost"]:
             missing = f" (no ice file: {', '.join(p['noIceFile'])})" if p["noIceFile"] else ""
             print(f"  {p['a']} | {p['b']}: ice differs by up to {p['iceDiff']} codes{missing}")
     print(f"{len(pairs)} pairs checked, worst difference {worst:.4f} m, {flips} flips, {len(bad)} failing")
     if iced:
-        print(f"ice: {len(iced)} pairs compared, worst difference {max(p['iceDiff'] for p in iced)} codes, {len(far)} over {ICE_TOLERANCE}")
-    return 1 if bad else 0
+        print(f"ice: {len(iced)} pairs compared, worst difference {max(p['iceDiff'] for p in iced)} codes, {len(far)} over {ICE_TOLERANCE}, {len(bad_ice)} failing")
+    lost = lost_ice(args.worlds)
+    if lost:
+        print(f"ice files missing, though the tile's JSON names one: {', '.join(lost)}")
+    return 1 if bad or bad_ice or lost else 0
 
 
 if __name__ == "__main__":

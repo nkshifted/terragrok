@@ -172,8 +172,21 @@ def test_ice_is_compared_where_both_tiles_have_it(tmp_path, monkeypatch, capsys)
     assert code == 0 and out == [
         "  earth_x02_y01 | earth_x02_y02: ice differs by up to 70 codes",
         "3 pairs checked, worst difference 0.0000 m, 0 flips, 0 failing",
-        "ice: 2 pairs compared, worst difference 70 codes, 1 over 64",
+        "ice: 2 pairs compared, worst difference 70 codes, 1 over 64, 0 failing",
     ]
+
+
+def test_ice_files_that_differ_by_more_than_the_edge_allows_fail(tmp_path, monkeypatch, capsys):
+    h = np.full((4, 4), 1.0, dtype=np.float32)
+    _write(tmp_path, 1, 1, h, ice=np.full((2, 2), 1, dtype=np.uint8), bake=18)
+    _write(tmp_path, 2, 1, h, ice=np.full((2, 2), 128, dtype=np.uint8), bake=18)
+    assert _run(tmp_path, monkeypatch, capsys)[0] == 0  # 127: a sharp edge of ice along the join
+    _write(tmp_path, 2, 1, h, ice=np.full((2, 2), 129, dtype=np.uint8), bake=18)
+    assert _run(tmp_path, monkeypatch, capsys) == (1, [
+        "  earth_x01_y01 | earth_x02_y01: ice differs by up to 128 codes",
+        "1 pairs checked, worst difference 0.0000 m, 0 flips, 0 failing",
+        "ice: 1 pairs compared, worst difference 128 codes, 1 over 64, 1 failing",
+    ])  # fmt: skip
 
 
 def test_a_missing_ice_file_counts_as_no_ice(tmp_path, monkeypatch, capsys):
@@ -186,19 +199,27 @@ def test_a_missing_ice_file_counts_as_no_ice(tmp_path, monkeypatch, capsys):
     assert _run(tmp_path, monkeypatch, capsys) == (0, [
         "  earth_x01_y01 | earth_x02_y01: ice differs by up to 199 codes (no ice file: earth_x02_y01)",
         "3 pairs checked, worst difference 0.0000 m, 0 flips, 0 failing",
-        "ice: 1 pairs compared, worst difference 199 codes, 1 over 64",
+        "ice: 1 pairs compared, worst difference 199 codes, 1 over 64, 0 failing",
     ])  # fmt: skip
 
 
-def test_an_ice_file_the_json_names_is_missed_whatever_the_neighbour(tmp_path, monkeypatch, capsys):
+def test_an_ice_file_the_json_names_and_is_not_there_fails_whatever_the_neighbour(tmp_path, monkeypatch, capsys):
     h = np.full((4, 4), 1.0, dtype=np.float32)
     _write(tmp_path, 1, 1, h, ice=np.ones((2, 2), dtype=np.uint8), bake=18)
     _write(tmp_path, 2, 1, h, bake=18)
     (tmp_path / "earth_x01_y01.ice.u8z").unlink()
     code, out = _run(tmp_path, monkeypatch, capsys)
-    assert code == 0 and out[0] == (
+    assert code == 1 and out[0] == (
         "  earth_x01_y01 | earth_x02_y01: ice differs by up to 0 codes (no ice file: earth_x01_y01, though its JSON names one, earth_x02_y01)"
     )
+    assert out[-1] == "ice files missing, though the tile's JSON names one: earth_x01_y01"
+
+
+def test_a_missing_ice_file_fails_for_a_tile_with_no_neighbour_too(tmp_path, monkeypatch, capsys):
+    _write(tmp_path, 1, 1, np.full((4, 4), 1.0, dtype=np.float32), ice=np.ones((2, 2), dtype=np.uint8), bake=18)
+    (tmp_path / "earth_x01_y01.ice.u8z").unlink()
+    code, out = _run(tmp_path, monkeypatch, capsys)
+    assert code == 1 and out[-1] == "ice files missing, though the tile's JSON names one: earth_x01_y01"
 
 
 def test_the_report_is_as_before_without_ice_files(tmp_path, monkeypatch, capsys):

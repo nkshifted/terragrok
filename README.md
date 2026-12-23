@@ -141,6 +141,16 @@ uv run --extra diffusion python experiments/earth_bake.py --overview           #
 uv run --extra diffusion python experiments/earth_bake.py --polar n --worlds out/polar_worlds   # a pole's map (n or s)
 ```
 
+Every one of these needs the mountain glaciers' outlines, and stops without them. They are the
+Randolph Glacier Inventory 7.0 ([NSIDC-0770](https://nsidc.org/data/nsidc-0770/versions/7)): put the
+shapefiles of all 19 regions (the glacier product, `RGI2000-v7.0-G-NN_name.zip`, zipped or unpacked)
+under `out/earth_cache/rgi/`, then rasterise them once
+([`experiments/earth_glaciers.py`](experiments/earth_glaciers.py)):
+
+```bash
+uv run --extra diffusion python experiments/earth_glaciers.py --build
+```
+
 **The poles.** Web Mercator stops short of the poles, so each pole has its own map: a polar
 stereographic square of 35 × 35 tiles with the pole in the middle tile
 ([`experiments/earth_polar.py`](experiments/earth_polar.py); `earth_n_xII_yJJ` and

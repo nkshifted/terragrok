@@ -388,6 +388,18 @@ def test_upload_commands_cover_polar_files_with_content_types(tmp_path):
     assert not any("polar_sea" in a for c in commands for a in c)
 
 
+def test_a_tiles_json_goes_up_after_its_data_and_the_manifest_last(tmp_path):
+    from deploy_tiles import upload_commands
+
+    commands = upload_commands("b", "e", tmp_path, ["fuji"], tmp_path)
+    assert [(c[2], c[c.index("--content-type") + 1]) for c in commands[:3]] == [
+        ("sync", "application/octet-stream"), ("sync", "image/jpeg"), ("sync", "application/json"),
+    ]  # fmt: skip
+    assert [c[4] for c in commands[3:]] == ["s3://b/earth_closeups.json", "s3://b/earth_manifest.json"]
+    # nor does the sync of the tiles' JSON send the manifest early
+    assert not any("earth_manifest.json" in a for c in commands[:-1] for a in c)
+
+
 def _worlds(tmp_path, manifest, names=()):
     folder = tmp_path / "worlds"
     folder.mkdir()
