@@ -93,6 +93,9 @@ network and from the ground near it, and `carve_channels` cuts them:
   under permanent ice, or draining a lake). Never add a per-tile rule (a count, a percentile,
   a biome) for what is drawn. Changing those rules rebuilds `rivers_drawn.npz` and
   `rivers_map.npz` on the next run, and new glacier outlines the second.
+- A river's water stops a short way out from open ground (`out_at_sea`, `SEA_MOUTH_PX`): the network runs
+  many reaches on over our sea. Sea is the bake's `land` mask, never a height, so rivers to the Dead Sea
+  run on. The bed is still cut there, or a lake mapped in the sea stands as a ring of land.
 - Every step looks at a bounded stretch: the bed is the lowest ground over `RIVER_WINDOW_PX`
   of the course upstream, smoothing reaches `SMOOTH_CONTEXT` points. `network_reach_px` adds
   these up and `MARGIN_PX` must cover it (the bake asserts this). A step that follows a river
@@ -140,12 +143,11 @@ source is gone.
 Mountain glaciers come from mapped outlines (RGI 7.0; `earth_glaciers.py`, `load_shares`), read by
 position and by the ground a pixel spans. `glacier_on_tile` cuts them to land, to ground off the mapped
 lakes and to where BedMachine has under half cover, per pixel; never decide any of it by the tile. No
-river is cut or drawn on them, and none is drawn in the sea near them beyond a short mouth
-(`GLACIER_SEA_PX`, `SEA_MOUTH_PX`; the network has many reaches in the sea elsewhere too, which the
-explorer fades out). A tile with glacier ice has one more file, `<id>.ice.u8z` (`iceSize` in
+river is cut or drawn on them. A tile with glacier ice has one more file, `<id>.ice.u8z` (`iceSize` in
 its JSON), with BedMachine's ice in it too: 1 is no ice, 255 all ice, and 0, which the bake never
 writes, is what the explorer takes as "not mapped". Version 18 changed only the tiles with a glacier in
-their padded ground or a river the glaciers change (`changed_since_17`); `--upgrade` takes bake 17 to 18
+their padded ground or a river the glaciers change (`changed_since_17`), and those with a river the sea
+hides, found from the baked tile's own files (`sea_hides_a_river`); `--upgrade` takes bake 17 to 18
 and leaves older tiles for `--all`. `check_tiles.py --edges` compares neighbours on all three maps.
 
 A lake's level comes from its HydroLAKES record, not from the tile's ground, so both tiles of

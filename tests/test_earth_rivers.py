@@ -201,7 +201,7 @@ def test_a_marked_stretch_of_a_river_is_neither_cut_nor_drawn(monkeypatch):
     _, xx = np.meshgrid(k, k, indexing="ij")
     ground = (60.0 - 0.02 * xx).astype(np.float32)
     no_lake = np.zeros(ground.shape, dtype=bool)
-    courses, rivers = earth_hydro.network_rivers(ground, no_lake, np.zeros(ground.shape, np.float32), MercatorFrame(40, 40), n, margin, 2.34)
+    courses, rivers, _ = earth_hydro.network_rivers(ground, no_lake, np.zeros(ground.shape, np.float32), MercatorFrame(40, 40), n, margin, 2.34)
     carved, wet = carve_channels(ground, courses, 2.34)
     crop = slice(margin, margin + n)
     cut = (ground - carved)[crop, crop]
@@ -233,7 +233,7 @@ def test_a_point_on_the_end_of_a_marked_stretch_is_hidden_whatever_the_rounding(
         net["gap_off"] = np.array([0, 1], dtype=np.int64)
         net["gap"] = np.array([[start, 0.6]], dtype=np.float32)
         monkeypatch.setattr(earth_hydro, "_MAP_RIVERS", net)
-        courses, _ = earth_hydro.network_rivers(ground, no_lake, np.zeros(ground.shape, np.float32), MercatorFrame(40, 40), n, margin, 2.34)
+        courses, _, _ = earth_hydro.network_rivers(ground, no_lake, np.zeros(ground.shape, np.float32), MercatorFrame(40, 40), n, margin, 2.34)
         return ~np.isfinite(courses[0][1])
 
     exact = hidden(0.5)  # the reach's middle point sits at 0.5
@@ -306,7 +306,7 @@ def test_water_starts_at_the_ice_edge(monkeypatch):
     ground = (60.0 - 0.1 * xx).astype(np.float32)
     ice = (xx < edge).astype(np.float32)
     no_lake = np.zeros(ground.shape, dtype=bool)
-    courses, rivers = earth_hydro.network_rivers(ground, no_lake, np.zeros(ground.shape, np.float32), MercatorFrame(40, 40), n, margin, 2.34, ice=ice)
+    courses, rivers, _ = earth_hydro.network_rivers(ground, no_lake, np.zeros(ground.shape, np.float32), MercatorFrame(40, 40), n, margin, 2.34, ice=ice)
     assert len(rivers) == 1
     first = (rivers[0]["points"][0][0] / (2.34 * (n - 1)) + 0.5) * (n - 1)
     assert edge - 0.51 <= first <= edge + 3  # a point belongs to the pixel it rounds to
@@ -326,7 +326,7 @@ def _sea_tile(gi: int, land_px, ice_px, n: int = 257, margin: int = 112):
     return ground, land, (ice_px(xx) & land).astype(np.float32), MercatorFrame(gi, 40), n, margin, x
 
 
-def _run_to_sea(monkeypatch, gi: int, land_px, ice_px, glaciers: bool = True):
+def _run_to_sea(monkeypatch, gi: int, land_px, ice_px, by_land: bool = True):
     """(cut depth of the padded tile, the x of every point drawn, rivers) for _sea_tile's river."""
     import earth_hydro
     from earth_grid import GRID, merc_to_lonlat
@@ -339,55 +339,118 @@ def _run_to_sea(monkeypatch, gi: int, land_px, ice_px, glaciers: bool = True):
     net["summer_c"][:] = 6.0
     monkeypatch.setattr(earth_hydro, "_MAP_RIVERS", net)
     no_lake = np.zeros(ground.shape, dtype=bool)
-    near = {"land": land, "glacier": glacier} if glaciers else {}
-    courses, rivers = earth_hydro.network_rivers(ground, no_lake, np.zeros(ground.shape, np.float32), frame, n, margin, 2.34, ice=glacier, **near)
+    courses, rivers, _ = earth_hydro.network_rivers(ground, no_lake, np.zeros(ground.shape, np.float32), frame, n, margin, 2.34, ice=glacier, land=land if by_land else None)
     carved, _ = carve_channels(ground, courses, 2.34, blocked=earth_hydro.carve_block(no_lake, glacier))
     span = 2.34 * (n - 1)
     xs = np.array([(p[0] / span + 0.5) * (n - 1) + (gi - 40) * (n - 1) for r in rivers for p in r["points"]])
     return ground - carved, xs, rivers
 
 
-def test_a_river_near_a_glacier_ends_a_short_way_out_to_sea(monkeypatch):
-    from earth_hydro import GLACIER_SEA_PX, SEA_MOUTH_PX
+def test_a_river_ends_a_short_way_out_to_sea(monkeypatch):
+    from earth_hydro import SEA_MOUTH_PX
 
-    cut, xs, rivers = _run_to_sea(monkeypatch, 40, lambda x: x < 100, lambda x: x < 90)
-    near = xs[xs < 90 + GLACIER_SEA_PX - 2]
-    assert 88 <= near.min() < 94 and 100 + SEA_MOUTH_PX - 3 <= near.max() <= 100 + SEA_MOUTH_PX
-    assert rivers[0]["dest"] == "sea", "its water fades out into the sea there"
-    before = _run_to_sea(monkeypatch, 40, lambda x: x < 100, lambda x: x < 90, glaciers=False)
-    assert np.array_equal(cut, before[0]), "only the water drawn changes: a lake's shore in the sea is still cut through"
+    shore, no_ice = (lambda x: x < 100), (lambda x: x < -1000)
+    cut, xs, rivers = _run_to_sea(monkeypatch, 40, shore, no_ice)
+    assert 100 + SEA_MOUTH_PX - 3 <= xs.max() <= 100 + SEA_MOUTH_PX
+    assert [r["dest"] for r in rivers] == ["sea"], "its water fades out into the sea there"
+    before = _run_to_sea(monkeypatch, 40, shore, no_ice, by_land=False)
+    assert before[1].max() > 250 and np.array_equal(cut, before[0]), "only the water changes, not the bed"
 
 
 def test_no_river_starts_in_the_sea_off_a_glaciers_front(monkeypatch):
-    from earth_hydro import GLACIER_SEA_PX
-
     _, xs, _ = _run_to_sea(monkeypatch, 40, lambda x: x < 100, lambda x: x < 100)
-    assert xs.min() > 100 + GLACIER_SEA_PX - 2, "the glacier's edge is the shore: no open ground feeds the water off it"
+    assert len(xs) == 0, "the glacier's edge is the shore: no open ground feeds the water off it, near or far"
 
 
-def test_a_river_far_from_glaciers_runs_on_over_the_sea_as_before(monkeypatch):
-    from earth_hydro import GLACIER_SEA_PX
+def test_a_river_starts_again_at_the_next_shore(monkeypatch):
+    from earth_hydro import SEA_GAP_PX, SEA_MOUTH_PX
 
-    no_ice = lambda x: np.zeros(x.shape, dtype=bool)  # noqa: E731
-    shore = lambda x: x < 100  # noqa: E731
-    before = _run_to_sea(monkeypatch, 40, shore, no_ice, glaciers=False)
-    after = _run_to_sea(monkeypatch, 40, shore, no_ice)
-    assert np.array_equal(before[0], after[0]) and before[2] == after[2]
-    # The ice must be this near the water, not just somewhere on the tile
-    far = lambda x: x < 100 - GLACIER_SEA_PX - 2  # noqa: E731
-    before = _run_to_sea(monkeypatch, 40, shore, far, glaciers=False)
-    after = _run_to_sea(monkeypatch, 40, shore, far)
-    assert np.array_equal(before[0], after[0]) and before[2] == after[2]
+    wide = SEA_MOUTH_PX + SEA_GAP_PX + 6
+    _, xs, rivers = _run_to_sea(monkeypatch, 40, lambda x: (x < 100) | (x > 100 + wide), lambda x: x < -1000)
+    assert len(rivers) == 2 and not ((xs > 101 + SEA_MOUTH_PX) & (xs < 99 + wide)).any()
+    _, xs, rivers = _run_to_sea(monkeypatch, 40, lambda x: (x < 100) | (x > 90 + wide), lambda x: x < -1000)
+    assert len(rivers) == 1, "a short crossing has no hole in it"
 
 
-@pytest.mark.parametrize("shore", [215, 235, 245, 256, 262, 290])
-def test_neighbours_agree_where_a_river_ends_in_the_sea(monkeypatch, shore):
-    """The end of the river, and of the ice's say, on or near the tiles' shared edge (x = 256)."""
-    west, xw, _ = _run_to_sea(monkeypatch, 40, lambda x: x < shore, lambda x: x < shore - 20)
-    east, xe, _ = _run_to_sea(monkeypatch, 41, lambda x: x < shore, lambda x: x < shore - 20)
+@pytest.mark.parametrize("shore", [215, 235, 240, 245, 256, 262, 290])
+@pytest.mark.parametrize("wide", [28, 34, 500])
+def test_neighbours_agree_where_a_river_ends_in_the_sea(monkeypatch, shore, wide):
+    """The end of the river, or a crossing just short enough or just too wide, on or near the tiles'
+    shared edge (x = 256)."""
+    land, ice = (lambda x: (x < shore) | (x > shore + wide)), (lambda x: x < shore - 20)
+    west, xw, _ = _run_to_sea(monkeypatch, 40, land, ice)
+    east, xe, _ = _run_to_sea(monkeypatch, 41, land, ice)
     assert np.array_equal(west[:, 112 + 256], east[:, 112])
     both = lambda x: np.unique(np.round(x[(x > 255.5) & (x < 256.5)], 1))  # noqa: E731
     assert np.array_equal(both(xw), both(xe))
+
+
+def _marks(course: str) -> str:
+    """out_at_sea of a course written as # (open ground), . (sea) and I (ice, or another stop): x where hidden."""
+    from earth_hydro import out_at_sea
+
+    c = np.array(list(course))
+    return "".join(np.where(out_at_sea(c == "#", c == "."), "x", c))
+
+
+def test_what_of_a_course_the_sea_hides():
+    from earth_hydro import SEA_GAP_PX, SEA_MOUTH_PX
+
+    m, g = SEA_MOUTH_PX, SEA_GAP_PX
+    assert _marks("#" * 3 + "." * (m + 5)) == "#" * 3 + "." * m + "x" * 5
+    assert _marks("." * 5 + "#") == "x" * 5 + "#", "not drawn in the water before a shore"
+    assert _marks("#" + "." * (m + g) + "#") == "#" + "." * (m + g) + "#"
+    assert _marks("#" + "." * (m + g + 1) + "#") == "#" + "." * m + "x" * (g + 1) + "#"
+    assert _marks("#II.." + "#") == "#IIxx#", "ice and the like stop it, however near the land behind"
+    assert _marks("#" + "." * (m + 2) + "I#") == "#" + "." * m + "xxI#"
+
+
+def test_only_a_course_so_far_up_and_down_decides():
+    """A tile sees a stretch of a course: with SEA_MOUTH_PX + SEA_GAP_PX + 1 points either side it answers alike."""
+    from earth_hydro import SEA_GAP_PX, SEA_MOUTH_PX, out_at_sea
+
+    rng, reach = np.random.default_rng(5), SEA_MOUTH_PX + SEA_GAP_PX + 1
+    kind = np.repeat(rng.choice([0, 1, 1, 2], 200), rng.integers(1, 40, 200))
+    whole = out_at_sea(kind == 0, kind == 1)
+    for k in range(reach, len(kind) - reach):
+        part = kind[k - reach : k + reach + 1]
+        assert out_at_sea(part == 0, part == 1)[reach] == whole[k]
+
+
+def test_a_tributary_of_a_river_the_sea_hides_ends_in_the_sea(monkeypatch):
+    import earth_hydro
+    from earth_grid import GRID, merc_to_lonlat
+
+    n, margin = 257, 112
+    at = lambda x, y: merc_to_lonlat((40 * 256 + x) / 256 / GRID, (40 * 256 + y) / 256 / GRID)  # noqa: E731
+    # The main river comes from the west and is out at sea by x = 200, where a stream joins it from an island
+    main = [np.array([at(20, 128), at(200, 128)]), np.array([at(200, 128), at(250, 128)])]
+    net = earth_hydro.build_network([*main, np.array([at(200, 60), at(200, 128)])], [80.0, 90.0, 10.0], [1, 2, 3], [2, 0, 2])
+    monkeypatch.setattr(earth_hydro, "_MAP_RIVERS", net)
+    k = np.arange(-margin, n + margin)
+    yy, xx = np.meshgrid(k, k, indexing="ij")
+    land = (xx < 100) | ((yy < 118) & (xx > 150))
+    ground = np.where(land, 3.0, -4.0).astype(np.float32)
+    zero = np.zeros(ground.shape, np.float32)
+    _, rivers, _ = earth_hydro.network_rivers(ground, zero > 0, zero, MercatorFrame(40, 40), n, margin, 2.34, land=land)
+    assert [r["dest"] for r in rivers] == ["sea", "sea"]
+    stream = rivers[1]["points"]
+    assert abs(stream[0][0] - stream[-1][0]) < 5.0 and stream[-1][1] - stream[0][1] > 150.0, "drawn down to where they meet"
+
+
+def test_a_river_below_sea_level_on_dry_land_is_left_alone(monkeypatch):
+    """What counts is the bake's land, not the height: the Jordan runs on down to the Dead Sea."""
+    import earth_hydro
+    from earth_grid import GRID, merc_to_lonlat
+
+    n, margin = 257, 112
+    line = np.array([merc_to_lonlat((40 * 256 + x) / 256 / GRID, (40 * 256 + 128) / 256 / GRID) for x in (20, 240)])
+    monkeypatch.setattr(earth_hydro, "_MAP_RIVERS", earth_hydro.build_network([line], [80.0], [1], [0]))
+    ground = np.full((n + 2 * margin,) * 2, -9.0, np.float32)
+    zero = np.zeros(ground.shape, np.float32)
+    args = (ground, zero > 0, zero, MercatorFrame(40, 40), n, margin, 2.34)
+    old, new = earth_hydro.network_rivers(*args), earth_hydro.network_rivers(*args, land=np.ones(ground.shape, bool))
+    assert old[1] == new[1] and len(new[1]) == 1 and new[2] is new[0]
 
 
 def _shares(folder: Path, size: int = 1):

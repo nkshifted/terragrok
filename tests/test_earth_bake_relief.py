@@ -151,7 +151,8 @@ def test_upgrade_bakes_the_changed_tiles_and_marks_the_rest(monkeypatch, tmp_pat
     monkeypatch.setattr("concurrent.futures.ProcessPoolExecutor", ThreadPoolExecutor)  # the patches reach the workers
     monkeypatch.setattr(eb, "load_shares", lambda: None)
     monkeypatch.setattr(eb, "load_map_rivers", lambda: None)
-    monkeypatch.setattr(eb, "changed_since_17", lambda frame: frame.id != "earth_x03_y02")
+    monkeypatch.setattr(eb, "changed_since_17", lambda frame: frame.id == "earth_x01_y02")
+    monkeypatch.setattr(eb, "sea_hides_a_river", lambda frame, worlds: worlds == tmp_path and frame.id.startswith("earth_n"))
     baked = []
     monkeypatch.setattr(eb, "bake_tile", lambda frame, worlds_dir: baked.append((frame.id, worlds_dir)))
     eb.upgrade_touched(0.0, tmp_path)
@@ -163,11 +164,42 @@ def test_upgrade_bakes_the_changed_tiles_and_marks_the_rest(monkeypatch, tmp_pat
     assert bake["earth_x01_y02"] == 17  # the stand-in bake writes nothing
 
 
+def test_a_river_the_sea_hides_is_found_in_the_baked_tiles_files(monkeypatch, tmp_path):
+    from earth_frame import MercatorFrame
+    from earth_hydro import SEA_MOUTH_PX
+    from tile_pack import pack_planes
+
+    n, margin, frame = 256, 112, MercatorFrame(40, 40)
+    lon2, _ = frame.lonlat(n, margin)
+    shore = (lon2[0, margin + 100] + lon2[0, margin + 101]) / 2.0  # land up to pixel 100
+    monkeypatch.setattr(eb.earth_source, "ground", lambda *_: None)
+    monkeypatch.setattr(eb.earth_source, "depth", lambda *_: None)
+    monkeypatch.setattr(eb.earth_source, "sample", lambda lon, lat, *_: (np.zeros(len(lon), np.float32), lon < shore))
+    monkeypatch.setattr(eb, "ice_at_lonlat", lambda *_: None)
+
+    def found(first: int, last: int, marks=()) -> bool:
+        x = (np.arange(first, last + 1) / (n - 1) - 0.5) * eb.WORLD_SPAN_M
+        runs = [{"points": [[round(v, 2), 0.0, 0.0, 5.0, 0.0] for v in x]}] if len(x) else []
+        (tmp_path / f"{frame.id}.rivers.json").write_text(json.dumps(runs))
+        masks = np.zeros((n, n, 4), np.uint8)
+        for row, col in marks:
+            masks[row, col, 0] = 1
+        (tmp_path / f"{frame.id}.masks.u8z").write_bytes(pack_planes(masks))
+        return eb.sea_hides_a_river(frame, tmp_path, n, margin)
+
+    assert not found(0, -1)
+    assert not found(20, 100 + SEA_MOUTH_PX) and found(20, 102 + SEA_MOUTH_PX)
+    assert found(120, 125), "a run that starts in the sea"
+    assert not found(0, -1, [(1, 50), (128, 200)]), "marks on land, and in the sea well inside the tile"
+    assert found(0, -1, [(1, 200)]), "the mark of a river in the sea just outside the tile"
+
+
 def test_an_interrupted_mark_leaves_the_tiles_json_whole(monkeypatch, tmp_path):
     path = tmp_path / "earth_x03_y02.json"
     path.write_text(json.dumps({"id": path.stem, "earth": {"bake": 17, "gi": 3, "gj": 2}}))
     before, write = path.read_text(), Path.write_text
     monkeypatch.setattr(eb, "changed_since_17", lambda frame: False)
+    monkeypatch.setattr(eb, "sea_hides_a_river", lambda frame, worlds: False)
 
     def interrupted(self, text, *args, **kwargs):
         write(self, text[: len(text) // 2])

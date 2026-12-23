@@ -122,7 +122,7 @@ def _toy_world(monkeypatch, reaches, ground_at=None, ice_at=None):
             k = np.arange(-margin, n + margin, dtype=np.float64)
             yy, xx = np.meshgrid(gj * (n - 1) + k, gi * (n - 1) + k, indexing="ij")
             ice = ice_at(xx, yy).astype(np.float32)
-        courses, rivers = earth_hydro.network_rivers(g, no_lake, np.zeros(g.shape, np.float32), MercatorFrame(gi, gj), n, margin, 2.34, ice=ice)
+        courses, rivers, _ = earth_hydro.network_rivers(g, no_lake, np.zeros(g.shape, np.float32), MercatorFrame(gi, gj), n, margin, 2.34, ice=ice)
         carved, wet = carve_channels(g, courses, 2.34, blocked=earth_hydro.carve_block(no_lake, ice))
         crop = slice(margin, margin + n)
         return carved[crop, crop], wet[crop, crop], rivers, g[crop, crop]

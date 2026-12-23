@@ -50,11 +50,11 @@ import earth_source
 from earth_frame import MercatorFrame, PolarFrame, TileFrame  # noqa: E402
 from earth_polar import POLAR_GRID, POLE_TILE, PROJ_M_PER_UNIT, ground_m_per_unit, lonlat_to_xz, xz_to_lonlat  # noqa: E402
 from earth_glaciers import load_shares  # noqa: E402
-from earth_hydro import _hits, carve_block, load_map_rivers, network_reach_px, network_rivers, real_lakes, seeded_lakes  # noqa: E402
-from earth_ice import RELIEF_K_MAX, RELIEF_TARGET, IceSample, apply_ice, base_exaggeration, ice_at, ice_tiles  # noqa: E402
-from river_carve import carve_channels  # noqa: E402
+from earth_hydro import MAX_RIVER_WIDTH_M, _hits, carve_block, load_map_rivers, network_reach_px, network_rivers, out_at_sea, real_lakes, seeded_lakes  # noqa: E402
+from earth_ice import RELIEF_K_MAX, RELIEF_TARGET, IceSample, apply_ice, base_exaggeration, ice_at, ice_at_lonlat, ice_tiles  # noqa: E402
+from river_carve import carve_channels, reach_px  # noqa: E402
 from paths import OUT_DIR, VIEWER_WORLDS_DIR  # noqa: E402
-from tile_pack import pack_heights, pack_planes  # noqa: E402
+from tile_pack import pack_heights, pack_planes, unpack_planes  # noqa: E402
 
 CACHE_DIR = OUT_DIR / "earth_cache"
 CLIMATE_CACHE_DIR = CACHE_DIR / "climate"  # read_climate's per-tile cache
@@ -73,7 +73,7 @@ MAX_SLOPE_DEG = 72.0
 MANIFEST_NAME = "earth_manifest.json"
 # Raised whenever a change here or in the steps a tile goes through alters what is baked. A tile
 # of an older version is baked again by the next run, so a planet is never left half and half.
-BAKE_VERSION = 18  # 11: flat sea from the old source's coarse soundings (since removed), rivers stamped segment by segment; 12: those stamps rounded alike in every tile; 13: river slopes, climate and refinement alike in neighbouring tiles; 14: rivers and lakes cut before the desert dunes, which keep away from them; lake strips too thin to draw left to the river; 15: ground, sea and land from the Copernicus and GEBCO chunk sets, the sea floor's whole depth, heights packed over a wider range; 16: no river where its line runs between two visits to one lake (over an island or a headland); 17: slopes relaxed pixel by pixel, not by a test over the whole window; no river cut where the ice lasts; ground never read finer than a source pixel (near the poles); 18: mapped mountain glaciers: an ice file for the tiles that have them, no river on them, and rivers that start at their edge
+BAKE_VERSION = 18  # 11: flat sea from the old source's coarse soundings (since removed), rivers stamped segment by segment; 12: those stamps rounded alike in every tile; 13: river slopes, climate and refinement alike in neighbouring tiles; 14: rivers and lakes cut before the desert dunes, which keep away from them; lake strips too thin to draw left to the river; 15: ground, sea and land from the Copernicus and GEBCO chunk sets, the sea floor's whole depth, heights packed over a wider range; 16: no river where its line runs between two visits to one lake (over an island or a headland); 17: slopes relaxed pixel by pixel, not by a test over the whole window; no river cut where the ice lasts; ground never read finer than a source pixel (near the poles); 18: mapped mountain glaciers: an ice file for the tiles that have them, no river on them, and rivers that start at their edge; no river water in the sea beyond a short mouth
 # The map tile's height file spans the deepest trench (-10935 m is -547 here) to above the highest
 # ice (448): 1/64 m a step. Close-ups pack with tile_pack's own, narrower range.
 MAP_HEIGHT_OFFSET = -576.0
@@ -87,7 +87,8 @@ def frame_of(earth: dict) -> TileFrame:
 
 def changed_since_17(frame: TileFrame, n: int = TILE_PX, margin: int = MARGIN_PX) -> bool:
     """May bake 18 draw this tile differently from bake 17? It does where the padded tile has any
-    mapped glacier, or a river that the glaciers change (load_map_rivers). The glacier is taken before
+    mapped glacier, or a river that the glaciers change (load_map_rivers); what 18 changes in the sea is
+    found from the baked tile instead (sea_hides_a_river). The glacier is taken before
     it is cut to land, lakes and BedMachine's ground, so this errs toward yes. One thing it lets by:
     runs of river join by bounding box, so where a changed reach joins one just outside the padded tile,
     a tile this says no to may have an older `q` or order of rivers in its rivers.json, which nothing reads."""
@@ -104,6 +105,40 @@ def changed_since_17(frame: TileFrame, n: int = TILE_PX, margin: int = MARGIN_PX
     return any(shares.at(lon2[b], lat2[b], foot2[b]).any() for b in bands)
 
 
+def sea_hides_a_river(frame: TileFrame, worlds_dir: Path, n: int = TILE_PX, margin: int = MARGIN_PX) -> bool:
+    """Does the tile of bake 17 in `worlds_dir` draw a river where the sea hides it in bake 18
+    (earth_hydro.out_at_sea)? Its rivers.json has the points the bake drew, in order, so only their
+    pixels are asked for land, and no tile is baked to find out. Errs toward yes: a run in the file may
+    start past the open ground that feeds it (at the tile's edge). A river just outside the tile is not in the
+    file, but its mark on the river mask inside the tile's edge is, and any such mark in the sea is a yes."""
+    runs = [np.array(r["points"], dtype=np.float64)[:, :2] for r in json.loads((worlds_dir / f"{frame.id}.rivers.json").read_text())]
+    lon2, lat2 = frame.lonlat(n, margin)
+    foot2 = frame.footprint_m(n, lat2)
+
+    def land_at(px: np.ndarray) -> np.ndarray:
+        """bake_tile's land at (row, col) pixels of the padded tile."""
+        at, which = np.unique(px, axis=0, return_inverse=True)
+        row, col = at.T
+        lon, lat = lon2[row, col], lat2[row, col]
+        elev_m, land = earth_source.sample(lon, lat, foot2[row, col], earth_source.ground("90"), earth_source.depth())
+        ice = ice_at_lonlat(lon, lat)
+        return final_land(land, ice, apply_ice(elev_m, ice)[1])[which.ravel()]
+
+    if runs:
+        at = (np.concatenate(runs)[:, ::-1] / WORLD_SPAN_M + 0.5) * (n - 1) + margin
+        # The file rounds to a centimetre: a point that near a pixel's edge is on land if both pixels are
+        slack = 0.01 * (n - 1) / WORLD_SPAN_M + 1e-6
+        corners = [np.floor(at + 0.5 + np.array(d) * slack).astype(np.int64) for d in ((-1, -1), (-1, 1), (1, -1), (1, 1))]
+        ashore = land_at(np.concatenate(corners)).reshape(4, -1).all(axis=0)
+        ends = np.cumsum([len(r) for r in runs])[:-1]
+        if any(out_at_sea(a, ~a).any() for a in np.split(ashore, ends)):
+            return True
+    mark = unpack_planes((worlds_dir / f"{frame.id}.masks.u8z").read_bytes(), n)[..., 0] > 0
+    inside = reach_px(MAX_RIVER_WIDTH_M, WORLD_SPAN_M / (n - 1))
+    mark[inside:-inside, inside:-inside] = False
+    return bool(mark.any()) and not land_at(np.argwhere(mark) + margin).all()
+
+
 def _upgrade_tile(path: Path, worlds_dir: Path, min_free_gb: float) -> str:
     """Bake or mark one tile of bake 17: "baked", "marked", or what stopped it."""
     import shutil
@@ -111,7 +146,7 @@ def _upgrade_tile(path: Path, worlds_dir: Path, min_free_gb: float) -> str:
     meta = json.loads(path.read_text())
     frame = frame_of(meta["earth"])
     try:
-        if changed_since_17(frame):
+        if changed_since_17(frame) or sea_hides_a_river(frame, worlds_dir):
             free_gb = shutil.disk_usage(worlds_dir).free / 1e9
             if free_gb < min_free_gb:
                 return f"{path.stem}: {free_gb:.1f} GB free is under --min-free-gb {min_free_gb}"
@@ -434,8 +469,13 @@ def bake_tile(frame: TileFrame, n: int = TILE_PX, worlds_dir: Path = VIEWER_WORL
     ice_pad = None if ice is None else ice.ice
     if glacier is not None:
         ice_pad = glacier if ice_pad is None else np.fmax(glacier, ice_pad)
-    courses, rivers_data = network_rivers(elev, lake_pad, level_pad, frame, n, margin, world_m_per_px, ice=ice_pad, land=land, glacier=glacier)
+    courses, rivers_data, shown = network_rivers(elev, lake_pad, level_pad, frame, n, margin, world_m_per_px, ice=ice_pad, land=land)
     elev, wet = carve_channels(elev, courses, world_m_per_px, blocked=carve_block(lake_pad, ice_pad))
+    riv_mask = wet
+    if shown is not courses:
+        # The mask says where there is river water, so it goes from the sea with the water; the bed stays
+        without = carve_channels(elev, shown, world_m_per_px, blocked=carve_block(lake_pad, ice_pad))[1]
+        riv_mask = np.where(land, wet, np.minimum(wet, without))
 
     # The refinement smooths ground colder than -2.5 C into snowfields, which suits invented
     # terrain; real ice is already in the heights, and smoothing it flattens every high summit
@@ -455,7 +495,7 @@ def bake_tile(frame: TileFrame, n: int = TILE_PX, worlds_dir: Path = VIEWER_WORL
     lake_mask = np.ascontiguousarray(lake_pad[crop, crop])
     lake_level = np.ascontiguousarray(level_pad[crop, crop])
     carved = np.ascontiguousarray(elev[crop, crop])
-    riv_u8 = np.clip(wet[crop, crop] * 255.0, 0, 255).astype(np.uint8)
+    riv_u8 = np.clip(riv_mask[crop, crop] * 255.0, 0, 255).astype(np.uint8)
     temp_c = np.ascontiguousarray(temp_c[crop, crop])
     precip_mm = np.ascontiguousarray(precip_mm[crop, crop])
     t_season = np.ascontiguousarray(t_season[crop, crop])
