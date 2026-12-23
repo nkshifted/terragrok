@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import { ICE_GLSL, iceCoverFromAlpha } from '../src/iceShading.js';
+import { iceFunctions } from './glslToJs.mjs';
 
 test('the climate alpha decodes to an ice fraction, or null when BedMachine does not cover the point', () => {
   assert.equal(iceCoverFromAlpha(255), null);
@@ -15,21 +16,8 @@ test('the GLSL decoder is present', () => {
   assert.match(ICE_GLSL, /float iceCoverFromAlpha\(float a01\)/);
 });
 
-/** The chosen functions of the GLSL as JavaScript: they use only floats, ifs and returns. */
-function fromGlsl(...names) {
-  const bodies = names.map((name) => {
-    const [, args, body] = ICE_GLSL.match(new RegExp(`\\nfloat ${name}\\(([^)]*)\\) \\{\\n([\\s\\S]*?)\\n\\}`));
-    return `function ${name}(${args.replaceAll('float ', '')}) {\n${body.replaceAll('float ', 'let ')}\n}`;
-  });
-  return new Function(`
-    const { max, min } = Math;
-    const clamp = (x, lo, hi) => min(hi, max(lo, x));
-    const smoothstep = (a, b, x) => { const t = clamp((x - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); };
-    ${bodies.join('\n')}
-    return { ${names.join(', ')} };`)();
-}
-const glsl = fromGlsl(
-  'iceCoverFromAlpha', 'iceShareOfCode', 'iceShareAt', 'isInventory', 'earthIceMask', 'earthBareGround', 'coldGroundSnow',
+const glsl = iceFunctions(
+  'iceCoverFromAlpha', 'iceShareOfCode', 'iceShareAt', 'isInventory', 'summerGuess', 'earthIceMask', 'earthBareGround', 'coldGroundSnow',
 );
 const NOT_COVERED = 1; // the climate's alpha, 0..1, where BedMachine has nothing
 const code = (c) => c / 255; // as the texture gives it

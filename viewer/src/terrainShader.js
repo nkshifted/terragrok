@@ -487,6 +487,7 @@ ${ICE_GLSL}
         float summerC = 20.0;
         float iceMask = 0.0;
         float coldSnow = 0.0; // cold ground beside mapped glaciers: snow, not ice
+        float groundSnow = 0.0; // snow on mapped ground, whether or not there is ice on it as well
         float bareGroundEarth = 0.0; // ground BedMachine maps as free of ice
         float edgeWobble = 0.0;
         float iceAlpha = 1.0;
@@ -635,9 +636,13 @@ ${ICE_GLSL}
           snowMask = max(alpineSnow, polarSnow);
           snowMask *= (1.0 - smoothstep(0.22, 0.44, baseSlope));
           // Beside mapped glaciers cold ground stays white where the guess had ice on it: on the ice
-          // sheets' slopes, above the sea and off the lakes
-          coldSnow = coldSnow * (1.0 - smoothstep(0.30, 0.48, baseSlope)) * smoothstep(-0.3, 0.6, elev) * (1.0 - smoothstep(0.35, 0.6, lake));
-          snowMask = max(snowMask, coldSnow);
+          // sheets' slopes, above the sea and off the lakes. The snow goes on under the ice: if it gave
+          // way to it as coldSnow does, a line of rock would show along the edge
+          if (isInventory(iceAlpha, iceCode) > 0.5) {
+            float coldLimits = (1.0 - smoothstep(0.30, 0.48, baseSlope)) * smoothstep(-0.3, 0.6, elev) * (1.0 - smoothstep(0.35, 0.6, lake));
+            groundSnow = max(alpineSnow * (1.0 - smoothstep(0.22, 0.44, baseSlope)), summerGuess(summerC, edgeWobble) * coldLimits);
+            snowMask = max(snowMask, groundSnow);
+          }
         } else {
           float snowLine = 0.62 + (macroNoise - 0.5) * 0.10 + (1.0 - moisture) * 0.06;
           snowMask = smoothstep(snowLine, snowLine + 0.13, hNorm) * (1.0 - smoothstep(0.18, 0.36, baseSlope));
@@ -677,7 +682,8 @@ ${ICE_GLSL}
             float bandPos;
             float moraine = moraineAmount(uClimate, uIceLayer, vUv, 1.0 / uWorldSpan, iceMask, iceAlpha,
                                           iceCode, summerC, edgeWobble, elev, bandPos);
-            moraine *= 1.0 - coldSnow; // where the ground is under snow, so is the rubble
+            // Snow hides the rubble, by the snow that goes on under the ice for the same reason
+            moraine *= 1.0 - groundSnow;
             if (moraine > 0.01) {
               float flowAmt = smoothstep(0.004, 0.03, length(baseN.xz));
               albedo = mix(albedo, moraineColor(vWorldPos.xz, bandPos, flowAmt), moraine * (1.0 - steep * 0.5));

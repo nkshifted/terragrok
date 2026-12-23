@@ -4,6 +4,7 @@ import { test } from 'node:test';
 import { createGrassField } from '../src/grass.js';
 import { ICE_GLSL } from '../src/iceShading.js';
 import { createTerrainMaterial, createWaterMaterial, oneCellIceTexture } from '../src/terrainShader.js';
+import { iceFunctions, runnable } from './glslToJs.mjs';
 
 const frag = createTerrainMaterial(null, null, 1, 1, 1).fragmentShader;
 const own = frag.replace(ICE_GLSL, '');
@@ -124,7 +125,7 @@ test('mapped glaciers: only the steepest faces show rock, on the ice sheets as b
 test('mapped glaciers: cold ground off them is snow on what the ice sheets keep white, and tints the ground', () => {
   assert.match(own, /glacierMask = iceMask \+ coldSnow;/);
   const snow = own.slice(own.indexOf('float alpineSnow'), own.indexOf('albedo = mix(albedo, snowCol, snowMask)'));
-  assert.match(snow, /coldSnow \* \(1\.0 - smoothstep\(0\.30, 0\.48, baseSlope\)\)/);
+  assert.match(snow, /float coldLimits = \(1\.0 - smoothstep\(0\.30, 0\.48, baseSlope\)\)/);
   // Off Earth, and where there is no map, it stays 0
   assert.match(own, /float coldSnow = 0\.0;/);
 });
@@ -132,4 +133,59 @@ test('mapped glaciers: cold ground off them is snow on what the ice sheets keep 
 test('no shader here reads more textures than a phone has units for (16)', () => {
   const source = preprocess(createTerrainMaterial(null, null, 1, 1, 1).fragmentShader, ['ICE_FRONT']);
   assert.ok(source.match(/uniform sampler2D/g).length <= 16);
+});
+
+// The snow on the ground and what it leaves of the rubble: the shader's own lines, run
+const ICE_NAMES = ['iceCoverFromAlpha', 'iceShareOfCode', 'isInventory', 'summerGuess', 'earthIceMask', 'coldGroundSnow', 'earthBareGround'];
+const ice = iceFunctions(...ICE_NAMES);
+const snowAndRubble = runnable(
+  own.slice(own.indexOf('float freezeT'), own.indexOf('} else {', own.indexOf('float freezeT'))) + own.match(/moraine \*= [^;]*;/)[0],
+  ICE_NAMES,
+  ['moraine', 'iceMask', 'coldSnow', 'glacierMask', 'bareGroundEarth', 'groundSnow', 'snowMask', 'iceAlpha', 'iceCode', 'summerC', 'edgeWobble',
+    'tempC', 'baseSlope', 'elev', 'lake', 'macroNoise', 'precipNorm', 'uSnowShiftC', 'sinter', 'vWorldPos', 'fbm3'],
+  '{ rubble: moraine, snow: snowMask }',
+);
+
+const NO_ICE = 1 / 255;
+const HALF = 128 / 255;
+
+/** At a place: the share of the rubble drawn, of all there would be without ice or snow, and the snow under the ice. */
+function groundAt({ code = NO_ICE, alpha = 1, summerC, tempC, baseSlope = 0, elev = 80 }) {
+  const iceMask = ice.earthIceMask(alpha, code, summerC, 0);
+  const coldSnow = ice.coldGroundSnow(alpha, code, summerC, 0, iceMask);
+  return snowAndRubble({
+    moraine: 1 - iceMask, iceMask, coldSnow, glacierMask: iceMask + coldSnow, bareGroundEarth: ice.earthBareGround(alpha, iceMask),
+    groundSnow: 0, snowMask: 0, iceAlpha: alpha, iceCode: code, summerC, edgeWobble: 0, tempC, baseSlope, elev,
+    lake: 0, macroNoise: 0.5, precipNorm: 0.5, uSnowShiftC: 0, sinter: 0, vWorldPos: { xz: 0 }, fbm3: () => 0.5,
+  });
+}
+const rubbleAt = (place) => groundAt(place).rubble;
+const EDGE = [0.6, 1, 100, 110, 120, 128, 136, 146, 156, 255].map((c) => c / 255); // from no ice to all ice
+
+test('mapped glaciers: no line of rubble between the ice and ground that a cold summer keeps white', () => {
+  assert.ok(Math.abs(ice.earthIceMask(1, HALF, 0, 0) - 0.5) < 1e-6, 'the middle of the edge');
+  assert.equal(rubbleAt({ code: HALF, summerC: -2, tempC: 6 }), 0);
+  for (const code of EDGE) assert.equal(rubbleAt({ code, summerC: -2, tempC: 6 }), 0);
+});
+
+test('mapped glaciers: nor between the ice and the ordinary snow', () => {
+  assert.equal(rubbleAt({ code: HALF, summerC: 9, tempC: -4 }), 0);
+  for (const code of EDGE) assert.equal(rubbleAt({ code, summerC: 9, tempC: -4 }), 0);
+});
+
+test('mapped glaciers: nor a line of rock, where a cold slope is snow to the edge of the ice', () => {
+  for (const code of EDGE) assert.ok(groundAt({ code, summerC: -2, tempC: 6, baseSlope: 0.29 }).snow > 0.99, `code ${code * 255}`);
+});
+
+test('mapped glaciers: rubble stays on bare ground beside the ice', () => {
+  assert.ok(Math.abs(rubbleAt({ code: HALF, summerC: 15, tempC: 9 }) - 0.5) < 1e-6);
+  assert.equal(rubbleAt({ summerC: 15, tempC: 9 }), 1);
+  assert.equal(rubbleAt({ summerC: -2, tempC: -4, baseSlope: 0.5 }), 1, 'too steep for snow');
+});
+
+test('without a map, and by the ice sheets, snow leaves the rubble as it was', () => {
+  for (const tempC of [-4, 9]) {
+    assert.equal(rubbleAt({ code: 0, summerC: 4.5, tempC }), 1);
+    assert.equal(rubbleAt({ alpha: 254 / 255, summerC: -2, tempC }), 1);
+  }
 });

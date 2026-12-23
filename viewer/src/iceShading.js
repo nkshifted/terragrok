@@ -56,6 +56,11 @@ float isInventory(float alpha01, float code01) {
   return 1.0;
 }
 
+// 0..1 ground that summer never frees of snow: it stays below ~4 C
+float summerGuess(float summerC, float wobble) {
+  return 1.0 - smoothstep(3.7, 4.3, summerC + wobble);
+}
+
 // 0..1 ice. Where BedMachine covers the point, its ice fraction (the edge nudged by the wobble);
 // elsewhere the mapped glaciers' (nudged less, or a narrow tongue would break up); on a tile
 // without a map, ice wherever summer stays below ~4 C
@@ -64,14 +69,14 @@ float earthIceMask(float alpha01, float code01, float summerC, float wobble) {
   if (cover >= 0.0) return smoothstep(0.38, 0.62, cover + wobble * 0.22);
   float share = iceShareOfCode(code01);
   if (share >= 0.0) return smoothstep(0.38, 0.62, share + wobble * 0.05);
-  return 1.0 - smoothstep(3.7, 4.3, summerC + wobble);
+  return summerGuess(summerC, wobble);
 }
 
 // 0..1 ground that the guess by summer warmth whitens and the inventory calls free of ice: it is
 // drawn as plain snow. 0 where the inventory does not answer.
 float coldGroundSnow(float alpha01, float code01, float summerC, float wobble, float iceMask) {
   if (isInventory(alpha01, code01) < 0.5) return 0.0;
-  return (1.0 - smoothstep(3.7, 4.3, summerC + wobble)) * (1.0 - iceMask);
+  return summerGuess(summerC, wobble) * (1.0 - iceMask);
 }
 
 // 0..1 how much BedMachine says the ground here is free of ice: rock (nunataks, dry valleys, the
