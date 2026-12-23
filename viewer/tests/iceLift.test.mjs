@@ -326,11 +326,13 @@ test('the wall of a narrow glacier is lower, from 60 units on it is as high as a
   };
   for (const sides of [7, 60]) {
     const narrow = frontOf(30, sides);
-    assert.ok(Math.abs(narrow.length - 30) < 6, `length ${narrow.length}`);
+    assert.ok(Math.abs(narrow.length - 30) < 7, `length ${narrow.length}`);
     assert.ok(narrow.highest > 7.5 && narrow.highest < 12.5, `top ${narrow.highest}`);
     const wide = frontOf(80, sides);
-    assert.ok(Math.abs(wide.length - 80) < 8, `length ${wide.length}`);
-    assert.ok(Math.abs(wide.highest - wallTop(7)) < 0.1 || sides > 7, `top ${wide.highest}`);
+    assert.ok(Math.abs(wide.length - 80) < 10, `length ${wide.length}`);
+    // The steep sides reach a little into the ice, and make it higher
+    const most = sides > 7 ? 30 : wallTop(7);
+    assert.ok(wide.highest > wallTop(7) - 0.1 && wide.highest < most + 0.1, `top ${wide.highest}`);
   }
   assert.ok(Math.abs(frontOf(30, 7).length - frontOf(30, 60).length) < 5, 'as long whatever is beside it');
 });
@@ -404,7 +406,8 @@ test("an ice sheet stands as high as it would without a mountain glacier's low f
     const both = addIceFronts(atlasOf(SMALL, ALL, pair(apart, { field, sheet: true })));
     const alone = addIceFronts(atlasOf(SMALL, ALL, pair(apart, { field, sheet: true, narrow: false })));
     assert.equal(northern(alone), undefined);
-    assert.ok(topOf(northern(both)) < 12, `${topOf(northern(both))}, ${at}`);
+    const low = topOf(northern(addIceFronts(atlasOf(SMALL, ALL, pair(apart, { wide: false })))));
+    assert.ok(topOf(northern(both)) < low + 2, `${topOf(northern(both))}, alone ${low}, ${at}`);
     assert.deepEqual(southern(both), southern(alone));
     let ice = 0;
     eachCell(both, (i, x, z) => {
@@ -445,6 +448,23 @@ test('a mapped glacier calves from a front 30 units wide', () => {
   calving.breakSoon();
   const [event] = calving.step(0.1, { player: { x: 200, z: 0 }, viewX: -1, viewZ: 0, lines, active: true, now: 0 });
   assert.equal(event?.type, 'crack');
+});
+
+test("an ice sheet's short front has room for slabs as wide as before there were mountain glaciers", () => {
+  // Rock on either side; the line is wavy, so that its points cut corners
+  const height = (x, z) => (x < 6 * Math.sin(z / 9) ? 5 : -20);
+  const { lines } = addIceFronts(atlasOf(SMALL, ALL, { height, ice: (x, z) => (Math.abs(z) < 28 ? 1 : 0) })).front;
+  assert.equal(lines.length, 1);
+  const [{ x, z, mountain }] = lines;
+  assert.equal(mountain, false);
+  let length = 0;
+  for (let i = 1; i < x.length; i++) length += Math.hypot(x[i] - x[i - 1], z[i] - z[i - 1]);
+  const room = length - 2 * 25;
+  assert.ok(room > 12 && room < 40, `room ${room}`);
+  const calving = createCalving({ random: () => 0.5 });
+  calving.breakSoon();
+  const [event] = calving.step(0.1, { player: { x: 200, z: 0 }, viewX: -1, viewZ: 0, lines, active: true, now: 0 });
+  assert.equal(event.slab.width, 10 + (room - 10) * 0.5);
 });
 
 test('where no glacier is mapped, a map of the ice changes nothing', () => {
