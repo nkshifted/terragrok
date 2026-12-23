@@ -1,7 +1,8 @@
 /**
  * Ice fronts: where the ice sheets of Greenland and Antarctica, and the mountain glaciers mapped
- * elsewhere (iceLayer.js), meet the sea, found in the stitched ground of the seam atlas, so that a wall can stand there; and the ice behind them raised to the
- * wall's top, as a real 50 m ice cliff is 1.5 units high on this map.
+ * elsewhere (iceLayer.js), meet the sea, found in the stitched ground of the seam atlas, so that a
+ * wall can stand there; and the ice behind them raised to the wall's top, as a real 50 m ice cliff
+ * is 1.5 units high on this map.
  *
  * Pure JS (no three.js, no DOM) so it is unit-testable under node and can run in a worker. It
  * sees the whole 3x3 atlas, so it keeps to typed arrays and makes nothing per cell.
@@ -27,7 +28,7 @@ import { CARRY_BRAKE, CARRY_DRAG, GRAVITY, NOT_SEA_MASK, WALK_SPEED, underSea } 
 const ICE_REACH = 2;
 /** Shorter fronts (world units) are left alone, so that a speck does not become a tower. */
 const MIN_FRONT = 60;
-/** The same for a mountain glacier's: many of their fjords are narrow. */
+/** The same for a mountain glacier's, of the length that has ice behind it: many fjords are narrow. */
 const MIN_FRONT_MOUNTAIN = 25;
 /** The same for a front that closes on itself, of either: an island of ice. */
 const MIN_ISLAND = 150;
@@ -41,6 +42,9 @@ const POINT_STEP = 4.5; // units between the points of a line
 const LINE_REACH = 1.5; // cells from a line to the front cells that belong to it
 
 const LIFT_REACH = 1500; // units inland over which the least height sinks to nothing
+const FULL_FRONT = 60; // a mountain glacier's front this long has a wall as high as any
+const LOW_REACH = 300; // units from a shorter one over which higher fronts' heights are held down
+const LOW_CLEAR = 3; // cells short of a higher front, or of an ice sheet, where that is over
 const ICE_MEAN = 6; // cells round a front cell whose ice gives the wall its height
 const ROCK_TAPER = 40; // units of ice over which the lift grows from nothing at rock,
 const ROCK_TAPER_MOUNTAIN = 15; // and the same on a mountain glacier
@@ -328,7 +332,7 @@ function lengths(points) {
 }
 
 /** A chain as a line of evenly spaced world points with unit normals out to sea. */
-function toLine({ points, closed, mountain }, meta) {
+function toLine({ points, closed, mountain, length }, meta) {
   const { size: W, atlasSpan, centerX, centerZ } = meta;
   const cellSize = atlasSpan / W;
   const along = lengths(points);
@@ -358,7 +362,7 @@ function toLine({ points, closed, mountain }, meta) {
     nx[n] = dz / len;
     nz[n] = -dx / len;
   }
-  return { x, z, nx, nz, closed, mountain };
+  return { x, z, nx, nz, closed, mountain, length };
 }
 
 /** The front cells within LINE_REACH of a chain. */
@@ -380,6 +384,30 @@ function mostlyMountain(cells, shore) {
   let mountain = 0;
   for (const i of cells) if (shore[i] === MOUNTAIN_FRONT) mountain++;
   return mountain * 2 > cells.size;
+}
+
+/** Length, in cells, of the part of a chain that has ice right behind it, and half a cell for where
+ *  its ends lie between the cells. The rest of the chain runs along bare shore, which makes front
+ *  cells too for ICE_REACH cells beside the ice. */
+function icyLength({ points }, kind, { climate, ice, meta }) {
+  const W = meta.size;
+  let icy = 0;
+  for (let k = 1; k < points.length; k++) {
+    const [ac, ar] = points[k - 1];
+    const [bc, br] = points[k];
+    const length = Math.hypot(bc - ac, br - ar);
+    if (length === 0) continue;
+    // The cell at the water may be blended with the sea, so the next one inland is asked as well
+    for (let back = 1; back <= ICE_REACH; back++) {
+      const c = Math.round((ac + bc) / 2 - ((br - ar) / length) * back);
+      const r = Math.round((ar + br) / 2 + ((bc - ac) / length) * back);
+      if (c < 0 || r < 0 || c >= W || r >= W || kind[r * W + c] !== LAND) continue;
+      if (!(iceShareAt(ice ? ice[r * W + c] : 0, alphaAt(climate, meta, c, r)) >= 0.5)) continue;
+      icy += length;
+      break;
+    }
+  }
+  return icy + 0.5;
 }
 
 /** The walled cells, which are the front cells of the kept lines and no others, each with the length
@@ -474,13 +502,15 @@ function traceFronts(atlas) {
     if (!goesOn && chain.length < (closed ? MIN_ISLAND : MIN_FRONT_MOUNTAIN)) return false;
     chain.cells = frontCells(chain, shore, W);
     chain.mountain = mostlyMountain(chain.cells, shore);
-    return goesOn || closed || chain.mountain || chain.length >= MIN_FRONT;
+    if (!chain.mountain) return goesOn || closed || chain.length >= MIN_FRONT;
+    chain.length = icyLength(chain, kind, atlas) * cellSize;
+    return goesOn || closed || chain.length >= MIN_FRONT_MOUNTAIN;
   });
   if (!kept.length) return null;
 
   const walled = walledCells(kept);
   writeWallNear(edge, kind, walled, kept, shores.nearest, meta);
-  return { edge, lines: kept.map((chain) => toLine(chain, meta)), kind, shore, shores, fronts, walled };
+  return { edge, lines: kept.map((chain) => toLine(chain, meta)), kind, shore, shores, fronts, kept, walled };
 }
 
 /**
@@ -492,10 +522,11 @@ function traceFronts(atlas) {
  *        `edge` has two bytes a height cell: the side (0 sea .. 255 land, 128 or more inland),
  *        then 255 where a wall is near, else 0.
  *
- * @typedef {{x: Float32Array, z: Float32Array, nx: Float32Array, nz: Float32Array, closed: boolean, mountain: boolean}} FrontLine
+ * @typedef {{x: Float32Array, z: Float32Array, nx: Float32Array, nz: Float32Array, closed: boolean, mountain: boolean, length: number}} FrontLine
  *        world XZ, unit normals pointing out to sea, points about 4.5 units apart (closer at a
  *        sharp bend). `mountain`: more than half its front cells are a mountain glacier's, and not
- *        an ice sheet's.
+ *        an ice sheet's. `length` in units: the whole line's, or on a mountain glacier's that of the
+ *        part with ice right behind it.
  */
 export function findFronts(atlas) {
   const found = traceFronts(atlas);
@@ -507,7 +538,7 @@ export function findFronts(atlas) {
  *  A mountain glacier's front of `length` units is at most 8 at 25, and as high as any from 60. */
 export function wallTop(realHeight, length = Infinity) {
   const top = 8 + 22 * Math.min(1, Math.max(0, (realHeight - 1) / 14));
-  const most = 8 + 22 * smooth01((length - 25) / 35);
+  const most = 8 + 22 * smooth01((length - MIN_FRONT_MOUNTAIN) / (FULL_FRONT - MIN_FRONT_MOUNTAIN));
   return Math.max(realHeight, Math.min(top, most));
 }
 
@@ -536,7 +567,7 @@ function iceHeightBy(front, { heights, climate, ice, meta }, kind) {
  * Two passes hand each cell's best front on to its neighbours, as nearestCells does with the
  * nearest one.
  */
-function leastHeights(atlas, kind, walled) {
+function leastHeights(atlas, { kind, kept, walled }) {
   const { size: W, atlasSpan } = atlas.meta;
   const H = Math.ceil(W / 2);
   const perCell = atlasSpan / W / LIFT_REACH;
@@ -578,7 +609,74 @@ function leastHeights(atlas, kind, walled) {
       if (c > 0) offer(i, c, r, best[i + H - 1]);
     }
   }
+  holdLow({ least, H }, atlas, { kind, kept, walled }, cells, tops);
   return { least, H };
+}
+
+/**
+ * Hold the least height down near the low walls of mountain glaciers' short fronts, where a higher
+ * front some way off would lift the ice to its own: there it is at most the short front's highest
+ * top, and more by a steady slope with the distance from it. The slope comes to the highest top of
+ * all before the nearest front that is higher, or not a short one, and before the nearest ice of an
+ * ice sheet, so that none of those is lowered.
+ */
+function holdLow({ least, H }, atlas, { kind, kept, walled }, cells, tops) {
+  const isShort = (i) => walled.get(i) < FULL_FRONT;
+  const short = kept.filter(({ mountain, length }) => mountain && length < FULL_FRONT);
+  if (!short.length) return;
+  const { climate, meta } = atlas;
+  const { size: W, atlasSpan } = meta;
+  const topOf = new Map();
+  let highest = 0;
+  cells.forEach((cell, n) => {
+    topOf.set(cell, tops[n]);
+    highest = Math.max(highest, tops[n]);
+  });
+  for (const { cells: own } of short) {
+    const columns = Array.from(own, (i) => i % W);
+    const rows = Array.from(own, (i) => Math.floor(i / W));
+    const [c0, c1] = [Math.min(...columns), Math.max(...columns)];
+    const [r0, r1] = [Math.min(...rows), Math.max(...rows)];
+    let top = 0;
+    for (const i of own) top = Math.max(top, topOf.get(i));
+    if (top >= highest) continue;
+
+    /** Cells from (c, r) to the front, or `most` if it is no nearer than that. */
+    const distance = (c, r, most) => {
+      const dc = Math.max(c0 - c, 0, c - c1);
+      const dr = Math.max(r0 - r, 0, r - r1);
+      if (dc * dc + dr * dr >= most * most) return most;
+      let square = most * most;
+      for (let k = 0; k < columns.length; k++) {
+        square = Math.min(square, (c - columns[k]) ** 2 + (r - rows[k]) ** 2);
+      }
+      return Math.sqrt(square);
+    };
+
+    let free = LOW_REACH / (atlasSpan / W);
+    for (const i of cells) {
+      if (own.has(i) || (isShort(i) && topOf.get(i) <= top)) continue;
+      free = distance(i % W, Math.floor(i / W), free);
+    }
+    const reach = Math.ceil(free);
+    for (let r = Math.max(0, r0 - reach); r <= Math.min(W - 1, r1 + reach); r++) {
+      for (let c = Math.max(0, c0 - reach); c <= Math.min(W - 1, c1 + reach); c++) {
+        if (kind[r * W + c] !== LAND || !(iceCoverFromAlpha(alphaAt(climate, meta, c, r)) >= 0.5)) continue;
+        free = distance(c, r, free);
+      }
+    }
+    free -= LOW_CLEAR;
+    if (free <= 0) continue;
+
+    const slope = (highest - top) / free;
+    for (let r = Math.max(0, Math.floor((r0 - free) / 2)); r <= Math.min(H - 1, (r1 + free) / 2); r++) {
+      for (let c = Math.max(0, Math.floor((c0 - free) / 2)); c <= Math.min(H - 1, (c1 + free) / 2); c++) {
+        // A half-resolution cell's centre lies between four cells
+        const most = top + slope * distance(2 * c + 0.5, 2 * r + 0.5, free);
+        if (least[r * H + c] > most) least[r * H + c] = most;
+      }
+    }
+  }
 }
 
 /** Is there sea within ICE_REACH cells of (c, r)? */
@@ -702,7 +800,7 @@ export function addIceFronts(atlas) {
   const found = traceFronts(atlas);
   if (!found) return atlas;
   const { heights, meta } = atlas;
-  const least = leastHeights(atlas, found.kind, found.walled);
+  const least = leastHeights(atlas, found);
   const ground = groundForLift(atlas, found);
   followSide(heights, ground, found);
   const nearestFixed = nearestCells(ground, FIXED, meta.size, found.shores);

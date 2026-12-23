@@ -31,6 +31,7 @@ function front({ length = 1000, ox = 0, top = 20, mountain = false } = {}) {
     top: new Float32Array(count).fill(top),
     closed: false,
     mountain,
+    length,
   };
 }
 
@@ -321,6 +322,9 @@ test("a narrow glacier's front calves, nearer its ends than an ice sheet's", () 
   }
   assert.deepEqual(slabs(24, true), [], 'no room for the least slab');
   assert.deepEqual(slabs(59, false), [], 'an ice sheet');
+  // The line's own length counts, not its points': they cut the corners
+  const jagged = { ...front({ length: 24, mountain: true }), length: 25 };
+  assert.equal(cracks(run(make(), 61, context({ player: { x: 12, z: -100 }, lines: [jagged] }), { dt: 1 })).length, 1);
   // From 60 units on, as an ice sheet's
   assert.deepEqual(slabs(80, true), slabs(80, false));
   assert.ok(slabs(80, true).every(({ x }) => x >= 25 && x <= 55));

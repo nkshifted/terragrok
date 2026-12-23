@@ -259,6 +259,19 @@ test('a mapped glacier gets a line from about 25 units, an ice sheet from 60', (
   assert.ok(lengthOf(lines[0]) > 25 && lengthOf(lines[0]) < 40, `length ${lengthOf(lines[0])}`);
   assert.equal(frontsOf(iceTile(0, 0, mountains(15))), null, 'too narrow');
 
+  // On an open coast the line takes in some of the bare shore on either side, which does not count
+  for (let off = 0; off < 2 * CELL; off += 0.7) {
+    const coast = (width) => ({
+      height: westCoast,
+      ice: () => null,
+      codes: (x, z) => (x < 0 && Math.abs(z - off) < width / 2 ? 255 : 1),
+    });
+    assert.equal(frontsOf(iceTile(0, 0, coast(10)))?.lines.length, undefined, `10 wide, ${off} off`);
+    const wide = frontsOf(iceTile(0, 0, coast(30)))?.lines;
+    assert.equal(wide?.length, 1, `30 wide, ${off} off`);
+    assert.ok(Math.abs(wide[0].length - 30) < 6, `30 wide, ${off} off: ${wide[0].length}`);
+  }
+
   const { inside, height } = fjord(30);
   const sheet = { height, ice: (x, z) => (x < 0 && inside(z) ? 1 : 0) };
   assert.equal(frontsOf(iceTile(0, 0, sheet)), null, 'an ice sheet');
@@ -283,6 +296,13 @@ test('a line is of the mountains when more than half its front cells are', () =>
   };
   assert.equal(joined(-60), true);
   assert.equal(joined(60), false);
+});
+
+test('a line has its length: all of it, or on a mountain glacier the part with ice behind it', () => {
+  const [sheet] = frontsOf(iceTile(0, 0, { height: westCoast })).lines;
+  assert.ok(Math.abs(sheet.length - lengthOf(sheet)) < 1, `${sheet.length}, points ${lengthOf(sheet)}`);
+  const [glacier] = frontsOf(iceTile(0, 0, { height: westCoast, ice: () => null, codes: (x, z) => (Math.abs(z) < 50 ? 255 : 1) })).lines;
+  assert.ok(Math.abs(glacier.length - 100) < 6 && lengthOf(glacier) > 108, `${glacier.length} of ${lengthOf(glacier)}`);
 });
 
 test("an ice sheet's front ends where BedMachine's cover does, unless mapped ice goes on", () => {

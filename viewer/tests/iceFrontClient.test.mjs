@@ -105,6 +105,10 @@ test('an answer comes back as a whole atlas', async () => {
   assert.deepEqual(lifted.climate, climate);
   assert.deepEqual(lifted.rock, rock);
   assert.ok(lifted.front.lines.length > 0);
+  for (const { length, mountain } of lifted.front.lines) {
+    assert.ok(length > 60, `length ${length}`);
+    assert.equal(mountain, false);
+  }
   assert.ok(sampleAtlasLift(lifted, -100, 0) > 1);
   assert.ok(Math.abs(sampleAtlasHeight(lifted, -100, 0) - sampleAtlasLift(lifted, -100, 0) - 1.5) < 1e-4);
   assert.equal(restitched.length, 0);

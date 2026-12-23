@@ -318,22 +318,103 @@ test('the wall of a narrow glacier is lower, from 60 units on it is as high as a
   }
   assert.equal(wallTop(15, 42.5), 19);
 
-  /** The front of a glacier 7 high between ground as high: its length, and its wall's highest top. */
-  const frontOf = (width) => {
-    const { lines } = addIceFronts(atlasOf(SMALL, ALL, fjord(width, { ice: 7, sides: 7 }))).front;
+  /** The front of a glacier 7 high, between ground as high or steep sides. */
+  const frontOf = (width, sides) => {
+    const { lines } = addIceFronts(atlasOf(SMALL, ALL, fjord(width, { ice: 7, sides }))).front;
     assert.equal(lines.length, 1);
-    const [{ x, z, top }] = lines;
-    let length = 0;
-    for (let i = 1; i < x.length; i++) length += Math.hypot(x[i] - x[i - 1], z[i] - z[i - 1]);
-    return { length, highest: Math.max(...top) };
+    return { length: lines[0].length, highest: topOf(lines[0]) };
   };
-  // A line takes in a cell or two of the rock on either side of the ice
-  const narrow = frontOf(22);
-  assert.ok(Math.abs(narrow.length - 30) < 1, `length ${narrow.length}`);
-  assert.ok(narrow.highest > 7.5 && narrow.highest < 10, `top ${narrow.highest}`);
-  const wide = frontOf(65);
-  assert.ok(Math.abs(wide.length - 80) < 8, `length ${wide.length}`);
-  assert.ok(Math.abs(wide.highest - wallTop(7)) < 0.1, `top ${wide.highest}`);
+  for (const sides of [7, 60]) {
+    const narrow = frontOf(30, sides);
+    assert.ok(Math.abs(narrow.length - 30) < 6, `length ${narrow.length}`);
+    assert.ok(narrow.highest > 7.5 && narrow.highest < 12.5, `top ${narrow.highest}`);
+    const wide = frontOf(80, sides);
+    assert.ok(Math.abs(wide.length - 80) < 8, `length ${wide.length}`);
+    assert.ok(Math.abs(wide.highest - wallTop(7)) < 0.1 || sides > 7, `top ${wide.highest}`);
+  }
+  assert.ok(Math.abs(frontOf(30, 7).length - frontOf(30, 60).length) < 5, 'as long whatever is beside it');
+});
+
+/** The highest that a line's wall stands on ice: its ends may run up the rock. */
+const topOf = ({ top }) => Math.max(...top.slice(3, -3));
+
+/**
+ * Two glaciers that end in the sea at x = 0, their middles `apart`: one 30 wide and 2 high to the
+ * north, one 120 wide and 15 high to the south, with rock 60 high about them. `field`: they come from
+ * one field of ice, 2 high, that starts 100 units inland. `sheet`: the wide one and the field are an
+ * ice sheet's.
+ */
+function pair(apart, { narrow = true, wide = true, field = false, sheet = false } = {}) {
+  const inNarrow = (z) => Math.abs(z + apart / 2) < 15;
+  const inWide = (z) => Math.abs(z - apart / 2) < 60;
+  const inField = (x) => field && x < -100;
+  return {
+    height: (x, z) => {
+      if (inWide(z)) return x < 0 ? 15 : -20;
+      if (inNarrow(z)) return x < 0 ? 2 : -20;
+      return inField(x) ? 2 : 60;
+    },
+    ice: (x, z) => {
+      if (!sheet || !(z > apart / 2 - 90 || inField(x))) return null;
+      return inField(x) || (x < 0 && inWide(z)) ? 1 : 0;
+    },
+    codes: (x, z) => {
+      if (x >= 0) return 1;
+      return (narrow && inNarrow(z)) || (!sheet && ((wide && inWide(z)) || inField(x))) ? 255 : 1;
+    },
+  };
+}
+const middleZ = ({ z }) => z[z.length >> 1];
+const northern = (atlas) => atlas.front.lines.find((l) => middleZ(l) < 0);
+const southern = (atlas) => atlas.front.lines.find((l) => middleZ(l) > 0);
+
+test('a narrow glacier keeps its low wall near a high one, which keeps its full height', () => {
+  for (const field of [false, true]) {
+    for (const apart of [100, 150, 400, 600]) {
+      const at = `${apart} apart, ${field ? 'one field' : 'rock between'}`;
+      const both = addIceFronts(atlasOf(SMALL, ALL, pair(apart, { field })));
+      const alone = topOf(northern(addIceFronts(atlasOf(SMALL, ALL, pair(apart, { field, wide: false })))));
+      const low = topOf(northern(both));
+      // With 25 units of rock between them, room is short for the slope: only the high one is held to
+      const more = apart > 100 ? 2 : 10;
+      assert.ok(low >= alone - 0.01 && low < alone + more, `${low}, alone ${alone}, ${at}`);
+
+      const wide = addIceFronts(atlasOf(SMALL, ALL, pair(apart, { field, narrow: false })));
+      const [a, b] = [southern(both).top, southern(wide).top];
+      assert.ok(topOf(southern(both)) > 29, `${topOf(southern(both))} ${at}`);
+      a.forEach((top, i) => assert.ok(top >= b[i] - 1e-3, `${top}, was ${b[i]}, ${at}`));
+
+      // On the ice field, clear of the rock, the way from the low ice to the high one has no step
+      if (!field) continue;
+      const { size: W } = both.meta;
+      let step = 0;
+      eachCell(both, (i, x, z) => {
+        if (x > -125 || x < -500 || Math.abs(z) > apart / 2) return;
+        for (const j of [i + 1, i + W]) step = Math.max(step, Math.abs(both.heights[i] - both.heights[j]));
+      });
+      // A lift of 30 that tapers to rock over 40 units has steps of 5, so this is well within
+      assert.ok(step < 2, `step ${step} ${at}`);
+    }
+  }
+});
+
+test("an ice sheet stands as high as it would without a mountain glacier's low front near it", () => {
+  for (const [apart, field] of [[150, false], [400, false], [400, true]]) {
+    const at = `${apart} apart, ${field ? 'one field' : 'rock between'}`;
+    const both = addIceFronts(atlasOf(SMALL, ALL, pair(apart, { field, sheet: true })));
+    const alone = addIceFronts(atlasOf(SMALL, ALL, pair(apart, { field, sheet: true, narrow: false })));
+    assert.equal(northern(alone), undefined);
+    assert.ok(topOf(northern(both)) < 12, `${topOf(northern(both))}, ${at}`);
+    assert.deepEqual(southern(both), southern(alone));
+    let ice = 0;
+    eachCell(both, (i, x, z) => {
+      // By the glacier itself the field has no rock any more to taper to
+      if (Math.abs(z + apart / 2) < 65) return;
+      assert.equal(both.heights[i], alone.heights[i], `at ${x}, ${z}, ${at}`);
+      if (both.front.lift[i] > 5) ice++;
+    });
+    assert.ok(ice > 1000);
+  }
 });
 
 test('a glacier in a narrow fjord is raised, and the valley sides and the fjord are not', () => {

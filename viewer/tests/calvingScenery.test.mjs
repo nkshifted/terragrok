@@ -61,6 +61,7 @@ function atFront() {
     nz: new Float32Array(count).fill(-1),
     top: new Float32Array(count).fill(18),
     closed: false,
+    length: 199 * 4.5,
   };
   const scene = new THREE.Scene();
   const scenery = createIceScenery(scene);

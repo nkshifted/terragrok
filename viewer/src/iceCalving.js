@@ -24,7 +24,7 @@ const RETRY = 5; // seconds, when there is nowhere for one to break
 
 const CLEAR_OF_PLAYER = 40; // units from the player to a slab
 const END_ROOM = 25; // units from a line's end to a slab's middle,
-const END_SHARE = 0.3; // or this share of its length, on a mountain glacier's line
+const END_SHARE = 0.3; // or this share of the line's length, on a mountain glacier's
 const SHORT_FRONT = 60; // that is shorter than this: a slab of the least width fits on 25 units
 const LEAST_TOP = 6; // a lower front has nothing to drop
 const CLEAR_OF_NOTCH = 60; // units from an open notch
@@ -75,14 +75,8 @@ function frontNear(lines, { x, z }) {
   return false;
 }
 
-function lengthOf({ x, z }) {
-  let length = 0;
-  for (let i = 1; i < x.length; i++) length += Math.hypot(x[i] - x[i - 1], z[i] - z[i - 1]);
-  return length;
-}
-
 /** Units from an open line's ends to the middle of a slab. */
-function endRoom({ mountain }, length) {
+function endRoom({ mountain, length }) {
   return mountain && length < SHORT_FRONT ? END_SHARE * length : END_ROOM;
 }
 
@@ -121,13 +115,12 @@ export function createCalving({ random = Math.random } = {}) {
     const ends = []; // [x, z, the room to keep there]
     const rooms = []; // the widest slab each line has room for
     for (const line of lines) {
-      const { x, z, closed } = line;
+      const { x, z, closed, length } = line;
       if (closed) {
         rooms.push(Infinity);
         continue;
       }
-      const length = lengthOf(line);
-      const room = endRoom(line, length);
+      const room = endRoom(line);
       rooms.push(length - 2 * room);
       ends.push([x[0], z[0], room], [x[x.length - 1], z[z.length - 1], room]);
     }
