@@ -16,7 +16,7 @@ test('Earth ice: the ice surface is shaded only where there is ice', () => {
 });
 
 test('Earth ice: the moraine taps the raster only on land short of full ice', () => {
-  assert.match(iceBlock, /if \(elev > 0\.5 && iceMask < 0\.99\) \{[^}]*moraineAmount\(/);
+  assert.match(iceBlock, /if \(elev > 0\.5 && iceMask < 0\.99 && groundSnow < 1\.0\) \{[^}]*moraineAmount\(/);
 });
 
 test('Earth ice: derivatives are taken before any branch (undefined in non-uniform control flow)', () => {
@@ -37,8 +37,26 @@ test('mountain ice: nothing in its look goes by the triangle drawn, whose slope 
   assert.match(iceBlock, /iceSurfaceColor\([^;]*inventory, baseSlope, face, mountainGrad\);/);
 });
 
+test("mountain ice: a crack keeps its width where the triangle's slope jumps, or it would break off there", () => {
+  const source = iceBlock.slice(iceBlock.indexOf('vec3 across ='), iceBlock.indexOf('float inventory ='));
+  // One pixel across and one up on the ground, on triangles that rise differently under one smooth ground
+  const widthOn = (riseX, riseZ) => {
+    const [across, up] = [[0.05, 0.01], [-0.02, 0.4]];
+    const step = ([x, z]) => (v) => (Array.isArray(v) ? [x, x * riseX + z * riseZ, z] : x * 0.05 + z * 0.03);
+    const names = ['mountainCrevassePhase', 'groundGradient', 'mountainPhaseGradient', 'crackGradient'];
+    return vectorFunctions(`${ICE_GLSL}\nfloat crackGradient() {\n${source}\nreturn mountainGrad;\n}`, names, {
+      vWorldPos: [0, 80, 0], midNoise: 0.4, fineNoise: 0.6, baseN: [0.1, 0.98, 0.17],
+      dFdx: step(across), dFdy: step(up), fwidth: () => 0,
+    }).crackGradient();
+  };
+  assert.ok(widthOn(0, 0) > 0.1);
+  for (const [riseX, riseZ] of [[0.4, 0], [-0.2, 0.3], [0.1, -0.5]]) {
+    assert.ok(Math.abs(widthOn(riseX, riseZ) - widthOn(0, 0)) < 1e-12);
+  }
+});
+
 test('mountain ice: only there is the broad ground read, or the relief under the ice smoothed', () => {
-  assert.match(iceBlock, /float face = inventory > 0\.5 \? iceFaceAt\(vWorldPos\.xz\) \* \(1\.0 - atEdge\) : 0\.0;/);
+  assert.match(iceBlock, /float face = inventory > 0\.5 && atEdge < 1\.0 \? iceFaceAt\(vWorldPos\.xz\) \* \(1\.0 - atEdge\) : 0\.0;/);
   assert.match(iceBlock, /if \(inventory > 0\.5\) N = /);
   assert.equal(own.match(/iceFaceAt\(/g).length, 2); // its definition and the one use
 });
@@ -55,34 +73,40 @@ const faceOn = (height, cell) =>
     uTileOrigin: [0, 0],
   }).iceFaceAt;
 
-test('mountain ice: near tiles and far copies agree on what is a face', () => {
-  // Ridges 90 to 250 units apart; a far copy holds the mean of 4 x 4 cells
-  const ground = (x, z) => 80 + 24 * Math.sin(x * 0.03) * Math.cos(z * 0.025) + 5 * Math.sin(x * 0.06 + z * 0.04);
-  const mean = (x, z) => {
-    let sum = 0;
-    for (let i = -1.5; i < 2; i++) for (let j = -1.5; j < 2; j++) sum += ground(x + i * NEAR_CELL, z + j * NEAR_CELL);
-    return sum / 16;
+// Ridges 90 to 250 units apart
+const ridges = (x, z) => 80 + 24 * Math.sin(x * 0.03) * Math.cos(z * 0.025) + 5 * Math.sin(x * 0.06 + z * 0.04);
+/** A ground as a raster of cells holds it: read between their middles, and level past the outermost. */
+const rasterOf = (ground, cell) => (x, z) => {
+  const last = 4800 / cell - 1;
+  const at = (v) => Math.min(last, Math.max(0, (v + 2400) / cell - 0.5));
+  const [c, r] = [Math.min(last - 1, Math.floor(at(x))), Math.min(last - 1, Math.floor(at(z)))];
+  const [u, v] = [at(x) - c, at(z) - r];
+  const middle = (i) => (i + 0.5) * cell - 2400;
+  const of = (i, j) => ground(middle(c + i), middle(r + j));
+  return (of(0, 0) * (1 - u) + of(1, 0) * u) * (1 - v) + (of(0, 1) * (1 - u) + of(1, 1) * u) * v;
+};
+/** The mean of 4 x 4 near cells, which is what a far copy holds. */
+const mean = (x, z) => {
+  let sum = 0;
+  for (let i = -1.5; i < 2; i++) for (let j = -1.5; j < 2; j++) sum += ridges(x + i * NEAR_CELL, z + j * NEAR_CELL);
+  return sum / 16;
+};
+
+test('mountain ice: near tiles and far copies agree on what is a face, at the edge of a tile too', () => {
+  const here = faceOn(rasterOf(ridges, NEAR_CELL), NEAR_CELL);
+  const far = faceOn(rasterOf(mean, FAR_CELL), FAR_CELL);
+  const compare = (places) => {
+    const faces = places.map((at) => [here(at), far(at)]);
+    assert.ok(Math.min(...faces.map(([a]) => a)) < 0.05 && Math.max(...faces.map(([a]) => a)) > 0.9, 'faces and valleys both');
+    return faces.reduce((sum, [a, b]) => sum + Math.abs(a - b), 0) / faces.length;
   };
-  // ...and is read between its cells
-  const read = (x, z) => {
-    const [c, r] = [Math.floor(x / FAR_CELL), Math.floor(z / FAR_CELL)];
-    const [u, v] = [x / FAR_CELL - c, z / FAR_CELL - r];
-    const at = (i, j) => mean((c + i) * FAR_CELL, (r + j) * FAR_CELL);
-    return (at(0, 0) * (1 - u) + at(1, 0) * u) * (1 - v) + (at(0, 1) * (1 - u) + at(1, 1) * u) * v;
-  };
-  const here = faceOn(ground, NEAR_CELL);
-  const far = faceOn(read, FAR_CELL);
-  let [least, most, apart, n] = [1, 0, 0, 0];
-  for (let x = -300; x <= 300; x += 23) {
-    for (let z = -300; z <= 300; z += 29, n++) {
-      const [a, b] = [here([x, z]), far([x, z])];
-      least = Math.min(least, a);
-      most = Math.max(most, a);
-      apart += Math.abs(a - b);
-    }
+  const places = (xs) => xs.flatMap((x) => Array.from({ length: 160 }, (_, i) => [x, -2390 + i * 30]));
+  const inside = compare(places([-300, -210, -120, 10, 95, 180]));
+  assert.ok(inside < 0.08, `apart by ${inside}`);
+  for (const out of [0, 3, 8, 14, 20]) {
+    const edge = compare(places([-2400 + out, 2400 - out]));
+    assert.ok(edge < 0.15, `apart by ${edge}, ${out} from the edge`);
   }
-  assert.ok(least < 0.05 && most > 0.9, 'faces and valleys both');
-  assert.ok(apart / n < 0.08, `apart by ${apart / n}`);
 });
 
 test('mountain ice: level ice that ends at the sea is no face, nor is it at the edge of the tile', () => {

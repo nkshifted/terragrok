@@ -94,8 +94,9 @@ float iceCrevassePhase(vec3 wp) {
 // The same for mapped glaciers. Their ground is drawn so steep that lines of equal height run dead
 // straight across each of its triangles. So here height counts for less and the noise for more: the
 // lines lie further apart, and bend.
-float mountainCrevassePhase(vec3 wp, float midNoise, float fineNoise) {
-  return wp.y * 1.2 + midNoise * 2.4 + fineNoise * 0.4;
+const float PHASE_PER_UNIT = 1.2;
+float mountainCrevassePhase(vec3 wp, float noise) {
+  return wp.y * PHASE_PER_UNIT + noise;
 }
 
 // 0..1 how far a mapped glacier's crevasses show, by the smooth ground's slope (0 level, 1 upright):
@@ -105,15 +106,20 @@ float mountainCrevasses(float slope) {
   return 1.0 - smoothstep(0.02, 0.10, slope);
 }
 
-// How fast a value changes over the ground, per unit: its change (va, vb) from this pixel to the next
-// across and the next up, and how far (ax, az) and (bx, bz) those lie on the ground. The same from
+// How a value changes over the ground, per unit east and south: from its change (va, vb) from this
+// pixel to the next across and the next up, and how far (a, b) those lie on the ground. The same from
 // any side and distance. 0 where the ground is seen edge on.
-float groundGradient(float ax, float az, float bx, float bz, float va, float vb) {
-  float det = ax * bz - az * bx;
-  if (abs(det) < 0.0000001) return 0.0;
-  float gx = (va * bz - vb * az) / det;
-  float gz = (vb * ax - va * bx) / det;
-  return sqrt(gx * gx + gz * gz);
+vec2 groundGradient(vec2 a, vec2 b, float va, float vb) {
+  float det = a.x * b.y - a.y * b.x;
+  if (abs(det) < 0.0000001) return vec2(0.0);
+  return vec2(va * b.y - vb * a.y, vb * a.x - va * b.x) / det;
+}
+
+// How fast mountainCrevassePhase() changes over the smooth ground, whose normal is n, where its noise
+// changes by noiseGrad. Not over the triangle drawn: its slope jumps at its edges, and a crack across
+// one would change its width there
+float mountainPhaseGradient(vec3 n, vec2 noiseGrad) {
+  return length(noiseGrad - n.xz * PHASE_PER_UNIT / max(n.y, 0.1));
 }
 
 // 0..1 how far a crack shows, by its half-width and a pixel's, both in units of its phase: it is gone
@@ -143,15 +149,15 @@ float iceCliffFace(float slope, float elev) {
 }
 
 const float CRACK_HALF_WIDTH = 0.35; // units: a mapped glacier's crevasses
-const float FAR_CELL = 18.75; // units: a cell of a far tile's copy (FAR_N in tileStream.js)
+const float FAR_CELL = 18.75; // units: a cell of a far tile's copy, an Earth tile's span / FAR_N (tileStream.js)
 
 // Colour of the ice surface: firn, bare ice (banded, crusted, dusty), crevasses and, just above
 // the sea, a calving face. wp: world position; fw: fwidth(wp); crevPhase: the crevasse phase at wp
 // and crevFw its fwidth (the caller takes derivatives before branching); n: the smooth terrain
 // normal; cliffFace: iceCliffFace(). Patterns fade to their average before they get smaller than
 // a pixel. inventory: isInventory(), 1 on mapped glaciers, with their own firn, blue and crevasses;
-// only there count slope, the smooth ground's, face: mountainFace(), and crevGrad: groundGradient()
-// of the phase.
+// only there count slope, the smooth ground's, face: mountainFace(), and crevGrad:
+// mountainPhaseGradient().
 vec3 iceSurfaceColor(vec3 wp, vec3 fw, float crevPhase, float crevFw, vec3 n, float summerC,
                      float macroNoise, float midNoise, float fineNoise, float cliffFace,
                      float inventory, float slope, float face, float crevGrad) {
@@ -164,29 +170,35 @@ vec3 iceSurfaceColor(vec3 wp, vec3 fw, float crevPhase, float crevFw, vec3 n, fl
   // Firn: bright snow carved by the wind into long low ridges (sastrugi)
   vec2 wind = normalize(vec2(0.82, 0.57));
   float sastFade = 1.0 - smoothstep(0.15, 0.9, px * 1.4);
-  float sast = 0.5 + 0.5 * sin(dot(xz, wind) * 2.4 + fbm3(xz * vec2(0.06, 0.18)) * 7.0);
+  float sast = 0.5;
+  if (sastFade > 0.0 && accum > 0.0) sast = 0.5 + 0.5 * sin(dot(xz, wind) * 2.4 + fbm3(xz * vec2(0.06, 0.18)) * 7.0);
   vec3 firn = mix(vec3(0.90, 0.93, 0.98), vec3(0.98, 0.99, 1.0), mix(0.5, sast, sastFade) * 0.7 + macroNoise * 0.3);
 
-  // Bare ice: blue-grey, banded, streaked with dust
-  float bandCoord = fbm3(xz * vec2(0.004, 0.012)) * 9.0 + wp.y * 0.15;
-  float foliation = 0.5 + 0.5 * sin(bandCoord) * (1.0 - smoothstep(0.3, 1.4, px * 0.3));
-  vec3 blueIce = mix(vec3(0.52, 0.68, 0.78), vec3(0.74, 0.85, 0.91), foliation * 0.35 + fineNoise * 0.08 + macroNoise * 0.35);
-  // Mapped glaciers are a clearer blue: they lie among snow and grey rock
-  if (inventory > 0.5) blueIce = mix(blueIce, vec3(0.48, 0.77, 0.94), 0.5);
-  // White weathering crust on the flats between
-  blueIce = mix(blueIce, vec3(0.86, 0.90, 0.93), smoothstep(0.55, 0.75, fbm3(xz * 0.03 + 5.0)) * 0.6);
-  // Dust (cryoconite) collects lower down, nearer the margin
-  float dirty = smoothstep(2.4, 4.0, summerC) * smoothstep(0.45, 0.7, fbm3(xz * vec2(0.02, 0.05) + 17.0));
-  blueIce = mix(blueIce, vec3(0.42, 0.44, 0.44), dirty * 0.55);
-
-  vec3 iceCol = mix(blueIce, firn, accum);
+  // Bare ice: blue-grey, banded, streaked with dust. Noise that would not show is not worked out
+  vec3 iceCol = firn;
+  if (accum < 1.0) {
+    float bandFade = 1.0 - smoothstep(0.3, 1.4, px * 0.3);
+    float foliation = 0.5;
+    if (bandFade > 0.0) foliation = 0.5 + 0.5 * sin(fbm3(xz * vec2(0.004, 0.012)) * 9.0 + wp.y * 0.15) * bandFade;
+    vec3 blueIce = mix(vec3(0.52, 0.68, 0.78), vec3(0.74, 0.85, 0.91), foliation * 0.35 + fineNoise * 0.08 + macroNoise * 0.35);
+    // Mapped glaciers are a clearer blue: they lie among snow and grey rock
+    if (inventory > 0.5) blueIce = mix(blueIce, vec3(0.48, 0.77, 0.94), 0.5);
+    // White weathering crust on the flats between
+    blueIce = mix(blueIce, vec3(0.86, 0.90, 0.93), smoothstep(0.55, 0.75, fbm3(xz * 0.03 + 5.0)) * 0.6);
+    // Dust (cryoconite) collects lower down, nearer the margin
+    float dirty = smoothstep(2.4, 4.0, summerC);
+    if (dirty > 0.0) dirty *= smoothstep(0.45, 0.7, fbm3(xz * vec2(0.02, 0.05) + 17.0));
+    blueIce = mix(blueIce, vec3(0.42, 0.44, 0.44), dirty * 0.55);
+    iceCol = mix(blueIce, firn, accum);
+  }
 
   // Crevasses: dark blue cracks where the ice surface slopes (it speeds up or is pulled apart)
   float crevZone = smoothstep(0.008, 0.03, length(n.xz));
   float along = crevPhase;
   float crevFade = 1.0 - smoothstep(0.12, 0.45, crevFw);
-  // Of one width on the ground, or a crack would spread to a blot where the phase hardly changes
-  float halfWidth = min(CRACK_HALF_WIDTH * crevGrad, 0.12);
+  // Of one width on the ground, or a crack would spread to a blot where the phase hardly changes. The
+  // limit is more than any slope that shows cracks comes to without the noise
+  float halfWidth = min(CRACK_HALF_WIDTH * crevGrad, 0.21);
   if (inventory > 0.5) {
     crevZone *= mountainCrevasses(slope);
     crevFade = crackShown(halfWidth, crevFw);
@@ -200,9 +212,12 @@ vec3 iceSurfaceColor(vec3 wp, vec3 fw, float crevPhase, float crevFw, vec3 n, fl
   }
 
   // Ice cliff at the sea: steep ice just above the water is a pale-blue calving face
-  float cliffStreak = vnoise(vec2((xz.x + xz.y) * 0.9, wp.y * 0.05));
-  vec3 calving = mix(vec3(0.48, 0.72, 0.86), vec3(0.85, 0.93, 0.97), cliffStreak * 0.6);
-  return mix(iceCol, calving, cliffFace);
+  if (cliffFace > 0.0) {
+    float cliffStreak = vnoise(vec2((xz.x + xz.y) * 0.9, wp.y * 0.05));
+    vec3 calving = mix(vec3(0.48, 0.72, 0.86), vec3(0.85, 0.93, 0.97), cliffStreak * 0.6);
+    iceCol = mix(iceCol, calving, cliffFace);
+  }
+  return iceCol;
 }
 
 // 0..1 moraine: a band of rubble just outside the ice, on land. Where BedMachine covers the

@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
+import { EARTH_WORLD_SPAN } from '../src/earthGrid.js';
 import { ICE_GLSL, iceCoverFromAlpha } from '../src/iceShading.js';
+import { FAR_N } from '../src/tileStream.js';
 import { iceFunctions, vectorFunctions } from './glslToJs.mjs';
 
 test('the climate alpha decodes to an ice fraction, or null when BedMachine does not cover the point', () => {
@@ -75,7 +77,7 @@ test('GLSL: the ice sheets keep their widths, and mapped glaciers have their own
 const wave = ([x, y]) => 0.5 + 0.5 * Math.sin(x * 1.3 + y * 2.1); // in place of the shader's noise
 const mountain = vectorFunctions(
   ICE_GLSL,
-  ['mountainFirn', 'mountainFace', 'mountainCrevasses', 'groundGradient', 'crackShown', 'iceSurfaceColor'],
+  ['mountainCrevassePhase', 'mountainFirn', 'mountainFace', 'mountainCrevasses', 'groundGradient', 'mountainPhaseGradient', 'crackShown', 'iceSurfaceColor'],
   { vnoise: wave, fbm3: wave },
 );
 const near = (got, want, message, by = 1e-5) => got.forEach((v, i) => assert.ok(Math.abs(v - want[i]) < by, `${message}: ${got} is not ${want}`));
@@ -140,12 +142,34 @@ test('mountain ice: a crack is as wide from any side and distance, and gone befo
     // One pixel across and one up, on ground seen aslant: longer up than across
     for (const [across, up] of [[0.05, 0.05], [0.05, 0.6], [2, 7]]) {
       const [ax, az, bx, bz] = [across * Math.cos(turn), across * Math.sin(turn), -up * Math.sin(turn), up * Math.cos(turn)];
-      const got = mountain.groundGradient(ax, az, bx, bz, gx * ax + gz * az, gx * bx + gz * bz);
-      assert.ok(Math.abs(got - Math.hypot(gx, gz)) < 1e-9, `turned by ${turn}: ${got}`);
+      near(mountain.groundGradient([ax, az], [bx, bz], gx * ax + gz * az, gx * bx + gz * bz), [gx, gz], `turned by ${turn}`, 1e-9);
     }
   }
-  assert.equal(mountain.groundGradient(1, 0, 2, 0, 1, 2), 0, 'seen edge on');
+  assert.deepEqual(mountain.groundGradient([1, 0], [2, 0], 1, 2), [0, 0], 'seen edge on');
   assert.equal(mountain.crackShown(0.02, 0.01), 1);
   assert.equal(mountain.crackShown(0.02, 0.04), 0, 'a pixel as wide as the whole crack');
   assert.equal(mountain.crackShown(0, 0), 0);
+});
+
+test('mountain ice: the gradient of the crevasse phase on the smooth ground is that of the phase itself', () => {
+  // Ground that rises by 0.3 to the east and falls by 0.2 to the south, under noise that changes too
+  const [east, south, noise] = [0.3, -0.2, [0.05, 0.04]];
+  const long = Math.hypot(east, 1, south);
+  const phase = (x, z) => mountain.mountainCrevassePhase([x, 50 + x * east + z * south, z], x * noise[0] + z * noise[1]);
+  const got = mountain.mountainPhaseGradient([-east / long, 1 / long, -south / long], noise);
+  assert.ok(Math.abs(got - Math.hypot(phase(1, 0) - phase(0, 0), phase(0, 1) - phase(0, 0))) < 1e-9);
+});
+
+test('mountain ice: no crack is narrowed on a slope that shows cracks', () => {
+  for (let degrees = 0; degrees < 30; degrees++) {
+    const [run, rise] = [Math.cos((degrees * Math.PI) / 180), Math.sin((degrees * Math.PI) / 180)];
+    if (mountain.mountainCrevasses(1 - run) > 0) {
+      assert.ok(0.35 * mountain.mountainPhaseGradient([rise, run, 0], [0, 0]) <= 0.21, `${degrees} degrees`);
+    }
+  }
+  assert.match(ICE_GLSL, /min\(CRACK_HALF_WIDTH \* crevGrad, 0\.21\)/);
+});
+
+test("mountain ice: the shader's far cell is a far copy's", () => {
+  assert.equal(Number(ICE_GLSL.match(/const float FAR_CELL = ([\d.]+);/)[1]), EARTH_WORLD_SPAN / FAR_N);
 });

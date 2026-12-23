@@ -274,41 +274,45 @@ ${ICE_GLSL}
         return mix(cracks, strata, 0.38);
       }
 
-      // Triplanar scalar rock height + finite-difference normal perturbation
+      // Triplanar scalar rock height + finite-difference normal perturbation. Much of the shader's
+      // time goes here, so rock and soil are each worked out only where they show
       vec3 perturbTriplanarNormal(vec3 worldPos, vec3 baseN, float rockAmt, float groundAmt) {
-        vec3 w = pow(abs(baseN), vec3(4.0));
-        w /= max(w.x + w.y + w.z, 0.0001);
+        vec3 grad = vec3(0.0);
+        if (rockAmt > 0.0) {
+          vec3 w = pow(abs(baseN), vec3(4.0));
+          w /= max(w.x + w.y + w.z, 0.0001);
 
-        float scale = 0.14;
-        float eps = 0.35;
+          float scale = 0.14;
+          float eps = 0.35;
 
-        // Sample triplanar rock height around point
-        float h0 = rockPattern(worldPos.zy * scale) * w.x
-                 + rockPattern(worldPos.xz * scale) * w.y
-                 + rockPattern(worldPos.xy * scale) * w.z;
+          // Sample triplanar rock height around point
+          float zy = rockPattern(worldPos.zy * scale) * w.x;
+          float xz = rockPattern(worldPos.xz * scale) * w.y;
+          float xy = rockPattern(worldPos.xy * scale) * w.z;
+          float h0 = zy + xz + xy;
 
-        float hx = rockPattern((worldPos.zy + vec2(0.0, 0.0)) * scale) * w.x
-                 + rockPattern((worldPos.xz + vec2(eps, 0.0)) * scale) * w.y
-                 + rockPattern((worldPos.xy + vec2(eps, 0.0)) * scale) * w.z;
+          float hx = zy
+                   + rockPattern((worldPos.xz + vec2(eps, 0.0)) * scale) * w.y
+                   + rockPattern((worldPos.xy + vec2(eps, 0.0)) * scale) * w.z;
 
-        float hy = rockPattern((worldPos.zy + vec2(0.0, eps)) * scale) * w.x
-                 + rockPattern((worldPos.xz) * scale) * w.y
-                 + rockPattern((worldPos.xy + vec2(0.0, eps)) * scale) * w.z;
+          float hy = rockPattern((worldPos.zy + vec2(0.0, eps)) * scale) * w.x
+                   + xz
+                   + rockPattern((worldPos.xy + vec2(0.0, eps)) * scale) * w.z;
 
-        float hz = rockPattern((worldPos.zy + vec2(eps, 0.0)) * scale) * w.x
-                 + rockPattern((worldPos.xz + vec2(0.0, eps)) * scale) * w.y
-                 + rockPattern((worldPos.xy) * scale) * w.z;
+          float hz = rockPattern((worldPos.zy + vec2(eps, 0.0)) * scale) * w.x
+                   + rockPattern((worldPos.xz + vec2(0.0, eps)) * scale) * w.y
+                   + xy;
 
-        vec3 rockGrad = vec3(hx - h0, hy - h0, hz - h0) / eps;
-
-        // Subtle high-frequency soil/grass micro-bump on flat terrain
-        float gScale = 0.42;
-        float g0 = fbm3(worldPos.xz * gScale);
-        float gx = fbm3((worldPos.xz + vec2(0.4, 0.0)) * gScale);
-        float gz = fbm3((worldPos.xz + vec2(0.0, 0.4)) * gScale);
-        vec3 groundGrad = vec3(gx - g0, 0.0, gz - g0) * 1.1;
-
-        vec3 grad = rockGrad * (1.85 * rockAmt) + groundGrad * (0.65 * groundAmt);
+          grad = vec3(hx - h0, hy - h0, hz - h0) / eps * (1.85 * rockAmt);
+        }
+        if (groundAmt > 0.0) {
+          // Subtle high-frequency soil/grass micro-bump on flat terrain
+          float gScale = 0.42;
+          float g0 = fbm3(worldPos.xz * gScale);
+          float gx = fbm3((worldPos.xz + vec2(0.4, 0.0)) * gScale);
+          float gz = fbm3((worldPos.xz + vec2(0.0, 0.4)) * gScale);
+          grad += vec3(gx - g0, 0.0, gz - g0) * 1.1 * (0.65 * groundAmt);
+        }
         // Project gradient tangent to base normal
         grad -= baseN * dot(grad, baseN);
         return normalize(baseN - grad);
@@ -349,18 +353,22 @@ ${ICE_GLSL}
       // where the near tiles meet the far copies, whose slopes are gentler. Sea counts as level with
       // the ice, which is not steep because it ends there.
       float iceFaceAt(vec2 xz) {
-        float cell = uWorldSpan / uGridSize / FAR_CELL;
-        float reach = FAR_CELL * sqrt(max(1.0 - 0.45 * cell * cell, 0.1));
-        // So far inside the edge that every read is on the map
-        float inside = uWorldSpan * 0.5 - reach;
-        vec2 at = clamp(xz, uTileOrigin - inside, uTileOrigin + inside);
+        float cell = uWorldSpan / uGridSize;
+        float reach = sqrt(max(FAR_CELL * FAR_CELL - 0.45 * cell * cell, 0.1 * FAR_CELL * FAR_CELL));
+        // The middles of the outermost cells: past them there is nothing to read
+        vec2 lo = uTileOrigin - (uWorldSpan - cell) * 0.5;
+        vec2 hi = uTileOrigin + (uWorldSpan - cell) * 0.5;
+        vec2 at = clamp(xz, lo, hi);
+        vec2 nw = max(at - reach, lo);
+        vec2 se = min(at + reach, hi);
         float here = sampleHeightAtWorld(at);
-        vec4 h = vec4(sampleHeightAtWorld(at + vec2(-reach, -reach)), sampleHeightAtWorld(at + vec2(reach, -reach)),
-                      sampleHeightAtWorld(at + vec2(-reach, reach)), sampleHeightAtWorld(at + vec2(reach, reach)));
+        vec4 h = vec4(sampleHeightAtWorld(nw), sampleHeightAtWorld(vec2(se.x, nw.y)),
+                      sampleHeightAtWorld(vec2(nw.x, se.y)), sampleHeightAtWorld(se));
         h = mix(vec4(here), h, step(0.0, h));
-        vec2 rise = vec2(h.y + h.w - h.x - h.z, h.z + h.w - h.x - h.y) / (4.0 * reach);
-        float hollow = ((h.x + h.y + h.z + h.w) * 0.25 - here) * 0.5 * FAR_CELL / (reach * reach);
-        return mountainFace(length(rise), hollow);
+        vec2 rise = vec2(h.y + h.w - h.x - h.z, h.z + h.w - h.x - h.y) * 0.5 / (se - nw);
+        // At the edge of the map the square is not about this point: take off what the slope adds
+        float above = (h.x + h.y + h.z + h.w) * 0.25 - here - dot(rise, (nw + se) * 0.5 - at);
+        return mountainFace(length(rise), above * 0.5 * FAR_CELL / (reach * reach));
       }
 
       // Real mountain self-shadowing via heightfield raymarch toward sun
@@ -454,8 +462,9 @@ ${ICE_GLSL}
 
         float tempC = 14.0 - hNorm * 18.0;
         float precipNorm = moisture;
+        vec4 cl = vec4(0.0);
         if (uHasClimate == 1) {
-          vec4 cl = texture2D(uClimate, vUv);
+          cl = texture2D(uClimate, vUv);
           tempC = mix(uTempRange.x, uTempRange.y, cl.r);
           float precipMm = mix(uPrecipRange.x, uPrecipRange.y, cl.g);
           precipNorm = clamp(precipMm / 650.0, 0.0, 1.0);
@@ -529,10 +538,9 @@ ${ICE_GLSL}
           if (uEarthIce == 1) {
             // Earth: the ice sheets as BedMachine maps them, elsewhere the mapped glaciers or, on a
             // tile without a map, where summer stays cold
-            vec4 clI = texture2D(uClimate, vUv);
-            summerC = iceSummerC(tempC, clI.b);
+            summerC = iceSummerC(tempC, cl.b);
             edgeWobble = iceEdgeWobble(macroNoise, midNoise);
-            iceAlpha = clI.a;
+            iceAlpha = cl.a;
             iceCode = texture2D(uIceLayer, vUv).r;
             iceMask = earthIceMask(iceAlpha, iceCode, summerC, edgeWobble);
             // At the water the ice class is blended with the sea's: some ice there is ice
@@ -677,10 +685,12 @@ ${ICE_GLSL}
           vec3 iceFw = fwidth(vWorldPos);
           float crevPhase = iceCrevassePhase(vWorldPos);
           float crevFw = fwidth(crevPhase);
-          float mountainPhase = mountainCrevassePhase(vWorldPos, midNoise, fineNoise);
+          vec3 across = dFdx(vWorldPos);
+          vec3 up = dFdy(vWorldPos);
+          float mountainNoise = midNoise * 2.4 + fineNoise * 0.4;
+          float mountainPhase = mountainCrevassePhase(vWorldPos, mountainNoise);
           float mountainFw = fwidth(mountainPhase);
-          float mountainGrad = groundGradient(dFdx(vWorldPos.x), dFdx(vWorldPos.z), dFdy(vWorldPos.x), dFdy(vWorldPos.z),
-                                              dFdx(mountainPhase), dFdy(mountainPhase));
+          float mountainGrad = mountainPhaseGradient(baseN, groundGradient(across.xz, up.xz, dFdx(mountainNoise), dFdy(mountainNoise)));
           float inventory = isInventory(iceAlpha, iceCode);
           // Nunataks: steep rock pokes through the ice (not the calving face)
           float cliffFace = iceCliffFace(baseSlope, elev);
@@ -695,7 +705,7 @@ ${ICE_GLSL}
           // The surface's noise only where there is ice (most of Earth has none)
           if (iceMask > 0.001) {
             // By a wall the height map falls to the sea bed, but the ice is level there
-            float face = inventory > 0.5 ? iceFaceAt(vWorldPos.xz) * (1.0 - atEdge) : 0.0;
+            float face = inventory > 0.5 && atEdge < 1.0 ? iceFaceAt(vWorldPos.xz) * (1.0 - atEdge) : 0.0;
             vec3 iceCol = iceSurfaceColor(vWorldPos, iceFw, inventory > 0.5 ? mountainPhase : crevPhase,
                                           inventory > 0.5 ? mountainFw : crevFw, baseN,
                                           summerC, macroNoise, midNoise, fineNoise, cliffFace,
@@ -707,12 +717,13 @@ ${ICE_GLSL}
             if (inventory > 0.5) N = normalize(mix(N, baseN, iceSurf * rockMask * 0.8));
           }
 
-          // Moraine is on land and outside full ice: the sea and the ice interior skip its taps
-          if (elev > 0.5 && iceMask < 0.99) {
+          // Moraine is on land and outside full ice: the sea and the ice interior skip its taps, as
+          // does ground under snow, which hides the rubble
+          if (elev > 0.5 && iceMask < 0.99 && groundSnow < 1.0) {
             float bandPos;
             float moraine = moraineAmount(uClimate, uIceLayer, vUv, 1.0 / uWorldSpan, iceMask, iceAlpha,
                                           iceCode, summerC, edgeWobble, elev, bandPos);
-            // Snow hides the rubble, by the snow that goes on under the ice for the same reason
+            // It hides it by the snow that goes on under the ice for the same reason
             moraine *= 1.0 - groundSnow;
             if (moraine > 0.01) {
               float flowAmt = smoothstep(0.004, 0.03, length(baseN.xz));

@@ -18,7 +18,7 @@ const KEEP_RING = 2;
  * A full tile costs ~9 MB here plus its share of the atlas; a far copy costs ~0.6 MB.
  */
 const FAR_RING = 3;
-const FAR_N = 256;
+export const FAR_N = 256;
 const FAR_CLIM_N = 128;
 
 /** Downsample a prepared slot (see seamAtlas.prepareTileSlot) into a far copy's rasters. */
