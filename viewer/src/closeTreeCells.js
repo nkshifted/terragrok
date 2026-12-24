@@ -16,15 +16,14 @@ const PLANT_RING_WHOLE = 80;
 const TREE_TRIES = 1.6; // a cell
 const PLANT_TRIES = 4; // of which only the first counts where low plants are few
 
-// Above this height over the ground the ring shrinks, and at the other it is gone
-const WHOLE_BELOW = 40;
-const GONE_ABOVE = 80;
+// This high over the ground all of it has faded: each tree goes by its own distance, up and down too
+// (treeKinds.js). The rest is for a hill near by, whose trees are closer than the ground below
+const IDLE_ABOVE = RING * 1.25;
 
-/** How far the ring should be grown, 0 to 1, for a view and the explorer's height above the ground. */
-export function ringShare({ isometric, topographic, height }) {
-  if (isometric || topographic) return 0;
-  const t = Math.min(1, Math.max(0, (GONE_ABOVE - height) / (GONE_ABOVE - WHOLE_BELOW)));
-  return t * t * (3 - 2 * t);
+/** Is the ring drawn, in a view and at the explorer's height above the ground? Its size never follows
+ *  the height: over hills a glider's changes all the time, and the forest would rise and sink with it. */
+export function ringShown({ isometric, topographic, height }) {
+  return !isometric && !topographic && height < IDLE_ABOVE;
 }
 
 /** Numbers from 0 to 1, the same row of them for the same cell and `salt`. */

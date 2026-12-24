@@ -211,35 +211,28 @@ test('a long frame does not make it jump', () => {
   assert.ok(grown() <= 0.1);
 });
 
-test('it shrinks as the explorer rises, and is hidden and idle only when nothing is left', () => {
-  const { at, trees, go, grown } = growing();
+test('a glider over hills never changes the size of the ring', () => {
+  const { trees, go, grown } = growing();
   go(600);
-  let last = 1;
-  for (let height = 20; height < 80; height += 0.2) {
-    go(10, { height });
+  for (let i = 0; i < 400; i++) {
+    go(10, { height: 200 + 199 * Math.sin(i / 9) });
+    assert.equal(grown(), 1);
     assert.equal(trees.group.visible, true);
-    assert.ok(grown() <= last && last - grown() < 0.03, `${last} to ${grown()} at ${height}`);
-    last = grown();
   }
-  go(100, { height: 81 });
-  assert.equal(grown(), 0);
-  assert.equal(trees.group.visible, false);
-  const asked = at.asked.length;
-  go(100, { height: 90, x: 700 });
-  assert.equal(at.asked.length, asked);
-  go(600, { height: 60, x: 700 });
-  assert.equal(trees.group.visible, true);
-  about(grown(), 0.5);
 });
 
-test('off a ridge, from 10 up to 200 in a step, it still takes half a second to go', () => {
-  const { trees, go, grown } = growing();
-  go(600, { height: 10 });
-  go(250, { height: 200 });
+test('far up, where every tree has faded, the ring goes in half a second and is idle', () => {
+  const { at, trees, go, grown } = growing();
+  go(600);
+  go(250, { height: 700 });
   about(grown(), 0.5);
-  assert.equal(trees.group.visible, true);
-  go(260, { height: 200 });
+  go(260, { height: 700 });
   assert.equal(trees.group.visible, false);
+  const asked = at.asked.length;
+  go(100, { height: 700, x: 700 });
+  assert.equal(at.asked.length, asked);
+  go(600, { height: 400, x: 700 });
+  assert.equal(grown(), 1);
 });
 
 test('one mesh a kind, never culled, on shapes of its own that share the corners', () => {

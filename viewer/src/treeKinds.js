@@ -419,9 +419,9 @@ const CUT_GLSL = `
 
 // ---------- The close ring's edge ----------
 
-const GROWS_OVER = 0.15; // of its distance
+const GROWS_OVER = 0.3; // of its distance
 
-/** How much of a tree or plant of the close ring is left at `d` units from the explorer over the ground.
+/** How much of a tree or plant of the close ring is left at `d` units from the explorer, up and down too.
  *  `fadeAt` is where it is gone. */
 export function fadeShare(fadeAt, d) {
   return 1 - smoothstep(d, fadeAt * (1 - GROWS_OVER), fadeAt);
@@ -436,7 +436,7 @@ uniform vec3 uWindowMe;
 
 float treeFade(vec3 foot) {
   if (aFade <= 0.0) return 1.0;
-  return uGrown * (1.0 - smoothstep(aFade * ${(1 - GROWS_OVER).toFixed(2)}, aFade, length(uWindowMe.xz - foot.xz)));
+  return uGrown * (1.0 - smoothstep(aFade * ${(1 - GROWS_OVER).toFixed(2)}, aFade, length(uWindowMe - foot)));
 }
 `;
 

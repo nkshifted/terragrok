@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { CELL, cellItems, RING, ringShare } from '../src/closeTreeCells.js';
+import { CELL, cellItems, RING, ringShown } from '../src/closeTreeCells.js';
 import { LOOK, LOOKS } from '../src/landLooks.js';
 import { KINDS } from '../src/treeKinds.js';
 
@@ -88,14 +88,12 @@ test('cactus grows in the Americas only', () => {
   assert.deepEqual([...kinds(false)], ['scrub']);
 });
 
-test('the ring is whole up to 40 units above the ground and gone from 80, and never in the map views', () => {
-  const at = (height, more) => ringShare({ isometric: false, topographic: false, height, ...more });
-  for (const height of [0, 25, 40]) assert.equal(at(height), 1);
-  for (const height of [80, 200]) assert.equal(at(height), 0);
-  assert.equal(at(60), 0.5);
-  for (let h = 40; h < 80; h++) assert.ok(at(h + 1) < at(h));
-  assert.equal(at(0, { isometric: true }), 0);
-  assert.equal(at(0, { topographic: true }), 0);
+test('the ring is drawn at every height from which a tree of it is seen, and never in the map views', () => {
+  const at = (height, more) => ringShown({ isometric: false, topographic: false, height, ...more });
+  for (const height of [0, 40, 80, 300, RING]) assert.equal(at(height), true);
+  assert.equal(at(700), false);
+  assert.equal(at(0, { isometric: true }), false);
+  assert.equal(at(0, { topographic: true }), false);
 });
 
 test('cold rock grows stones only, and the same ones: no tree, and no other plant', () => {

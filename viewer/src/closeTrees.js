@@ -2,7 +2,7 @@
 // (props.js) stands about 30 units apart. What grows where is closeTreeCells.js's; this keeps the cells in
 // reach and draws them, one mesh a kind.
 import * as THREE from 'three';
-import { CELL, cellItems, cellRandom, PLANT_RING, RING, ringShare } from './closeTreeCells.js';
+import { CELL, cellItems, cellRandom, PLANT_RING, RING, ringShown } from './closeTreeCells.js';
 import { tintOf } from './props.js';
 import { growRing, KINDS, kindGeometry, treeDepthMaterial, treeMaterial } from './treeKinds.js';
 
@@ -167,14 +167,14 @@ export function createCloseTrees(scene, ground, now = () => performance.now(), r
   return {
     group,
 
-    /** Call before each frame. (x, z) is the explorer's place and `height` how far above the ground. The ring
-     *  grows and shrinks with it, but goes at once in the isometric view and the topographic style. */
+    /** Call before each frame. (x, z) is the explorer's place and `height` how far above the ground: far
+     *  up, the ring goes. It goes at once in the isometric view and the topographic style. */
     update({ x, z, vScale, isometric, topographic, height }) {
       const t0 = now();
       const frame = t0 - (last ?? t0);
       const step = Math.min(frame, LONGEST_MS) / GROW_MS;
       last = t0;
-      const wanted = ringShare({ isometric, topographic, height });
+      const wanted = ringShown({ isometric, topographic, height }) ? 1 : 0;
       if (isometric || topographic) grown = 0;
       else grown += THREE.MathUtils.clamp(wanted - grown, -step, step);
       growRing(grown);

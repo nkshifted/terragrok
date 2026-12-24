@@ -19,7 +19,10 @@ forest ended 100 to 160 units off, each tree growing within 8 units, so trees po
 3. **Solid trunks on foot.** One stops at a trunk, or slides round it. Only trees that are drawn count, and
    one who stands in a trunk already (set down there, or got off a horse) can walk out. Riders pass through.
 4. **A wider ring.** Trees: whole to 250 units, gone by 480 (were 100 and 160). Plants: 80 to 120 (40 to
-   60). A thing grows over the last 15 % of its distance, not 8 units.
+   60). A thing grows over the last 30 % of its distance, not 8 units (15 % at first).
+5. **The same forest from the air** (terragrok-5wx). A tree fades by its own distance, up and down too. The
+   ring used to shrink between 40 and 80 units above the ground, where a glider flies: over hills the whole
+   forest rose and sank all the time.
 
 ## Limits
 

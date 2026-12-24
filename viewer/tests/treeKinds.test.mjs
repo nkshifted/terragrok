@@ -232,19 +232,22 @@ test('a tree seen through keeps its whole shadow', () => {
   assert.equal(treeDepthMaterial().depthPacking, THREE.RGBADepthPacking);
 });
 
-test("the ring's trees grow over the last 15 % of their distance, their shadows alike; the scatter's stand", () => {
-  assert.equal(fadeShare(400, 339.9), 1);
-  assert.ok(Math.abs(fadeShare(400, 370) - 0.5) < 1e-9);
+test("the ring's trees grow over the last 30 % of their distance, their shadows alike; the scatter's stand", () => {
+  assert.equal(fadeShare(400, 279.9), 1);
+  assert.ok(Math.abs(fadeShare(400, 340) - 0.5) < 1e-9);
   assert.equal(fadeShare(400, 400), 0);
   const { uniforms } = compiled(treeMaterial(), 'standard');
   aimTrees({ on: true, eye: FAR, me: ME });
   for (const grown of [1, 0.4]) {
     growRing(grown);
-    for (const d of [0, 50, 103, 111, 119, 130]) {
+    for (const d of [0, 50, 86, 103, 119, 130]) {
       for (const aFade of [0, 120]) {
         const gl = vectorFunctions(FADE_GLSL, ['treeFade'], { aFade, uGrown: uniforms.uGrown.value, uWindowMe: uniforms.uWindowMe.value.toArray() });
         const want = aFade ? grown * fadeShare(aFade, d) : 1;
-        assert.ok(Math.abs(gl.treeFade([ME.x + d, 300, ME.z]) - want) < 1e-6, `${aFade} at ${d}`);
+        // Seen from the air, a tree straight below is as far off as one across level ground
+        for (const [x, y, z] of [[d, 0, 0], [0, -d, 0], [d * 0.6, -d * 0.8, 0]]) {
+          assert.ok(Math.abs(gl.treeFade([ME.x + x, ME.y + y, ME.z + z]) - want) < 1e-6, `${aFade} at ${d}`);
+        }
       }
     }
   }
