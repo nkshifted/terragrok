@@ -380,9 +380,20 @@ export function sinkShare({ x, y, z, reach, crownFrom, top }, eye, me, up = 0) {
   return Math.max(line, near);
 }
 
-/** sinkShare again, and treeSink, a tree's own share by its foot and scale. */
+const FADE_OVER = 8;
+
+/** How much of a tree or plant of the close ring is left at `d` units from the explorer over the ground.
+ *  `fadeAt` is where it is gone. */
+export function fadeShare(fadeAt, d) {
+  return 1 - smoothstep(d, fadeAt - FADE_OVER, fadeAt);
+}
+
+/** sinkShare again; treeSink, a tree's own share by its foot and scale; and treeFade, what is left of an
+ *  instance of the close ring. The scatter's have no aFade, which then reads 0: they never fade. */
 export const SINK_GLSL = `
 attribute vec3 aCrown;
+attribute float aFade;
+uniform float uGrown;
 uniform float uSinkOn;
 uniform vec3 uSinkEye;
 uniform vec3 uSinkMe;
@@ -408,6 +419,11 @@ float treeSink(vec3 foot, float size) {
   if (uSinkOn < 0.5 || aCrown.x <= 0.0) return 0.0;
   return sinkShare(foot, aCrown * size, uSinkEye, uSinkMe, uSinkUp);
 }
+
+float treeFade(vec3 foot) {
+  if (aFade <= 0.0) return 1.0;
+  return uGrown * (1.0 - smoothstep(aFade - ${FADE_OVER.toFixed(1)}, aFade, length(uSinkMe.xz - foot.xz)));
+}
 `;
 
 const SHRINK_GLSL = `
@@ -417,6 +433,7 @@ const SHRINK_GLSL = `
   mat4 treeAt = modelMatrix;
 #endif
   transformed *= 1.0 - treeSink(treeAt[3].xyz, length(treeAt[0].xyz));
+  transformed *= treeFade(treeAt[3].xyz);
 `;
 
 // Shared by the trees' material and their shadows'
@@ -425,6 +442,7 @@ const aim = {
   uSinkEye: { value: new THREE.Vector3() },
   uSinkMe: { value: new THREE.Vector3() },
   uSinkUp: { value: 0 },
+  uGrown: { value: 0 },
 };
 
 /** Call before each frame. `eye` is the camera; where it is the explorer's own, give `me` for both;
@@ -439,6 +457,11 @@ export function aimTrees({ on, eye, me, up }) {
 /** Sinking on or off, for a drawing by another camera. */
 export function sinkTrees(on) {
   aim.uSinkOn.value = on ? 1 : 0;
+}
+
+/** How far the whole close ring has grown in, 0 to 1. */
+export function growRing(share) {
+  aim.uGrown.value = share;
 }
 
 function sinks(material) {

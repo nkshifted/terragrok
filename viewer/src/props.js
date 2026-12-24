@@ -345,14 +345,15 @@ const cBroadLush = new THREE.Color('#357232');
 const inShape = { pine: new THREE.Color(CROWN.pine), broadleaf: new THREE.Color(CROWN.broadleaf) };
 const tint = new THREE.Color();
 
-/** Sets `tint` to a tree's own: what turns the crown's colour in its shape to the tree's. */
-function tintOf(kind, p, rand) {
+/** Sets `tint` to a tree's own, and gives it: what turns the crown's colour in its shape to the tree's.
+ *  p is { hNorm, moisture }. */
+export function tintOf(kind, p, rand) {
   const a = rand() - 0.5;
   const b = rand() - 0.5;
   if (!inShape[kind]) {
     const light = 1 + b * 0.3;
     tint.setRGB(light * (1 + a * 0.16), light, light * (1 - a * 0.16));
-    return;
+    return tint;
   }
   if (kind === 'pine') {
     tint.lerpColors(cPineLow, cPineHigh, THREE.MathUtils.clamp(p.hNorm * 1.6, 0, 1)).offsetHSL(a * 0.03, 0, b * 0.07);
@@ -360,7 +361,7 @@ function tintOf(kind, p, rand) {
     tint.lerpColors(cBroadWarm, cBroadLush, p.moisture).offsetHSL(a * 0.04, 0, b * 0.08);
   }
   const from = inShape[kind];
-  tint.setRGB(tint.r / from.r, tint.g / from.g, tint.b / from.b);
+  return tint.setRGB(tint.r / from.r, tint.g / from.g, tint.b / from.b);
 }
 
 const SINK = { pine: 0.35 }; // units into the ground; 0.3 for the others

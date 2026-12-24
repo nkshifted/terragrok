@@ -5,14 +5,16 @@ import { buildLakeSystem, buildRiverSystem } from './rivers.js';
 import { createGrassField } from './grass.js';
 import { buildWorldProps, updatePropsTransform } from './props.js';
 import { aimTrees, sinkTrees } from './treeKinds.js';
+import { createCloseTrees } from './closeTrees.js';
+import { canGrow, inAmericas, PLANT_SHORE_M } from './treeRules.js';
 import { createVolcanoFx } from './volcanoFx.js';
 import { buildTerrainClipmapGeometry } from './clipmap.js';
 import { createTileStreamController, farTilesNow } from './tileStream.js';
 import { buildWithin, decorSignature, nearestFirst, sameWindow } from './chartWork.js';
 import { nextTask } from './nextTask.js';
-import { iceCodeAt, tileIce } from './iceLayer.js';
+import { iceCodeAt, isMountainIce, tileIce } from './iceLayer.js';
 import { iceCoverFromAlpha } from './iceShading.js';
-import { fbm3, lookCodeAt, lookShift, seasonOf, tileLook } from './landLooks.js';
+import { fbm3, lookCodeAt, LOOKS, lookShift, seasonOf, tileLook } from './landLooks.js';
 import { loadTileRasters } from './tilePack.js';
 import { createIceFrontClient, createWorkerRecord } from './iceFrontClient.js';
 import { createIceScenery } from './iceScenery.js';
@@ -49,6 +51,7 @@ import {
   sampleAtlasLift,
   sampleAtlasLook,
   sampleAtlasMasks,
+  sampleAtlasRock,
   seamOffsetAt,
   tileAt,
   tileKey,
@@ -93,6 +96,9 @@ renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 const scene = new THREE.Scene();
 // Smoke, glow and lava for the active volcanoes in view (see refreshVolcanoFx)
 const volcanoFx = createVolcanoFx(scene);
+// The trees and plants round the explorer, and how high over the ground they are still drawn
+const closeTrees = createCloseTrees(scene, closeGround);
+const CLOSE_TREES_BELOW = 80;
 // The walls at the ice fronts (iceFront.js), when the atlas has any
 const iceScenery = createIceScenery(scene);
 // The icebergs off them
@@ -1477,6 +1483,7 @@ function rebuildChart(stitched, win, { farLimit = 0, newMap = false, t0 = perfor
   for (const d of tileDecor.values()) if (d.lake) layOnAtlas(d.lake);
   setStyleMode(state.styleMode);
   showNewDecor();
+  closeTrees.refresh();
   settleOnGround();
   console.info(
     `[seam-atlas] centre ${win.centerQi},${win.centerQj} · ${win.tiles.size} tiles · ` +
@@ -2061,8 +2068,64 @@ function sampleClimate(x, z) {
   return { tempC, precipMm, alpha, season: seasonOf(world.meta) ?? blue / 255 };
 }
 
+/** Is the ground at world XZ fresh lava, a salt flat or a hot spring's crust? As the scatter has it (props.js). */
+function onYoungGround(x, z) {
+  let rock = null;
+  if (atlas) rock = sampleAtlasRock(atlas, x, z);
+  else if (world.rock) {
+    const { size } = world.meta;
+    const n = world.meta.climateSize || size;
+    const { u, v } = worldToGrid(x, z);
+    const i = (Math.round((v / (size - 1)) * (n - 1)) * n + Math.round((u / (size - 1)) * (n - 1))) * 4;
+    rock = [world.rock[i], world.rock[i + 1], world.rock[i + 2]];
+  }
+  return rock !== null && (rock[0] > 214 || rock[1] > 214 || rock[2] > 214);
+}
+
+// What closeGround gives: one object, written again at each call, for it is asked thousands of times
+const closeGroundHere = {};
+
+/** The ground at world XZ for the close trees (cellItems), unscaled; null where nothing grows. */
+function closeGround(x, z) {
+  if (!world) return null;
+  const { meta } = world;
+  if (!atlas && Math.max(Math.abs(x), Math.abs(z)) > meta.worldSpan / 2) return null;
+  const here = closeGroundHere;
+  const masks = sampleMasks(x, z);
+  here.elevUnits = sampleHeight(x, z) / state.vScale;
+  here.metresPerUnit = landMetresPerUnit(meta);
+  here.lake = masks.lake;
+  here.river = masks.river;
+  here.young = false;
+  here.ice = false;
+  here.slopeDeg = 0;
+  // Water first; the rest costs more
+  if (!canGrow(here, PLANT_SHORE_M)) return null;
+  here.look = sampleLook(x, z);
+  const look = LOOKS[here.look];
+  if (!look || !(look.trees.length || look.plants.length)) return null;
+  if (onYoungGround(x, z)) return null;
+  const clim = sampleClimate(x, z);
+  if (!clim || isMountainIce(sampleIceCode(x, z), clim.alpha)) return null;
+  here.slopeDeg = THREE.MathUtils.radToDeg(Math.atan(Math.tan(THREE.MathUtils.degToRad(sampleSlopeDeg(x, z))) / state.vScale));
+  here.snowy = isSnowy({
+    ...clim,
+    elevRealM: here.elevUnits * here.metresPerUnit,
+    shiftC: terrainMat.uniforms.uSnowShiftC.value,
+    macroNoise: fbm3(x * 0.008, z * 0.008),
+    heightUnits: here.elevUnits,
+    slopeDeg: here.slopeDeg,
+    iceCover: isEarthIce() ? iceCoverFromAlpha(clim.alpha) : null,
+  });
+  here.inAmericas = Boolean(look.treesAmericas) && inAmericas(meta, x);
+  here.moisture = masks.moisture;
+  here.hNorm = here.elevUnits / Math.max(meta.maxElev, 1);
+  return here;
+}
+
 // ---------- Dispose Helper ----------
 function disposeWorldScene() {
+  closeTrees.clear();
   if (poleMarker) {
     scene.remove(poleMarker);
     disposePoleMarker(poleMarker);
@@ -2621,6 +2684,7 @@ async function switchMap(target) {
 function swapWorld(worldId, data, swap) {
   const { meta, heights, masks, climate, ice, look, splines, lakes } = data;
   world = { meta, heights, masks, climate, rock: swap.rock, ice, look, splines, lakes };
+  closeTrees.clear(); // their places are the old map's
   syncWorldPanels(worldId, meta, splines, lakes);
   // The home tile's figures that the ground and grass were made with
   terrainMat.uniforms.uMaxElev.value = meta.maxElev;
@@ -2690,6 +2754,7 @@ function carryExplorer(fromMeta, toMeta) {
 function teleportTo(landmarkKey) {
   vehicles.release();
   if (!world) return;
+  closeTrees.clear();
   const pt = world.meta.landmarks[landmarkKey] || [0.5, 0.5];
   const rawX = (pt[0] - 0.5) * world.meta.worldSpan;
   const rawZ = (pt[1] - 0.5) * world.meta.worldSpan;
@@ -3804,11 +3869,18 @@ function animate() {
 
   explorerChest.set(player.pos.x, player.pos.y + 1.5, player.pos.z);
   const aloft = vehicles.riding ? VEHICLES[vehicles.kind].medium === 'air' : !player.grounded;
+  const up = aloft ? Math.max(0, player.pos.y - sampleHeight(player.pos.x, player.pos.z)) : 0;
   aimTrees({
     on: state.camMode !== 'diorama',
     eye: state.camMode === 'first' ? explorerChest : camera.position,
     me: explorerChest,
-    up: aloft ? Math.max(0, player.pos.y - sampleHeight(player.pos.x, player.pos.z)) : 0,
+    up,
+  });
+  closeTrees.update({
+    x: player.pos.x,
+    z: player.pos.z,
+    vScale: state.vScale,
+    show: Boolean(world) && state.camMode !== 'diorama' && state.styleMode !== 2 && up < CLOSE_TREES_BELOW,
   });
 
   updateTelemetry();
@@ -3858,16 +3930,18 @@ for (const [el, step] of [[elMinimapIn, -1], [elMinimapOut, 1]]) {
 }
 syncMinimapUi();
 
-/** The map's look: the isometric view's, without the grass, the sky or the explorer (a pointer marks you). */
+/** The map's look: the isometric view's, without the grass, the close trees, the sky or the explorer (a pointer marks you). */
 function drawMinimap() {
   minimap.render(
     scene,
     { target: player.pos, yaw: camRig.yaw, widthM: MINIMAP_WIDTHS_M[minimapSettings.zoom] },
     (draw) => {
       const grassWas = grassObj?.mesh.visible;
+      const closeTreesWere = closeTrees.group.visible;
       const explorerWas = explorer.visible;
       const skyWas = skyDome.visible;
       if (grassObj) grassObj.mesh.visible = false;
+      closeTrees.group.visible = false;
       explorer.visible = false;
       skyDome.visible = false;
       setFogDensity(fogDensityFor('diorama'));
@@ -3877,6 +3951,7 @@ function drawMinimap() {
       } finally {
         sinkTrees(true);
         if (grassObj) grassObj.mesh.visible = grassWas;
+        closeTrees.group.visible = closeTreesWere;
         explorer.visible = explorerWas;
         skyDome.visible = skyWas;
         syncFogDensity();

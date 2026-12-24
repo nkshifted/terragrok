@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import * as THREE from 'three';
 import { LOOKS } from '../src/landLooks.js';
-import { aimTrees, clumpGeometry, KINDS, kindGeometry, SINK_GLSL, sinkShare, treeDepthMaterial, treeMaterial } from '../src/treeKinds.js';
+import { aimTrees, clumpGeometry, fadeShare, growRing, KINDS, kindGeometry, SINK_GLSL, sinkShare, treeDepthMaterial, treeMaterial } from '../src/treeKinds.js';
 import { vectorFunctions } from './glslToJs.mjs';
 
 const TABLE = {
@@ -296,4 +296,26 @@ test('the tree and its shadow shrink to the foot by one shared aim', () => {
   for (const name of ['uSinkOn', 'uSinkEye', 'uSinkMe', 'uSinkUp']) assert.equal(lit.uniforms[name], shadow.uniforms[name]);
   assert.equal(treeDepthMaterial(), treeDepthMaterial());
   assert.equal(treeDepthMaterial().depthPacking, THREE.RGBADepthPacking);
+});
+
+test("the ring's trees shrink to nothing over the last 8 units before their distance; the scatter's never", () => {
+  assert.equal(fadeShare(120, 111.9), 1);
+  assert.ok(Math.abs(fadeShare(120, 116) - 0.5) < 1e-9);
+  assert.equal(fadeShare(120, 120), 0);
+  const { uniforms } = compiled(treeMaterial(), 'standard');
+  aimTrees({ on: true, eye: FAR, me: ME, up: 0 });
+  for (const grown of [1, 0.4]) {
+    growRing(grown);
+    for (const d of [0, 50, 113, 117, 119, 130]) {
+      for (const aFade of [0, 120]) {
+        const gl = vectorFunctions(SINK_GLSL, ['treeFade'], { aFade, uGrown: uniforms.uGrown.value, uSinkMe: uniforms.uSinkMe.value.toArray() });
+        const want = aFade ? grown * fadeShare(aFade, d) : 1;
+        assert.ok(Math.abs(gl.treeFade([ME.x + d, 300, ME.z]) - want) < 1e-6, `${aFade} at ${d}`);
+      }
+    }
+  }
+  for (const shader of [compiled(treeMaterial(), 'standard'), compiled(treeDepthMaterial(), 'depth')]) {
+    assert.match(shader.vertexShader, /transformed \*= treeFade\(treeAt\[3\]\.xyz\);/);
+    assert.equal(shader.uniforms.uGrown, uniforms.uGrown);
+  }
 });

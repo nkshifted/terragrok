@@ -682,6 +682,11 @@ export function sampleAtlasClimate(atlas, x, z) {
   return [climate[i], climate[i + 1], climate[i + 2], climate[i + 3]];
 }
 
+/** Nearest rock RGBA (0..255) at world XZ; null outside and where no tile has a rock map. */
+export function sampleAtlasRock(atlas, x, z) {
+  return atlas?.hasRock ? sampleAtlasClimate({ meta: atlas.meta, climate: atlas.rock }, x, z) : null;
+}
+
 /** Tile index containing world XZ. */
 export function tileAt(worldSpan, x, z) {
   return { qi: Math.floor(x / worldSpan + 0.5), qj: Math.floor(z / worldSpan + 0.5) };

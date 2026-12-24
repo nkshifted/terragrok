@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { canGrow, inAmericas, pickKind } from '../src/treeRules.js';
+import { canGrow, inAmericas, pickKind, PLANT_SHORE_M } from '../src/treeRules.js';
 
 const good = { elevUnits: 20, metresPerUnit: 1, lake: 0, river: 0, young: false, ice: false, slopeDeg: 0 };
 const grows = (change) => canGrow({ ...good, ...change });
@@ -59,4 +59,11 @@ test('a close-up and other worlds', () => {
   assert.equal(inAmericas({ closeup: { latDeg: 32.3, lonDeg: -112, km: 30 } }, 0), true);
   assert.equal(inAmericas({ closeup: { latDeg: 25, lonDeg: 15, km: 30 } }, 0), false);
   assert.equal(inAmericas({}, 0), false);
+});
+
+test('low plants stand from a metre up', () => {
+  const at = (m) => ({ elevUnits: m / 33, metresPerUnit: 33, lake: 0, river: 0, young: false, ice: false, slopeDeg: 0 });
+  assert.equal(canGrow(at(3)), false);
+  assert.equal(canGrow(at(3), PLANT_SHORE_M), true);
+  assert.equal(canGrow(at(0.9), PLANT_SHORE_M), false);
 });

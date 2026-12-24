@@ -1,0 +1,188 @@
+// The ring of trees and plants round the explorer, which makes a forest close in: the ordinary scatter
+// (props.js) stands about 30 units apart. What grows where is closeTreeCells.js's; this keeps the cells in
+// reach and draws them, one mesh a kind.
+import * as THREE from 'three';
+import { CELL, cellItems, cellRandom, PLANT_RING, RING } from './closeTreeCells.js';
+import { tintOf } from './props.js';
+import { growRing, KINDS, kindGeometry, treeDepthMaterial, treeMaterial } from './treeKinds.js';
+
+const ROOM = 3000; // instances a kind, at first
+// What a frame may spend on new cells. Filling the buffers again comes on top, and the two stay in 4 ms
+const MAKE_MS = 2;
+const GROW_MS = 500;
+const TREE_SINK = 0.3; // units into the ground, as in props.js
+const PLANT_SINK = 0.08;
+
+// The least distance between two cells di and dj apart: the explorer may stand anywhere in the one
+const apart = (di, dj) => CELL * Math.hypot(Math.max(0, Math.abs(di) - 1), Math.max(0, Math.abs(dj) - 1));
+
+/** The cells in reach, as steps from the explorer's, nearest first. */
+const REACH = (() => {
+  const n = Math.ceil(RING / CELL) + 1;
+  const steps = [];
+  for (let di = -n; di <= n; di++) for (let dj = -n; dj <= n; dj++) if (apart(di, dj) < RING) steps.push([di, dj]);
+  return steps.sort((a, b) => Math.hypot(...a) - Math.hypot(...b));
+})();
+
+const keyOf = (ci, cj) => ci * 2 ** 26 + cj;
+
+/**
+ * @param {THREE.Scene} scene
+ * @param {(x: number, z: number) => object | null} ground  as for cellItems()
+ * @param {() => number} [now]  the clock, in ms
+ * @param {number} [room]  instances a kind at first
+ */
+export function createCloseTrees(scene, ground, now = () => performance.now(), room = ROOM) {
+  const group = new THREE.Group();
+  group.visible = false;
+  scene.add(group);
+  const meshes = new Map(); // by kind
+  const cells = new Map(); // key -> { ci, cj, made, items }
+  let turn = 0; // cells made in an earlier turn are out of date
+  let [ci, cj] = [NaN, NaN]; // the explorer's cell
+  let next = 0; // the first of REACH that may need making
+  let resting = false;
+  let shownAt = null;
+  let drawnScale = NaN;
+
+  function meshOf(kind) {
+    let mesh = meshes.get(kind);
+    if (!mesh) {
+      // A shape of its own, for aFade; the corners are the shared shape's
+      const shared = kindGeometry(kind);
+      const geometry = new THREE.BufferGeometry();
+      geometry.setIndex(shared.index);
+      for (const [name, attribute] of Object.entries(shared.attributes)) geometry.setAttribute(name, attribute);
+      mesh = new THREE.InstancedMesh(geometry, treeMaterial(), 0);
+      mesh.name = kind;
+      mesh.customDepthMaterial = treeDepthMaterial();
+      mesh.castShadow = KINDS[kind].tall;
+      mesh.receiveShadow = true;
+      mesh.frustumCulled = false;
+      setRoom(mesh, room);
+      meshes.set(kind, mesh);
+      group.add(mesh);
+    }
+    return mesh;
+  }
+
+  function setRoom(mesh, size) {
+    const buffer = (width, old) => {
+      const array = new Float32Array(size * width);
+      if (old) array.set(old.array);
+      return new THREE.InstancedBufferAttribute(array, width).setUsage(THREE.DynamicDrawUsage);
+    };
+    const { instanceMatrix, instanceColor, geometry } = mesh;
+    const grows = Boolean(instanceColor);
+    if (grows) mesh.dispose(); // frees the graphics card's copies; the mesh stays in use
+    mesh.instanceMatrix = buffer(16, grows && instanceMatrix);
+    mesh.instanceColor = buffer(3, instanceColor);
+    geometry.setAttribute('aFade', buffer(1, geometry.attributes.aFade));
+  }
+
+  function makeCell(i, j) {
+    const items = cellItems(i, j, ground);
+    const rand = cellRandom(i, j, 1);
+    for (const p of items) p.tint = tintOf(p.kind, p, rand).toArray();
+    return { ci: i, cj: j, made: turn, items };
+  }
+
+  /** Makes the cells that are missing or out of date, nearest first, while there is time. */
+  function makeCells(t0) {
+    let made = false;
+    for (; next < REACH.length && now() - t0 < MAKE_MS; next++) {
+      const i = ci + REACH[next][0];
+      const j = cj + REACH[next][1];
+      const key = keyOf(i, j);
+      if (cells.get(key)?.made === turn) continue;
+      cells.set(key, makeCell(i, j));
+      made = true;
+    }
+    return made;
+  }
+
+  /** Writes every instance again, from the cells. */
+  function fill(vScale) {
+    for (const mesh of meshes.values()) mesh.count = 0;
+    // In the order of REACH, so that the same cells give the same buffers; and near trees hide far ones
+    for (const [di, dj] of REACH) {
+      const cell = cells.get(keyOf(ci + di, cj + dj));
+      if (!cell) continue;
+      const plants = apart(di, dj) < PLANT_RING;
+      for (const p of cell.items) {
+        if (!plants && p.fadeAt <= PLANT_RING) continue;
+        const mesh = meshOf(p.kind);
+        const i = mesh.count++;
+        if (i >= mesh.instanceMatrix.count) setRoom(mesh, mesh.instanceMatrix.count * 2);
+        const m = mesh.instanceMatrix.array;
+        const o = i * 16;
+        const c = Math.cos(p.rotY) * p.scale;
+        const s = Math.sin(p.rotY) * p.scale;
+        m[o] = c;
+        m[o + 2] = -s;
+        m[o + 5] = p.scale;
+        m[o + 8] = s;
+        m[o + 10] = c;
+        m[o + 12] = p.x;
+        m[o + 13] = p.y * vScale - (KINDS[p.kind].tall ? TREE_SINK : PLANT_SINK);
+        m[o + 14] = p.z;
+        m[o + 15] = 1;
+        mesh.instanceColor.array.set(p.tint, i * 3);
+        mesh.geometry.attributes.aFade.array[i] = p.fadeAt;
+      }
+    }
+    for (const mesh of meshes.values()) {
+      mesh.visible = mesh.count > 0;
+      for (const buffer of [mesh.instanceMatrix, mesh.instanceColor, mesh.geometry.attributes.aFade]) {
+        buffer.clearUpdateRanges();
+        buffer.addUpdateRange(0, mesh.count * buffer.itemSize);
+        buffer.needsUpdate = true;
+      }
+    }
+    drawnScale = vScale;
+  }
+
+  return {
+    group,
+
+    /** Call before each frame. (x, z) is the explorer's place; `show` is false where the ring is not drawn. */
+    update({ x, z, vScale, show }) {
+      group.visible = show;
+      if (!show) {
+        shownAt = null;
+        return;
+      }
+      const t0 = now();
+      shownAt ??= t0;
+      growRing(THREE.MathUtils.smoothstep(t0 - shownAt, 0, GROW_MS));
+
+      const i = Math.floor(x / CELL);
+      const j = Math.floor(z / CELL);
+      let changed = false;
+      if (i !== ci || j !== cj) {
+        [ci, cj] = [i, j];
+        next = 0;
+        for (const [key, cell] of cells) if (apart(cell.ci - i, cell.cj - j) >= RING) cells.delete(key);
+        changed = true;
+      }
+      if (resting) resting = false;
+      else changed = makeCells(t0) || changed;
+      if (changed || vScale !== drawnScale) fill(vScale);
+    },
+
+    /** The ground may have moved a little: make every cell again, each drawn as it was until then. */
+    refresh() {
+      turn++;
+      next = 0;
+      resting = true; // this frame has the ground to pay for already
+    },
+
+    /** The ground is another: drop everything now. */
+    clear() {
+      cells.clear();
+      next = 0;
+      shownAt = null;
+      for (const mesh of meshes.values()) mesh.count = 0;
+    },
+  };
+}
