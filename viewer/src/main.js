@@ -33,6 +33,7 @@ import {
 } from './earthGrid.js';
 import { CHARACTER_PRESETS, createCharacter } from './character.js';
 import { createVehicles } from './vehicles.js';
+import { ISO_DIST, globeUrl, isoFrom } from './globeTrip.js';
 import { headingOf, loadHeading, saveHeading, yawFor } from './heading.js';
 import { SURF_CELLS, surfRaster } from './surf.js';
 import { LAKE_SWIM_DEPTH, NOT_SEA_MASK, VEHICLES, WALK_SPEED, decayCarry, seaDepthMetres, seaSwell, underSea } from './vehiclePhysics.js';
@@ -1100,7 +1101,7 @@ canvas.addEventListener(
   (e) => {
     e.preventDefault();
     if (state.camMode === 'diorama') {
-      camRig.dioramaDist = THREE.MathUtils.clamp(camRig.dioramaDist * (1 + e.deltaY * 0.001), 160, 7400);
+      camRig.dioramaDist = THREE.MathUtils.clamp(camRig.dioramaDist * (1 + e.deltaY * 0.001), ISO_DIST.min, ISO_DIST.max);
     } else if (state.camMode === 'third') {
       camRig.dist = THREE.MathUtils.clamp(camRig.dist * (1 + e.deltaY * 0.001), 8, 120);
     }
@@ -2411,12 +2412,14 @@ function syncWorldLinks(worldId, meta) {
     planetLink.onclick = null;
     if (meta.earth) {
       // Earth was picked from the globe page's map, so that is where "back" goes; the link is
-      // filled in when clicked, with wherever the explorer has walked to since
+      // filled in when clicked, with wherever the explorer has walked to since, or the middle of
+      // the isometric view, which the pin does not follow
       planetLink.href = '/planet.html?earth=1';
       planetLink.textContent = appMode.has('planets') ? '← Earth Map' : '← Earth';
       planetLink.onclick = () => {
-        const { lat, lon } = explorerLatLon();
-        planetLink.href = `/planet.html?earth=${lat.toFixed(4)},${lon.toFixed(4)}`;
+        const map = state.camMode === 'diorama';
+        const { lat, lon } = map ? explorerLatLon(camRig.dioramaCenter.x, camRig.dioramaCenter.z) : explorerLatLon();
+        planetLink.href = globeUrl({ lat, lon, home: world.meta.id, iso: map ? { dist: camRig.dioramaDist } : null });
       };
     } else if (meta.closeup) {
       // A close-up of a place on Earth: back to the Earth map, pinned there
@@ -4204,7 +4207,12 @@ async function init() {
   }
   resumeHeading();
   // &view=iso: arrive in the isometric view ("Go to" from the map keeps you on the map)
-  setCameraMode(new URLSearchParams(window.location.search).get('view') === 'iso' ? 'diorama' : 'third');
+  const iso = isoFrom(window.location.search);
+  if (iso) {
+    camRig.dioramaCenter.set(player.pos.x, getDioramaPlaneY(), player.pos.z);
+    if (iso.dist) camRig.dioramaDist = iso.dist;
+  }
+  setCameraMode(iso ? 'diorama' : 'third');
   setStyleMode(0);
   state.sunElevDeg = 26;
   document.getElementById('sun-slider').value = '26';

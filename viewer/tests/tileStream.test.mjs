@@ -76,8 +76,9 @@ test('a far copy is made anew only when its tile has changed', async (t) => {
   const pos = { x: 0, z: 0 };
   const tile = { qi: 2, qj: 0, tileId: 'p_2_0', rev: 1, quality: '2k', dist: 2 };
   let level = 0;
-  t.mock.method(globalThis, 'fetch', async (url) => {
+  t.mock.method(globalThis, 'fetch', async (url, opts) => {
     if (url === '/api/tiles/stream') return Response.json({ ok: true, homeRev: 0, tiles: [tile], active: null });
+    assert.equal(opts?.cache, 'no-cache', `${url}: kept by the browser, and checked`);
     const name = url.split('/').pop();
     if (name === 'p_2_0.json') return Response.json(tileMeta('p_2_0', undefined));
     if (name === 'p_2_0.height.u16z') return new Response(gzipSync(new Uint8Array(new Uint16Array(SIZE * SIZE).fill(level).buffer)));

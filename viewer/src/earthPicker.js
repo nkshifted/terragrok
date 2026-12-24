@@ -5,15 +5,12 @@ import * as THREE from 'three';
 import { EARTH_GRID, EARTH_PLACES, earthTileAt, formatLatLon, lonLatToMerc, mercToLonLat } from './earthGrid.js';
 import { earthTileFor, polarLonLatToXZ } from './earthFrame.js';
 import { startTileFor, switchManifestOf } from './mapSwitch.js';
+import { explorerUrl, returnUrl } from './globeTrip.js';
 import { worldsUrl } from './worldsUrl.js';
 import { deleteLocal, listLocal, mergeCloseupLists } from './localCloseups.js';
 
 const VIEW_KEY = 'terragrok.earthView';
 const DEG = Math.PI / 180;
-
-function explorerUrl(id, lat, lon) {
-  return `/index.html?world=${id}&at=${lat.toFixed(4)},${lon.toFixed(4)}`;
-}
 
 // ---- Polar caps (pure: the tests run these under node) ----
 
@@ -404,7 +401,6 @@ export function setupEarthView({ onBack = null, developerHints = true, serverClo
 
   // Coming back from exploring Earth (?earth=lat,lon): a pin where the explorer was
   const backAt = new URLSearchParams(window.location.search).get('earth');
-  let resumeAt = null;
   if (backAt != null) {
     const [lat, lon] = backAt.split(',').map(Number);
     if (Number.isFinite(lat) && Number.isFinite(lon)) {
@@ -415,7 +411,6 @@ export function setupEarthView({ onBack = null, developerHints = true, serverClo
       pin.style.top = `${v * 100}%`;
       pin.style.display = 'block';
       idleText = `You were at ${formatLatLon(lat, lon)}. Click on land, or on the polar seas, to explore.`;
-      resumeAt = { lat, lon };
     }
   }
   describe(null);
@@ -443,9 +438,9 @@ export function setupEarthView({ onBack = null, developerHints = true, serverClo
 
     // The way back to the spot the explorer was at
     const resume = document.getElementById('earth-resume');
-    const resumeId = resumeAt && startIdOf(resumeAt);
-    if (resume && resumeId) {
-      resume.href = explorerUrl(resumeId, resumeAt.lat, resumeAt.lon);
+    const back = returnUrl(window.location.search, startIdOf);
+    if (resume && back) {
+      resume.href = back;
       resume.hidden = false;
     }
 
