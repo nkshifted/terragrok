@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import {
-  LOOK, LOOKS, LOOK_N, LOOK_GLSL, fbm3, lookByClimate, lookCodeAt, lookShift, oneCellLook, seasonOf, tileLook, vnoise,
+  LOOK, LOOKS, LOOK_N, LOOK_GLSL, fbm3, lookByClimate, lookCodeAt, lookPaletteData, lookShift, oneCellLook, seasonOf, tileLook, vnoise,
 } from '../src/landLooks.js';
 import { vectorFunctions } from './glslToJs.mjs';
 
@@ -184,4 +184,38 @@ test('fbm3 is three octaves of vnoise, turned and halved', () => {
     // Not to the last bit: the shader's steps are 32-bit
     assert.ok(Math.abs(fbm3(x * 0.008, z * 0.008) - sum) < 0.02, `${x}, ${z}: ${fbm3(x * 0.008, z * 0.008)} ${sum}`);
   }
+});
+
+test('the palette: a column a code, with the ground, the grass and their numbers', () => {
+  const data = lookPaletteData();
+  assert.equal(data.length, 16 * 4 * 4);
+  const at = (code, row) => [...data.subarray((row * 16 + code) * 4, (row * 16 + code) * 4 + 4)];
+  const near = (got, want) => got.forEach((v, i) => assert.ok(Math.abs(v - want[i]) < 1e-6, `${got}, not ${want}`));
+  // As the shaders use them, not converted to linear
+  near(at(LOOK.SAVANNA, 0), [0xa8 / 255, 0x80 / 255, 0x3f / 255, 0.85]);
+  near(at(LOOK.SAVANNA, 1), [0xa3 / 255, 0x62 / 255, 0x3a / 255, 0]);
+  near(at(LOOK.SAVANNA, 2), [0xa0 / 255, 0x7a / 255, 0x32 / 255, 2.4]);
+  near(at(LOOK.SAVANNA, 3), [0xdc / 255, 0xb9 / 255, 0x5c / 255, 1]);
+  for (let code = 0; code < 16; code++) assert.equal(at(code, 1)[3], code === LOOK.DESERT ? 1 : 0);
+  for (const code of [0, 12, 15]) for (let row = 0; row < 4; row++) assert.deepEqual(at(code, row), [0, 0, 0, 0]);
+});
+
+test('the shaders read the cell that lookCodeAt does, from a texture whose rows run from the south', () => {
+  const n = 4;
+  const layer = { data: Uint8Array.from({ length: n * n }, (_, i) => i % 12), n };
+  const glsl = vectorFunctions(LOOK_GLSL, ['lookNoise', 'lookShift', 'lookCell', 'lookCodeOf', 'lookUv'], {
+    vnoise: ([x, y]) => vnoise(x, y),
+    uLook: null,
+    uTileSpan: SPAN,
+    uWorldSpan: SPAN,
+    textureSize: () => [n, n],
+    texelFetch: (_, [c, r]) => [layer.data[(n - 1 - r) * n + c] / 255, 0, 0, 1],
+  });
+  for (const [x, z] of points(200)) {
+    const [px, pz] = [x, z].map((v) => v - Math.round(v / SPAN) * SPAN);
+    const [dx, dz] = lookShift(px, pz, SPAN);
+    const uv = glsl.lookUv([px / SPAN + 0.5, 0.5 - pz / SPAN], [px, pz]);
+    assert.equal(glsl.lookCodeOf(glsl.lookCell(uv)), lookCodeAt(layer, (px + dx) / SPAN + 0.5, (pz + dz) / SPAN + 0.5), `${x}, ${z}`);
+  }
+  assert.deepEqual(glsl.lookCell([1, -0.1]), [n - 1, 0]);
 });

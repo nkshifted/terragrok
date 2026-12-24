@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { ICE_GLSL } from './iceShading.js';
-import { blankRockTexture, oneCellIceTexture } from './terrainShader.js';
+import { blankRockTexture, lookUniforms, oneCellIceTexture } from './terrainShader.js';
 
 /**
  * GPU-Instanced 3D Wind-Swaying Grass Field (45,000+ curved blades in 1 draw call).
@@ -89,6 +89,7 @@ export function createGrassField(
       uSnowShiftC: { value: 0.0 }, // as the terrain's
       uEarthIce: { value: 0 }, // as the terrain's: no blades on Earth's ice
       uIceLayer: { value: oneCellIceTexture() }, // as the terrain's
+      ...lookUniforms(worldSpan),
       uBladeHeight: { value: BLADE_HEIGHT },
       uVScale: { value: 1.0 },
       uRingSize: { value: ringSize },

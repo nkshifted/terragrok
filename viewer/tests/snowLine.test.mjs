@@ -1,0 +1,36 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+
+import { SNOW_GLSL, snowLineC, snowShare } from '../src/snowLine.js';
+import { vectorFunctions } from './glslToJs.mjs';
+
+const near = (got, want) => assert.ok(Math.abs(got - want) < 1e-9, `${got}, not ${want}`);
+
+test('the snow line: 4 °C on low ground, rising evenly to 8.5 °C at 1800 m', () => {
+  for (const [elev, line] of [[-50, 4], [0, 4], [499, 4], [1150, 6.25], [1800, 8.5], [5000, 8.5]]) near(snowLineC(elev, 0, 0.5), line);
+});
+
+test('the snow line: a close-up sits 4.5 °C colder, and noise moves the edge', () => {
+  near(snowLineC(0, 4.5, 0.5), -0.5);
+  near(snowLineC(5000, 4.5, 0.5), 4);
+  for (const noise of [0, 0.3, 0.875]) near(snowLineC(1150, 0, noise), 6.25 + (noise - 0.5) * 2.2);
+});
+
+test('snow lies by the warmest month: none on the Siberian forest or the Alps at 1500 m, all over a cold peak', () => {
+  const at = (tempC, season, elevRealM) => snowShare({ tempC, season, elevRealM, shiftC: 0, macroNoise: 0.5 });
+  assert.equal(at(-6.8, 1, 300), 0); // Siberia
+  assert.equal(at(-5, 0.5, 3500), 1);
+  assert.equal(at(0.4, 0.51, 1500), 0); // the Alps
+  const edge = at(-4, 0.35, 0); // 3.35 °C, on the edge
+  assert.ok(edge > 0 && edge < 1, `${edge}`);
+});
+
+test('the snow line in GLSL is the one in JavaScript', () => {
+  const glsl = vectorFunctions(SNOW_GLSL, ['snowLineC']);
+  let seed = 7;
+  const random = () => (seed = (seed * 48271) % 2147483647) / 2147483647;
+  for (let i = 0; i < 200; i++) {
+    const place = [random() * 4000 - 200, random() < 0.5 ? 0 : 4.5, random()];
+    near(glsl.snowLineC(...place), snowLineC(...place));
+  }
+});

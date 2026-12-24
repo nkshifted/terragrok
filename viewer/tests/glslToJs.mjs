@@ -37,7 +37,7 @@ export function runnable(glsl, names, inputs, output) {
 
 // The same for functions that use vectors, which JavaScript has no operators for: the expressions
 // are parsed, and + - * / become calls. A vector is an array. Enough of GLSL for iceSurfaceColor():
-// no loops, matrices, textures or writes to a part of a vector.
+// no loops, matrices or writes to a part of a vector. What a function has as `inout` it gives back.
 const each = (f) => (...args) => {
   const wide = args.find(Array.isArray);
   return wide ? wide.map((_, i) => f(...args.map((a) => (Array.isArray(a) ? a[i] : a)))) : f(...args);
@@ -47,6 +47,7 @@ const smoothstep = (a, b, x) => {
   const t = Math.min(1, Math.max(0, (x - a) / (b - a)));
   return t * t * (3 - 2 * t);
 };
+const partAt = (c) => 'xyzwrgba'.indexOf(c) % 4;
 const VECTOR_BUILT_IN = {
   '+': each((a, b) => a + b),
   '-': each((a, b) => a - b),
@@ -55,8 +56,10 @@ const VECTOR_BUILT_IN = {
   vec2: flat(2),
   vec3: flat(3),
   vec4: flat(4),
+  ivec2: (...args) => flat(2)(...args).map(Math.trunc),
+  int: Math.trunc,
   step: each((edge, x) => (x < edge ? 0 : 1)),
-  part: (v, names) => (names.length === 1 ? v['xyzw'.indexOf(names)] : [...names].map((c) => v['xyzw'.indexOf(c)])),
+  part: (v, names) => (names.length === 1 ? v[partAt(names)] : [...names].map((c) => v[partAt(c)])),
   mix: each((a, b, t) => a * (1 - t) + b * t),
   smoothstep: each(smoothstep),
   clamp: each((x, lo, hi) => Math.min(hi, Math.max(lo, x))),
@@ -71,11 +74,14 @@ const VECTOR_BUILT_IN = {
   dot: (a, b) => a.reduce((sum, x, i) => sum + x * b[i], 0),
   normalize: (v) => v.map((x) => x / Math.hypot(...v)),
 };
-const BINDS = { '?': 1, '||': 2, '&&': 3, '==': 4, '<': 5, '>': 5, '<=': 5, '>=': 5, '+': 6, '-': 6, '*': 7, '/': 7 };
+const BINDS = { '?': 1, '||': 2, '&&': 3, '==': 4, '!=': 4, '<': 5, '>': 5, '<=': 5, '>=': 5, '+': 6, '-': 6, '*': 7, '/': 7 };
 
-/** GLSL statements as JavaScript that calls `gl` for every operator and function. */
-function vectorJs(glsl) {
-  const tokens = glsl.replace(/\/\/.*/g, '').match(/\d*\.\d+|\d+\.?|\w+|[-+*/]=|[<>=]=|&&|\|\||\S/g);
+const TYPE = 'float|vec2|vec3|vec4|int|ivec2';
+
+/** GLSL statements as JavaScript that calls `gl` for every operator and function. `inouts` holds the
+ *  places of such arguments, by function. */
+function vectorJs(glsl, inouts) {
+  const tokens = glsl.replace(/\/\/.*/g, '').match(/\d*\.\d+|\d+\.?|\w+|[-+*/]=|[<>=!]=|&&|\|\||\S/g);
   let at = 0;
   const take = (wanted) => {
     const token = tokens[at++];
@@ -136,7 +142,18 @@ function vectorJs(glsl) {
     let js;
     if (tokens[at] === 'return') js = `return ${(take(), expression(0))}`;
     else {
-      const declared = /^(float|vec2|vec3|vec4)$/.test(tokens[at]) && take() ? 'let ' : '';
+      const declared = new RegExp(`^(${TYPE})$`).test(tokens[at]) && take() ? 'let ' : '';
+      if (!declared && tokens[at + 1] === '(') {
+        const name = tokens[at];
+        const args = [];
+        for (take(), take('('); tokens[at] !== ')'; ) {
+          args.push(expression(0));
+          if (tokens[at] === ',') take();
+        }
+        take(')');
+        take(';');
+        return `[${inouts[name].map((i) => args[i]).join(', ')}] = gl.${name}(${args.join(', ')});\n`;
+      }
       const name = take();
       const op = take()[0];
       js = `${declared}${name} = ${op === '=' ? expression(0) : `gl['${op}'](${name}, ${expression(0)})`}`;
@@ -154,10 +171,14 @@ export function vectorFunctions(source, names, given = {}) {
   const gl = { ...VECTOR_BUILT_IN, ...given };
   const consts = [...source.matchAll(/^const float (\w+) = ([\d.]+);/gm)].map(([, name, value]) => `const ${name} = ${value};`).join(' ');
   const uniforms = Object.keys(given).filter((name) => typeof given[name] !== 'function');
+  const inouts = {};
   for (const name of names) {
-    const [, args, body] = source.match(new RegExp(`\\n(?:float|vec2|vec3) ${name}\\(([^)]*)\\) \\{\\n([\\s\\S]*?)\\n\\}`));
-    const params = args.replace(/\b(float|vec2|vec3|vec4) /g, '');
-    gl[name] = new Function('gl', `${consts} const { ${uniforms.join(', ')} } = gl; return (${params}) => {\n${vectorJs(body)}\n};`)(gl);
+    const [, args, body] = source.match(new RegExp(`\\n(?:void|${TYPE}) ${name}\\(([^)]*)\\) \\{\\n([\\s\\S]*?)\\n\\}`));
+    const params = args.replace(new RegExp(`\\b(inout |${TYPE.replaceAll('|', ' |')} )`, 'g'), '');
+    inouts[name] = args.split(',').flatMap((arg, i) => (/\binout /.test(arg) ? [i] : []));
+    const back = inouts[name].map((i) => params.split(',')[i].trim());
+    const end = back.length ? `return [${back.join(', ')}];` : '';
+    gl[name] = new Function('gl', `${consts} const { ${uniforms.join(', ')} } = gl; return (${params}) => {\n${vectorJs(body, inouts)}${end}\n};`)(gl);
   }
   return gl;
 }

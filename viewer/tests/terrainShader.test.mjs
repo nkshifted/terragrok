@@ -3,7 +3,9 @@ import { test } from 'node:test';
 
 import { createGrassField } from '../src/grass.js';
 import { ICE_GLSL } from '../src/iceShading.js';
-import { createTerrainMaterial, createWaterMaterial, oneCellIceTexture } from '../src/terrainShader.js';
+import { LOOK, LOOKS, LOOK_GLSL, lookPaletteData } from '../src/landLooks.js';
+import { SNOW_GLSL, snowLineC } from '../src/snowLine.js';
+import { createTerrainMaterial, createWaterMaterial, lookPaletteTexture, oneCellIceTexture, oneCellLookTexture } from '../src/terrainShader.js';
 import { iceFunctions, runnable, vectorFunctions } from './glslToJs.mjs';
 
 const frag = createTerrainMaterial(null, null, 1, 1, 1).fragmentShader;
@@ -226,27 +228,29 @@ test('no shader here reads more textures than a phone has units for (16)', () =>
 });
 
 // The snow on the ground and what it leaves of the rubble: the shader's own lines, run
-const ICE_NAMES = ['iceCoverFromAlpha', 'iceShareOfCode', 'isInventory', 'summerGuess', 'earthIceMask', 'coldGroundSnow', 'earthBareGround'];
+const ICE_NAMES = ['iceSummerC', 'iceCoverFromAlpha', 'iceShareOfCode', 'isInventory', 'summerGuess', 'earthIceMask', 'coldGroundSnow', 'earthBareGround'];
 const ice = iceFunctions(...ICE_NAMES);
 const snowAndRubble = runnable(
-  own.slice(own.indexOf('float freezeT'), own.indexOf('} else {', own.indexOf('float freezeT'))) + own.match(/moraine \*= [^;]*;/)[0],
+  own.slice(own.indexOf('float snowSummerC'), own.indexOf('} else {', own.indexOf('float snowSummerC'))) + own.match(/moraine \*= [^;]*;/)[0],
   ICE_NAMES,
   ['moraine', 'iceMask', 'coldSnow', 'glacierMask', 'bareGroundEarth', 'groundSnow', 'snowMask', 'iceAlpha', 'iceCode', 'summerC', 'edgeWobble',
-    'tempC', 'baseSlope', 'elev', 'lake', 'macroNoise', 'precipNorm', 'uSnowShiftC', 'sinter', 'vWorldPos', 'fbm3'],
+    'tempC', 'cl', 'baseSlope', 'elev', 'realElev', 'lake', 'macroNoise', 'uSnowShiftC', 'uSeasonFixed', 'sinter', 'vWorldPos', 'fbm3', 'snowLineC'],
   '{ rubble: moraine, snow: snowMask }',
 );
 
 const NO_ICE = 1 / 255;
 const HALF = 128 / 255;
+const EARTH_SCALE = 100 / 3; // real metres a unit
 
 /** At a place: the share of the rubble drawn, of all there would be without ice or snow, and the snow under the ice. */
-function groundAt({ code = NO_ICE, alpha = 1, summerC, tempC, baseSlope = 0, elev = 80 }) {
+function groundAt({ code = NO_ICE, alpha = 1, summerC, tempC, baseSlope = 0, elev = 80, season = (summerC - tempC) / 21, uSeasonFixed = -1 }) {
   const iceMask = ice.earthIceMask(alpha, code, summerC, 0);
   const coldSnow = ice.coldGroundSnow(alpha, code, summerC, 0, iceMask);
   return snowAndRubble({
     moraine: 1 - iceMask, iceMask, coldSnow, glacierMask: iceMask + coldSnow, bareGroundEarth: ice.earthBareGround(alpha, iceMask),
     groundSnow: 0, snowMask: 0, iceAlpha: alpha, iceCode: code, summerC, edgeWobble: 0, tempC, baseSlope, elev,
-    lake: 0, macroNoise: 0.5, precipNorm: 0.5, uSnowShiftC: 0, sinter: 0, vWorldPos: { xz: 0 }, fbm3: () => 0.5,
+    cl: { b: season }, realElev: elev * EARTH_SCALE, uSeasonFixed, snowLineC,
+    lake: 0, macroNoise: 0.5, uSnowShiftC: 0, sinter: 0, vWorldPos: { xz: 0 }, fbm3: () => 0.5,
   });
 }
 const rubbleAt = (place) => groundAt(place).rubble;
@@ -259,8 +263,8 @@ test('mapped glaciers: no line of rubble between the ice and ground that a cold 
 });
 
 test('mapped glaciers: nor between the ice and the ordinary snow', () => {
-  assert.equal(rubbleAt({ code: HALF, summerC: 9, tempC: -4 }), 0);
-  for (const code of EDGE) assert.equal(rubbleAt({ code, summerC: 9, tempC: -4 }), 0);
+  assert.equal(rubbleAt({ code: HALF, summerC: 7, tempC: -4 }), 0);
+  for (const code of EDGE) assert.equal(rubbleAt({ code, summerC: 7, tempC: -4 }), 0);
 });
 
 test('mapped glaciers: nor a line of rock, where a cold slope is snow to the edge of the ice', () => {
@@ -278,4 +282,137 @@ test('without a map, and by the ice sheets, snow leaves the rubble as it was', (
     assert.equal(rubbleAt({ code: 0, summerC: 4.5, tempC }), 1);
     assert.equal(rubbleAt({ alpha: 254 / 255, summerC: -2, tempC }), 1);
   }
+});
+
+test('snow lies where the warmest month is cold, however cold the year', () => {
+  assert.equal(groundAt({ summerC: 14.2, tempC: -6.8, elev: 9 }).snow, 0, 'the Siberian forest');
+  assert.equal(groundAt({ summerC: 11, tempC: 0.4, elev: 45 }).snow, 0, 'the Alps at 1500 m');
+  assert.equal(groundAt({ summerC: 5.5, tempC: -5, elev: 105 }).snow, 1, 'a cold peak');
+  assert.equal(groundAt({ code: 0, summerC: 2, tempC: -5, elev: 0.3 }).snow, 0, 'not on the shore');
+});
+
+test('snow: a world off the Earth scale has one season strength for all of it', () => {
+  const place = { summerC: 20, tempC: -3, season: 0, elev: 9 }; // summerC is Earth's alone
+  assert.equal(groundAt(place).snow, 1);
+  assert.equal(groundAt({ ...place, uSeasonFixed: 0.4 }).snow, 0); // 5.4 °C in summer
+});
+
+// The looks in the ground's colour (landLooks.js)
+const lines = own.replaceAll('\n      ', '\n');
+const between = (from, to) => {
+  const [a, b] = [own.indexOf(from), own.indexOf(to, own.indexOf(from))];
+  assert.ok(a > 0 && b > a, `${from} ... ${to}`);
+  return own.slice(a, b);
+};
+const near = (got, want) => [got].flat().forEach((v, i) => assert.ok(Math.abs(v - [want].flat()[i]) < 1e-6, `${got}, not ${want}`));
+
+test('ground and grass have no look until they are given one, and one palette', () => {
+  for (const { uniforms } of [createTerrainMaterial(null, null, 4800, 1, 1), createGrassField(null, null, 4800, 1, 1).material]) {
+    assert.deepEqual([...uniforms.uLook.value.image.data], [0]);
+    assert.equal(uniforms.uLookPalette.value, lookPaletteTexture());
+    assert.equal(uniforms.uTileSpan.value, 4800);
+    assert.equal(uniforms.uMetresPerUnit.value, 1);
+    assert.equal(uniforms.uSeasonFixed.value, -1);
+  }
+  const { image } = lookPaletteTexture();
+  assert.deepEqual([image.width, image.height, image.data], [16, 4, lookPaletteData()]);
+  assert.equal(oneCellLookTexture(5), oneCellLookTexture(5));
+  assert.deepEqual([...oneCellLookTexture(5).image.data], [5]);
+});
+
+/** blendLooks() over a layer of 2 x 2 codes, [south-west, south-east, north-west, north-east]. */
+function blendOf(codes, at, mottle = 0.25) {
+  const palette = lookPaletteData();
+  let reads = 0;
+  const given = {
+    vnoise: () => 0.5, uLook: 'look', uLookPalette: 'palette', uTileSpan: 4800, uWorldSpan: 4800,
+    textureSize: () => [2, 2],
+    texelFetch(texture, [x, y]) {
+      if (texture === 'look') return [codes[y * 2 + x] / 255, 0, 0, 1];
+      reads++;
+      return [...palette.subarray((y * 16 + x) * 4, (y * 16 + x) * 4 + 4)];
+    },
+  };
+  const names = ['lookCell', 'lookCodeOf', 'addLook', 'blendLooks'];
+  const [ground, known] = vectorFunctions(LOOK_GLSL + lines, names, given).blendLooks(at, mottle, [0, 0, 0, 0], [0, 0]);
+  return { ground, known, reads };
+}
+const groundOf = (code, mottle = 0.25) => {
+  const [a, b] = LOOKS[code].ground.map((hex) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255));
+  return a.map((v, i) => v * (1 - mottle) + b[i] * mottle);
+};
+
+test('looks: one look all round is its own mottle, for one read of the palette', () => {
+  const { SAVANNA } = LOOK;
+  const { ground, known, reads } = blendOf([SAVANNA, SAVANNA, SAVANNA, SAVANNA], [0.4, 0.6]);
+  near(ground, [...groundOf(SAVANNA).map((v) => v * 0.85), 0.85]);
+  near(known, [1, 0]);
+  assert.equal(reads, 2, 'its two colours');
+});
+
+test('looks: the four nearest cells are blended by how near they are', () => {
+  const { JUNGLE, TUNDRA } = LOOK;
+  const codes = [JUNGLE, TUNDRA, JUNGLE, TUNDRA];
+  near(blendOf(codes, [0.25, 0.5]).ground, [...groundOf(JUNGLE).map((v) => v * 0.95), 0.95]);
+  near(blendOf(codes, [0.1, 0.9]).ground, blendOf(codes, [0.25, 0.5]).ground); // out past the last middles
+  const share = (code, w) => groundOf(code).map((v) => v * 0.95 * w);
+  const mixed = blendOf(codes, [0.4, 0.5]).ground; // 0.3 of the way over
+  near(mixed.slice(0, 3), share(JUNGLE, 0.7).map((v, i) => v + share(TUNDRA, 0.3)[i]));
+});
+
+test('looks: ground that is not mapped has no part in it, and the desert keeps its sand', () => {
+  const none = blendOf([0, 0, 0, 0], [0.4, 0.6]);
+  assert.deepEqual(none, { ground: [0, 0, 0, 0], known: [0, 0], reads: 0 });
+  const { DESERT } = LOOK;
+  const half = blendOf([0, DESERT, 0, DESERT], [0.5, 0.5]);
+  near(half.ground, [0, 0, 0, 0]);
+  near(half.known, [0.5, 0.5]);
+  assert.match(lines, /if \(code != 0\) \{[^}]*uLookPalette[^}]*\}/);
+  assert.equal(lines.match(/texelFetch\(uLookPalette/g).length, 2);
+});
+
+test('looks: the desert mask is the climate\'s only where no look is known', () => {
+  const line = lines.match(/desertMask = desertMask \*[^;]*;/)[0];
+  const mask = new Function('desertMask', 'lookKnown', `${line} return desertMask;`);
+  assert.equal(mask(0.6, { x: 0, y: 0 }), 0.6);
+  assert.equal(mask(0.6, { x: 1, y: 0 }), 0);
+  assert.equal(mask(0.1, { x: 1, y: 1 }), 1);
+});
+
+test('looks: laid after the climate\'s colours, before the ice and the mottling', () => {
+  const order = ['coldTundra * 0.85', 'grassCol * (1.0 - lookGround.a)', 'glacierMask * 0.96', 'grassCol * 0.84'].map((s) => own.indexOf(s));
+  assert.ok(order[0] > 0);
+  assert.deepEqual([...order].sort((a, b) => a - b), order);
+});
+
+/** The colour of the shore, sand 0 and grass 1, and the share of the ground's relief, at `elev` units. */
+function shoreAt(elev, uMetresPerUnit, uHasClimate = 1) {
+  const glsl = `\nvec2 shore() {
+${between('float realElev', '// Triplanar rock')}
+${between('float groundMask', 'vec3 N =')}
+vec3 albedo = sandCol;
+${between('float inland', '// Detailed stratified')}
+return vec2(albedo.x, groundMask);\n}`;
+  return vectorFunctions(glsl, ['shore'], { elev, uMetresPerUnit, uHasClimate, lake: 0, rockMask: 0, sandCol: [0, 0, 0], grassCol: [1, 1, 1] }).shore();
+}
+
+test('the shore: a beach is a few real metres high on the map', () => {
+  const earth = 33.3;
+  assert.deepEqual(shoreAt(60 / earth, earth), [1, 1]);
+  assert.deepEqual(shoreAt(1 / earth, earth), [0, 0]);
+});
+
+test('the shore: as it was where a unit is a metre, and without climate', () => {
+  const smooth = (a, b, x) => ((t) => t * t * (3 - 2 * t))(Math.min(1, Math.max(0, (x - a) / (b - a))));
+  for (const elev of [-3, 1, 2, 3, 4.7, 6.9, 7.2, 8, 60]) {
+    const was = [smooth(2, 7.5, elev), smooth(2, 7, elev)];
+    near(shoreAt(elev, 1), was);
+    near(shoreAt(elev, 33.3, 0), was);
+  }
+  assert.match(own, /bareGround \* inland\)/);
+});
+
+test('the snow line and the looks are in the ground\'s shader once', () => {
+  assert.equal(frag.split(SNOW_GLSL).length, 2);
+  assert.equal(frag.split(LOOK_GLSL).length, 2);
 });

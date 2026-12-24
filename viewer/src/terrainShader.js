@@ -1,5 +1,7 @@
 import * as THREE from 'three';
 import { ICE_GLSL } from './iceShading.js';
+import { LOOK_GLSL, lookPaletteData } from './landLooks.js';
+import { SNOW_GLSL } from './snowLine.js';
 
 let blankRock = null;
 /** A 1×1 rock map of plain sediment, for worlds that have no rock raster. */
@@ -24,6 +26,30 @@ export function oneCellIceTexture(code = 0) {
     oneCellIceTextures.set(code, tex);
   }
   return tex;
+}
+
+/** The same for a look layer (landLooks.js). */
+export const oneCellLookTexture = oneCellIceTexture;
+
+let lookPalette = null;
+/** The table of looks (lookPaletteData). Shared by all that ask for it: never dispose of it. */
+export function lookPaletteTexture() {
+  if (!lookPalette) {
+    lookPalette = new THREE.DataTexture(lookPaletteData(), 16, 4, THREE.RGBAFormat, THREE.FloatType);
+    lookPalette.needsUpdate = true;
+  }
+  return lookPalette;
+}
+
+/** The uniforms of the looks and the snow line, the ground's and the grass's; main.js sets them (setLook). */
+export function lookUniforms(tileSpan) {
+  return {
+    uLook: { value: oneCellLookTexture() }, // the look layer (landLooks.js)
+    uLookPalette: { value: lookPaletteTexture() },
+    uTileSpan: { value: tileSpan }, // one tile's width, where uWorldSpan is the stitched window's
+    uMetresPerUnit: { value: 1.0 }, // real metres of land height in a world unit
+    uSeasonFixed: { value: -1.0 }, // the season strength to use for the climate's own, or under 0
+  };
 }
 
 let blankEdge = null;
@@ -73,6 +99,7 @@ export function createTerrainMaterial(
       uHasRock: { value: 0 },
       // The ice mapped on the ground (iceLayer.js), read on Earth; set by the caller
       uIceLayer: { value: oneCellIceTexture() },
+      ...lookUniforms(worldSpan),
       // Where ice walls stand (iceFront.js's edge, on the height grid): r is the side (under 0.5
       // sea, over it land), g is 1 near a wall. Read only with ICE_FRONT defined
       uEdge: { value: blankEdgeTexture() },
@@ -198,6 +225,11 @@ export function createTerrainMaterial(
       uniform sampler2D uRock;
       uniform int uHasRock;
       uniform sampler2D uIceLayer;
+      uniform sampler2D uLook;
+      uniform sampler2D uLookPalette;
+      uniform float uTileSpan;
+      uniform float uMetresPerUnit;
+      uniform float uSeasonFixed;
 #if defined(ICE_FRONT) || defined(ICE_CAP)
       uniform sampler2D uEdge;
       uniform int uHasEdge;
@@ -264,7 +296,38 @@ export function createTerrainMaterial(
         }
         return v;
       }
-${ICE_GLSL}
+${ICE_GLSL}${LOOK_GLSL}${SNOW_GLSL}
+      // Add a cell's look to the ground's colour, times its share, and that share; and to what is
+      // known: how much is mapped, and how much is desert
+      void addLook(int code, float weight, float mottle, inout vec4 ground, inout vec2 known) {
+        if (code != 0) {
+          vec4 one = texelFetch(uLookPalette, ivec2(code, 0), 0);
+          vec4 two = texelFetch(uLookPalette, ivec2(code, 1), 0);
+          ground += vec4(mix(one.rgb, two.rgb, mottle), 1.0) * one.a * weight;
+          known += vec2(1.0, two.a) * weight;
+        }
+      }
+
+      // The looks of the four cells nearest to a uv, each by how near it is
+      void blendLooks(vec2 at, float mottle, inout vec4 ground, inout vec2 known) {
+        ivec2 n = textureSize(uLook, 0);
+        ivec2 lo = lookCell(at - 0.5 / vec2(n));
+        ivec2 hi = min(lo + 1, n - 1);
+        int sw = lookCodeOf(lo);
+        int se = lookCodeOf(ivec2(hi.x, lo.y));
+        int nw = lookCodeOf(ivec2(lo.x, hi.y));
+        int ne = lookCodeOf(hi);
+        if (sw == se && sw == nw && sw == ne) {
+          addLook(sw, 1.0, mottle, ground, known);
+        } else {
+          vec2 f = clamp(at * vec2(n) - 0.5 - vec2(lo), 0.0, 1.0);
+          addLook(sw, (1.0 - f.x) * (1.0 - f.y), mottle, ground, known);
+          addLook(se, f.x * (1.0 - f.y), mottle, ground, known);
+          addLook(nw, (1.0 - f.x) * f.y, mottle, ground, known);
+          addLook(ne, f.x * f.y, mottle, ground, known);
+        }
+      }
+
       // Ridged craggy rock height for triplanar cliff detail
       float rockPattern(vec2 p) {
         float strata = sin(p.y * 2.6 + fbm3(p * 0.6) * 3.8) * 0.5 + 0.5;
@@ -430,10 +493,13 @@ ${ICE_GLSL}
         // Dry ground below sea level (the lake mask marks it: NOT_SEA_MASK in vehiclePhysics.js)
         // is coloured as the inland ground it is, not as the beach and sea bed its height suggests
         if (lake > 0.05 && lake < 0.35) elev = max(elev, 9.0);
+        // The shore goes by real metres, or a beach on the map would reach 250 m up. (A world without
+        // climate has no scale to go by.)
+        float realElev = uHasClimate == 1 ? elev * uMetresPerUnit : elev;
 
         // Triplanar rock & soil detail normal in High-Detail mode
         float rockMask = smoothstep(0.08, 0.22, baseSlope) * smoothstep(1.2, 6.5, elev);
-        float groundMask = (1.0 - rockMask) * smoothstep(2.0, 7.0, elev);
+        float groundMask = (1.0 - rockMask) * smoothstep(2.0, 7.0, realElev);
         vec3 N = (uStyleMode == 0)
           ? perturbTriplanarNormal(vWorldPos, baseN, rockMask, groundMask)
           : baseN;
@@ -524,6 +590,12 @@ ${ICE_GLSL}
         if (uHasClimate == 1) {
           // True Hot Sand Desert (Sahara / Namib / Arabian ergs with subtle wind ripples!)
           desertMask = smoothstep(12.0, 20.0, tempC) * (1.0 - smoothstep(0.16, 0.46, precipNorm));
+          // What grows here (landLooks.js); where that is known, it says what is desert. Nothing
+          // grows on the beach and the sea bed, and the noise takes time
+          vec4 lookGround = vec4(0.0);
+          vec2 lookKnown = vec2(0.0);
+          if (realElev > 1.0) blendLooks(lookUv(vUv, vWorldPos.xz), midNoise, lookGround, lookKnown);
+          desertMask = desertMask * (1.0 - lookKnown.x) + lookKnown.y;
           float duneRipple = 0.5 + 0.5 * sin(vWorldPos.x * 0.16 + vWorldPos.z * 0.09 + macroNoise * 4.5);
           vec3 duneCol = mix(desertDune, desertSand, duneRipple * 0.55 + midNoise * 0.45);
           // Warm dry steppe -> true golden desert sand
@@ -535,6 +607,7 @@ ${ICE_GLSL}
           grassCol = mix(grassCol, borealPine, coolBoreal * 0.62);
           float coldTundra = 1.0 - smoothstep(-1.5, 4.2, tempC);
           grassCol = mix(grassCol, mix(tundraMoss, alpineTund, midNoise), coldTundra * 0.85);
+          grassCol = grassCol * (1.0 - lookGround.a) + lookGround.rgb;
           if (uEarthIce == 1) {
             // Earth: the ice sheets as BedMachine maps them, elsewhere the mapped glaciers or, on a
             // tile without a map, where summer stays cold
@@ -569,7 +642,8 @@ ${ICE_GLSL}
         sandCol = mix(sandCol, vec3(0.93, 0.90, 0.80), wLime * 0.6);
         sandCol = mix(sandCol, glacierIce * 0.95, glacierMask * 0.85);
         vec3 albedo = mix(seabed, sandCol, smoothstep(-5.0, 0.8, elev));
-        albedo = mix(albedo, grassCol, smoothstep(2.0, 7.5, elev));
+        float inland = smoothstep(2.0, 7.5, realElev);
+        albedo = mix(albedo, grassCol, inland);
 
         // Detailed stratified rock on slopes & high peaks (red sandstone mesas in deserts, glacial blue ice in polar!)
         float strataBand = rockPattern(vec2(vWorldPos.x * 0.08 + vWorldPos.z * 0.08, vWorldPos.y * 0.14));
@@ -625,7 +699,7 @@ ${ICE_GLSL}
         screeMask = max(screeMask, youngLava * smoothstep(1.0, 4.0, elev) * 0.94);
         // Thin or absent plant cover lets the bedrock colour the ground itself
         float bareGround = clamp(desertMask * 0.55 + (1.0 - smoothstep(0.15, 0.5, effMoist)) * 0.25, 0.0, 1.0) * wRock;
-        albedo = mix(albedo, mix(albedo, rockCol, 0.6), bareGround * smoothstep(2.0, 7.5, elev));
+        albedo = mix(albedo, mix(albedo, rockCol, 0.6), bareGround * inland);
         // Red rock weathers to red soil: tint thinly covered ground with it
         albedo = mix(albedo, mix(albedo, redMesa * 1.08, 0.45), uRedRock * (1.0 - smoothstep(0.25, 0.7, effMoist)));
         albedo = mix(albedo, rockCol, screeMask);
@@ -651,12 +725,14 @@ ${ICE_GLSL}
           albedo = mix(albedo, crust, sinter);
         }
 
-        // Snow & Polar Ice accumulation (polar ice sheets reach sea level; temperate snow follows freezing isotherm)
+        // Snow & Polar Ice accumulation (polar ice sheets reach sea level; other snow the warmest month: snowLine.js)
         float snowMask = 0.0;
         if (uHasClimate == 1) {
-          float freezeT = 1.6 + (macroNoise - 0.5) * 2.2 + precipNorm * 1.4 - uSnowShiftC;
-          float alpineSnow = (1.0 - smoothstep(freezeT - 2.6, freezeT, tempC)) * smoothstep(14.0, 55.0, elev);
-          // The mean temperature alone would bury the ice-free ground: only drifts lie there
+          // By the warmest month, not the year's mean: a cold winter does not keep a forest white
+          float snowSummerC = iceSummerC(tempC, uSeasonFixed >= 0.0 ? uSeasonFixed : cl.b);
+          float snowLine = snowLineC(realElev, uSnowShiftC, macroNoise);
+          float alpineSnow = (1.0 - smoothstep(snowLine - 1.2, snowLine, snowSummerC)) * smoothstep(0.4, 3.5, elev);
+          // Cold alone would bury the ice-free ground: only drifts lie there
           float drifts = smoothstep(0.52, 0.72, fbm3(vWorldPos.xz * 0.03 + 9.0)) * 0.55;
           alpineSnow *= mix(1.0, drifts, bareGroundEarth);
           float polarSnow = glacierMask * smoothstep(0.4, 3.5, elev);

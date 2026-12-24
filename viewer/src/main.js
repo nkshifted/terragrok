@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import './style.css';
-import { blankEdgeTexture, createSkyDome, createTerrainMaterial, createWaterMaterial, oneCellIceTexture, swellHeight } from './terrainShader.js';
+import { blankEdgeTexture, createSkyDome, createTerrainMaterial, createWaterMaterial, oneCellIceTexture, oneCellLookTexture, swellHeight } from './terrainShader.js';
 import { buildLakeSystem, buildRiverSystem } from './rivers.js';
 import { createGrassField } from './grass.js';
 import { buildWorldProps, updatePropsTransform } from './props.js';
@@ -10,7 +10,7 @@ import { createTileStreamController, farTilesNow } from './tileStream.js';
 import { buildWithin, decorSignature, nearestFirst, sameWindow } from './chartWork.js';
 import { nextTask } from './nextTask.js';
 import { iceCodeAt, tileIce } from './iceLayer.js';
-import { lookCodeAt, lookShift, tileLook } from './landLooks.js';
+import { lookCodeAt, lookShift, seasonOf, tileLook } from './landLooks.js';
 import { loadTileRasters } from './tilePack.js';
 import { createIceFrontClient, createWorkerRecord } from './iceFrontClient.js';
 import { createIceScenery } from './iceScenery.js';
@@ -188,6 +188,8 @@ let climateTex = null;
 let rockTex = null;
 // The mapped ice (iceLayer.js); null when one code holds for all the ground
 let iceTex = null;
+// What grows on the land (landLooks.js); null as iceTex is
+let lookTex = null;
 // Where the atlas's ice walls stand; null when it has none
 let edgeTex = null;
 
@@ -1216,6 +1218,20 @@ function makeIceTexture({ data, n }) {
   return n > 1 ? makeAtlasTexture(data, n, THREE.RedFormat, THREE.UnsignedByteType, true) : null;
 }
 
+/** The same of a look layer. Its codes cannot be averaged. */
+function makeLookTexture({ data, n }) {
+  return n > 1 ? makeAtlasTexture(data, n, THREE.RedFormat, THREE.UnsignedByteType, false) : null;
+}
+
+/** Give ground or grass its looks, and the map's figures that they and the snow line go by. */
+function setLook(uniforms, tex) {
+  const { meta } = world;
+  uniforms.uLook.value = tex;
+  uniforms.uTileSpan.value = meta.worldSpan;
+  uniforms.uMetresPerUnit.value = landMetresPerUnit(meta);
+  uniforms.uSeasonFixed.value = seasonOf(meta) ?? -1;
+}
+
 function replaceTextureData(tex, data) {
   tex.image.data = data;
   tex.needsUpdate = true;
@@ -1388,6 +1404,8 @@ function rebuildChart(stitched, win, { farLimit = 0, newMap = false, t0 = perfor
     rockTex = makeAtlasTexture(atlas.rock, CW, THREE.RGBAFormat, THREE.UnsignedByteType, true);
     iceTex?.dispose(); // the home tile's
     iceTex = null;
+    lookTex?.dispose();
+    lookTex = null;
     terrainMesh.geometry.dispose();
     terrainMesh.geometry = buildTerrainClipmapGeometry(atlasSpan, W, 128);
   } else {
@@ -1402,6 +1420,11 @@ function rebuildChart(stitched, win, { farLimit = 0, newMap = false, t0 = perfor
     iceTex = null;
   } else if (iceTex) replaceTextureData(iceTex, atlas.ice);
   else iceTex = makeIceTexture({ data: atlas.ice, n: W });
+  if (!atlas.look) {
+    lookTex?.dispose();
+    lookTex = null;
+  } else if (lookTex) replaceTextureData(lookTex, atlas.look.data);
+  else lookTex = makeLookTexture(atlas.look);
 
   const tu = terrainMat.uniforms;
   tu.uHeightTex.value = heightFloatTex;
@@ -1411,6 +1434,7 @@ function rebuildChart(stitched, win, { farLimit = 0, newMap = false, t0 = perfor
   tu.uRock.value = rockTex;
   tu.uHasRock.value = atlas.hasRock ? 1 : 0;
   tu.uIceLayer.value = iceTex ?? oneCellIceTexture();
+  setLook(tu, lookTex ?? oneCellLookTexture());
   tu.uWorldSpan.value = atlasSpan;
   tu.uGridSize.value = W;
   tu.uCellReg.value = 1;
@@ -1437,6 +1461,7 @@ function rebuildChart(stitched, win, { farLimit = 0, newMap = false, t0 = perfor
     gu.uHasClimate.value = 1;
     gu.uRock.value = rockTex;
     gu.uIceLayer.value = tu.uIceLayer.value;
+    setLook(gu, tu.uLook.value);
     gu.uWorldSpan.value = atlasSpan;
     gu.uTexOrigin.value.set(centerX, centerZ);
   }
@@ -1675,6 +1700,8 @@ function rebuildFarTiles(limit, shown = new Set()) {
     }
     const iTex = makeIceTexture(e.ice);
     mat.uniforms.uIceLayer.value = iTex ?? oneCellIceTexture(e.ice.data[0]);
+    const lTex = makeLookTexture(e.look);
+    setLook(mat.uniforms, lTex ?? oneCellLookTexture(e.look.data[0]));
     mat.uniforms.uCellReg.value = 1;
     mat.uniforms.uEarthIce.value = earthIce ? 1 : 0;
     mat.uniforms.uTileOrigin.value.set(ox, oz);
@@ -1685,7 +1712,7 @@ function rebuildFarTiles(limit, shown = new Set()) {
     mesh.frustumCulled = false;
     scene.add(mesh);
 
-    const d = { sig: e.version, mesh, mat, textures: [hTex, mTex, cTex, rTex, iTex].filter(Boolean), lake: null, props: null, tile: e.ghost ? null : { ...e, masks } };
+    const d = { sig: e.version, mesh, mat, textures: [hTex, mTex, cTex, rTex, iTex, lTex].filter(Boolean), lake: null, props: null, tile: e.ghost ? null : { ...e, masks } };
     if (tileDecor.has(key) && !atlasWin.tiles.has(key)) {
       // Just out of the window: the full tile's lakes and trees stay until its own are built. Its entry
       // must go: were the window to move straight back, it would pass for a tile that has them
@@ -2107,6 +2134,8 @@ function disposeWorldScene() {
     iceTex.dispose();
     iceTex = null;
   }
+  lookTex?.dispose();
+  lookTex = null;
 }
 
 // ---------- Load World ----------
@@ -2218,6 +2247,8 @@ function installWorld(worldId, data) {
   }
   iceTex = makeIceTexture(ice);
   terrainMat.uniforms.uIceLayer.value = iceTex ?? oneCellIceTexture(ice.data[0]);
+  lookTex = makeLookTexture(look);
+  setLook(terrainMat.uniforms, lookTex ?? oneCellLookTexture(look.data[0]));
   if (canHaveFronts(meta)) {
     terrainMat.defines.ICE_FRONT = 1;
     warmUpFarGround();
@@ -2274,6 +2305,7 @@ function installWorld(worldId, data) {
   grassObj.material.uniforms.uEarthIce.value = earthIce;
   if (rockTex) grassObj.material.uniforms.uRock.value = rockTex;
   grassObj.material.uniforms.uIceLayer.value = terrainMat.uniforms.uIceLayer.value;
+  setLook(grassObj.material.uniforms, terrainMat.uniforms.uLook.value);
   scene.add(grassObj.mesh);
 
   // 5. Multi-Tier Conifers, Broadleaf Valley Trees & Craggy Cliff/River Boulders

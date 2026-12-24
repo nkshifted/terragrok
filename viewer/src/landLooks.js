@@ -162,6 +162,30 @@ export const LOOKS = [
   },
 ];
 
+const PALETTE_CODES = 16;
+const PALETTE_ROWS = 4;
+
+/**
+ * The table for the shaders: RGBA floats, a column for each of 16 codes and 4 rows: ground 1 and own;
+ * ground 2 and 1 for desert, else 0; the grass's base and its height; its tip and its share. Colours
+ * are the hex channels / 255, as the shaders use them: not converted to linear.
+ */
+export function lookPaletteData() {
+  const data = new Float32Array(PALETTE_CODES * PALETTE_ROWS * 4);
+  const channels = (hex) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255);
+  LOOKS.forEach((look, code) => {
+    if (!look) return;
+    const rows = [
+      [look.ground[0], look.own],
+      [look.ground[1], code === LOOK.DESERT ? 1 : 0],
+      [look.grass[0], look.grassHeight],
+      [look.grass[1], look.grassShare],
+    ];
+    rows.forEach(([hex, number], row) => data.set([...channels(hex), number], (row * PALETTE_CODES + code) * 4));
+  });
+  return data;
+}
+
 /** The look of a climate: yearly mean, yearly rain, season strength 0..1, latitude's size. */
 export function lookByClimate(tempC, rainMm, season, absLat) {
   const warmest = tempC + 21 * season; // as iceSummerC
@@ -301,7 +325,11 @@ export function lookShift(x, z, tileSpan) {
   return [dx * reach, dz * reach];
 }
 
-/** lookShift() in GLSL. The including shader must already declare `float vnoise(vec2)`. */
+/**
+ * lookShift() in GLSL, and how to read the look layer's texture. The including shader must already
+ * declare `float vnoise(vec2)`, `sampler2D uLook`, and `float uTileSpan` and `uWorldSpan`, the widths of
+ * a tile and of what the texture covers. A uv's v runs north, as the texture's rows do.
+ */
 export const LOOK_GLSL = /* glsl */ `
 float lookNoise(vec2 xz, vec2 o) {
   return 2.0 * (0.7 * vnoise(xz * 0.018 + o) + 0.3 * vnoise(xz * 0.09 + o)) - 1.0;
@@ -314,5 +342,20 @@ vec2 lookShift(vec2 xz, float tileSpan) {
   vec2 d = vec2(lookNoise(p, vec2(11.3, 47.9)), lookNoise(p, vec2(83.1, 5.7)));
   float reach = ${SHIFT_MAX.toFixed(1)} * min(1.0, min(e.x, e.y) / ${SHIFT_REACH.toFixed(1)}) / max(1.0, length(d));
   return d * reach;
+}
+
+// The uv whose look counts at uv, which is at world xz
+vec2 lookUv(vec2 uv, vec2 xz) {
+  vec2 d = lookShift(xz, uTileSpan) / uWorldSpan;
+  return uv + vec2(d.x, -d.y);
+}
+
+ivec2 lookCell(vec2 uv) {
+  ivec2 n = textureSize(uLook, 0);
+  return clamp(ivec2(floor(uv * vec2(n))), ivec2(0), n - 1);
+}
+
+int lookCodeOf(ivec2 cell) {
+  return int(texelFetch(uLook, cell, 0).r * 255.0 + 0.5);
 }
 `;

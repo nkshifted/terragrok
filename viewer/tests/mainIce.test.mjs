@@ -4,7 +4,9 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { buildWithin, decorSignature, nearestFirst } from '../src/chartWork.js';
+import { seasonOf } from '../src/landLooks.js';
 import { farTilesNow } from '../src/tileStream.js';
+import { landMetresPerUnit } from '../src/zones.js';
 
 const main = readFileSync(new URL('../src/main.js', import.meta.url), 'utf8').replace(/(^|\s)\/\/.*$/gm, '$1');
 
@@ -82,6 +84,40 @@ test("a map switch brings the new home tile's look", () => {
   assert.match(source('swapWorld'), /const \{[^}]*\blook\b[^}]*\} = data;\s*world = \{[^}]*\blook\b[^}]*\};/);
 });
 
+test('a look layer gets a texture read cell by cell, and one of a single cell none', () => {
+  const made = [];
+  const THREE = { RedFormat: 'red', UnsignedByteType: 'byte' };
+  const make = new Function('THREE', 'makeAtlasTexture', `${source('makeLookTexture')}; return makeLookTexture;`)(THREE, (...args) => made.push(args) && 'texture');
+  const data = Uint8Array.of(1, 2, 2, 1);
+  assert.equal(make({ data, n: 2 }), 'texture');
+  assert.deepEqual(made, [[data, 2, 'red', 'byte', false]]);
+  assert.equal(make({ data: Uint8Array.of(1), n: 1 }), null);
+  assert.equal(made.length, 1);
+});
+
+test('all the ground and the grass are given the look, and the figures that go with it', () => {
+  const chart = source('rebuildChart');
+  assert.match(chart, /if \(!atlas\.look\) \{\s*lookTex\?\.dispose\(\);\s*lookTex = null;\s*\} else if \(lookTex\) replaceTextureData\(lookTex, atlas\.look\.data\);\s*else lookTex = makeLookTexture\(atlas\.look\);/);
+  assert.match(chart, /\bsetLook\(tu, lookTex \?\? oneCellLookTexture\(\)\);/);
+  assert.match(chart, /\bsetLook\(gu, tu\.uLook\.value\);/);
+  const far = source('rebuildFarTiles');
+  assert.match(far, /\blTex = makeLookTexture\(e\.look\);\s*setLook\(mat\.uniforms, lTex \?\? oneCellLookTexture\(e\.look\.data\[0\]\)\);/);
+  assert.match(far, /textures: \[[^\]]*\blTex\b[^\]]*\]/);
+  const home = source('installWorld');
+  assert.match(home, /\blookTex = makeLookTexture\(look\);\s*setLook\(terrainMat\.uniforms, lookTex \?\? oneCellLookTexture\(look\.data\[0\]\)\);/);
+  assert.match(home, /\bsetLook\(grassObj\.material\.uniforms, terrainMat\.uniforms\.uLook\.value\);/);
+  assert.match(source('disposeWorldScene'), /lookTex\?\.dispose\(\);\s*lookTex = null;/);
+
+  const set = new Function('world', 'landMetresPerUnit', 'seasonOf', `${source('setLook')}; return setLook;`);
+  const given = (meta) => {
+    const uniforms = Object.fromEntries(['uLook', 'uTileSpan', 'uMetresPerUnit', 'uSeasonFixed'].map((k) => [k, {}]));
+    set({ meta }, landMetresPerUnit, seasonOf)(uniforms, 'texture');
+    return Object.values(uniforms).map((u) => u.value);
+  };
+  assert.deepEqual(given({ worldSpan: 4800, earth: { vScale: 0.03 }, climateVersion: 2 }), ['texture', 4800, 1 / 0.03, -1]);
+  assert.deepEqual(given({ worldSpan: 1200 }), ['texture', 1200, 1, 0.4]);
+});
+
 test("every file of the home tile is checked with the server, not taken from the browser's cache", () => {
   const fetches = [...source('fetchWorldData').matchAll(/\bfetch\(.*/g)].map(([line]) => line);
   assert.equal(fetches.length, 3); // the JSON files, the rasters, the rock
@@ -127,7 +163,7 @@ function decorOfMain() {
     const DECOR_MS = 1e9, atlas = { front: null }, tileDecor = new Map(), farDecor = new Map(), far = new Map(), near = new Map();
     let atlasWin, farPending, decorPending, farGeo = 1, homeMeanClimate = [0, 0, 0], heightFloatTex, maskTex, notSea;
     const tileStream = { getFarTiles: (w) => [...far.values()].filter((e) => !w.tiles.has(e.key)) };
-    const makeAtlasTexture = any, makeIceTexture = any, createTerrainMaterial = any, oneCellIceTexture = any, isEarthIce = () => true;
+    const makeAtlasTexture = any, makeIceTexture = any, makeLookTexture = any, createTerrainMaterial = any, oneCellIceTexture = any, oneCellLookTexture = any, setLook = any, isEarthIce = () => true;
     const layOnAtlas = any, sizeNewProps = any, seamOffsetAt = () => 0, liftAt = () => 0, viewFocus = () => ({ x: 0, z: 0 });
     const drawn = () => { const o = { gone: false, material: any(), mesh: { position: any(), scale: any(), geometry: { dispose() { o.gone = true; } } } }; return o; };
     const buildRiverSystem = drawn, buildLakeSystem = drawn;
@@ -136,7 +172,7 @@ function decorOfMain() {
     for (let qi = -3; qi <= 3; qi++) for (let qj = -3; qj <= 3; qj++) {
       const e = { key: qi + ',' + qj, qi, qj, version: 1, ghost: false, rivers: [[[0, 0, 0]]], lakes: [{ level: 1, cx: 0, cz: 0 }], meta: { size: 4 }, slot: {} };
       near.set(e.key, e);
-      far.set(e.key, { ...e, size: 4, climateSize: 4, heights: 0, ice: { data: [1] } });
+      far.set(e.key, { ...e, size: 4, climateSize: 4, heights: 0, ice: { data: [1] }, look: { data: [1] } });
     }
     return {
       far, tileDecor, farDecor,
