@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { oneCellIce } from '../src/iceLayer.js';
 import { LOOK, LOOKS, lookShift, oneCellLook } from '../src/landLooks.js';
 import { buildWorldProps, updatePropsTransform } from '../src/props.js';
-import { clumpGeometry, kindGeometry } from '../src/treeKinds.js';
+import { clumpGeometry, kindGeometry, treeDepthMaterial } from '../src/treeKinds.js';
 import { landMetresPerUnit } from '../src/zones.js';
 
 // A flat, warm, wet tile; `landCols` of its columns are land at `landH` world units, the rest sea.
@@ -217,6 +217,14 @@ test('the isometric view shows a dense look as clumps, larger, and walking has t
     updatePropsTransform(thin, 1, true);
     for (const m of thin.userData.treeMeshes.broadleaf) assert.equal(m.geometry, kindGeometry('broadleaf'));
   }
+});
+
+test('each block of trees casts the shadow of what is left of a sunk tree', () => {
+  const g = grown(LOOK.JUNGLE);
+  const meshes = meshesOf(g);
+  assert.ok(meshes.length > 0);
+  for (const mesh of meshes) assert.equal(mesh.customDepthMaterial, treeDepthMaterial());
+  assert.equal(g.userData.rockMesh.customDepthMaterial, undefined);
 });
 
 test('trees stand at the height drawn, and the sphere that a block is culled by holds all of it', () => {

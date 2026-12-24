@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { mergeVertices } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { iceCodeAt, isMountainIce } from './iceLayer.js';
 import { LOOKS, lookReader } from './landLooks.js';
-import { clumpGeometry, CROWN, kindGeometry, KINDS, treeMaterial } from './treeKinds.js';
+import { clumpGeometry, CROWN, kindGeometry, KINDS, treeDepthMaterial, treeMaterial } from './treeKinds.js';
 import { canGrow, inAmericas, pickKind } from './treeRules.js';
 import { landMetresPerUnit } from './zones.js';
 
@@ -283,6 +283,7 @@ export function buildWorldProps(worldData, vScale = 1.0, opts = {}) {
     }
     treeMeshes[kind] = parts.filter(Boolean).map((part) => {
       const mesh = instances(kindGeometry(kind), treeMaterial(), part.tints);
+      mesh.customDepthMaterial = treeDepthMaterial();
       mesh.userData = { kind, items: part.items };
       placeTrees(mesh, vScale, false);
       group.add(mesh);

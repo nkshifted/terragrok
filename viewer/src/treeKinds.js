@@ -4,19 +4,20 @@
 import * as THREE from 'three';
 import { mergeGeometries, mergeVertices } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 
-/** height; reach, the crown's radius; tall, true for a tree and false for a low plant. */
+/** height; reach, the crown's radius; tall, true for a tree and false for a low plant. A tree has also
+ *  crownFrom and top, the heights at which its crown begins and ends. */
 export const KINDS = {
-  pine: { height: 8, reach: 2.2, tall: true },
-  broadleaf: { height: 6, reach: 2.7, tall: true },
-  jungleTall: { height: 17, reach: 6.8, tall: true },
-  palm: { height: 8, reach: 5, tall: true },
-  acacia: { height: 7, reach: 4.7, tall: true },
-  olive: { height: 5, reach: 2.7, tall: true },
-  cypress: { height: 9, reach: 0.9, tall: true },
-  spruce: { height: 10, reach: 2, tall: true },
-  birch: { height: 8, reach: 2, tall: true },
-  giant: { height: 32, reach: 4.4, tall: true },
-  cactus: { height: 4.5, reach: 1.4, tall: true },
+  pine: { height: 8, reach: 2.2, crownFrom: 1.6, top: 8, tall: true },
+  broadleaf: { height: 6, reach: 2.7, crownFrom: 2.6, top: 6.3, tall: true },
+  jungleTall: { height: 17, reach: 6.8, crownFrom: 10.6, top: 17, tall: true },
+  palm: { height: 8, reach: 5, crownFrom: 5.3, top: 7.9, tall: true },
+  acacia: { height: 7, reach: 4.7, crownFrom: 5, top: 7, tall: true },
+  olive: { height: 5, reach: 2.7, crownFrom: 2, top: 4.8, tall: true },
+  cypress: { height: 9, reach: 0.9, crownFrom: 0.6, top: 9, tall: true },
+  spruce: { height: 10, reach: 2, crownFrom: 1.2, top: 10, tall: true },
+  birch: { height: 8, reach: 2, crownFrom: 3.6, top: 7.7, tall: true },
+  giant: { height: 32, reach: 4.4, crownFrom: 13.5, top: 32, tall: true },
+  cactus: { height: 4.5, reach: 1.4, crownFrom: 1.6, top: 4.5, tall: true },
   scrub: { height: 1, reach: 0.7, tall: false },
   shrub: { height: 0.6, reach: 0.9, tall: false },
   fern: { height: 0.8, reach: 1.1, tall: false },
@@ -136,13 +137,14 @@ function strip(g) {
 
 /**
  * One geometry of all the parts, each corner stored once: the material shades by face. Each corner carries
- * aReach, the radius of one crown of the kind, or 0 for a low plant.
+ * aCrown, the reach, crownFrom and top of one tree of the kind, or zeros for a low plant.
  */
 function join(kind, parts) {
   const g = mergeVertices(mergeGeometries(parts.map((p) => (strip(p).index ? p.toNonIndexed() : p))), 1e-3);
   g.computeVertexNormals();
-  const { reach, tall } = KINDS[kind];
-  g.setAttribute('aReach', new THREE.BufferAttribute(new Float32Array(g.attributes.position.count).fill(tall ? reach : 0), 1));
+  const { reach, crownFrom, top, tall } = KINDS[kind];
+  const crown = tall ? [reach, crownFrom, top] : [0, 0, 0];
+  g.setAttribute('aCrown', new THREE.BufferAttribute(Float32Array.from({ length: g.attributes.position.count * 3 }, (_, i) => crown[i % 3]), 3));
   return g;
 }
 
@@ -349,6 +351,93 @@ export function clumpGeometry(kind) {
   return clumpShapes[kind] ? once(`${kind} clump`, () => join(kind, clumpShapes[kind]())) : null;
 }
 
+// ---------- Trees that would hide the explorer ----------
+
+const { clamp, lerp, smoothstep } = THREE.MathUtils;
+
+/**
+ * How far a tree is sunk, 0 to 1, so that the camera sees the explorer. Its foot is at x, y, z; reach,
+ * crownFrom and top are its kind's times its scale, and a reach of 0 never sinks. `me` is the point looked at.
+ */
+export function sinkShare({ x, y, z, reach, crownFrom, top }, eye, me) {
+  if (reach <= 0) return 0;
+  const [lx, ly, lz] = [me.x - eye.x, me.y - eye.y, me.z - eye.z];
+  const ground = Math.max(lx * lx + lz * lz, 1e-6);
+  const t = clamp(((x - eye.x) * lx + (z - eye.z) * lz) / ground, 0, 1);
+  const d = Math.hypot(eye.x + lx * t - x, eye.z + lz * t - z);
+  const span = reach / Math.sqrt(ground); // a steep line passes a crown at many heights
+  const h0 = eye.y + ly * clamp(t - span, 0, 1) - y;
+  const h1 = eye.y + ly * clamp(t + span, 0, 1) - y;
+  const [low, high] = [Math.min(h0, h1), Math.max(h0, h1)];
+  const apart = smoothstep(Math.hypot(lx, ly, lz), 0, 4);
+  const r = lerp(4, Math.max(4, reach + 1), smoothstep(high, crownFrom - 1, crownFrom + 1) * apart);
+  const line = (1 - smoothstep(d, r, r + 3)) * (1 - smoothstep(low, top, top + 2));
+  const near = (1 - smoothstep(Math.hypot(me.x - x, me.z - z), 4, 7)) * (1 - smoothstep(me.y - y, top, top + 2));
+  return Math.max(line, near);
+}
+
+/** sinkShare again, and treeSink, a tree's own share by its foot and scale. */
+export const SINK_GLSL = `
+attribute vec3 aCrown;
+uniform float uSinkOn;
+uniform vec3 uSinkEye;
+uniform vec3 uSinkMe;
+
+float sinkShare(vec3 foot, vec3 crown, vec3 eye, vec3 me) {
+  vec3 along = me - eye;
+  float ground = max(dot(along.xz, along.xz), 0.000001);
+  float t = clamp(dot(foot.xz - eye.xz, along.xz) / ground, 0.0, 1.0);
+  float d = length(eye.xz + along.xz * t - foot.xz);
+  float span = crown.x / sqrt(ground);
+  float h0 = eye.y + along.y * clamp(t - span, 0.0, 1.0) - foot.y;
+  float h1 = eye.y + along.y * clamp(t + span, 0.0, 1.0) - foot.y;
+  float apart = smoothstep(0.0, 4.0, length(along));
+  float r = mix(4.0, max(4.0, crown.x + 1.0), smoothstep(crown.y - 1.0, crown.y + 1.0, max(h0, h1)) * apart);
+  float line = (1.0 - smoothstep(r, r + 3.0, d)) * (1.0 - smoothstep(crown.z, crown.z + 2.0, min(h0, h1)));
+  float near = (1.0 - smoothstep(4.0, 7.0, length(me.xz - foot.xz))) * (1.0 - smoothstep(crown.z, crown.z + 2.0, me.y - foot.y));
+  return max(line, near);
+}
+
+float treeSink(vec3 foot, float size) {
+  if (uSinkOn < 0.5 || aCrown.x <= 0.0) return 0.0;
+  return sinkShare(foot, aCrown * size, uSinkEye, uSinkMe);
+}
+`;
+
+const SHRINK_GLSL = `
+#ifdef USE_INSTANCING
+  mat4 treeAt = modelMatrix * instanceMatrix;
+#else
+  mat4 treeAt = modelMatrix;
+#endif
+  transformed *= 1.0 - treeSink(treeAt[3].xyz, length(treeAt[0].xyz));
+`;
+
+// Shared by the trees' material and their shadows'
+const aim = { uSinkOn: { value: 0 }, uSinkEye: { value: new THREE.Vector3() }, uSinkMe: { value: new THREE.Vector3() } };
+
+/** Call before each frame. `eye` is the camera; where it is the explorer's own, give `me` for both. */
+export function aimTrees({ on, eye, me }) {
+  aim.uSinkOn.value = on ? 1 : 0;
+  aim.uSinkEye.value.copy(eye);
+  aim.uSinkMe.value.copy(me);
+}
+
+function sinks(material) {
+  material.onBeforeCompile = (shader) => {
+    Object.assign(shader.uniforms, aim);
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', `#include <common>${SINK_GLSL}`)
+      .replace('#include <begin_vertex>', `#include <begin_vertex>${SHRINK_GLSL}`);
+  };
+  return material;
+}
+
 export function treeMaterial() {
-  return once('material', () => new THREE.MeshStandardMaterial({ vertexColors: true, flatShading: true, roughness: 0.87 }));
+  return once('material', () => sinks(new THREE.MeshStandardMaterial({ vertexColors: true, flatShading: true, roughness: 0.87 })));
+}
+
+/** For customDepthMaterial of every mesh drawn with treeMaterial: a sunk tree casts no shadow. */
+export function treeDepthMaterial() {
+  return once('depth', () => sinks(new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking })));
 }

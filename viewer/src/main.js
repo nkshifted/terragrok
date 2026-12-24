@@ -4,6 +4,7 @@ import { blankEdgeTexture, createSkyDome, createTerrainMaterial, createWaterMate
 import { buildLakeSystem, buildRiverSystem } from './rivers.js';
 import { createGrassField } from './grass.js';
 import { buildWorldProps, updatePropsTransform } from './props.js';
+import { aimTrees } from './treeKinds.js';
 import { createVolcanoFx } from './volcanoFx.js';
 import { buildTerrainClipmapGeometry } from './clipmap.js';
 import { createTileStreamController, farTilesNow } from './tileStream.js';
@@ -3798,12 +3799,22 @@ function animate() {
   // isometric view) several tiles from home never leaves it and shows black space instead.
   skyDome.position.copy(camera.position);
 
+  explorerChest.set(player.pos.x, player.pos.y + 1.5, player.pos.z);
+  aimTrees({
+    on: state.camMode !== 'diorama',
+    eye: state.camMode === 'first' ? explorerChest : camera.position,
+    me: explorerChest,
+  });
+
   updateTelemetry();
   renderer.render(scene, camera);
   if (world && minimapShowing()) drawMinimap();
   if (world) updateMapLabels();
   updateScaleBar();
 }
+
+// The point of the explorer that trees must not hide
+const explorerChest = new THREE.Vector3();
 
 // ---------- Minimap (minimap.js) ----------
 const minimapSettings = loadMinimapSettings();
