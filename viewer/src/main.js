@@ -4208,6 +4208,7 @@ async function init() {
   document.getElementById('sun-slider').value = '26';
   updateSun();
   animate();
+  vehicles.preload(); // once the world is up, so as not to hold up its files
 }
 
 /** The latitude and longitude of a point of the world (the explorer's, if none is given), or

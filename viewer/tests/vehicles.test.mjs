@@ -115,3 +115,80 @@ test('several bergs against a boat that cannot get away all wait', () => {
   run(120);
   assert.ok(bergs.obstacle(vehicles.state.x, vehicles.state.z) < 0.3, `${bergs.obstacle(vehicles.state.x, vehicles.state.z)}`);
 });
+
+/** Vehicles on flat ground whose models come from `load`, and how to see what is drawn of them. */
+function garage(load) {
+  const scene = new THREE.Scene();
+  const terrain = { height: () => 5, lake: () => 0, river: () => 0, move: (x, z, nx, nz) => ({ x: nx, z: nz, blocked: false }) };
+  const loads = [];
+  const vehicles = createVehicles({ scene, terrain, loadModel: (url) => (loads.push(url), load(url)) });
+  const drawn = () => {
+    const names = new Set();
+    scene.traverseVisible((o) => o.isMesh && names.add(o.name === 'model' ? 'model' : 'stand-in'));
+    return [...names].join();
+  };
+  return { vehicles, loads, drawn, scene };
+}
+
+function fakeModel() {
+  const scene = new THREE.Group();
+  const mesh = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 2), new THREE.MeshBasicMaterial());
+  mesh.name = 'model';
+  scene.add(mesh);
+  return { scene, animations: [] };
+}
+const settled = () => new Promise((r) => setImmediate(r));
+
+test('a car or horse loaded ahead is drawn as its model from the start, every time, and loaded once', async () => {
+  const { vehicles, loads, drawn } = garage(async () => fakeModel());
+  await vehicles.preload();
+  const before = loads.length;
+  for (const kind of ['jeep', 'horse', 'jeep', 'horse']) {
+    vehicles.summon(kind, 0, 0, 0);
+    assert.equal(drawn(), 'model', kind);
+  }
+  assert.equal(loads.length, before);
+});
+
+test('letting a vehicle go keeps the loaded model for the next', async () => {
+  const gltf = fakeModel();
+  let disposed = 0;
+  gltf.scene.children[0].geometry.addEventListener('dispose', () => disposed++);
+  const { vehicles, scene } = garage(async () => gltf);
+  await vehicles.preload();
+  vehicles.summon('horse', 0, 0, 0);
+  vehicles.release();
+  assert.equal(scene.children.length, 0);
+  assert.equal(disposed, 0);
+});
+
+test('a model still loading: nothing at first, and the stand-in only if it is slow', async () => {
+  let arrive;
+  const { vehicles, drawn } = garage(() => new Promise((r) => (arrive = r)));
+  vehicles.summon('horse', 0, 0, 0);
+  assert.equal(drawn(), '');
+  for (let t = 0; t < 1; t += DT) vehicles.update(DT, STILL, t);
+  assert.equal(drawn(), '');
+  for (let t = 1; t < 2; t += DT) vehicles.update(DT, STILL, t);
+  assert.equal(drawn(), 'stand-in');
+  arrive(fakeModel());
+  await settled();
+  assert.equal(drawn(), 'model');
+});
+
+test('a model that cannot be had leaves the stand-in, and the next summon tries again', async (t) => {
+  t.mock.method(console, 'warn', () => {});
+  let works = false;
+  const { vehicles, drawn } = garage(async () => {
+    if (!works) throw new Error('offline');
+    return fakeModel();
+  });
+  vehicles.summon('horse', 0, 0, 0);
+  await settled();
+  assert.equal(drawn(), 'stand-in');
+  works = true;
+  vehicles.release();
+  vehicles.summon('horse', 0, 0, 0);
+  await settled();
+  assert.equal(drawn(), 'model');
+});

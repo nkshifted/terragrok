@@ -7,15 +7,17 @@
  *
  * Each builder returns { group, seat, animate(state, dt, t) }, front towards -Z like the
  * explorer group and in explorer scale (the character stands 3.3 units tall); `seat` is where
- * the rider's origin goes, in the vehicle's frame. The builders make a stand-in from primitives
- * that is on screen at once. MODELS then swaps in a downloaded glTF (packed by
- * experiments/pack_vehicles.py) when it has loaded; the glider and the canoe have none and are
+ * the rider's origin goes, in the vehicle's frame. The builders make a stand-in from primitives;
+ * a vehicle in MODELS is a downloaded glTF instead (packed by experiments/pack_vehicles.py). Each
+ * is loaded once, ahead of time (preload), and copied for every summon, so it is there from the
+ * first frame. The stand-in shows only if the model fails or is slow to load; the glider and the canoe have none and are
  * simply what their builders make, as are the open jeep, the inner tube and the air mattress
  * (skins whose MODELS entry has `build` and no `url`). A builder may also set `rider`, the
  * pose to ride in, in place of the vehicle's.
  */
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { clone as cloneModel } from 'three/addons/utils/SkeletonUtils.js';
 import { VEHICLES, createVehicleState, findNearby, pushBoat, shoveBoat, regroundVehicle, stepDownSpot, stepVehicle, summonSpot } from './vehiclePhysics.js';
 
 const mat = (color, extra = {}) => new THREE.MeshStandardMaterial({ color, roughness: 0.82, flatShading: true, ...extra });
@@ -338,7 +340,7 @@ const MODELS = {
   ],
   // Several skins too: J while driving switches to the next. The Kenney ones have closed cabs,
   // so the driver is inside and not drawn; they keep the kit's sizes relative to the SUV (whose
-  // 2.70 is 8.0 here). The open jeep is built here (it is also every car's loading stand-in).
+  // 2.70 is 8.0 here). The open jeep is built here (it is also every car's stand-in).
   jeep: [
     { label: 'SUV', url: '/vehicles/car/suv.glb', fit: { length: 8.0 }, yaw: Math.PI, y: 0, seat: [0, 1.0, 0], hideRider: true, wheels: CAR_WHEELS },
     { label: 'Jeep', build: buildJeep },
@@ -362,16 +364,33 @@ const skinIndex = {};
 const skinOf = (kind) => MODELS[kind]?.[(skinIndex[kind] || 0) % MODELS[kind].length];
 const loader = new GLTFLoader();
 
-/** Replace a stand-in's meshes with its downloaded model. Resolves false if there is none. */
-async function upgradeModel(model, kind, spec, stillWanted) {
-  if (!spec?.url) return false;
-  const gltf = await loader.loadAsync(spec.url);
-  if (!stillWanted()) {
-    disposeTree(gltf.scene);
-    return false;
-  }
-  fitModel(model, kind, spec, gltf);
-  return true;
+// How long a summoned vehicle may stay undrawn while its model loads, before its stand-in shows
+const STAND_IN_AFTER = 1.5;
+
+/** The downloaded models, each loaded once and kept. */
+function createModelStore(load) {
+  const loading = new Map();
+  const loaded = new Map();
+  return {
+    /** Resolves when the model is in; rejects if it cannot be had, and then the next call tries again. */
+    fetch(url) {
+      if (!loading.has(url)) {
+        const got = load(url).then((gltf) => void loaded.set(url, gltf));
+        got.catch(() => loading.delete(url));
+        loading.set(url, got);
+      }
+      return loading.get(url);
+    },
+    has: (url) => loaded.has(url),
+    /** A copy to put on screen, or null while it is not in. It shares the kept one's geometry and materials. */
+    copy(url) {
+      const gltf = loaded.get(url);
+      if (!gltf) return null;
+      const scene = cloneModel(gltf.scene);
+      scene.userData.shared = true;
+      return { scene, animations: gltf.animations };
+    },
+  };
 }
 
 /** Put a loaded model (`gltf`, for skin `spec`) in place of a stand-in's meshes. */
@@ -388,6 +407,8 @@ function fitModel(model, kind, spec, gltf) {
     if (o.isSkinnedMesh) o.frustumCulled = false; // bounds are the bind pose's
   });
   for (const part of model.group.children) part.visible = false;
+  model.group.visible = true;
+  model.standInAfter = 0;
   model.group.add(root);
   model.seat.set(...spec.seat);
   model.hideRider = Boolean(spec.hideRider);
@@ -481,15 +502,18 @@ function fitModel(model, kind, spec, gltf) {
   }
 }
 
-function disposeTree(root) {
-  root.traverse((o) => {
-    if (!o.isMesh) return;
-    o.geometry.dispose();
-    for (const m of [].concat(o.material)) {
+/** Free what a vehicle holds on the graphics card, but not what its model shares with the kept one. */
+function disposeTree(root, shared = false) {
+  shared ||= Boolean(root.userData.shared);
+  if (root.isSkinnedMesh) root.skeleton.dispose(); // each copy has its own
+  if (root.isMesh && !shared) {
+    root.geometry.dispose();
+    for (const m of [].concat(root.material)) {
       m.map?.dispose();
       m.dispose();
     }
-  });
+  }
+  for (const child of root.children) disposeTree(child, shared);
 }
 const MOUNT_RANGE = 14;
 
@@ -500,8 +524,10 @@ const MOUNT_RANGE = 14;
  * @param {(x: number, z: number) => object} [opts.swell]  what a calving's swell does to the water
  *        there, from vehiclePhysics.js's seaSwell: boats ride on it, and are nudged along
  * @param {ReturnType<typeof import('./icebergs.js').createBergField>} [opts.bergs]  they push boats
+ * @param {(url: string) => Promise<object>} [opts.loadModel]  loads a glTF
  */
-export function createVehicles({ scene, terrain, swell, bergs }) {
+export function createVehicles({ scene, terrain, swell, bergs, loadModel = (url) => loader.loadAsync(url) }) {
+  const models = createModelStore(loadModel);
   let model = null;
   let state = null;
   let riding = false;
@@ -554,12 +580,10 @@ export function createVehicles({ scene, terrain, swell, bergs }) {
   function swapSkin(kind) {
     const spec = skinOf(kind);
     const token = ++swapToken;
-    const finish = (gltf) => {
-      if (token !== swapToken || !riding || state?.kind !== kind) {
-        if (gltf) disposeTree(gltf.scene);
-        return;
-      }
+    const finish = () => {
+      if (token !== swapToken || !riding || state?.kind !== kind) return;
       const built = (spec.build || BUILDERS[kind])();
+      const gltf = spec.url && models.copy(spec.url);
       if (gltf) fitModel(built, kind, spec, gltf);
       scene.remove(model.group);
       disposeTree(model.group);
@@ -567,11 +591,42 @@ export function createVehicles({ scene, terrain, swell, bergs }) {
       scene.add(model.group);
       pose();
     };
-    if (!spec.url) return finish(null);
-    loader.loadAsync(spec.url).then(finish, (err) => {
+    if (!spec.url || models.has(spec.url)) return finish();
+    models.fetch(spec.url).then(finish, (err) => {
       console.warn(`[vehicles] ${kind} model failed to load, using the stand-in:`, err.message);
-      finish(null);
+      finish();
     });
+  }
+
+  /** Give a vehicle just built its model: now if it is loaded, else when it is. */
+  function dress(built, kind, spec) {
+    if (!spec?.url) return;
+    const gltf = models.copy(spec.url);
+    if (gltf) {
+      fitModel(built, kind, spec, gltf);
+      return;
+    }
+    // Nothing for a moment, not a stand-in that is about to change
+    built.group.visible = false;
+    built.standInAfter = STAND_IN_AFTER;
+    models.fetch(spec.url).then(
+      () => {
+        if (model !== built) return;
+        fitModel(built, kind, spec, models.copy(spec.url));
+        pose();
+      },
+      (err) => {
+        console.warn(`[vehicles] ${kind} model failed to load, keeping the stand-in:`, err.message);
+        built.group.visible = true;
+      }
+    );
+  }
+
+  /** Show the stand-in of a vehicle whose model is slow to come. */
+  function waitForModel(dt) {
+    if (!(model.standInAfter > 0)) return;
+    model.standInAfter -= dt;
+    if (model.standInAfter <= 0) model.group.visible = true;
   }
 
   function release() {
@@ -613,6 +668,15 @@ export function createVehicles({ scene, terrain, swell, bergs }) {
     },
     release,
 
+    /** Load ahead what each kind of vehicle looks like when it is next summoned. */
+    async preload() {
+      for (const kind of Object.keys(MODELS)) {
+        const { url } = skinOf(kind);
+        // One that fails is tried again when it is summoned
+        if (url) await models.fetch(url).catch(() => {});
+      }
+    },
+
     /** Bring a vehicle to the player and put them on it. */
     summon(kind, x, z, heading) {
       const skins = MODELS[kind] || [];
@@ -628,13 +692,11 @@ export function createVehicles({ scene, terrain, swell, bergs }) {
         release();
         state = createVehicleState(kind, spot.x, spot.z, spot.heading ?? heading, terrain);
         state.steer = 0;
-        // A new vehicle comes at once: its stand-in until its model has downloaded
-        const built = (spec?.build || BUILDERS[kind])();
-        model = built;
+        model = (spec?.build || BUILDERS[kind])();
+        dress(model, kind, spec);
         scene.add(model.group);
         riding = true;
         pose();
-        upgradeModel(built, kind, spec, () => model === built).catch((err) => console.warn(`[vehicles] ${kind} model failed to load, keeping the stand-in:`, err.message));
       }
       return { ok: true, label: skinOf(kind)?.label || VEHICLES[kind].label, swapped: swap, skins: skins.length };
     },
@@ -683,6 +745,7 @@ export function createVehicles({ scene, terrain, swell, bergs }) {
      */
     update(dt, input, t) {
       if (!state) return null;
+      waitForModel(dt);
       if (!riding) {
         meetBergs(dt);
         pose(t, dt, rideSwell(dt)); // a parked boat keeps bobbing
