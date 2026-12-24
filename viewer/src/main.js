@@ -1572,6 +1572,13 @@ function refreshVolcanoFx() {
   volcanoFx.set(list);
 }
 
+/** Frees a tile's instances of trees and rocks. Their shapes and materials are shared by all tiles. */
+function disposeProps(group) {
+  group.traverse((o) => {
+    if (o.isInstancedMesh) o.dispose();
+  });
+}
+
 function disposeDecor(d) {
   if (d.river) {
     scene.remove(d.river.mesh);
@@ -1585,10 +1592,7 @@ function disposeDecor(d) {
   }
   if (d.props) {
     scene.remove(d.props);
-    d.props.traverse((o) => {
-      if (o.geometry) o.geometry.dispose();
-      if (o.material) o.material.dispose();
-    });
+    disposeProps(d.props);
   }
 }
 
@@ -1774,6 +1778,7 @@ function dressFarTiles() {
         climate: e.climate,
         rock: e.rock,
         ice: e.ice,
+        look: e.look,
       },
       state.vScale,
       { originX: ox, originZ: oz, seed: (4242 + e.qi * 7919 + e.qj * 104729) >>> 0, density: 0.3 }
@@ -1879,6 +1884,7 @@ function rebuildTileDecor(win) {
         climate: e.slot.climate,
         rock: e.slot.rock,
         ice: e.slot.ice,
+        look: e.slot.look,
       },
       state.vScale,
       { originX: ox, originZ: oz, surfaceAt: surface, seed: (4242 + e.qi * 7919 + e.qj * 104729) >>> 0 }
@@ -2111,10 +2117,7 @@ function disposeWorldScene() {
   }
   if (propsGroup) {
     scene.remove(propsGroup);
-    propsGroup.traverse((o) => {
-      if (o.geometry) o.geometry.dispose();
-      if (o.material) o.material.dispose();
-    });
+    disposeProps(propsGroup);
     propsGroup = null;
   }
   if (heightFloatTex) {

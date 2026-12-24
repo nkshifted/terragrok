@@ -48,12 +48,24 @@ test("a far tile's ground and trees have its ice", () => {
   const props = objectsGivenTo('buildWorldProps', source('dressFarTiles'));
   assert.equal(props.length, 1);
   assert.match(props[0], /\bice: e\.ice,/);
+  assert.match(props[0], /\blook: e\.look,/);
 });
 
-test("the trees near the player have their tile's ice", () => {
+test("the trees near the player have their tile's ice and look", () => {
   const props = objectsGivenTo('buildWorldProps', main).filter((given) => given.includes('e.slot.'));
   assert.equal(props.length, 1);
   assert.match(props[0], /\bice: e\.slot\.ice,/);
+  assert.match(props[0], /\blook: e\.slot\.look,/);
+});
+
+test('trees and rocks give back their instances, not the shapes and materials that all tiles share', () => {
+  const dispose = new Function(`${source('disposeProps')}; return disposeProps;`)();
+  const freed = [];
+  const shared = { dispose: () => freed.push('shared') };
+  const mesh = { isInstancedMesh: true, geometry: shared, material: shared, dispose: () => freed.push('mesh') };
+  dispose({ traverse: (f) => [{}, mesh, mesh].forEach(f) });
+  assert.deepEqual(freed, ['mesh', 'mesh']);
+  assert.match(source('disposeWorldScene'), /\bdisposeProps\(propsGroup\);/);
 });
 
 test("the home tile's ice is read, drawn, and given to the props and the stream", () => {
@@ -157,7 +169,7 @@ test('the decor a rebuild leaves out is built in the frames after it', () => {
 /** main.js's own far and window decor, with stand-ins for what draws. A lake and trees are {of, gone}. */
 function decorOfMain() {
   const any = () => new Proxy(function () {}, { get: (_, k) => (k === Symbol.toPrimitive ? () => 0 : any()), apply: any, construct: any, set: () => true });
-  const names = ['disposeDecor', 'disposeFar', 'undressedFar', 'rebuildFarTiles', 'rebuildTileDecor'];
+  const names = ['disposeProps', 'disposeDecor', 'disposeFar', 'undressedFar', 'rebuildFarTiles', 'rebuildTileDecor'];
   return new Function('any', 'decorSignature', 'nearestFirst', 'buildWithin', 'farTilesNow', `
     const THREE = any(), scene = any(), renderer = any(), world = { meta: { worldSpan: 10 } }, state = { vScale: 1 };
     const DECOR_MS = 1e9, atlas = { front: null }, tileDecor = new Map(), farDecor = new Map(), far = new Map(), near = new Map();

@@ -1,0 +1,349 @@
+// The shapes of the trees and low plants. Each is made once, in vertex colours, for one shared material:
+// props.js and the ring of close plants draw them as instances, tinted a little. Units are the world's
+// (the explorer is 1.8 tall), a tree's foot at y = 0.
+import * as THREE from 'three';
+import { mergeGeometries, mergeVertices } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+
+/** height; reach, the crown's radius; tall, true for a tree and false for a low plant. */
+export const KINDS = {
+  pine: { height: 8, reach: 2.2, tall: true },
+  broadleaf: { height: 6, reach: 2.7, tall: true },
+  jungleTall: { height: 17, reach: 6.8, tall: true },
+  palm: { height: 8, reach: 5, tall: true },
+  acacia: { height: 7, reach: 4.7, tall: true },
+  olive: { height: 5, reach: 2.7, tall: true },
+  cypress: { height: 9, reach: 0.9, tall: true },
+  spruce: { height: 10, reach: 2, tall: true },
+  birch: { height: 8, reach: 2, tall: true },
+  giant: { height: 32, reach: 4.4, tall: true },
+  cactus: { height: 4.5, reach: 1.4, tall: true },
+  scrub: { height: 1, reach: 0.7, tall: false },
+  shrub: { height: 0.6, reach: 0.9, tall: false },
+  fern: { height: 0.8, reach: 1.1, tall: false },
+  bigLeaf: { height: 1.6, reach: 1.6, tall: false },
+  stone: { height: 0.5, reach: 0.8, tall: false },
+};
+
+/** The crown colours in the shapes of the two kinds whose instances get a colour of their own. */
+export const CROWN = { pine: '#2d6235', broadleaf: '#477f34' };
+
+const BARK = '#563c28';
+const TAU = Math.PI * 2;
+
+// 0..1, the same for the same number
+const noise = (i) => {
+  const s = Math.sin(i * 12.9898 + 4.1) * 43758.5453;
+  return s - Math.floor(s);
+};
+
+/** Triangles from corners, each corner [x, y, z, colour]. */
+function mesh(corners) {
+  const g = new THREE.BufferGeometry();
+  const color = new THREE.Color();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(corners.flatMap(([x, y, z]) => [x, y, z]), 3));
+  g.setAttribute('color', new THREE.Float32BufferAttribute(corners.flatMap(([, , , c]) => color.set(c).toArray()), 3));
+  return g;
+}
+
+/**
+ * A skin over level rings, lowest first: [y, radius, colour, x, z]. A ring of radius 0 is a point, which
+ * closes that end. `wobble` moves each corner by up to that part of its radius; `rib` draws every second one in.
+ */
+function loft(rings, sides, { wobble = 0, seed = 0, rib = 0, x = 0, y = 0, z = 0, size = 1 } = {}) {
+  const at = rings.map(([ry, r, colour, rx = 0, rz = 0], k) =>
+    Array.from({ length: sides }, (_, i) => {
+      const n = seed + k * 31 + i * 7;
+      const a = ((i + (r ? wobble * (noise(n) - 0.5) : 0)) / sides) * TAU + seed;
+      const reach = r * (1 + wobble * (2 * noise(n + 3) - 1)) * (i % 2 ? 1 - rib : 1);
+      const lift = r && k ? wobble * r * 0.5 * (2 * noise(n + 5) - 1) : 0;
+      return [x + size * (rx + Math.cos(a) * reach), y + size * (ry + lift), z + size * (rz + Math.sin(a) * reach), colour];
+    })
+  );
+  const out = [];
+  for (let k = 0; k + 1 < rings.length; k++) {
+    for (let i = 0; i < sides; i++) {
+      const j = (i + 1) % sides;
+      const [a, b, c, d] = [at[k][i], at[k][j], at[k + 1][i], at[k + 1][j]];
+      if (rings[k + 1][1]) out.push(a, c, d);
+      if (rings[k][1]) out.push(a, d, b);
+    }
+  }
+  return mesh(out);
+}
+
+/** A tapering branch from one point to another, open at both ends. */
+function branch(from, to, r0, r1, sides, colour) {
+  const [a, b] = [new THREE.Vector3(...from), new THREE.Vector3(...to)];
+  const along = b.clone().sub(a);
+  const g = new THREE.CylinderGeometry(r1, r0, along.length(), sides, 1, true);
+  g.applyQuaternion(new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), along.normalize()));
+  g.translate(...a.add(b).multiplyScalar(0.5).toArray());
+  return paint(g, colour);
+}
+
+/** A cap of leaves, flat below and domed above; its centre at the height of its rim. */
+function dome(r, up, down, sides, [low, rim, top], opts) {
+  return loft([[-down, 0, low], [0, r, rim], [up * 0.72, r * 0.66, top], [up, 0, top]], sides, { wobble: 0.16, ...opts });
+}
+
+/** A rough ball of 20 triangles, or 80 with detail 1. */
+function ball(r, squash, [low, top], { x = 0, y = 0, z = 0, seed = 0, wobble = 0.12, detail = 0 } = {}) {
+  const g = mergeVertices(strip(new THREE.IcosahedronGeometry(r, detail)));
+  g.rotateX(0.55).rotateY(seed);
+  const p = g.attributes.position;
+  const [c0, c1, c] = [new THREE.Color(low), new THREE.Color(top), new THREE.Color()];
+  const colours = new Float32Array(p.count * 3);
+  for (let i = 0; i < p.count; i++) {
+    const j = 1 + wobble * (2 * noise(seed + i * 3) - 1);
+    c.lerpColors(c0, c1, 0.5 + (0.5 * p.getY(i)) / r).toArray(colours, i * 3);
+    p.setXYZ(i, x + p.getX(i) * j, y + p.getY(i) * j * squash, z + p.getZ(i) * j);
+  }
+  g.setAttribute('color', new THREE.BufferAttribute(colours, 3));
+  return g;
+}
+
+/** Leaves about a point: each rises to its middle, bends and hangs to its tip, with a raised rib. */
+function leaves(count, { x = 0, y = 0, z = 0, length, width, rise, drop, under = true, seed = 0 }, [dark, light]) {
+  const out = [];
+  for (let i = 0; i < count; i++) {
+    const a = ((i + 0.35 * (noise(seed + i) - 0.5)) / count) * TAU + seed;
+    const l = length * (0.88 + 0.24 * noise(seed + i + 40));
+    const [c, s] = [Math.cos(a), Math.sin(a)];
+    const point = (out_, up, side, colour) => [x + c * out_ * l - s * side, y + up, z + s * out_ * l + c * side, colour];
+    const foot = point(0, 0, 0, dark);
+    const left = point(0.5, rise - width * 0.35, width / 2, light);
+    const right = point(0.5, rise - width * 0.35, -width / 2, light);
+    const rib = point(0.55, rise, 0, light);
+    const tip = point(1, rise - drop * (0.85 + 0.3 * noise(seed + i + 80)), 0, light);
+    out.push(foot, left, rib, foot, rib, right, left, tip, rib, rib, tip, right);
+    if (under) out.push(foot, right, left, left, right, tip);
+  }
+  return mesh(out);
+}
+
+function paint(g, colour) {
+  const c = new THREE.Color(colour);
+  const n = g.attributes.position.count;
+  g.setAttribute('color', new THREE.BufferAttribute(Float32Array.from({ length: n * 3 }, (_, i) => c.toArray()[i % 3]), 3));
+  return g;
+}
+
+function strip(g) {
+  g.deleteAttribute('uv');
+  g.deleteAttribute('normal');
+  return g;
+}
+
+/** One geometry of all the parts, each corner stored once: the material shades by face. */
+function join(parts) {
+  const g = mergeVertices(mergeGeometries(parts.map((p) => (strip(p).index ? p.toNonIndexed() : p))), 1e-3);
+  g.computeVertexNormals();
+  return g;
+}
+
+const SPRUCE = ['#28523d', '#386a4a'];
+const GIANT = ['#2d5a38', '#47804e'];
+const whorl = (y, r, h, sides, [low, top], opts) => loft([[y + h * 0.06, 0, low], [y, r, low], [y + h, 0, top]], sides, { wobble: 0.18, ...opts });
+
+const shapes = {
+  // As they always were
+  pine() {
+    const tier = (r, h, y, light) => paint(new THREE.ConeGeometry(r, h, 7).translate(0, y, 0), new THREE.Color(CROWN.pine).multiplyScalar(light));
+    const trunk = paint(new THREE.CylinderGeometry(0.18, 0.4, 3, 6, 1, true).translate(0, 1.5, 0), BARK);
+    return [trunk, tier(2.2, 3.4, 3.3, 1), tier(1.7, 3.1, 5.1, 1.08), tier(1.1, 2.6, 6.7, 1.16)];
+  },
+  broadleaf() {
+    const crown = new THREE.IcosahedronGeometry(2.4, 1);
+    const p = crown.attributes.position;
+    for (let i = 0; i < p.count; i++) {
+      const [x, y, z] = [p.getX(i), p.getY(i), p.getZ(i)];
+      const j = 1.0 + 0.14 * Math.sin(x * 2.1 + z * 1.7);
+      p.setXYZ(i, x * j, y * 0.78 * j + 4.4, z * j);
+    }
+    const trunk = paint(new THREE.CylinderGeometry(0.22, 0.45, 3.2, 6, 1, true).translate(0, 1.6, 0), BARK);
+    return [trunk, paint(crown, CROWN.broadleaf)];
+  },
+  jungleTall() {
+    const green = ['#33602a', '#35702a', '#549238'];
+    return [
+      loft([[0, 0.95, '#6f5d49'], [1.6, 0.42, '#8a7862'], [13, 0.3, '#9a8a72', 0.3]], 5),
+      dome(5.4, 3.6, 0.9, 7, green, { x: -0.4, y: 13.4, seed: 1 }),
+      dome(2.9, 2.1, 0.6, 5, green, { x: 3.2, y: 11.2, z: 1.4, seed: 4 }),
+    ];
+  },
+  palm() {
+    return [
+      loft([[0, 0.34, '#6b5540'], [3.4, 0.22, '#8a7053', 0.35], [7.1, 0.17, '#97805f', 1.2]], 4),
+      leaves(7, { x: 1.2, y: 7.05, length: 3.6, width: 1.15, rise: 0.85, drop: 2.3, seed: 0.4 }, ['#3d6f28', '#6ba03f']),
+    ];
+  },
+  acacia() {
+    const green = ['#6b7836', '#76853c', '#8f9c4a'];
+    const wood = '#64503a';
+    return [
+      loft([[0, 0.42, wood], [2.2, 0.26, wood, 0.15]], 4),
+      branch([0.15, 2.1, 0], [-1.9, 5.9, 0.5], 0.2, 0.1, 3, wood),
+      branch([0.15, 2.1, 0], [2.2, 5.4, -0.5], 0.2, 0.1, 3, wood),
+      dome(3.4, 1.1, 0.3, 7, green, { x: -1.1, y: 5.9, z: 0.4, seed: 2 }),
+      dome(2.3, 0.8, 0.25, 5, green, { x: 2.2, y: 5.25, z: -0.7, seed: 5 }),
+    ];
+  },
+  olive() {
+    const green = ['#59683f', '#94a072'];
+    return [
+      loft([[0, 0.5, '#5f5344'], [2.2, 0.28, '#75685a', 0.2]], 5),
+      ball(1.75, 0.85, green, { x: -0.35, y: 3.5, seed: 1 }),
+      ball(1.35, 0.85, green, { x: 1.25, y: 2.9, z: 0.5, seed: 2 }),
+      ball(1.2, 0.85, green, { x: 0.2, y: 3.8, z: -1.1, seed: 3 }),
+    ];
+  },
+  cypress() {
+    return [
+      loft([[0, 0.2, BARK], [1, 0.16, BARK]], 3),
+      loft([[0.55, 0, '#29492d'], [1.7, 0.78, '#2b4f30'], [4.6, 0.72, '#335e36'], [9, 0, '#437243']], 5, { wobble: 0.08, seed: 1 }),
+    ];
+  },
+  spruce() {
+    return [
+      loft([[0, 0.3, '#4a3626'], [2, 0.22, '#4a3626']], 4),
+      whorl(1.3, 1.75, 3.6, 7, SPRUCE, { seed: 1 }),
+      whorl(3.4, 1.4, 3.2, 7, SPRUCE, { seed: 2 }),
+      whorl(5.4, 1.05, 2.8, 7, SPRUCE, { seed: 3 }),
+      whorl(7.2, 0.7, 2.8, 7, SPRUCE, { seed: 4 }),
+    ];
+  },
+  birch() {
+    const white = '#e9e5da';
+    const dark = '#4a4540';
+    return [
+      loft([[0, 0.24, dark], [0.5, 0.2, white], [2.6, 0.17, white], [5.6, 0.1, white, 0.15]], 4),
+      ball(1.5, 1.25, ['#7a9a3f', '#a6c25c'], { x: 0.1, y: 6.1, seed: 1 }),
+      ball(1.15, 1.1, ['#7a9a3f', '#9cba55'], { x: 0.75, y: 4.6, z: 0.3, seed: 2 }),
+    ];
+  },
+  giant() {
+    const red = '#985233';
+    return [
+      loft([[0, 1.5, '#79402a'], [2.6, 0.8, red], [20, 0.5, '#a86341']], 6),
+      whorl(13.5, 3.9, 5.5, 6, GIANT, { seed: 1 }),
+      whorl(16.8, 3.7, 5.5, 6, GIANT, { seed: 2 }),
+      whorl(20, 3.1, 5.4, 6, GIANT, { seed: 3 }),
+      whorl(23.2, 2.4, 5, 6, GIANT, { seed: 4 }),
+      whorl(26.3, 1.6, 5.7, 6, GIANT, { seed: 5 }),
+    ];
+  },
+  cactus() {
+    const green = '#55804a';
+    const pale = '#6f9a5c';
+    const arm = (side, y, up, z) => [
+      branch([side * 0.25, y, z / 3], [side * 1.15, y + 0.15, z], 0.24, 0.24, 4, green),
+      loft([[y - 0.05, 0.27, green], [y + up, 0.24, pale], [y + up + 0.25, 0, pale]], 4, { x: side * 1.15, z }),
+    ];
+    return [loft([[0, 0.46, '#4a7040'], [4.1, 0.46, pale], [4.5, 0, pale]], 10, { rib: 0.3 }), ...arm(1, 1.7, 1.5, 0.15), ...arm(-1, 2.2, 1.2, -0.15)];
+  },
+  scrub() {
+    // Thin dry tufts leaning out of one root
+    return Array.from({ length: 13 }, (_, i) => {
+      const a = i * 2.4;
+      const out = i ? 0.2 + 0.5 * noise(i) : 0;
+      const h = i ? 0.5 + 0.4 * noise(i + 9) : 1;
+      const [x, z] = [Math.cos(a) * out, Math.sin(a) * out];
+      return loft([[-0.05, 0.17, '#6f6540', x * 0.4, z * 0.4], [h, 0, i % 3 ? '#a89d68' : '#8f8a58', x, z]], 3, { seed: i });
+    });
+  },
+  shrub() {
+    const mound = (r, h, x, z, seed, low, top) => loft([[-0.05, r, low], [h * 0.65, r * 0.75, low], [h, 0, top]], 4, { x, z, seed, wobble: 0.2 });
+    return [
+      mound(0.5, 0.6, 0, 0, 1, '#6a5030', '#8d6a3a'),
+      mound(0.38, 0.42, 0.45, 0.2, 2, '#5f5f34', '#83803f'),
+      mound(0.34, 0.36, -0.35, 0.36, 3, '#743f28', '#9a5630'),
+    ];
+  },
+  fern() {
+    return [leaves(6, { y: 0, length: 1.05, width: 0.42, rise: 0.74, drop: 0.5 }, ['#2f5f28', '#5f9a43'])];
+  },
+  bigLeaf() {
+    return [
+      leaves(4, { y: 0, length: 1.45, width: 0.85, rise: 1.0, drop: 0.5 }, ['#1d4a20', '#3c7d34']),
+      leaves(2, { y: 0, length: 0.8, width: 0.6, rise: 1.6, drop: 0.35, seed: 0.9 }, ['#255626', '#4f9440']),
+    ];
+  },
+  stone() {
+    const grey = ['#6f6b62', '#a09b8e'];
+    return [
+      ball(0.5, 0.6, grey, { x: -0.1, y: 0.17, seed: 1, wobble: 0.2 }),
+      ball(0.27, 0.7, grey, { x: 0.5, y: 0.08, z: 0.2, seed: 2, wobble: 0.2 }),
+    ];
+  },
+};
+
+// Where the trees of a clump stand, as a part of its spread, and how tall each is
+const STANDS = [[0.12, 0.62, 1], [-0.78, -0.1, 0.88], [0.62, -0.52, 0.94], [-0.2, -0.85, 0.8]];
+const FOOT = -3; // a clump's trunks go this deep, for the slope under them
+
+/** `count` trees of a dense kind about one place, as the isometric view shows it: tree(x, z, size, i). */
+function clump(count, spread, tree) {
+  return STANDS.slice(0, count).flatMap(([x, z, size], i) => tree(x * spread, z * spread, size, i));
+}
+
+const clumpShapes = {
+  pine: () =>
+    clump(4, 4.2, (x, z, size, seed) => [
+      loft([[FOOT, 0.35, BARK], [3, 0.3, BARK]], 3, { x, z }),
+      whorl(1.8, 2.1, 3.9, 5, [CROWN.pine, '#33693b'], { x, z, size, seed }),
+      whorl(4.2, 1.5, 3.8, 5, ['#30673a', '#397142'], { x, z, size, seed: seed + 9 }),
+    ]),
+  broadleaf: () =>
+    clump(4, 4.6, (x, z, size, seed) => [
+      loft([[FOOT, 0.4, BARK], [3.2, 0.3, BARK]], 3, { x, z }),
+      ball(2.5 * size, 0.8, ['#3f7430', '#4f8a38'], { x, y: 4.3 * size, z, seed }),
+    ]),
+  jungleTall: () =>
+    clump(4, 8.5, (x, z, size, seed) => [
+      loft([[FOOT, 0.6, '#7d6b56'], [13 * size, 0.35, '#94846d']], 3, { x, z }),
+      dome(5.2 * size, 3.6, 0.9, 5, seed % 2 ? ['#33602a', '#2f6526', '#4b8632'] : ['#33602a', '#38742c', '#5a973c'], { x, y: 13.4 * size, z, seed }),
+    ]),
+  palm: () =>
+    clump(3, 4.5, (x, z, size, seed) => [
+      loft([[FOOT, 0.32, '#6b5540'], [7.1 * size, 0.18, '#97805f', x * 0.15, z * 0.15]], 3, { x, z }),
+      leaves(7, { x: x * 1.15, y: 7.05 * size, z: z * 1.15, length: 3.6, width: 1.3, rise: 0.85, drop: 2.3, seed, under: false }, ['#3d6f28', '#6ba03f']),
+    ]),
+  spruce: () =>
+    clump(4, 3.8, (x, z, size, seed) => [
+      loft([[FOOT, 0.3, '#4a3626'], [2, 0.25, '#4a3626']], 3, { x, z }),
+      whorl(1.3, 1.75, 5.2, 5, SPRUCE, { x, z, size, seed }),
+      whorl(4.7, 1.2, 5.3, 5, SPRUCE, { x, z, size, seed: seed + 9 }),
+    ]),
+  birch: () =>
+    clump(4, 3.8, (x, z, size, seed) => [
+      loft([[FOOT, 0.24, '#d8d3c6'], [5.6 * size, 0.14, '#e9e5da']], 3, { x, z }),
+      ball(1.65 * size, 1.3, ['#7a9a3f', '#a6c25c'], { x, y: 5.8 * size, z, seed }),
+    ]),
+  giant: () =>
+    clump(3, 6, (x, z, size, seed) => [
+      loft([[FOOT, 1.3, '#864730'], [17, 0.7, '#a05a39']], 3, { x, z }),
+      whorl(14.5, 4, 7.5, 5, GIANT, { x, z, size, seed }),
+      whorl(19.5, 3.2, 7, 5, GIANT, { x, z, size, seed: seed + 9 }),
+      whorl(24.5, 2.2, 7.5, 5, GIANT, { x, z, size, seed: seed + 18 }),
+    ]),
+};
+
+const made = new Map();
+function once(name, make) {
+  if (!made.has(name)) made.set(name, make());
+  return made.get(name);
+}
+
+/** A kind's shape. Shared: never dispose of it, nor of clumpGeometry's or treeMaterial's. */
+export function kindGeometry(kind) {
+  return once(kind, () => join(shapes[kind]()));
+}
+
+/** Several trees of a kind in one shape, for the isometric view; null for a kind that never grows dense. */
+export function clumpGeometry(kind) {
+  return clumpShapes[kind] ? once(`${kind} clump`, () => join(clumpShapes[kind]())) : null;
+}
+
+export function treeMaterial() {
+  return once('material', () => new THREE.MeshStandardMaterial({ vertexColors: true, flatShading: true, roughness: 0.87 }));
+}

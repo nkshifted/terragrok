@@ -325,6 +325,45 @@ export function lookShift(x, z, tileSpan) {
   return [dx * reach, dz * reach];
 }
 
+const READER_BLOCK = 8; // cells
+const MIXED = 255;
+
+/**
+ * A quick way to read many places of one tile: gives (x, z), measured from the tile's middle, to the
+ * code that counts there, shift included. The noise is only worked out near a border.
+ */
+export function lookReader(layer, tileSpan) {
+  const { data, n } = layer;
+  if (n === 1) return () => data[0];
+  const across = Math.ceil(n / READER_BLOCK);
+  const reach = Math.ceil((SHIFT_MAX * n) / tileSpan);
+  // For each block of cells, the one code within a shift's reach of it, or MIXED
+  const only = new Uint8Array(across * across);
+  for (let b = 0; b < only.length; b++) {
+    const r0 = Math.floor(b / across) * READER_BLOCK;
+    const c0 = (b % across) * READER_BLOCK;
+    const r1 = Math.min(n, r0 + READER_BLOCK + reach);
+    const c1 = Math.min(n, c0 + READER_BLOCK + reach);
+    let code = data[r0 * n + c0];
+    for (let r = Math.max(0, r0 - reach); r < r1 && code !== MIXED; r++) {
+      for (let c = Math.max(0, c0 - reach); c < c1; c++) {
+        if (data[r * n + c] !== code) {
+          code = MIXED;
+          break;
+        }
+      }
+    }
+    only[b] = code;
+  }
+  const cell = (w) => Math.max(0, Math.min(n - 1, Math.floor((w / tileSpan + 0.5) * n)));
+  return (x, z) => {
+    const code = only[((cell(z) / READER_BLOCK) | 0) * across + ((cell(x) / READER_BLOCK) | 0)];
+    if (code !== MIXED) return code;
+    const [dx, dz] = lookShift(x, z, tileSpan);
+    return data[cell(z + dz) * n + cell(x + dx)];
+  };
+}
+
 /**
  * lookShift() in GLSL, and how to read the look layer's texture. The including shader must already
  * declare `float vnoise(vec2)`, `sampler2D uLook`, and `float uTileSpan` and `uWorldSpan`, the widths of

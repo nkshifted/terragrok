@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import {
-  LOOK, LOOKS, LOOK_N, LOOK_GLSL, fbm3, lookByClimate, lookCodeAt, lookPaletteData, lookShift, oneCellLook, seasonOf, tileLook, vnoise,
+  LOOK, LOOKS, LOOK_N, LOOK_GLSL, fbm3, lookByClimate, lookCodeAt, lookPaletteData, lookReader, lookShift, oneCellLook, seasonOf, tileLook, vnoise,
 } from '../src/landLooks.js';
 import { vectorFunctions } from './glslToJs.mjs';
 
@@ -218,4 +218,22 @@ test('the shaders read the cell that lookCodeAt does, from a texture whose rows 
     assert.equal(glsl.lookCodeOf(glsl.lookCell(uv)), lookCodeAt(layer, (px + dx) / SPAN + 0.5, (pz + dz) / SPAN + 0.5), `${x}, ${z}`);
   }
   assert.deepEqual(glsl.lookCell([1, -0.1]), [n - 1, 0]);
+});
+
+test('the reader for many places gives the code at the shifted place', () => {
+  const n = 256;
+  // Regions some 20 cells wide, a few single cells and a whole quiet half
+  const data = Uint8Array.from({ length: n * n }, (_, i) => {
+    const [r, c] = [Math.floor(i / n), i % n];
+    if (c > n / 2) return 7;
+    return i % 997 === 0 ? 10 : 1 + ((Math.floor(r / 20) + Math.floor(c / 23)) % 3);
+  });
+  const read = lookReader({ data, n }, 4800);
+  for (let i = 0; i < 20000; i++) {
+    const x = (((i * 0.754877) % 1) - 0.5) * 4800;
+    const z = (((i * 0.569841) % 1) - 0.5) * 4800;
+    const [dx, dz] = lookShift(x, z, 4800);
+    assert.equal(read(x, z), lookCodeAt({ data, n }, (x + dx) / 4800 + 0.5, (z + dz) / 4800 + 0.5), `${x}, ${z}`);
+  }
+  assert.equal(lookReader(oneCellLook(4), 4800)(10, 20), 4);
 });
