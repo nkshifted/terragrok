@@ -259,12 +259,15 @@ const shapes = {
     });
   },
   shrub() {
-    const mound = (r, h, x, z, seed, low, top) => loft([[-0.05, r, low], [h * 0.65, r * 0.75, low], [h, 0, top]], 4, { x, z, seed, wobble: 0.2 });
-    return [
-      mound(0.5, 0.6, 0, 0, 1, '#6a5030', '#8d6a3a'),
-      mound(0.38, 0.42, 0.45, 0.2, 2, '#5f5f34', '#83803f'),
-      mound(0.34, 0.36, -0.35, 0.36, 3, '#743f28', '#9a5630'),
-    ];
+    // Low heath: short broad tufts leaning out of one root, rust and olive
+    const tips = ['#a5683c', '#8f8a48', '#b08a4a'];
+    return Array.from({ length: 13 }, (_, i) => {
+      const a = i * 2.4;
+      const out = i ? 0.3 + 0.5 * noise(i + 3) : 0;
+      const h = i ? 0.28 + 0.24 * noise(i + 9) : 0.6;
+      const [x, z] = [Math.cos(a) * out, Math.sin(a) * out];
+      return loft([[-0.05, 0.24, '#5d5431', x * 0.5, z * 0.5], [h, 0, tips[i % 3], x, z]], 3, { seed: i });
+    });
   },
   fern() {
     return [leaves(6, { y: 0, length: 1.05, width: 0.42, rise: 0.74, drop: 0.5 }, ['#2f5f28', '#5f9a43'])];
@@ -467,6 +470,11 @@ export function growRing(share) {
 function sinks(material) {
   material.onBeforeCompile = (shader) => {
     Object.assign(shader.uniforms, aim);
+    // Leaves let light through: a crown's shaded side is dim, not black, under a low sun
+    shader.fragmentShader = shader.fragmentShader.replace(
+      '#include <emissivemap_fragment>',
+      '#include <emissivemap_fragment>\n  totalEmissiveRadiance += diffuseColor.rgb * 0.16;'
+    );
     shader.vertexShader = shader.vertexShader
       .replace('#include <common>', `#include <common>${SINK_GLSL}`)
       .replace('#include <begin_vertex>', `#include <begin_vertex>${SHRINK_GLSL}`);
