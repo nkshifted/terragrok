@@ -133,6 +133,12 @@ test('sea foam: the band is measured from the shore, never from the depth', () =
   assert.match(foamBlock, /shoreNear\(/);
 });
 
+test('sea foam: only where waves break, and the swell stays off land away from open water', () => {
+  assert.match(foamBlock, /shoreNear\(uv\) \* surf/);
+  assert.match(water, /float surf = inMap \? texture2D\(uSurf, uv\)\.r \* offRiver\(masks\.r\) : 0\.0;/);
+  assert.match(water, /seaKeep \*= mix\(1\.0, smoothstep\(0\.0, 0\.5, surf\), onLand\);/);
+});
+
 test('Earth ice: ground BedMachine maps as ice-free is not buried by the snow rule', () => {
   assert.match(own, /bareGroundEarth = earthBareGround\(iceAlpha, iceMask\);/);
   const snow = own.slice(own.indexOf('float alpineSnow'), own.indexOf('albedo = mix(albedo, snowCol, snowMask)'));

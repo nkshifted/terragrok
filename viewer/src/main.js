@@ -33,12 +33,14 @@ import {
 } from './earthGrid.js';
 import { CHARACTER_PRESETS, createCharacter } from './character.js';
 import { createVehicles } from './vehicles.js';
+import { SURF_CELLS, surfRaster } from './surf.js';
 import { LAKE_SWIM_DEPTH, NOT_SEA_MASK, VEHICLES, WALK_SPEED, decayCarry, seaDepthMetres, seaSwell, underSea } from './vehiclePhysics.js';
 import { createBergField } from './icebergs.js';
 import { createBergRide } from './bergRide.js';
 import { createCalving } from './iceCalving.js';
 import { clearSight, fallCarry, fallsOffIce, stopsAtWall, wallBetween, wallDepth } from './iceFront.js';
 import {
+  ATLAS_TILES,
   buildSeamAtlas,
   sampleAtlasClimate,
   sampleAtlasHeight,
@@ -180,6 +182,7 @@ let lakeObj = null;
 let grassObj = null;
 let propsGroup = null;
 let heightFloatTex = null;
+let surfTex = null;
 let maskTex = null;
 let climateTex = null;
 // Bedrock weights for the terrain shader; null when the world has no rock map
@@ -1214,6 +1217,14 @@ function makeIceTexture({ data, n }) {
   return n > 1 ? makeAtlasTexture(data, n, THREE.RedFormat, THREE.UnsignedByteType, true) : null;
 }
 
+/** Show surf where these rasters have wide open water; they cover `tiles` tiles each way. */
+function showSurf(heights, masks, size, tiles) {
+  const cells = SURF_CELLS * tiles;
+  surfTex?.dispose();
+  surfTex = makeAtlasTexture(surfRaster(heights, masks, size, cells), cells, THREE.RedFormat, THREE.UnsignedByteType, true);
+  waterMat.uniforms.uSurf.value = surfTex;
+}
+
 function replaceTextureData(tex, data) {
   tex.image.data = data;
   tex.needsUpdate = true;
@@ -1417,6 +1428,7 @@ function rebuildChart(stitched, win, { farLimit = 0, newMap = false, t0 = perfor
   const wu = waterMat.uniforms;
   wu.uHeightTex.value = heightFloatTex;
   wu.uMasks.value = maskTex;
+  showSurf(atlas.heights, atlas.masks, W, ATLAS_TILES);
   wu.uWorldSpan.value = atlasSpan;
   wu.uGridSize.value = W;
   wu.uCellReg.value = 1;
@@ -2083,6 +2095,8 @@ function disposeWorldScene() {
     maskTex.dispose();
     maskTex = null;
   }
+  surfTex?.dispose();
+  surfTex = null;
   if (climateTex) {
     climateTex.dispose();
     climateTex = null;
@@ -2223,6 +2237,7 @@ function installWorld(worldId, data) {
   const waterGeo = new THREE.PlaneGeometry(worldSpan * 1.6, worldSpan * 1.6, 128, 128);
   waterGeo.rotateX(-Math.PI / 2);
   waterMat = createWaterMaterial(heightFloatTex, maskTex, worldSpan, size);
+  showSurf(heights, masks, size, 1);
   if (canHaveFronts(meta)) waterMat.defines.ICE_FRONT = 1;
   waterMat.uniforms.uVScale.value = state.vScale;
   waterMat.uniforms.uLandCut.value = state.camMode === 'diorama' ? 1 : 0;
