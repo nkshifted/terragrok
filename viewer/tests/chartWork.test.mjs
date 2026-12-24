@@ -39,10 +39,19 @@ test('jobs are done until the time is up, but always one', () => {
   let clock = 0;
   const done = [];
   const job = (ms) => () => done.push((clock += ms));
-  const run = (jobs, ms) => buildWithin(jobs, (j) => j(), ms, () => clock);
+  const run = (jobs, ms) => buildWithin(jobs, (j) => j(), ms, { now: () => clock });
   assert.equal(run([job(4), job(4), job(4), job(4)], 10), 3);
   assert.equal(run([job(50), job(1)], 10), 1, 'a job longer than the time');
   assert.equal(run([job(1), job(1)], 10), 2);
   assert.equal(run([], 10), 0);
   assert.equal(done.length, 6);
+});
+
+test('jobs that belong together can be asked for at least', () => {
+  let clock = 0;
+  const job = (ms) => () => (clock += ms);
+  const run = (jobs, least) => buildWithin(jobs, (j) => j(), 10, { least, now: () => clock });
+  assert.equal(run([job(50), job(50), job(1)], 2), 2);
+  assert.equal(run([job(50)], 2), 1, 'no more than there are');
+  assert.equal(run([job(1), job(1), job(1)], 2), 3);
 });

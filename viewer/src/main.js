@@ -128,8 +128,9 @@ let chartRetryAt = 0;
 let chartLifting = null;
 /** An atlas just stitched, {stitched, win, t0}, to put on screen in the next frame: each takes long enough. */
 let chartReady = null;
-/** Per-tile rivers, lakes and props in atlas mode: key -> { sig, river, lake, props }. sig: see
- *  decorSignature; null for the lakes and props of the tile's far copy, shown until its own are built. */
+/** Per-tile rivers, lakes and props in atlas mode: key -> { sig, propsSig, river, lake, props }. sig, of the
+ *  river and lakes, and propsSig: see decorSignature; null until the tile's own are built. Until then
+ *  it shows its far copy's lakes and props, if it had one. */
 const tileDecor = new Map();
 /**
  * Tiles outside the stitched 3×3, drawn from low-detail copies so explored terrain and the
@@ -1477,7 +1478,7 @@ function rebuildChart(stitched, win, { farLimit = 0, newMap = false, t0 = perfor
   // The window's old decor, or what the far tiles handed over, does for a frame. (After a map switch
   // there is none, but that frame is long enough.) At first the nearest tile's is built now
   let built = 0;
-  if (entering) built = rebuildTileDecor(win);
+  if (entering) built = rebuildTileDecor(win, 2); // its river and lakes, and its props
   else decorPending = true;
   for (const d of tileDecor.values()) if (d.lake) layOnAtlas(d.lake);
   setStyleMode(state.styleMode);
@@ -1486,7 +1487,7 @@ function rebuildChart(stitched, win, { farLimit = 0, newMap = false, t0 = perfor
   settleOnGround();
   console.info(
     `[seam-atlas] centre ${win.centerQi},${win.centerQj} · ${win.tiles.size} tiles · ` +
-      `${built} decor rebuilt · ${farDecor.size} far tiles (${farBuilt} new) · ${(performance.now() - t0).toFixed(0)} ms`
+      `${built} decor jobs done · ${farDecor.size} far tiles (${farBuilt} new) · ${(performance.now() - t0).toFixed(0)} ms`
   );
 }
 
@@ -1645,7 +1646,7 @@ function rebuildFarTiles(limit, shown = new Set()) {
         d.props = null;
       } else if (atlasWin.tiles.has(key) && !tileDecor.has(key)) {
         // Now in the window: its lakes and trees stay until the full tile's own are built
-        tileDecor.set(key, { sig: null, river: null, lake: d.lake, props: d.props });
+        tileDecor.set(key, { sig: null, propsSig: null, river: null, lake: d.lake, props: d.props });
         d.lake = null;
         d.props = null;
       }
@@ -1831,10 +1832,12 @@ function farMats() {
 /**
  * Rivers, lakes and props for every real tile in the window, positioned on the stitched
  * surface. A tile is rebuilt only when it or a neighbour changed (neighbours move its seams): the
- * nearest first, for DECOR_MS a call. The others keep the decor they have until their turn.
- * @returns {number} how many tiles were built
+ * nearest first, for DECOR_MS a call. Each is two jobs, for both can be long: its river and lakes, then
+ * its props. The others keep the decor they have until their turn.
+ * @param {number} [least]  do this many jobs, however long they take
+ * @returns {number} how many jobs were done
  */
-function rebuildTileDecor(win) {
+function rebuildTileDecor(win, least = 1) {
   const span = world.meta.worldSpan;
   const surface = (x, z) => {
     const h = sampleAtlasHeight(atlas, x, z);
@@ -1847,16 +1850,12 @@ function rebuildTileDecor(win) {
     }
   }
   const signature = (e) => decorSignature(win.tiles, e, Boolean(atlas.front));
-  const missing = [...win.tiles.values()].filter((e) => !e.ghost && tileDecor.get(e.key)?.sig !== signature(e));
-  const build = (e) => {
-    const { key } = e;
-    const sig = signature(e);
-    const prev = tileDecor.get(key);
-    if (prev) disposeDecor(prev);
-
+  const buildWaters = (e, d) => {
+    disposeDecor({ river: d.river, lake: d.lake });
+    d.river = null;
+    d.lake = null;
     const ox = e.qi * span;
     const oz = e.qj * span;
-    const d = { sig, river: null, lake: null, props: null };
 
     // River points are tile-local; move them into the world and onto the stitched surface
     const rivers = (e.rivers || []).map((r) => {
@@ -1882,7 +1881,13 @@ function rebuildTileDecor(win) {
       layOnAtlas(d.lake);
       scene.add(d.lake.mesh);
     }
-
+    d.sig = signature(e);
+  };
+  const buildProps = (e, d) => {
+    disposeDecor({ props: d.props });
+    d.props = null;
+    const ox = e.qi * span;
+    const oz = e.qj * span;
     d.props = buildWorldProps(
       {
         meta: { ...e.meta, size: tileStream.tileN, climateSize: tileStream.climN, hasClimate: Boolean(e.slot.climate) },
@@ -1898,11 +1903,20 @@ function rebuildTileDecor(win) {
     );
     sizeNewProps(d.props);
     scene.add(d.props);
-
-    tileDecor.set(key, d);
+    d.propsSig = signature(e);
   };
-  const built = buildWithin(nearestFirst(missing, viewFocus(), span), build, DECOR_MS);
-  decorPending = built < missing.length;
+  const jobs = [];
+  for (const e of nearestFirst([...win.tiles.values()].filter((t) => !t.ghost), viewFocus(), span)) {
+    const had = tileDecor.get(e.key);
+    if (had?.sig !== signature(e)) jobs.push({ e, build: buildWaters });
+    if (had?.propsSig !== signature(e)) jobs.push({ e, build: buildProps });
+  }
+  const run = ({ e, build }) => {
+    if (!tileDecor.has(e.key)) tileDecor.set(e.key, { sig: null, propsSig: null, river: null, lake: null, props: null });
+    build(e, tileDecor.get(e.key));
+  };
+  const built = buildWithin(jobs, run, DECOR_MS, { least });
+  decorPending = built < jobs.length;
   return built;
 }
 

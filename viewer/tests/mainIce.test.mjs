@@ -166,8 +166,8 @@ test("a tile that comes into the window keeps its far copy's lakes and trees unt
 });
 
 test('the decor a rebuild leaves out is built in the frames after it', () => {
-  assert.match(source('rebuildTileDecor'), /decorPending = built < missing\.length;/);
-  assert.match(source('rebuildChart'), /if \(entering\) built = rebuildTileDecor\(win\);\s*else decorPending = true;/);
+  assert.match(source('rebuildTileDecor'), /decorPending = built < jobs\.length;/);
+  assert.match(source('rebuildChart'), /if \(entering\) built = rebuildTileDecor\(win, 2\);\s*else decorPending = true;/);
   assert.match(source('rebuildFarTiles'), /farPending = missing\.length > now\.length \|\| undressedFar\(\)\.length > 0;/);
   assert.match(source('topUpFarTiles'), /rebuildFarTiles\(FAR_TILES_PER_FRAME\) \|\| dressFarTiles\(\)/);
   assert.match(source('topUpTileDecor'), /if \(rebuildTileDecor\(atlasWin\)\) showNewDecor\(\);/);
@@ -180,14 +180,15 @@ function decorOfMain() {
   const names = ['disposeProps', 'disposeDecor', 'disposeFar', 'undressedFar', 'rebuildFarTiles', 'rebuildTileDecor'];
   return new Function('any', 'decorSignature', 'nearestFirst', 'buildWithin', 'farTilesNow', `
     const THREE = any(), scene = any(), renderer = any(), world = { meta: { worldSpan: 10 } }, state = { vScale: 1 };
-    const DECOR_MS = 1e9, atlas = { front: null }, tileDecor = new Map(), farDecor = new Map(), far = new Map(), near = new Map();
+    let DECOR_MS = 1e9, epoch = 0;
+    const made = [], atlas = { front: null }, tileDecor = new Map(), farDecor = new Map(), far = new Map(), near = new Map();
     let atlasWin, farPending, decorPending, farGeo = 1, homeMeanClimate = [0, 0, 0], heightFloatTex, maskTex, notSea;
     const tileStream = { getFarTiles: (w) => [...far.values()].filter((e) => !w.tiles.has(e.key)) };
     const makeAtlasTexture = any, makeIceTexture = any, makeLookTexture = any, createTerrainMaterial = any, oneCellIceTexture = any, oneCellLookTexture = any, setLook = any, isEarthIce = () => true;
     const layOnAtlas = any, sizeNewProps = any, seamOffsetAt = () => 0, liftAt = () => 0, viewFocus = () => ({ x: 0, z: 0 });
-    const drawn = () => { const o = { gone: false, material: any(), mesh: { position: any(), scale: any(), geometry: { dispose() { o.gone = true; } } } }; return o; };
-    const buildRiverSystem = drawn, buildLakeSystem = drawn;
-    const buildWorldProps = () => { const o = { gone: false, traverse() { o.gone = true; } }; return o; };
+    const drawn = (what) => () => { const o = { what, epoch, gone: false, material: any(), mesh: { position: any(), scale: any(), geometry: { dispose() { o.gone = true; } } } }; made.push(o); return o; };
+    const buildRiverSystem = drawn('river'), buildLakeSystem = drawn('lake');
+    const buildWorldProps = () => { const o = { what: 'props', epoch, gone: false, traverse() { o.gone = true; } }; made.push(o); return o; };
     ${names.map(source).join('\n')}
     for (let qi = -3; qi <= 3; qi++) for (let qj = -3; qj <= 3; qj++) {
       const e = { key: qi + ',' + qj, qi, qj, version: 1, ghost: false, rivers: [[[0, 0, 0]]], lakes: [{ level: 1, cx: 0, cz: 0 }], meta: { size: 4 }, slot: {} };
@@ -196,7 +197,21 @@ function decorOfMain() {
     }
     return {
       far, tileDecor, farDecor,
+      made,
       build: () => rebuildTileDecor(atlasWin),
+      /** One frame that a single job fills, or \`least\` jobs. */
+      step(least) {
+        DECOR_MS = 0;
+        rebuildTileDecor(atlasWin, least);
+        DECOR_MS = 1e9;
+      },
+      pending: () => decorPending,
+      signatureOf: (key) => decorSignature(atlasWin.tiles, atlasWin.tiles.get(key), false),
+      /** A tile is loaded again; what is built from now on is of a later epoch. */
+      change(key) {
+        near.set(key, { ...near.get(key), version: near.get(key).version + 1 });
+        epoch++;
+      },
       topUp: () => rebuildFarTiles(4),
       show(q) {
         const shown = new Set(atlasWin?.tiles.keys());
@@ -232,6 +247,121 @@ test('a window that moves away and straight back has all its lakes and trees', (
     m.build();
     assert.equal(m.tileDecor.size, 9);
     for (const [key, d] of m.tileDecor) assert.ok(dressed(d) && d.river, key);
+  }
+});
+
+/** Every tile of the window has its river, lakes and props, all of today's signature, and all else is freed. */
+function allDone(m, since = 0) {
+  assert.equal(m.pending(), false);
+  assert.equal(m.tileDecor.size, 9);
+  for (const [key, d] of m.tileDecor) {
+    assert.ok(dressed(d) && d.river && !d.river.gone, key);
+    assert.equal(d.sig, m.signatureOf(key), key);
+    assert.equal(d.propsSig, m.signatureOf(key), key);
+    for (const o of [d.river, d.lake, d.props]) assert.ok(o.epoch >= since, `${key} is old`);
+  }
+  noneLost(m);
+}
+/** What is drawn is what the entries hold: nothing doubled, nothing left behind. */
+function noneLost(m) {
+  const held = new Set([...m.tileDecor.values(), ...m.farDecor.values()].flatMap((d) => [d.river, d.lake, d.props]).filter(Boolean));
+  assert.deepEqual(new Set(m.made.filter((o) => !o.gone)), held);
+}
+
+test("a tile's river and lakes come first, its props in the next frame, then the next tile's", () => {
+  const m = decorOfMain();
+  m.show(0);
+  const kinds = [];
+  for (let i = 0; i < 18; i++) {
+    const n = m.made.length;
+    m.step();
+    kinds.push(m.made.slice(n).map((o) => o.what).join(' '));
+    assert.equal(m.pending(), i < 17);
+    if (i === 1) assert.ok(dressed(m.tileDecor.get('0,0')) && m.tileDecor.size === 1);
+  }
+  assert.deepEqual(kinds, Array.from({ length: 18 }, (_, i) => (i % 2 ? 'props' : 'river lake')));
+  allDone(m);
+});
+
+test('on entering the atlas the nearest tile gets both at once', () => {
+  const m = decorOfMain();
+  m.show(0);
+  m.step(2);
+  assert.deepEqual([...m.tileDecor.keys()], ['0,0']);
+  assert.ok(dressed(m.tileDecor.get('0,0')) && m.tileDecor.get('0,0').river);
+  assert.equal(m.pending(), true);
+});
+
+test('a tile keeps the props it shows until its new ones are built', () => {
+  const m = decorOfMain();
+  m.show(0);
+  m.build();
+  const old = m.tileDecor.get('0,0').props;
+  m.change('0,0');
+  m.show(0);
+  m.step();
+  const d = m.tileDecor.get('0,0');
+  assert.equal(d.props, old);
+  assert.ok(!old.gone && d.lake.epoch === 1 && d.river.epoch === 1);
+  noneLost(m);
+  m.step();
+  assert.ok(old.gone && d.props.epoch === 1);
+  noneLost(m);
+  // A far copy's too
+  for (let i = 0; i < 12; i++) m.topUp();
+  const copy = { what: 'props', epoch: 0, gone: false, traverse() { this.gone = true; } };
+  m.made.push(copy);
+  m.farDecor.get('2,0').props = copy;
+  m.show(1);
+  assert.equal(m.tileDecor.get('2,0').props, copy);
+  while (m.tileDecor.get('2,0').river === null) {
+    assert.ok(!copy.gone);
+    m.step();
+  }
+  assert.equal(m.tileDecor.get('2,0').props, copy);
+  assert.ok(!copy.gone);
+  m.build();
+  assert.ok(copy.gone);
+  allDone(m);
+});
+
+test('a neighbour that changes between the two jobs of a tile has both done again', () => {
+  for (const steps of [1, 2, 3, 4, 5]) {
+    const m = decorOfMain();
+    m.show(0);
+    for (let i = 0; i < steps; i++) m.step();
+    m.change('0,0'); // a neighbour of all
+    m.show(0);
+    noneLost(m);
+    for (let i = 0; i < 40 && (i === 0 || m.pending()); i++) {
+      m.step();
+      noneLost(m);
+    }
+    allDone(m, 1);
+  }
+});
+
+test('a window that moves away between the two jobs, and straight back, ends with all of them', () => {
+  for (const steps of [1, 2, 3, 7, 12]) {
+    for (const between of [0, 1, 2]) {
+      const m = decorOfMain();
+      m.show(0);
+      m.build();
+      m.change('0,0');
+      m.show(0);
+      for (let i = 0; i < steps; i++) m.step();
+      m.show(1);
+      for (let i = 0; i < between; i++) m.step();
+      m.show(0);
+      noneLost(m);
+      for (const [key, d] of m.tileDecor) assert.ok(dressed(d), `${key} at once`);
+      for (let i = 0; i < 40 && (i === 0 || m.pending()); i++) {
+        m.step();
+        noneLost(m);
+        for (const [key, d] of m.tileDecor) assert.ok(dressed(d), `${key} meanwhile`);
+      }
+      allDone(m, 1);
+    }
   }
 });
 

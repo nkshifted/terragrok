@@ -29,12 +29,12 @@ export function nearestFirst(tiles, { x, z }, span) {
 }
 
 /**
- * Do jobs in turn until `ms` have passed, but always one, however long it takes.
+ * Do jobs in turn until `ms` have passed, but always `least` of them, however long they take.
  * @returns {number} how many were done
  */
-export function buildWithin(jobs, build, ms, now = () => performance.now()) {
+export function buildWithin(jobs, build, ms, { least = 1, now = () => performance.now() } = {}) {
   const until = now() + ms;
   let done = 0;
-  while (done < jobs.length && (done === 0 || now() < until)) build(jobs[done++]);
+  while (done < jobs.length && (done < least || now() < until)) build(jobs[done++]);
   return done;
 }
