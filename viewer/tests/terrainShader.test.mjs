@@ -298,6 +298,17 @@ test('snow: a world off the Earth scale has one season strength for all of it', 
   assert.equal(groundAt({ ...place, uSeasonFixed: 0.4 }).snow, 0); // 5.4 °C in summer
 });
 
+test('a world not of the Earth has its year-round white by the snow line\'s summer, not the mean', () => {
+  const line = own.match(/\} else \{\s*(?:\/\/[^\n]*\s*)*(glacierMask = [^;]*;)\s*\}\s*grassCol = mix\(grassCol, mix\(snowCol/)[1];
+  const run = runnable(line, ['iceSummerC', 'iceEdgeWobble', 'summerGuess'], ['glacierMask', 'tempC', 'cl', 'uSeasonFixed', 'macroNoise', 'midNoise'], 'glacierMask');
+  const at = (tempC, season, uSeasonFixed = -1, noise = 0.5) => run({ glacierMask: 0, tempC, cl: { b: season }, uSeasonFixed, macroNoise: noise, midNoise: noise });
+  assert.equal(at(-6.8, 1), 0, 'a boreal forest');
+  assert.equal(at(-30, 0.5), 1);
+  assert.ok(Math.abs(at(-4.4, 0.4) - 0.5) < 1e-6, 'half at a summer of 4 C');
+  assert.equal(at(-6.8, 1, 0.4), 1, 'the world\'s one season, not the raster\'s');
+  assert.ok(at(-4.4, 0.4, -1, 0) > 0.9 && at(-4.4, 0.4, -1, 1) < 0.1, "the edge wobbles as on Earth");
+});
+
 // The looks in the ground's colour (landLooks.js)
 const lines = own.replaceAll('\n      ', '\n');
 const between = (from, to) => {

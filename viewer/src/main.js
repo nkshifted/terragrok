@@ -2051,8 +2051,7 @@ function sampleClimate(x, z) {
   }
   const tempC = tempRange[0] + (t / 255) * (tempRange[1] - tempRange[0]);
   const precipMm = precipRange[0] + (p / 255) * (precipRange[1] - precipRange[0]);
-  const rasterSeason = blue / 255;
-  return { tempC, precipMm, alpha, season: seasonOf(world.meta) ?? rasterSeason, rasterSeason };
+  return { tempC, precipMm, alpha, season: seasonOf(world.meta) ?? blue / 255 };
 }
 
 // ---------- Dispose Helper ----------
@@ -3704,9 +3703,9 @@ function updateTelemetry() {
       elevRealM: (elev / (state.vScale || 1)) * metresPerUnit,
       shiftC: terrainMat.uniforms.uSnowShiftC.value,
       macroNoise: fbm3(pt.x * 0.008, pt.z * 0.008),
+      heightUnits: elev / (state.vScale || 1),
       slopeDeg: slope,
       iceCover: isEarthIce() ? iceCoverFromAlpha(clim.alpha) : null,
-      onEarth: isEarthIce(),
     });
     zone = landZone({ snowy, slopeDeg: slope, onCoast, look: sampleLook(pt.x, pt.z) });
   } else {

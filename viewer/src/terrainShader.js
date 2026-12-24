@@ -626,8 +626,8 @@ ${ICE_GLSL}${LOOK_GLSL}${SNOW_GLSL}
             glacierMask = iceMask + coldSnow;
             bareGroundEarth = earthBareGround(iceAlpha, iceMask);
           } else {
-            // Polar frozen ice sheet / glacier (right down to sea level!)
-            glacierMask = 1.0 - smoothstep(-5.5, -1.8, tempC);
+            // Off Earth: ice where summer never frees the ground of snow, right down to sea level
+            glacierMask = summerGuess(iceSummerC(tempC, uSeasonFixed >= 0.0 ? uSeasonFixed : cl.b), iceEdgeWobble(macroNoise, midNoise));
           }
           grassCol = mix(grassCol, mix(snowCol * 0.94, glacierIce, midNoise * 0.35), glacierMask * 0.96);
         } else {

@@ -162,3 +162,11 @@ test('grass reads the look once a blade, at the ground’s shifted place, with t
     assert.ok(vertexShader.includes(`uniform ${name};`), name);
   }
 });
+
+test('grass stands on none of the white of a world not of the Earth', () => {
+  // A warmest month of 3.9 C: the snow line has hardly begun there, the ground is half white by summerGuess
+  const at = (summerC, earthIce = 0) => blade({ tempC: summerC - 2.1, season: 0.1, elev: 9, earthIce }).valid;
+  near(at(3.9), 1 - ice.summerGuess(3.9, ice.iceEdgeWobble(0.5, 0.5)));
+  assert.equal(at(3.6), 0);
+  assert.equal(at(6), 1);
+});

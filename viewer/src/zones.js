@@ -36,20 +36,24 @@ export function onGlacier({ elev, lake, code, alpha }) {
   return !isSeaCell(elev, lake) && lake <= LAKE_ZONE_MASK && isMountainIce(code, alpha);
 }
 
-// The slope, in degrees, over which ground is a cliff: it holds no snow either
+// The slope, in degrees, over which ground is a cliff
 const CLIFF_DEG = 28;
+// Where the terrain shader has half the snow: a slope (1 - the normal's y of 0.33), and a drawn
+// height in world units at vertical scale 1
+const SNOW_BELOW_DEG = 48;
+const SNOW_ABOVE_UNITS = 2;
 
 /**
  * Is snow drawn on the ground here? As the terrain shader has it, to the nearest yes or no.
- * `season` is the look rules', `rasterSeason` the climate's own. `elevRealM`, `shiftC` and
- * `macroNoise` are snowShare()'s. `iceCover` is BedMachine's, or null where it does not answer.
+ * `season`, `elevRealM`, `shiftC` and `macroNoise` are snowShare()'s. `iceCover` is BedMachine's,
+ * or null where it does not answer.
  */
-export function isSnowy({ tempC, season, rasterSeason, elevRealM, shiftC, macroNoise, slopeDeg, iceCover, onEarth }) {
+export function isSnowy({ tempC, season, elevRealM, shiftC, macroNoise, heightUnits, slopeDeg, iceCover }) {
   // Under BedMachine the ice sheets are white, and on its bare ground only drifts lie
   if (iceCover !== null) return iceCover >= 0.5;
-  if (slopeDeg >= CLIFF_DEG) return false;
+  if (slopeDeg >= SNOW_BELOW_DEG || heightUnits <= SNOW_ABOVE_UNITS) return false;
   if (snowShare({ tempC, season, elevRealM, shiftC, macroNoise }) >= 0.5) return true;
-  return onEarth && tempC + 21 * rasterSeason < 4; // the warmest month as iceSummerC
+  return tempC + 21 * season < 4; // the warmest month as iceSummerC
 }
 
 /** The name of land that is not sea, glacier, basin, river or lake, on a world with climate. */

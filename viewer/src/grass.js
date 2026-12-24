@@ -261,6 +261,8 @@ ${ICE_GLSL}${LOOK_GLSL}${SNOW_GLSL}
             float iceCode = texture2D(uIceLayer, uv).r;
             float iceMask = earthIceMask(cl.a, iceCode, summerC, wobble);
             valid *= 1.0 - iceMask - coldGroundSnow(cl.a, iceCode, summerC, wobble, iceMask);
+          } else {
+            valid *= 1.0 - summerGuess(snowSummerC, iceEdgeWobble(macroNoise, fbm3(wxz * 0.045)));
           }
         } else {
           // No climate rasters: snow is taken to start high on this world's own relief

@@ -234,7 +234,7 @@ test('an atlas waiting for its frame is dropped with the world, or the map, it i
   for (const fn of ['disposeWorldScene', 'swapWorld']) assert.match(source(fn), /chartReady = null;\s*chartIceFronts\.cancel\(\);/);
 });
 
-test("the climate at a point says its season, the look rules' and the raster's own", () => {
+test("the climate at a point says its season, as the look rules have it", () => {
   const THREE = { MathUtils: { clamp: (x, a, b) => Math.min(b, Math.max(a, x)) } };
   const make = (climateVersion) => {
     const world = { meta: { hasClimate: true, size: 2, tempRange: [-16, 32], precipRange: [0, 1800], climateVersion }, climate: new Uint8Array(4) };
@@ -242,12 +242,12 @@ test("the climate at a point says its season, the look rules' and the raster's o
     const sample = () => [255, 0, 102, 254];
     return new Function('THREE', 'world', 'atlas', 'sampleAtlasClimate', 'seasonOf', `${source('sampleClimate')}; return sampleClimate;`)(THREE, world, atlas, sample, seasonOf);
   };
-  assert.deepEqual(make(2)(0, 0), { tempC: 32, precipMm: 0, alpha: 254, season: 0.4, rasterSeason: 0.4 });
+  assert.deepEqual(make(2)(0, 0), { tempC: 32, precipMm: 0, alpha: 254, season: 0.4 });
   assert.equal(make(1)(0, 0).season, 0.4);
   const own = new Function('THREE', 'world', 'atlas', 'worldToGrid', 'seasonOf', `${source('sampleClimate')}; return sampleClimate;`);
   const world = { meta: { hasClimate: true, size: 2, tempRange: [0, 1], precipRange: [0, 1], climateVersion: 1 }, climate: Uint8Array.from({ length: 16 }, () => 51) };
   const c = own(THREE, world, null, () => ({ u: 0, v: 0 }), seasonOf)(0, 0);
-  assert.deepEqual([c.season, c.rasterSeason], [0.4, 0.2]);
+  assert.equal(c.season, 0.4, 'not the raster\'s 0.2');
 });
 
 test('the name shown goes by the look at the point and by the snow drawn there', () => {
@@ -258,6 +258,6 @@ test('the name shown goes by the look at the point and by the snow drawn there',
   assert.match(given, /shiftC: terrainMat\.uniforms\.uSnowShiftC\.value,/);
   assert.match(given, /macroNoise: fbm3\(pt\.x \* 0\.008, pt\.z \* 0\.008\),/);
   assert.match(given, /iceCover: isEarthIce\(\) \? iceCoverFromAlpha\(clim\.alpha\) : null,/);
-  assert.match(given, /onEarth: isEarthIce\(\),/);
+  assert.match(given, /heightUnits: elev \/ \(state\.vScale \|\| 1\),/);
   assert.match(code, /zone = landZone\(\{ snowy, slopeDeg: slope, onCoast, look: sampleLook\(pt\.x, pt\.z\) \}\);/);
 });
