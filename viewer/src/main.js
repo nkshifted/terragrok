@@ -6,7 +6,7 @@ import { createGrassField } from './grass.js';
 import { buildWorldProps, updatePropsTransform } from './props.js';
 import { aimTrees, sinkTrees } from './treeKinds.js';
 import { createCloseTrees } from './closeTrees.js';
-import { canGrow, inAmericas, PLANT_SHORE_M } from './treeRules.js';
+import { canGrow, inAmericas, isYoung, PLANT_SHORE_M } from './treeRules.js';
 import { createVolcanoFx } from './volcanoFx.js';
 import { buildTerrainClipmapGeometry } from './clipmap.js';
 import { createTileStreamController, farTilesNow } from './tileStream.js';
@@ -96,9 +96,8 @@ renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 const scene = new THREE.Scene();
 // Smoke, glow and lava for the active volcanoes in view (see refreshVolcanoFx)
 const volcanoFx = createVolcanoFx(scene);
-// The trees and plants round the explorer, and how high over the ground they are still drawn
+// The trees and plants round the explorer
 const closeTrees = createCloseTrees(scene, closeGround);
-const CLOSE_TREES_BELOW = 80;
 // The walls at the ice fronts (iceFront.js), when the atlas has any
 const iceScenery = createIceScenery(scene);
 // The icebergs off them
@@ -2079,7 +2078,20 @@ function onYoungGround(x, z) {
     const i = (Math.round((v / (size - 1)) * (n - 1)) * n + Math.round((u / (size - 1)) * (n - 1))) * 4;
     rock = [world.rock[i], world.rock[i + 1], world.rock[i + 2]];
   }
-  return rock !== null && (rock[0] > 214 || rock[1] > 214 || rock[2] > 214);
+  return rock !== null && isYoung(rock[0], rock[1], rock[2]);
+}
+
+/** Is snow drawn at world XZ? The height is the ground's unscaled, and `clim` sampleClimate's there. */
+function snowyAt(x, z, heightUnits, slopeDeg, clim) {
+  return isSnowy({
+    ...clim,
+    elevRealM: heightUnits * landMetresPerUnit(world.meta),
+    shiftC: terrainMat.uniforms.uSnowShiftC.value,
+    macroNoise: fbm3(x * 0.008, z * 0.008),
+    heightUnits,
+    slopeDeg,
+    iceCover: isEarthIce() ? iceCoverFromAlpha(clim.alpha) : null,
+  });
 }
 
 // What closeGround gives: one object, written again at each call, for it is asked thousands of times
@@ -2108,15 +2120,7 @@ function closeGround(x, z) {
   const clim = sampleClimate(x, z);
   if (!clim || isMountainIce(sampleIceCode(x, z), clim.alpha)) return null;
   here.slopeDeg = THREE.MathUtils.radToDeg(Math.atan(Math.tan(THREE.MathUtils.degToRad(sampleSlopeDeg(x, z))) / state.vScale));
-  here.snowy = isSnowy({
-    ...clim,
-    elevRealM: here.elevUnits * here.metresPerUnit,
-    shiftC: terrainMat.uniforms.uSnowShiftC.value,
-    macroNoise: fbm3(x * 0.008, z * 0.008),
-    heightUnits: here.elevUnits,
-    slopeDeg: here.slopeDeg,
-    iceCover: isEarthIce() ? iceCoverFromAlpha(clim.alpha) : null,
-  });
+  here.snowy = snowyAt(x, z, here.elevUnits, here.slopeDeg, clim);
   here.inAmericas = Boolean(look.treesAmericas) && inAmericas(meta, x);
   here.moisture = masks.moisture;
   here.hNorm = here.elevUnits / Math.max(meta.maxElev, 1);
@@ -3768,15 +3772,7 @@ function updateTelemetry() {
   else if (m.river > 0.35) zone = 'River Valley';
   else if (m.lake > LAKE_ZONE_MASK) zone = 'Highland Lake';
   else if (clim) {
-    const snowy = isSnowy({
-      ...clim,
-      elevRealM: (elev / (state.vScale || 1)) * metresPerUnit,
-      shiftC: terrainMat.uniforms.uSnowShiftC.value,
-      macroNoise: fbm3(pt.x * 0.008, pt.z * 0.008),
-      heightUnits: elev / (state.vScale || 1),
-      slopeDeg: slope,
-      iceCover: isEarthIce() ? iceCoverFromAlpha(clim.alpha) : null,
-    });
+    const snowy = snowyAt(pt.x, pt.z, elev / (state.vScale || 1), slope, clim);
     zone = landZone({ snowy, slopeDeg: slope, onCoast, look: sampleLook(pt.x, pt.z) });
   } else {
     if (hNorm > 0.65) zone = 'Alpine Summit';
@@ -3876,11 +3872,13 @@ function animate() {
     me: explorerChest,
     up,
   });
-  closeTrees.update({
+  if (world) closeTrees.update({
     x: player.pos.x,
     z: player.pos.z,
     vScale: state.vScale,
-    show: Boolean(world) && state.camMode !== 'diorama' && state.styleMode !== 2 && up < CLOSE_TREES_BELOW,
+    isometric: state.camMode === 'diorama',
+    topographic: state.styleMode === 2,
+    height: up,
   });
 
   updateTelemetry();

@@ -3,7 +3,7 @@ import { mergeVertices } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { iceCodeAt, isMountainIce } from './iceLayer.js';
 import { LOOKS, lookReader } from './landLooks.js';
 import { clumpGeometry, CROWN, kindGeometry, KINDS, treeDepthMaterial, treeMaterial } from './treeKinds.js';
-import { canGrow, inAmericas, pickKind } from './treeRules.js';
+import { canGrow, inAmericas, isYoung, pickKind } from './treeRules.js';
 import { landMetresPerUnit } from './zones.js';
 
 /**
@@ -45,7 +45,7 @@ export function buildWorldProps(worldData, vScale = 1.0, opts = {}) {
     const cu = Math.max(0, Math.min(climateSize - 1, Math.round((gx / Math.max(size - 1, 1)) * (climateSize - 1))));
     const cv = Math.max(0, Math.min(climateSize - 1, Math.round((gy / Math.max(size - 1, 1)) * (climateSize - 1))));
     const ri = (cv * climateSize + cu) * 4;
-    return rock[ri] > 214 || rock[ri + 1] > 214 || rock[ri + 2] > 214;
+    return isYoung(rock[ri], rock[ri + 1], rock[ri + 2]);
   };
   // Ice mapped outside the ice sheets (iceLayer.js, {data, n}): a mountain glacier, bare of trees and boulders
   const onGlacierIce = (gx, gy) => {

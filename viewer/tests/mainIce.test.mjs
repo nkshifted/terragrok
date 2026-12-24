@@ -272,13 +272,14 @@ test("the climate at a point says its season, as the look rules have it", () => 
 
 test('the name shown goes by the look at the point and by the snow drawn there', () => {
   const code = source('updateTelemetry');
-  const [given] = objectsGivenTo('isSnowy', code);
+  assert.match(code, /const snowy = snowyAt\(pt\.x, pt\.z, elev \/ \(state\.vScale \|\| 1\), slope, clim\);/);
+  const [given] = objectsGivenTo('isSnowy', source('snowyAt'));
   assert.match(given, /\.\.\.clim,/);
-  assert.match(given, /elevRealM: \(elev \/ \(state\.vScale \|\| 1\)\) \* metresPerUnit,/);
+  assert.match(given, /elevRealM: heightUnits \* landMetresPerUnit\(world\.meta\),/);
   assert.match(given, /shiftC: terrainMat\.uniforms\.uSnowShiftC\.value,/);
-  assert.match(given, /macroNoise: fbm3\(pt\.x \* 0\.008, pt\.z \* 0\.008\),/);
+  assert.match(given, /macroNoise: fbm3\(x \* 0\.008, z \* 0\.008\),/);
   assert.match(given, /iceCover: isEarthIce\(\) \? iceCoverFromAlpha\(clim\.alpha\) : null,/);
-  assert.match(given, /heightUnits: elev \/ \(state\.vScale \|\| 1\),/);
+  assert.match(given, /\bheightUnits,/);
   assert.match(code, /zone = landZone\(\{ snowy, slopeDeg: slope, onCoast, look: sampleLook\(pt\.x, pt\.z\) \}\);/);
 });
 

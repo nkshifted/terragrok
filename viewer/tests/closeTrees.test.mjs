@@ -19,7 +19,7 @@ function ring({ cost = 0, look = LOOK.JUNGLE } = {}) {
     return { ...FLAT, look, elevUnits: FLAT.elevUnits + at.up };
   };
   const trees = createCloseTrees(scene, ground, () => at.ms);
-  const update = (more = {}) => trees.update({ x: 0, z: 0, vScale: 1, show: true, ...more });
+  const update = (more = {}) => trees.update({ x: 0, z: 0, vScale: 1, isometric: false, topographic: false, height: 0, ...more });
   const settle = (more) => {
     for (let n = -1; n !== at.asked.length; ) {
       n = at.asked.length;
@@ -97,7 +97,7 @@ test('refresh keeps the old trees until each cell is made again, and rests in th
   assert.ok(heights(trees).every((y) => y > 15));
 });
 
-test('an update takes 4 ms at most, and the nearest cells come first', () => {
+test('an update stops making cells when their time is up, and the nearest come first', () => {
   const { at, update } = ring({ cost: 0.05 });
   const far = []; // how far off the cells made in each update are, from the explorer's
   const corner = (w) => Math.floor(w / CELL) * CELL;
@@ -116,13 +116,13 @@ test('an update takes 4 ms at most, and the nearest cells come first', () => {
 
 test('hidden, it does no work', () => {
   const { at, trees, update, settle } = ring();
-  update({ show: false });
+  update({ isometric: true });
   assert.equal(at.asked.length, 0);
   assert.equal(trees.group.visible, false);
   settle();
   assert.equal(trees.group.visible, true);
   const asked = at.asked.length;
-  update({ show: false, x: 900 });
+  update({ topographic: true, x: 900 });
   assert.equal(trees.group.visible, false);
   assert.equal(at.asked.length, asked);
 });
@@ -139,30 +139,83 @@ test('a new vertical scale moves all without asking the ground again', () => {
   assert.ok(Math.min(...before) > 11 && Math.min(...after) > 23);
 });
 
-test('the ring grows in over half a second each time it is shown', () => {
-  const { at, trees, update, settle } = ring();
+/** A ring with all its cells, and how far it has grown: go(ms, how) runs frames of 10 ms. */
+function growing() {
+  const made = ring();
   const shader = { uniforms: {}, vertexShader: '' };
   treeMaterial().onBeforeCompile(shader);
-  const grown = () => shader.uniforms.uGrown.value;
-  settle();
-  assert.equal(grown(), 0);
-  at.ms += 250;
-  update();
-  assert.ok(grown() > 0.3 && grown() < 0.7);
-  at.ms += 300;
-  update();
+  const go = (ms, more) => {
+    for (let i = 0; i < ms / 10; i++) {
+      made.at.ms += 10;
+      made.update(more);
+    }
+  };
+  made.settle();
+  return { ...made, go, grown: () => shader.uniforms.uGrown.value };
+}
+const about = (got, want) => assert.ok(Math.abs(got - want) < 0.03, `${got}, not ${want}`);
+
+test('the ring grows in over half a second each time it is shown, and a change of view hides it at once', () => {
+  const { trees, update, go, grown } = growing();
+  about(grown(), 0);
+  go(250);
+  about(grown(), 0.5);
+  go(260);
   assert.equal(grown(), 1);
   trees.refresh();
   update();
   assert.equal(grown(), 1);
-  update({ show: false });
-  update();
-  assert.equal(grown(), 0);
-  at.ms += 600;
-  update();
+  for (const hidden of [{ isometric: true }, { topographic: true }]) {
+    update(hidden);
+    assert.equal(trees.group.visible, false);
+    go(1000, hidden);
+    go(10);
+    assert.equal(trees.group.visible, true);
+    about(grown(), 0);
+    go(510);
+    assert.equal(grown(), 1);
+  }
   trees.clear();
   update();
   assert.equal(grown(), 0);
+});
+
+test('a long frame does not make it jump', () => {
+  const { at, update, grown } = growing();
+  at.ms += 400;
+  update();
+  assert.ok(grown() <= 0.1);
+});
+
+test('it shrinks as the explorer rises, and is hidden and idle only when nothing is left', () => {
+  const { at, trees, go, grown } = growing();
+  go(600);
+  let last = 1;
+  for (let height = 20; height < 80; height += 0.2) {
+    go(10, { height });
+    assert.equal(trees.group.visible, true);
+    assert.ok(grown() <= last && last - grown() < 0.03, `${last} to ${grown()} at ${height}`);
+    last = grown();
+  }
+  go(100, { height: 81 });
+  assert.equal(grown(), 0);
+  assert.equal(trees.group.visible, false);
+  const asked = at.asked.length;
+  go(100, { height: 90, x: 700 });
+  assert.equal(at.asked.length, asked);
+  go(600, { height: 60, x: 700 });
+  assert.equal(trees.group.visible, true);
+  about(grown(), 0.5);
+});
+
+test('off a ridge, from 10 up to 200 in a step, it still takes half a second to go', () => {
+  const { trees, go, grown } = growing();
+  go(600, { height: 10 });
+  go(250, { height: 200 });
+  about(grown(), 0.5);
+  assert.equal(trees.group.visible, true);
+  go(260, { height: 200 });
+  assert.equal(trees.group.visible, false);
 });
 
 test('one mesh a kind, never culled, on shapes of its own that share the corners', () => {
@@ -199,7 +252,7 @@ test('the buffers double when they are full', () => {
   const mesh = trees.group.children[0];
   assert.equal(mesh.instanceMatrix.count, 3000);
   const small = createCloseTrees(new THREE.Scene(), () => FLAT, () => 0, 100);
-  for (let i = 0; i < 3; i++) small.update({ x: 0, z: 0, vScale: 1, show: true });
+  for (let i = 0; i < 3; i++) small.update({ x: 0, z: 0, vScale: 1, isometric: false, topographic: false, height: 0 });
   assert.equal(drawn(small).length, drawn(trees).length);
   assert.deepEqual(drawn(small), drawn(trees));
   for (const { count, instanceMatrix, instanceColor, geometry } of small.group.children) {
@@ -207,6 +260,22 @@ test('the buffers double when they are full', () => {
     assert.equal(instanceColor.count, instanceMatrix.count);
     assert.equal(geometry.attributes.aFade.count, instanceMatrix.count);
   }
+});
+
+test('growing frees the old buffers on the graphics card, and never the shared corners', () => {
+  const small = createCloseTrees(new THREE.Scene(), () => FLAT, () => 0, 100);
+  const update = (x) => small.update({ x, z: 0, vScale: 1, isometric: false, topographic: false, height: 0 });
+  // Watch each kind's first shape as the renderer does, by its dispose event
+  const freed = [];
+  const { add } = small.group;
+  small.group.add = (mesh) => {
+    const { geometry } = mesh;
+    geometry.addEventListener('dispose', () => freed.push([geometry.index, Object.keys(geometry.attributes), geometry.attributes.aFade?.count]));
+    return add.call(small.group, mesh);
+  };
+  update(0);
+  assert.ok(freed.length >= 3);
+  for (const one of freed) assert.deepEqual(one, [null, ['aFade'], 100]);
 });
 
 // main.js needs a page and a GPU, so its source is read instead (as in mainIce.test.mjs)
@@ -222,7 +291,7 @@ test('the page makes the ring again with the ground, and drops it with the world
   assert.match(source('installWorld'), /disposeWorldScene\(\);/);
   for (const name of ['disposeWorldScene', 'swapWorld', 'teleportTo']) assert.match(source(name), /closeTrees\.clear\(\);/, name);
   assert.match(source('drawMinimap'), /closeTrees\.group\.visible = false;/);
-  assert.match(source('animate'), /closeTrees\.update\(\{/);
+  assert.match(source('animate'), /if \(world\) closeTrees\.update\(\{/);
 });
 
 /** main.js's closeGround on made-up ground. */
@@ -241,14 +310,11 @@ function closeGround(over = {}) {
     sampleHeight: () => 40,
     sampleLook: () => 1,
     onYoungGround: () => false,
+    snowyAt: () => false,
     sampleClimate: () => ({ tempC: 20, season: 0, alpha: 255 }),
     sampleIceCode: () => 1,
     isMountainIce: () => false,
     sampleSlopeDeg: () => 45,
-    fbm3: () => 0.5,
-    isEarthIce: () => true,
-    iceCoverFromAlpha: () => null,
-    isSnowy: () => false,
     inAmericas: () => true,
     THREE,
     ...over,
@@ -285,4 +351,10 @@ test("the page's ground is null where nothing is mapped or grows, the cheap reas
   assert.equal(closeGround({ world: null }).ask(0, 0), null);
   assert.equal(closeGround().ask(2401, 0), null); // past the edge of a world of one tile
   assert.ok(closeGround({ atlas: {} }).ask(2401, 0));
+});
+
+test('the readout and the close trees ask one place whether snow lies', () => {
+  assert.equal(main.match(/\bisSnowy\(/g).length, 1);
+  assert.match(source('snowyAt'), /\bisSnowy\(/);
+  for (const name of ['closeGround', 'updateTelemetry']) assert.match(source(name), /\bsnowyAt\(/);
 });

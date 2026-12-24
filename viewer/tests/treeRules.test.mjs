@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { canGrow, inAmericas, pickKind, PLANT_SHORE_M } from '../src/treeRules.js';
+import { readFileSync } from 'node:fs';
+import { canGrow, inAmericas, isYoung, pickKind, PLANT_SHORE_M } from '../src/treeRules.js';
 
 const good = { elevUnits: 20, metresPerUnit: 1, lake: 0, river: 0, young: false, ice: false, slopeDeg: 0 };
 const grows = (change) => canGrow({ ...good, ...change });
@@ -66,4 +67,19 @@ test('low plants stand from a metre up', () => {
   assert.equal(canGrow(at(3)), false);
   assert.equal(canGrow(at(3), PLANT_SHORE_M), true);
   assert.equal(canGrow(at(0.9), PLANT_SHORE_M), false);
+});
+
+test('ground is young where any of three rock channels is over 214', () => {
+  assert.equal(isYoung(214, 214, 214), false);
+  assert.equal(isYoung(215, 0, 0), true);
+  assert.equal(isYoung(0, 215, 0), true);
+  assert.equal(isYoung(0, 0, 215), true);
+});
+
+test('that rule is written once', () => {
+  for (const file of ['props', 'main']) {
+    const code = readFileSync(new URL(`../src/${file}.js`, import.meta.url), 'utf8');
+    assert.match(code, /\bisYoung\(/);
+    assert.doesNotMatch(code, /> 214/);
+  }
 });

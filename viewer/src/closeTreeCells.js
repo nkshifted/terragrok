@@ -13,6 +13,17 @@ export const PLANT_RING = 60;
 const TREE_TRIES = 1.6; // a cell
 const PLANT_TRIES = 4; // of which only the first counts where low plants are few
 
+// Above this height over the ground the ring shrinks, and at the other it is gone
+const WHOLE_BELOW = 40;
+const GONE_ABOVE = 80;
+
+/** How far the ring should be grown, 0 to 1, for a view and the explorer's height above the ground. */
+export function ringShare({ isometric, topographic, height }) {
+  if (isometric || topographic) return 0;
+  const t = Math.min(1, Math.max(0, (GONE_ABOVE - height) / (GONE_ABOVE - WHOLE_BELOW)));
+  return t * t * (3 - 2 * t);
+}
+
 /** Numbers from 0 to 1, the same row of them for the same cell and `salt`. */
 export function cellRandom(ci, cj, salt = 0) {
   let s = Math.imul(ci, 374761393) ^ Math.imul(cj, 668265263) ^ Math.imul(salt, 1274126177);

@@ -18,6 +18,12 @@ export function canGrow({ elevUnits, metresPerUnit, lake, river, young, ice, slo
   return lake <= 0.2 && river <= 0.26 && !young && !ice && slopeDeg <= STEEPEST_DEG;
 }
 
+/** Whether the rock map's first three channels say that nothing has had time to grow: fresh lava, a salt
+ *  flat or a hot spring's crust, each written above the cap of its channel. */
+export function isYoung(r, g, b) {
+  return r > 214 || g > 214 || b > 214;
+}
+
 /** The kind at r (0..1) of a look's [kind, share] list, or null if it has none. No cactus outside the Americas. */
 export function pickKind(list, r, inAmericas) {
   // (plain loops: this runs for tens of thousands of trees at a time)

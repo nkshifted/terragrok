@@ -2,14 +2,15 @@
 // (props.js) stands about 30 units apart. What grows where is closeTreeCells.js's; this keeps the cells in
 // reach and draws them, one mesh a kind.
 import * as THREE from 'three';
-import { CELL, cellItems, cellRandom, PLANT_RING, RING } from './closeTreeCells.js';
+import { CELL, cellItems, cellRandom, PLANT_RING, RING, ringShare } from './closeTreeCells.js';
 import { tintOf } from './props.js';
 import { growRing, KINDS, kindGeometry, treeDepthMaterial, treeMaterial } from './treeKinds.js';
 
 const ROOM = 3000; // instances a kind, at first
 // What a frame may spend on new cells. Filling the buffers again comes on top, and the two stay in 4 ms
-const MAKE_MS = 2;
-const GROW_MS = 500;
+const MAKE_MS = 1.5;
+const GROW_MS = 500; // from nothing to whole, or back
+const LONGEST_MS = 50; // a frame counts as no longer than this, so that a pause makes no jump
 const TREE_SINK = 0.3; // units into the ground, as in props.js
 const PLANT_SINK = 0.08;
 
@@ -23,6 +24,15 @@ const REACH = (() => {
   for (let di = -n; di <= n; di++) for (let dj = -n; dj <= n; dj++) if (apart(di, dj) < RING) steps.push([di, dj]);
   return steps.sort((a, b) => Math.hypot(...a) - Math.hypot(...b));
 })();
+
+/** A kind's shape for the ring, to put aFade on: the corners are the shared shape's. */
+function shapeOf(kind) {
+  const shared = kindGeometry(kind);
+  const geometry = new THREE.BufferGeometry();
+  geometry.setIndex(shared.index);
+  for (const [name, attribute] of Object.entries(shared.attributes)) geometry.setAttribute(name, attribute);
+  return geometry;
+}
 
 const keyOf = (ci, cj) => ci * 2 ** 26 + cj;
 
@@ -42,18 +52,14 @@ export function createCloseTrees(scene, ground, now = () => performance.now(), r
   let [ci, cj] = [NaN, NaN]; // the explorer's cell
   let next = 0; // the first of REACH that may need making
   let resting = false;
-  let shownAt = null;
+  let grown = 0; // the share of its size the whole ring has
+  let last = null; // when update was called before
   let drawnScale = NaN;
 
   function meshOf(kind) {
     let mesh = meshes.get(kind);
     if (!mesh) {
-      // A shape of its own, for aFade; the corners are the shared shape's
-      const shared = kindGeometry(kind);
-      const geometry = new THREE.BufferGeometry();
-      geometry.setIndex(shared.index);
-      for (const [name, attribute] of Object.entries(shared.attributes)) geometry.setAttribute(name, attribute);
-      mesh = new THREE.InstancedMesh(geometry, treeMaterial(), 0);
+      mesh = new THREE.InstancedMesh(shapeOf(kind), treeMaterial(), 0);
       mesh.name = kind;
       mesh.customDepthMaterial = treeDepthMaterial();
       mesh.castShadow = KINDS[kind].tall;
@@ -74,10 +80,18 @@ export function createCloseTrees(scene, ground, now = () => performance.now(), r
     };
     const { instanceMatrix, instanceColor, geometry } = mesh;
     const grows = Boolean(instanceColor);
-    if (grows) mesh.dispose(); // frees the graphics card's copies; the mesh stays in use
+    if (grows) {
+      // Free the graphics card's copies. The old shape must let go of the shared corners first, or
+      // theirs would go too
+      mesh.dispose();
+      mesh.geometry = shapeOf(mesh.name);
+      geometry.setIndex(null);
+      for (const name of Object.keys(geometry.attributes)) if (name !== 'aFade') geometry.deleteAttribute(name);
+      geometry.dispose();
+    }
     mesh.instanceMatrix = buffer(16, grows && instanceMatrix);
     mesh.instanceColor = buffer(3, instanceColor);
-    geometry.setAttribute('aFade', buffer(1, geometry.attributes.aFade));
+    mesh.geometry.setAttribute('aFade', buffer(1, geometry.attributes.aFade));
   }
 
   function makeCell(i, j) {
@@ -145,16 +159,18 @@ export function createCloseTrees(scene, ground, now = () => performance.now(), r
   return {
     group,
 
-    /** Call before each frame. (x, z) is the explorer's place; `show` is false where the ring is not drawn. */
-    update({ x, z, vScale, show }) {
-      group.visible = show;
-      if (!show) {
-        shownAt = null;
-        return;
-      }
+    /** Call before each frame. (x, z) is the explorer's place and `height` how far above the ground. The ring
+     *  grows and shrinks with it, but goes at once in the isometric view and the topographic style. */
+    update({ x, z, vScale, isometric, topographic, height }) {
       const t0 = now();
-      shownAt ??= t0;
-      growRing(THREE.MathUtils.smoothstep(t0 - shownAt, 0, GROW_MS));
+      const step = Math.min(t0 - (last ?? t0), LONGEST_MS) / GROW_MS;
+      last = t0;
+      const wanted = ringShare({ isometric, topographic, height });
+      if (isometric || topographic) grown = 0;
+      else grown += THREE.MathUtils.clamp(wanted - grown, -step, step);
+      growRing(grown);
+      group.visible = grown > 0 || wanted > 0;
+      if (!group.visible) return;
 
       const i = Math.floor(x / CELL);
       const j = Math.floor(z / CELL);
@@ -181,7 +197,7 @@ export function createCloseTrees(scene, ground, now = () => performance.now(), r
     clear() {
       cells.clear();
       next = 0;
-      shownAt = null;
+      grown = 0;
       for (const mesh of meshes.values()) mesh.count = 0;
     },
   };
