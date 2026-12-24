@@ -142,7 +142,7 @@ test('a new vertical scale moves all without asking the ground again', () => {
 /** A ring with all its cells, and how far it has grown: go(ms, how) runs frames of 10 ms. */
 function growing() {
   const made = ring();
-  const shader = { uniforms: {}, vertexShader: '' };
+  const shader = { uniforms: {}, vertexShader: '', fragmentShader: '' };
   treeMaterial().onBeforeCompile(shader);
   const go = (ms, more) => {
     for (let i = 0; i < ms / 10; i++) {

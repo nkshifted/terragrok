@@ -256,12 +256,20 @@ test('the camera sees the explorer past every tree, whatever its kind, size and 
   assert.equal(hidden.length, 0, `${hidden.slice(0, 5).join('; ')}: ${hidden.length} hide the explorer`);
 });
 
-/** The materials' own vertex shaders, as three hands them over, and the uniforms put in. */
+/** The materials' own shaders, as three hands them over, and the uniforms put in. */
 const compiled = (material, lib) => {
-  const shader = { uniforms: {}, vertexShader: THREE.ShaderLib[lib].vertexShader };
+  const { vertexShader, fragmentShader } = THREE.ShaderLib[lib];
+  const shader = { uniforms: {}, vertexShader, fragmentShader };
   material.onBeforeCompile(shader);
   return shader;
 };
+
+test('a crown keeps some of its colour in the shade', () => {
+  const { fragmentShader } = compiled(treeMaterial(), 'standard');
+  const glow = fragmentShader.indexOf('totalEmissiveRadiance += diffuseColor.rgb * 0.16;');
+  assert.ok(glow > fragmentShader.indexOf('#include <color_fragment>'), 'once the colour is known');
+  assert.ok(glow < fragmentShader.indexOf('#include <lights_fragment_begin>'));
+});
 
 test('the shader sinks by the same share as sinkShare, and not at all when it is off', () => {
   const { uniforms } = compiled(treeMaterial(), 'standard');

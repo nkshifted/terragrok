@@ -263,7 +263,7 @@ const shapes = {
     const tips = ['#a5683c', '#8f8a48', '#b08a4a'];
     return Array.from({ length: 13 }, (_, i) => {
       const a = i * 2.4;
-      const out = i ? 0.3 + 0.5 * noise(i + 3) : 0;
+      const out = i ? 0.34 + 0.56 * noise(i + 3) : 0;
       const h = i ? 0.28 + 0.24 * noise(i + 9) : 0.6;
       const [x, z] = [Math.cos(a) * out, Math.sin(a) * out];
       return loft([[-0.05, 0.24, '#5d5431', x * 0.5, z * 0.5], [h, 0, tips[i % 3], x, z]], 3, { seed: i });
@@ -470,11 +470,6 @@ export function growRing(share) {
 function sinks(material) {
   material.onBeforeCompile = (shader) => {
     Object.assign(shader.uniforms, aim);
-    // Leaves let light through: a crown's shaded side is dim, not black, under a low sun
-    shader.fragmentShader = shader.fragmentShader.replace(
-      '#include <emissivemap_fragment>',
-      '#include <emissivemap_fragment>\n  totalEmissiveRadiance += diffuseColor.rgb * 0.16;'
-    );
     shader.vertexShader = shader.vertexShader
       .replace('#include <common>', `#include <common>${SINK_GLSL}`)
       .replace('#include <begin_vertex>', `#include <begin_vertex>${SHRINK_GLSL}`);
@@ -482,8 +477,20 @@ function sinks(material) {
   return material;
 }
 
+// Leaves let light through: a crown's shaded side is dim, not black, under a low sun
+const GLOW_GLSL = `#include <emissivemap_fragment>
+  totalEmissiveRadiance += diffuseColor.rgb * 0.16;`;
+
 export function treeMaterial() {
-  return once('material', () => sinks(new THREE.MeshStandardMaterial({ vertexColors: true, flatShading: true, roughness: 0.87 })));
+  return once('material', () => {
+    const material = sinks(new THREE.MeshStandardMaterial({ vertexColors: true, flatShading: true, roughness: 0.87 }));
+    const sink = material.onBeforeCompile;
+    material.onBeforeCompile = (shader) => {
+      sink(shader);
+      shader.fragmentShader = shader.fragmentShader.replace('#include <emissivemap_fragment>', GLOW_GLSL);
+    };
+    return material;
+  });
 }
 
 /** For customDepthMaterial of every mesh drawn with treeMaterial: a sunk tree casts no shadow. */
