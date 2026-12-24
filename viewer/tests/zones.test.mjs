@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import {
   COAST_REACH,
   coastBelow,
@@ -7,11 +8,15 @@ import {
   heightOverLake,
   isCoast,
   isSeaCell,
+  isSnowy,
+  landZone,
   onGlacier,
   seaMetresPerUnit,
   seaZone,
   wadingInSea,
 } from '../src/zones.js';
+import { LOOKS, lookByClimate } from '../src/landLooks.js';
+import { snowShare } from '../src/snowLine.js';
 
 test('the sea is shallows down to the shelf edge and deep ocean below', () => {
   assert.equal(seaZone(0.3), 'Ocean Shallows');
@@ -79,4 +84,79 @@ test('mapped mountain ice reads as a glacier, but not on a lake, the sea or an i
   assert.equal(onGlacier({ ...at, lake: 1 }), false);
   assert.equal(onGlacier({ ...at, elev: -2 }), false); // the sea
   assert.equal(onGlacier({ ...at, alpha: 100 }), false); // BedMachine's ice sheet: Glacial Alpine
+});
+
+const places = JSON.parse(readFileSync(new URL('./fixtures/lookPlaces.json', import.meta.url)));
+const lookAt = (name) => {
+  const p = places.find((q) => q.place === name);
+  return lookByClimate(p.t, p.p, p.s, Math.abs(p.lat));
+};
+
+test('the land is named for snow, then cliff, then coast, then its look', () => {
+  const all = { snowy: true, slopeDeg: 40, onCoast: true, look: lookAt('Amazon') };
+  assert.equal(landZone(all), 'Glacial Alpine');
+  assert.equal(landZone({ ...all, snowy: false }), 'Mountain Cliff');
+  assert.equal(landZone({ ...all, snowy: false, slopeDeg: 28 }), 'Sandy Coast');
+  assert.equal(landZone({ ...all, snowy: false, slopeDeg: 28, onCoast: false }), 'Rainforest');
+});
+
+test('every look gives its own name, and ground not mapped is a meadow', () => {
+  const ground = { snowy: false, slopeDeg: 3, onCoast: false };
+  for (let code = 1; code <= 11; code++) assert.equal(landZone({ ...ground, look: code }), LOOKS[code].name);
+  assert.equal(landZone({ ...ground, look: 0 }), 'Meadow Plains');
+});
+
+test('Siberia is Boreal Forest and the Serengeti Savanna', () => {
+  const ground = { snowy: false, slopeDeg: 3, onCoast: false };
+  assert.equal(landZone({ ...ground, look: lookAt('Siberia') }), 'Boreal Forest');
+  assert.equal(landZone({ ...ground, look: lookAt('Serengeti') }), 'Savanna');
+});
+
+// Warm low ground with no snow on it, on a generated world
+const bare = { tempC: 15, season: 0.4, rasterSeason: 0.4, elevRealM: 100, shiftC: 0, macroNoise: 0.5, slopeDeg: 3, iceCover: null, onEarth: false };
+
+test('snow by the line names ground that is not steep', () => {
+  // The warmest month is 2 C: under the line of 4
+  const cold = { ...bare, tempC: -6.4 };
+  assert.equal(isSnowy(bare), false);
+  assert.equal(isSnowy(cold), true);
+  assert.equal(isSnowy({ ...cold, slopeDeg: 28 }), false);
+  assert.equal(isSnowy({ ...cold, onEarth: true }), true);
+});
+
+test('the name changes where the snow is half', () => {
+  // The line is 4 C at 100 m, and the snow whole 1.2 below it
+  for (const [warmest, snowy] of [[3.3, true], [3.5, false]]) {
+    const at = { ...bare, tempC: warmest - 21 * 0.4 };
+    assert.equal(snowShare(at) >= 0.5, snowy);
+    assert.equal(isSnowy(at), snowy);
+  }
+});
+
+test("the snow line goes by the look's season, height, shift and noise", () => {
+  const cool = { ...bare, tempC: -2 }; // warmest month 6.4
+  assert.equal(isSnowy(cool), false);
+  assert.equal(isSnowy({ ...cool, season: 0.1 }), true);
+  assert.equal(isSnowy({ ...cool, elevRealM: 1800 }), true);
+  assert.equal(isSnowy({ ...cool, shiftC: -4.5 }), true); // a line 4.5 higher
+  assert.equal(isSnowy({ ...cool, tempC: -4.5, macroNoise: 1 }), true);
+  assert.equal(isSnowy({ ...cool, tempC: -4.5, macroNoise: 1, shiftC: 4.5 }), false);
+});
+
+test("on Earth a warmest month under 4 C is white, whatever the line's noise and the raster's own season", () => {
+  // Noise at its lowest drops the line to 2.9, so the line gives no snow at 3.9
+  const cold = { ...bare, onEarth: true, tempC: 3.9 - 21 * 0.4, macroNoise: 0 };
+  assert.equal(snowShare(cold) >= 0.5, false);
+  assert.equal(isSnowy(cold), true);
+  assert.equal(isSnowy({ ...cold, onEarth: false }), false);
+  assert.equal(isSnowy({ ...cold, slopeDeg: 28 }), false);
+  assert.equal(isSnowy({ ...cold, rasterSeason: 0.41 }), false);
+});
+
+test('where BedMachine covers a point, only its ice is white ground', () => {
+  const cold = { ...bare, onEarth: true, tempC: -30 };
+  assert.equal(isSnowy({ ...cold, iceCover: 0 }), false); // bare: only drifts lie there
+  assert.equal(isSnowy({ ...cold, iceCover: 0.49 }), false);
+  assert.equal(isSnowy({ ...cold, iceCover: 0.5 }), true);
+  assert.equal(isSnowy({ ...bare, onEarth: true, iceCover: 0.5, slopeDeg: 45 }), true);
 });

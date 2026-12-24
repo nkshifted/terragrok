@@ -10,12 +10,13 @@ import { createTileStreamController, farTilesNow } from './tileStream.js';
 import { buildWithin, decorSignature, nearestFirst, sameWindow } from './chartWork.js';
 import { nextTask } from './nextTask.js';
 import { iceCodeAt, tileIce } from './iceLayer.js';
-import { lookCodeAt, lookShift, seasonOf, tileLook } from './landLooks.js';
+import { iceCoverFromAlpha } from './iceShading.js';
+import { fbm3, lookCodeAt, lookShift, seasonOf, tileLook } from './landLooks.js';
 import { loadTileRasters } from './tilePack.js';
 import { createIceFrontClient, createWorkerRecord } from './iceFrontClient.js';
 import { createIceScenery } from './iceScenery.js';
 import { worldsUrl } from './worldsUrl.js';
-import { LAKE_ZONE_MASK, coastBelow, coastSearchPoints, heightOverLake, isCoast, isSeaCell, landMetresPerUnit, onGlacier, seaMetresPerUnit, seaZone, wadingInSea } from './zones.js';
+import { LAKE_ZONE_MASK, coastBelow, coastSearchPoints, heightOverLake, isCoast, isSeaCell, isSnowy, landMetresPerUnit, landZone, onGlacier, seaMetresPerUnit, seaZone, wadingInSea } from './zones.js';
 import { deleteLocal, getLocalFile, hasLocal, isLocalId, listLocal, mergeCloseupLists, saveLocal } from './localCloseups.js';
 import { loadAppMode, parseAppMode, revealAllowed } from './appMode.js';
 import { installHelpScreen } from './helpScreen.js';
@@ -2029,11 +2030,12 @@ function sampleClimate(x, z) {
   const { size, tempRange, precipRange } = world.meta;
   let t;
   let p;
+  let blue;
   let alpha = 255;
   if (atlas) {
     const c = sampleAtlasClimate(atlas, x, z);
     if (!c) return null;
-    [t, p] = c;
+    [t, p, blue] = c;
     alpha = c[3];
   } else {
     const climateSize = world.meta.climateSize || size;
@@ -2044,11 +2046,13 @@ function sampleClimate(x, z) {
     const idx = (Math.round(cv) * climateSize + Math.round(cu)) * 4;
     t = world.climate[idx];
     p = world.climate[idx + 1];
+    blue = world.climate[idx + 2];
     alpha = world.climate[idx + 3];
   }
   const tempC = tempRange[0] + (t / 255) * (tempRange[1] - tempRange[0]);
   const precipMm = precipRange[0] + (p / 255) * (precipRange[1] - precipRange[0]);
-  return { tempC, precipMm, alpha };
+  const rasterSeason = blue / 255;
+  return { tempC, precipMm, alpha, season: seasonOf(world.meta) ?? rasterSeason, rasterSeason };
 }
 
 // ---------- Dispose Helper ----------
@@ -3695,13 +3699,16 @@ function updateTelemetry() {
   else if (m.river > 0.35) zone = 'River Valley';
   else if (m.lake > LAKE_ZONE_MASK) zone = 'Highland Lake';
   else if (clim) {
-    if (clim.tempC < 1.2) zone = 'Glacial Alpine';
-    else if (slope > 28) zone = 'Mountain Cliff';
-    else if (onCoast) zone = 'Sandy Coast';
-    else if (clim.tempC < 6.5) zone = 'Boreal Highlands';
-    else if (clim.tempC > 11 && clim.precipMm < 260) zone = 'Warm Dry Steppe';
-    else if (clim.precipMm > 340) zone = 'Temperate Forest';
-    else zone = 'Coastal Meadow';
+    const snowy = isSnowy({
+      ...clim,
+      elevRealM: (elev / (state.vScale || 1)) * metresPerUnit,
+      shiftC: terrainMat.uniforms.uSnowShiftC.value,
+      macroNoise: fbm3(pt.x * 0.008, pt.z * 0.008),
+      slopeDeg: slope,
+      iceCover: isEarthIce() ? iceCoverFromAlpha(clim.alpha) : null,
+      onEarth: isEarthIce(),
+    });
+    zone = landZone({ snowy, slopeDeg: slope, onCoast, look: sampleLook(pt.x, pt.z) });
   } else {
     if (hNorm > 0.65) zone = 'Alpine Summit';
     else if (slope > 28) zone = 'Mountain Cliff';

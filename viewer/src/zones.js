@@ -1,4 +1,6 @@
 import { isMountainIce } from './iceLayer.js';
+import { LOOKS } from './landLooks.js';
+import { snowShare } from './snowLine.js';
 import { NOT_SEA_MASK } from './vehiclePhysics.js';
 
 // The zone name for a sea cell. The shelf edge sits about 200 m down on an Earth tile, which is
@@ -32,6 +34,30 @@ export const LAKE_ZONE_MASK = 0.4;
  */
 export function onGlacier({ elev, lake, code, alpha }) {
   return !isSeaCell(elev, lake) && lake <= LAKE_ZONE_MASK && isMountainIce(code, alpha);
+}
+
+// The slope, in degrees, over which ground is a cliff: it holds no snow either
+const CLIFF_DEG = 28;
+
+/**
+ * Is snow drawn on the ground here? As the terrain shader has it, to the nearest yes or no.
+ * `season` is the look rules', `rasterSeason` the climate's own. `elevRealM`, `shiftC` and
+ * `macroNoise` are snowShare()'s. `iceCover` is BedMachine's, or null where it does not answer.
+ */
+export function isSnowy({ tempC, season, rasterSeason, elevRealM, shiftC, macroNoise, slopeDeg, iceCover, onEarth }) {
+  // Under BedMachine the ice sheets are white, and on its bare ground only drifts lie
+  if (iceCover !== null) return iceCover >= 0.5;
+  if (slopeDeg >= CLIFF_DEG) return false;
+  if (snowShare({ tempC, season, elevRealM, shiftC, macroNoise }) >= 0.5) return true;
+  return onEarth && tempC + 21 * rasterSeason < 4; // the warmest month as iceSummerC
+}
+
+/** The name of land that is not sea, glacier, basin, river or lake, on a world with climate. */
+export function landZone({ snowy, slopeDeg, onCoast, look }) {
+  if (snowy) return 'Glacial Alpine';
+  if (slopeDeg > CLIFF_DEG) return 'Mountain Cliff';
+  if (onCoast) return 'Sandy Coast';
+  return LOOKS[look]?.name ?? 'Meadow Plains';
 }
 
 // From bake 15 an Earth map tile's sea floor is the real one, drawn at 5% of its depth
