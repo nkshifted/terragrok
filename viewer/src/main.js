@@ -33,6 +33,7 @@ import {
 } from './earthGrid.js';
 import { CHARACTER_PRESETS, createCharacter } from './character.js';
 import { createVehicles } from './vehicles.js';
+import { headingOf, loadHeading, saveHeading, yawFor } from './heading.js';
 import { SURF_CELLS, surfRaster } from './surf.js';
 import { LAKE_SWIM_DEPTH, NOT_SEA_MASK, VEHICLES, WALK_SPEED, decayCarry, seaDepthMetres, seaSwell, underSea } from './vehiclePhysics.js';
 import { createBergField } from './icebergs.js';
@@ -3688,7 +3689,7 @@ function updateTelemetry() {
   // the compass reads the same either side of the switch. At a pole there is no north to show.
   const yaw = state.camMode === 'diorama' ? camRig.dioramaYaw : camRig.yaw;
   const north = trueNorthYaw(world.meta, pt.x, pt.z);
-  const heading = ((THREE.MathUtils.radToDeg(north - yaw) % 360) + 360) % 360;
+  const heading = headingOf(yaw, north);
   if (elCompassRose) elCompassRose.style.transform = `rotate(${(-heading).toFixed(1)}deg)`;
   if (elCompassHeading) {
     const names = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'];
@@ -4201,6 +4202,7 @@ async function init() {
     const p = closeupXZ({ lat: c.latDeg, lon: c.lonDeg, km: c.km }, at[0], at[1]);
     if (p.inside) relocateExplorerTo(p.x, p.z);
   }
+  resumeHeading();
   // &view=iso: arrive in the isometric view ("Go to" from the map keeps you on the map)
   setCameraMode(new URLSearchParams(window.location.search).get('view') === 'iso' ? 'diorama' : 'third');
   setStyleMode(0);
@@ -4209,6 +4211,27 @@ async function init() {
   updateSun();
   animate();
   vehicles.preload(); // once the world is up, so as not to hold up its files
+}
+
+/** Face the way the page was left facing, as for the globe and back. Opening a world aims the view
+ *  from its plains at its highest peak, which means nothing at the place a link names. */
+function resumeHeading() {
+  const heading = isRealPlace() ? loadHeading() : null;
+  if (heading === null) return;
+  camRig.yaw = yawFor(heading, trueNorthYaw(world.meta, player.pos.x, player.pos.z));
+  player.yaw = camRig.yaw + Math.PI;
+}
+
+window.addEventListener('pagehide', () => {
+  if (!isRealPlace()) return;
+  const map = state.camMode === 'diorama';
+  const at = map ? camRig.dioramaCenter : player.pos;
+  saveHeading(headingOf(map ? camRig.dioramaYaw : camRig.yaw, trueNorthYaw(world.meta, at.x, at.z)));
+});
+
+/** Is the world on screen Earth, or a close-up of it: one with a true north? */
+function isRealPlace() {
+  return Boolean(world?.meta?.earth || world?.meta?.closeup);
 }
 
 /** The latitude and longitude of a point of the world (the explorer's, if none is given), or
