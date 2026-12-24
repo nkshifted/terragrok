@@ -68,6 +68,14 @@ test('trees and rocks give back their instances, not the shapes and materials th
   assert.match(source('disposeWorldScene'), /\bdisposeProps\(propsGroup\);/);
 });
 
+test('all trees and rocks are sized for the view they are built in', () => {
+  const built = main.match(/\b(\S+) = buildWorldProps\(/g).map((m) => m.split(' ')[0]);
+  assert.deepEqual(built, ['d.props', 'd.props', 'propsGroup']);
+  assert.match(source('dressFarTiles'), /\bsizeNewProps\(d\.props\);/);
+  assert.match(source('rebuildTileDecor'), /\bsizeNewProps\(d\.props\);/);
+  assert.match(source('installWorld'), /\bpropsGroup = buildWorldProps\(world, state\.vScale\);\s*sizeNewProps\(propsGroup\);/);
+});
+
 test("the home tile's ice is read, drawn, and given to the props and the stream", () => {
   assert.match(source('fetchWorldData'), /\{ heights, masks, climate, ice \}[^;]*= await Promise\.all\(fetches\);\s*return \{[^}]*\bice: tileIce\(meta, ice\)/);
   const code = source('installWorld');

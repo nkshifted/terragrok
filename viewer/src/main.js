@@ -2316,6 +2316,7 @@ function installWorld(worldId, data) {
 
   // 5. Multi-Tier Conifers, Broadleaf Valley Trees & Craggy Cliff/River Boulders
   propsGroup = buildWorldProps(world, state.vScale);
+  sizeNewProps(propsGroup);
   scene.add(propsGroup);
   refreshVolcanoFx();
 

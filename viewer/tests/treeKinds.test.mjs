@@ -80,3 +80,15 @@ test('every kind that a look names has a shape', () => {
     for (const [kind] of [...look.trees, ...(look.treesAmericas ?? []), ...look.plants]) assert.ok(KINDS[kind], kind);
   }
 });
+
+test("every corner of a tree carries its crown's radius, single or in a clump, and a low plant's 0", () => {
+  for (const [kind, { reach, tall }] of Object.entries(KINDS)) {
+    for (const g of [kindGeometry(kind), clumpGeometry(kind)].filter(Boolean)) {
+      const a = g.attributes.aReach;
+      assert.ok(a, `${kind} has no aReach`);
+      assert.equal(a.itemSize, 1);
+      assert.equal(a.count, g.attributes.position.count);
+      assert.ok(a.array.every((v) => v === Math.fround(tall ? reach : 0)), kind);
+    }
+  }
+});

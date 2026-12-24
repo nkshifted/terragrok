@@ -236,3 +236,27 @@ test('trees stand at the height drawn, and the sphere that a block is culled by 
   }
   assert.ok(meshesOf(group).every((m) => m.boundingSphere.radius < 1000));
 });
+
+test('the sphere that the rocks are culled by holds them all, at any vertical scale', () => {
+  const data = tile({ landH: 60 });
+  for (let i = 0; i < data.heights.length; i++) data.heights[i] += 30 * Math.sin(i % 64);
+  const group = buildWorldProps(data, 1);
+  const { rockMesh } = group.userData;
+  assert.ok(rockMesh.count > 100);
+  rockMesh.computeBoundingSphere(); // as the first draw does where there is none
+  const matrix = rockMesh.matrix.clone();
+  const corner = rockMesh.position.clone();
+  for (const vScale of [1, 6, 0.5]) {
+    updatePropsTransform(group, vScale, false);
+    const { center, radius } = rockMesh.boundingSphere;
+    assert.ok(radius < 4000);
+    const p = rockMesh.geometry.attributes.position;
+    for (let i = 0; i < rockMesh.count; i += 7) {
+      rockMesh.getMatrixAt(i, matrix);
+      for (let k = 0; k < p.count; k++) assert.ok(center.distanceTo(corner.fromBufferAttribute(p, k).applyMatrix4(matrix)) <= radius + 1e-2, `scale ${vScale}`);
+    }
+  }
+  const none = buildWorldProps(tile({ landH: -5 }), 1).userData.rockMesh;
+  assert.equal(none.count, 0);
+  assert.ok(Number.isFinite(none.boundingSphere.radius));
+});

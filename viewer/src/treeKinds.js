@@ -134,10 +134,15 @@ function strip(g) {
   return g;
 }
 
-/** One geometry of all the parts, each corner stored once: the material shades by face. */
-function join(parts) {
+/**
+ * One geometry of all the parts, each corner stored once: the material shades by face. Each corner carries
+ * aReach, the radius of one crown of the kind, or 0 for a low plant.
+ */
+function join(kind, parts) {
   const g = mergeVertices(mergeGeometries(parts.map((p) => (strip(p).index ? p.toNonIndexed() : p))), 1e-3);
   g.computeVertexNormals();
+  const { reach, tall } = KINDS[kind];
+  g.setAttribute('aReach', new THREE.BufferAttribute(new Float32Array(g.attributes.position.count).fill(tall ? reach : 0), 1));
   return g;
 }
 
@@ -336,12 +341,12 @@ function once(name, make) {
 
 /** A kind's shape. Shared: never dispose of it, nor of clumpGeometry's or treeMaterial's. */
 export function kindGeometry(kind) {
-  return once(kind, () => join(shapes[kind]()));
+  return once(kind, () => join(kind, shapes[kind]()));
 }
 
 /** Several trees of a kind in one shape, for the isometric view; null for a kind that never grows dense. */
 export function clumpGeometry(kind) {
-  return clumpShapes[kind] ? once(`${kind} clump`, () => join(clumpShapes[kind]())) : null;
+  return clumpShapes[kind] ? once(`${kind} clump`, () => join(kind, clumpShapes[kind]())) : null;
 }
 
 export function treeMaterial() {

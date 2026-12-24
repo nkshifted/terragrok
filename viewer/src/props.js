@@ -167,7 +167,8 @@ export function buildWorldProps(worldData, vScale = 1.0, opts = {}) {
     if (!onGlacierIce(gx, gy)) trees[kind].push(item);
   };
 
-  // Every try makes the same number of draws, kept or not, so nothing about one place moves another's trees
+  // A try where the look is mapped makes the same number of draws, kept or not, so the ground there never
+  // moves another place's trees. One where it is not (code 0) draws as growByClimate does.
   const growByLook = (gx, gy, onlyDense) => {
     const start = s;
     const wx = (gx / (size - 1) - 0.5) * worldSpan + (rand() - 0.5) * cellSize;
@@ -398,11 +399,16 @@ function placeTrees(mesh, vScale, isDiorama) {
     if (k > most) most = k;
   }
   mesh.instanceMatrix.needsUpdate = true;
+  setBounds(mesh, new THREE.Box3(new THREE.Vector3(x0, y0, z0), new THREE.Vector3(x1, y1, z1)), most);
+}
+
+/** The sphere a mesh is culled by, from the box round its instances' places and the largest one's scale. */
+function setBounds(mesh, box, most) {
   if (!mesh.geometry.boundingSphere) mesh.geometry.computeBoundingSphere();
   const shape = mesh.geometry.boundingSphere;
   mesh.boundingSphere ??= new THREE.Sphere();
-  mesh.boundingSphere.center.set((x0 + x1) / 2, (y0 + y1) / 2, (z0 + z1) / 2);
-  mesh.boundingSphere.radius = Math.hypot(x1 - x0, y1 - y0, z1 - z0) / 2 + (shape.center.length() + shape.radius) * most;
+  box.getBoundingSphere(mesh.boundingSphere);
+  mesh.boundingSphere.radius = Math.max(0, mesh.boundingSphere.radius) + (shape.center.length() + shape.radius) * most;
 }
 
 export function updatePropsTransform(group, vScale, isDiorama) {
@@ -416,11 +422,16 @@ function placeRocks(mesh, rocks, vScale) {
   const [at, turn, size] = [new THREE.Vector3(), new THREE.Quaternion(), new THREE.Vector3()];
   const angles = new THREE.Euler();
   const matrix = new THREE.Matrix4();
+  const box = new THREE.Box3();
+  let most = 0;
   for (let i = 0; i < rocks.length; i++) {
     const r = rocks[i];
     at.set(r.wx, r.baseElev * vScale - r.sy * 0.25, r.wz);
     turn.setFromEuler(angles.set(r.rx, r.ry, r.rz));
     matrix.compose(at, turn, size.set(r.sx, r.sy, r.sz)).toArray(mesh.instanceMatrix.array, i * 16);
+    box.expandByPoint(at);
+    most = Math.max(most, r.sx, r.sy, r.sz);
   }
   mesh.instanceMatrix.needsUpdate = true;
+  setBounds(mesh, box, most);
 }
