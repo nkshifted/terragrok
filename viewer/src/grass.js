@@ -1,5 +1,7 @@
 import * as THREE from 'three';
 import { ICE_GLSL } from './iceShading.js';
+import { LOOK_GLSL } from './landLooks.js';
+import { SNOW_GLSL } from './snowLine.js';
 import { blankRockTexture, lookUniforms, oneCellIceTexture } from './terrainShader.js';
 
 /**
@@ -11,12 +13,14 @@ import { blankRockTexture, lookUniforms, oneCellIceTexture } from './terrainShad
  * masks, matches base blade color to ground albedo (eliminating pop-in seams!),
  * animates rolling wind gusts, and parts blades around the explorer's feet.
  *
- * Where grass grows and how tall follows the same climate rasters the ground is coloured
- * from (`climate` below), so it stays off snow, ice and desert sand. The explorer stands 1.8
- * world units tall: blades are sized against that (see BLADE_HEIGHT).
+ * Where grass grows, how tall and what colour follows the look of the place (landLooks.js), as the
+ * ground's colour does; where none is mapped, the climate rasters (`climate` below). Either way it
+ * stays off snow and ice. The explorer stands 1.8 world units tall: blades are sized against that
+ * (see BLADE_HEIGHT).
  */
 // World units for a typical blade on good ground: about shin height on the explorer. Tall
-// reeds by a river reach the knee; tundra and dry steppe grass is ankle high.
+// reeds by a river reach the knee; tundra and dry steppe grass is ankle high. A look's height
+// multiplies it: the savanna's stands to the explorer's waist.
 const BLADE_HEIGHT = 0.36;
 
 export function createGrassField(
@@ -118,6 +122,11 @@ export function createGrassField(
       uniform float uSnowShiftC;
       uniform int uEarthIce;
       uniform sampler2D uIceLayer;
+      uniform sampler2D uLook;
+      uniform sampler2D uLookPalette;
+      uniform float uTileSpan;
+      uniform float uMetresPerUnit;
+      uniform float uSeasonFixed;
       uniform float uBladeHeight;
       uniform float uVScale;
       uniform float uRingSize;
@@ -133,6 +142,9 @@ export function createGrassField(
       varying float vWind;
       varying vec3 vWorldPos;
       varying vec3 vTerrainNormal;
+      varying float vLooked; // 1 where a look gives the colours
+      varying vec3 vLookBase;
+      varying vec3 vLookTip;
 
       float hash21(vec2 p) {
         p = fract(p * vec2(127.1, 311.7));
@@ -160,7 +172,7 @@ export function createGrassField(
         }
         return v;
       }
-${ICE_GLSL}
+${ICE_GLSL}${LOOK_GLSL}${SNOW_GLSL}
 
       float sampleH(vec2 xz) {
         vec2 uv = (xz - uTexOrigin) / uWorldSpan + 0.5;
@@ -201,32 +213,50 @@ ${ICE_GLSL}
 
         float hNorm = clamp(elevRaw / max(uMaxElev, 1.0), 0.0, 1.0);
 
-        // Grass validity mask: above beach, below alpine snow/rock, off cliffs, out of rivers/lakes,
-        // AND strictly gated by biome moisture (0 grass in deserts & frozen glaciers!)
+        // Grass validity mask: above beach, below snow, off cliffs, out of rivers/lakes. Where no
+        // look is mapped it is also gated by biome moisture, desert and cold (0 grass in deserts!)
         float valid = inBounds ? 1.0 : 0.0;
+        // The shore goes by real metres, as the ground's does. (A world without climate has no
+        // scale to go by.)
+        float realElev = uHasClimate == 1 ? elevRaw * uMetresPerUnit : elevRaw;
         // (Dry ground below sea level, marked in the lake mask, is not a beach)
-        valid *= (lake > 0.05 && lake < 0.35) ? 1.0 : smoothstep(3.8, 8.2, elevRaw);
-        valid *= smoothstep(0.18, 0.42, moisture);
-        // How well grass does here, 0..1: sets its height. Follows the terrain shader's own
-        // climate rules (terrainShader.js), so blades never stand on what it paints as snow,
-        // ice or dune sand.
+        valid *= (lake > 0.05 && lake < 0.35) ? 1.0 : smoothstep(3.8, 8.2, realElev);
+        // How well grass does here, 0..1, or the look's height: sets its height. Follows the terrain
+        // shader's own climate rules (terrainShader.js), so blades never stand on what it paints as
+        // snow or ice.
         float vigour = 1.0;
         float cold = 0.0;
+        int code = 0; // the look here (landLooks.js), 0 where none is mapped
+        vec3 lookBase = vec3(0.0);
+        vec3 lookTip = vec3(0.0);
         if (uHasClimate == 1 && inBounds) {
           vec4 cl = texture2D(uClimate, uv);
           float tempC = mix(uTempRange.x, uTempRange.y, cl.r);
           float precipNorm = clamp(mix(uPrecipRange.x, uPrecipRange.y, cl.g) / 650.0, 0.0, 1.0);
-          // The snow line sits at 1.6 C, up to 2.5 C higher where it is wet or the terrain's
-          // noise pushes it: grass starts just above that and is short until it is mild
-          float snowEdge = 2.9 + precipNorm * 1.4 - uSnowShiftC;
-          valid *= smoothstep(snowEdge, snowEdge + 1.2, tempC);
-          cold = 1.0 - smoothstep(snowEdge + 1.0, snowEdge + 7.0, tempC);
-          float desert = smoothstep(12.0, 20.0, tempC) * (1.0 - smoothstep(0.16, 0.46, precipNorm));
-          valid *= 1.0 - smoothstep(0.25, 0.6, desert);
-          float warmDry = smoothstep(9.0, 17.0, tempC) * (1.0 - smoothstep(0.22, 0.54, precipNorm));
-          vigour = (1.0 - 0.55 * cold) * (1.0 - 0.45 * warmDry);
+          float macroNoise = fbm3(wxz * 0.008);
+          // Gone before the ground is drawn half snow
+          float snowSummerC = iceSummerC(tempC, uSeasonFixed >= 0.0 ? uSeasonFixed : cl.b);
+          valid *= 1.0 - smoothstep(0.2, 0.5, snowShare(snowSummerC, realElev, uSnowShiftC, macroNoise));
+          code = lookCodeOf(lookCell(lookUv(uv, wxz)));
+          if (code == 0) {
+            // Cold ground has short olive grass, up to 7 degrees above an edge that sits higher
+            // where it is wet
+            float snowEdge = 2.9 + precipNorm * 1.4 - uSnowShiftC;
+            cold = 1.0 - smoothstep(snowEdge + 1.0, snowEdge + 7.0, tempC);
+            float desert = smoothstep(12.0, 20.0, tempC) * (1.0 - smoothstep(0.16, 0.46, precipNorm));
+            valid *= 1.0 - smoothstep(0.25, 0.6, desert);
+            float warmDry = smoothstep(9.0, 17.0, tempC) * (1.0 - smoothstep(0.22, 0.54, precipNorm));
+            vigour = (1.0 - 0.55 * cold) * (1.0 - 0.45 * warmDry);
+          } else {
+            vec4 base = texelFetch(uLookPalette, ivec2(code, 2), 0); // and the grass's height
+            vec4 tip = texelFetch(uLookPalette, ivec2(code, 3), 0); // and its share of the blades
+            lookBase = base.rgb;
+            lookTip = tip.rgb;
+            vigour = base.a;
+            valid *= step(hash21(aInst.xy), tip.a);
+          }
           if (uEarthIce == 1) {
-            float wobble = iceEdgeWobble(fbm3(wxz * 0.008), fbm3(wxz * 0.045));
+            float wobble = iceEdgeWobble(macroNoise, fbm3(wxz * 0.045));
             float summerC = iceSummerC(tempC, cl.b);
             float iceCode = texture2D(uIceLayer, uv).r;
             float iceMask = earthIceMask(cl.a, iceCode, summerC, wobble);
@@ -236,6 +266,7 @@ ${ICE_GLSL}
           // No climate rasters: snow is taken to start high on this world's own relief
           valid *= (1.0 - smoothstep(0.48, 0.60, hNorm));
         }
+        if (code == 0) valid *= smoothstep(0.18, 0.42, moisture);
         valid *= (1.0 - smoothstep(0.09, 0.16, slope));
         valid *= (1.0 - smoothstep(0.32, 0.55, riverWet));
         valid *= (1.0 - smoothstep(0.20, 0.45, lake));
@@ -288,6 +319,9 @@ ${ICE_GLSL}
         vCold = cold;
         vFade = valid * ringFade;
         vWind = windWave;
+        vLooked = code == 0 ? 0.0 : 1.0;
+        vLookBase = lookBase;
+        vLookTip = lookTip;
         vWorldPos = worldPos;
         vTerrainNormal = tNorm;
 
@@ -308,6 +342,9 @@ ${ICE_GLSL}
       varying float vWind;
       varying vec3 vWorldPos;
       varying vec3 vTerrainNormal;
+      varying float vLooked;
+      varying vec3 vLookBase;
+      varying vec3 vLookTip;
 
       void main() {
         if (vFade < 0.03) discard;
@@ -322,6 +359,10 @@ ${ICE_GLSL}
         baseCol = mix(baseCol, vec3(0.36, 0.39, 0.26), smoothstep(0.42, 0.70, vHNorm));
 
         vec3 tipCol = mix(vec3(0.84, 0.78, 0.44), vec3(0.50, 0.76, 0.30), smoothstep(0.22, 0.65, vMoisture));
+        if (vLooked > 0.5) {
+          baseCol = vLookBase;
+          tipCol = vLookTip;
+        }
         // Sunlit wind-gust shimmer highlights
         tipCol += vec3(0.12, 0.14, 0.05) * smoothstep(0.55, 0.85, vWind);
 
