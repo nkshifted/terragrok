@@ -239,10 +239,10 @@ ${ICE_GLSL}${LOOK_GLSL}${SNOW_GLSL}
           valid *= 1.0 - smoothstep(0.2, 0.5, snowShare(snowSummerC, realElev, uSnowShiftC, macroNoise));
           code = lookCodeOf(lookCell(lookUv(uv, wxz)));
           if (code == 0) {
-            // Cold ground has short olive grass, up to 7 degrees above an edge that sits higher
-            // where it is wet
-            float snowEdge = 2.9 + precipNorm * 1.4 - uSnowShiftC;
-            cold = 1.0 - smoothstep(snowEdge + 1.0, snowEdge + 7.0, tempC);
+            // Cold ground has short olive grass, up to 7 degrees above where the tint starts, which is
+            // higher where it is wet
+            float coldTintFrom = 2.9 + precipNorm * 1.4 - uSnowShiftC;
+            cold = 1.0 - smoothstep(coldTintFrom + 1.0, coldTintFrom + 7.0, tempC);
             float desert = smoothstep(12.0, 20.0, tempC) * (1.0 - smoothstep(0.16, 0.46, precipNorm));
             valid *= 1.0 - smoothstep(0.25, 0.6, desert);
             float warmDry = smoothstep(9.0, 17.0, tempC) * (1.0 - smoothstep(0.22, 0.54, precipNorm));

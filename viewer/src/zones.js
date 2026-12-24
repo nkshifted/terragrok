@@ -1,4 +1,5 @@
 import { isMountainIce } from './iceLayer.js';
+import { iceSummerC, SUMMER_GUESS_C } from './iceShading.js';
 import { LOOKS } from './landLooks.js';
 import { snowShare } from './snowLine.js';
 import { NOT_SEA_MASK } from './vehiclePhysics.js';
@@ -53,14 +54,15 @@ export function isSnowy({ tempC, season, elevRealM, shiftC, macroNoise, heightUn
   if (iceCover !== null) return iceCover >= 0.5;
   if (slopeDeg >= SNOW_BELOW_DEG || heightUnits <= SNOW_ABOVE_UNITS) return false;
   if (snowShare({ tempC, season, elevRealM, shiftC, macroNoise }) >= 0.5) return true;
-  return tempC + 21 * season < 4; // the warmest month as iceSummerC
+  return iceSummerC(tempC, season) < SUMMER_GUESS_C;
 }
 
 /** The name of land that is not sea, glacier, basin, river or lake, on a world with climate. */
-export function landZone({ snowy, slopeDeg, onCoast, look }) {
+export function landZone({ snowy, slopeDeg, onCoast, coldRock, look }) {
   if (snowy) return 'Glacial Alpine';
   if (slopeDeg > CLIFF_DEG) return 'Mountain Cliff';
   if (onCoast) return 'Sandy Coast';
+  if (coldRock) return 'Polar Desert';
   return LOOKS[look]?.name ?? 'Meadow Plains';
 }
 

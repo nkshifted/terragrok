@@ -183,6 +183,16 @@ them; a fixture written by the Python tests is decoded by the node tests, so cha
 sides together. The height offset and step are the same for every tile: a per-tile range
 would break the shared edge samples.
 
+## The explorer's land looks
+
+- A tile's look layer holds one code a cell (`LOOK` in `viewer/src/landLooks.js`). A code never
+  changes meaning, and 0 is "not mapped".
+- Only `landLooks.js` reads the climate rules that choose a look. Everything else (trees, ground,
+  grass, names) reads the layer.
+- `landLooks.js`, `snowLine.js`, `treeRules.js` and `closeTreeCells.js` stay free of three.js.
+- Tune a look's colours, densities and kinds in the `LOOKS` table in `landLooks.js`; the shaders get
+  their palette from it (`lookPaletteData`). Tree shapes are in `treeKinds.js`.
+
 ## The planet's "today" is frozen
 
 Synthesized worlds store only the planet's seed and settings and regenerate Stage 1 from them

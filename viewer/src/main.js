@@ -16,6 +16,7 @@ import { iceCodeAt, isMountainIce, tileIce } from './iceLayer.js';
 import { iceCoverFromAlpha } from './iceShading.js';
 import { fbm3, lookCodeAt, LOOKS, lookShift, seasonOf, tileLook } from './landLooks.js';
 import { loadTileRasters } from './tilePack.js';
+import { isColdRock } from './snowLine.js';
 import { createIceFrontClient, createWorkerRecord } from './iceFrontClient.js';
 import { createIceScenery } from './iceScenery.js';
 import { worldsUrl } from './worldsUrl.js';
@@ -140,7 +141,8 @@ const tileDecor = new Map();
 const farDecor = new Map();
 /** Is there tile decor still to build after a rebuildChart (rebuildTileDecor, some each frame)? */
 let decorPending = false;
-/** How long a frame may spend on it. One tile takes 5 to 100 ms, and a move can need all nine. */
+/** How long a frame may spend on it. One job, half a tile (its river and lakes, or its trees and
+ *  rocks), takes 5 to 100 ms, and a move can need those of all nine tiles. */
 const DECOR_MS = 8;
 /** Are there far tiles still to build or dress after a rebuildChart (topUpFarTiles, a few a frame)? */
 let farPending = false;
@@ -2078,7 +2080,8 @@ function sampleClimate(x, z) {
   }
   const tempC = tempRange[0] + (t / 255) * (tempRange[1] - tempRange[0]);
   const precipMm = precipRange[0] + (p / 255) * (precipRange[1] - precipRange[0]);
-  return { tempC, precipMm, alpha, season: seasonOf(world.meta) ?? blue / 255 };
+  const rasterSeason = blue / 255;
+  return { tempC, precipMm, alpha, season: seasonOf(world.meta) ?? rasterSeason, rasterSeason };
 }
 
 /** Is the ground at world XZ fresh lava, a salt flat or a hot spring's crust? As the scatter has it (props.js). */
@@ -2108,6 +2111,11 @@ function snowyAt(x, z, heightUnits, slopeDeg, clim) {
   });
 }
 
+/** Is this the bare rock of a polar desert (isColdRock)? `clim` is sampleClimate's. */
+function coldRockAt(clim) {
+  return isColdRock({ tempC: clim.tempC, season: clim.rasterSeason, iceCover: isEarthIce() ? iceCoverFromAlpha(clim.alpha) : null });
+}
+
 // What closeGround gives: one object, written again at each call, for it is asked thousands of times
 const closeGroundHere = {};
 
@@ -2135,6 +2143,7 @@ function closeGround(x, z) {
   if (!clim || isMountainIce(sampleIceCode(x, z), clim.alpha)) return null;
   here.slopeDeg = THREE.MathUtils.radToDeg(Math.atan(Math.tan(THREE.MathUtils.degToRad(sampleSlopeDeg(x, z))) / state.vScale));
   here.snowy = snowyAt(x, z, here.elevUnits, here.slopeDeg, clim);
+  here.coldRock = coldRockAt(clim);
   here.inAmericas = Boolean(look.treesAmericas) && inAmericas(meta, x);
   here.moisture = masks.moisture;
   here.hNorm = here.elevUnits / Math.max(meta.maxElev, 1);
@@ -3787,7 +3796,7 @@ function updateTelemetry() {
   else if (m.lake > LAKE_ZONE_MASK) zone = 'Highland Lake';
   else if (clim) {
     const snowy = snowyAt(pt.x, pt.z, elev / (state.vScale || 1), slope, clim);
-    zone = landZone({ snowy, slopeDeg: slope, onCoast, look: sampleLook(pt.x, pt.z) });
+    zone = landZone({ snowy, slopeDeg: slope, onCoast, coldRock: coldRockAt(clim), look: sampleLook(pt.x, pt.z) });
   } else {
     if (hNorm > 0.65) zone = 'Alpine Summit';
     else if (slope > 28) zone = 'Mountain Cliff';

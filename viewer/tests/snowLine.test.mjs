@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { SNOW_GLSL, snowLineC, snowShare } from '../src/snowLine.js';
+import { isColdRock, SNOW_GLSL, snowLineC, snowShare } from '../src/snowLine.js';
 import { vectorFunctions } from './glslToJs.mjs';
 
 const near = (got, want) => assert.ok(Math.abs(got - want) < 1e-9, `${got}, not ${want}`);
@@ -48,4 +48,15 @@ test('the share of snow in GLSL, by the warmest month, is the one in JavaScript'
     if (want > 0 && want < 1) edge++;
   }
   assert.ok(edge > 40, `${edge}`);
+});
+
+test("cold rock: ice-free ground BedMachine maps, where the warmest month is under 3 °C", () => {
+  const dryValleys = { tempC: -16, season: 12.5 / 21, iceCover: 0 }; // warmest month -3.5
+  assert.equal(isColdRock(dryValleys), true);
+  assert.equal(isColdRock({ tempC: -5, season: 0.5, iceCover: 0 }), false, 'as Kangerlussuaq: 5.5 in summer');
+  assert.equal(isColdRock({ ...dryValleys, iceCover: null }), false, 'BedMachine does not cover it');
+  assert.equal(isColdRock({ ...dryValleys, iceCover: 0.49 }), true);
+  assert.equal(isColdRock({ ...dryValleys, iceCover: 0.5 }), false, 'ice');
+  assert.equal(isColdRock({ tempC: 2.9, season: 0, iceCover: 0 }), true);
+  assert.equal(isColdRock({ tempC: 3, season: 0, iceCover: 0 }), false);
 });

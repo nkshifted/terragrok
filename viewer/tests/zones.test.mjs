@@ -173,3 +173,12 @@ test('where BedMachine covers a point, only its ice is white ground', () => {
   assert.equal(isSnowy({ ...frozen, iceCover: 0.5 }), true);
   assert.equal(isSnowy({ ...bare, iceCover: 0.5, slopeDeg: 60 }), true);
 });
+
+test('ice-free ground too cold for the tundra is Polar Desert, after snow, cliff and coast', () => {
+  const rock = { snowy: false, slopeDeg: 3, onCoast: false, coldRock: true, look: LOOK.TUNDRA };
+  assert.equal(landZone(rock), 'Polar Desert');
+  assert.equal(landZone({ ...rock, snowy: true }), 'Glacial Alpine');
+  assert.equal(landZone({ ...rock, slopeDeg: 40 }), 'Mountain Cliff');
+  assert.equal(landZone({ ...rock, onCoast: true }), 'Sandy Coast');
+  assert.equal(landZone({ ...rock, coldRock: false }), 'Tundra');
+});

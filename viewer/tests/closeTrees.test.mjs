@@ -311,6 +311,7 @@ function closeGround(over = {}) {
     sampleLook: () => 1,
     onYoungGround: () => false,
     snowyAt: () => false,
+    coldRockAt: () => false,
     sampleClimate: () => ({ tempC: 20, season: 0, alpha: 255 }),
     sampleIceCode: () => 1,
     isMountainIce: () => false,
@@ -333,6 +334,7 @@ test("the page's ground is unscaled, and asked once for each thing", () => {
   assert.equal(g.look, 1);
   assert.ok(Math.abs(g.slopeDeg - 26.565) < 0.01);
   assert.equal(g.snowy, false);
+  assert.equal(g.coldRock, false);
   assert.equal(g.inAmericas, false); // only asked where it matters
   assert.equal(new Set(asked).size, asked.length);
   assert.equal(closeGround({ sampleLook: () => 3 }).ask(0, 0).inAmericas, true);

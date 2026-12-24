@@ -97,3 +97,13 @@ test('the ring is whole up to 40 units above the ground and gone from 80, and ne
   assert.equal(at(0, { isometric: true }), 0);
   assert.equal(at(0, { topographic: true }), 0);
 });
+
+test('cold rock grows stones only, and the same ones: no tree, and no other plant', () => {
+  for (const look of [LOOK.TUNDRA, LOOK.MOUNTAIN, LOOK.CONIFER]) {
+    const open = around(flat(look), 60);
+    const rock = around(flat(look, { coldRock: true }), 60);
+    assert.deepEqual(rock, open.filter((p) => p.kind === 'stone'), LOOKS[look].name);
+    assert.ok(open.some((p) => p.kind !== 'stone'));
+  }
+  assert.ok(around(flat(LOOK.TUNDRA, { coldRock: true }), 60).length > 10);
+});

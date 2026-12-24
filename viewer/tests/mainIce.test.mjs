@@ -4,7 +4,11 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { buildWithin, decorSignature, nearestFirst } from '../src/chartWork.js';
-import { seasonOf } from '../src/landLooks.js';
+import { cellItems } from '../src/closeTreeCells.js';
+import { iceCoverFromAlpha } from '../src/iceShading.js';
+import { LOOK, LOOKS, seasonOf } from '../src/landLooks.js';
+import { isColdRock } from '../src/snowLine.js';
+import { canGrow, PLANT_SHORE_M } from '../src/treeRules.js';
 import { farTilesNow } from '../src/tileStream.js';
 import { landMetresPerUnit } from '../src/zones.js';
 
@@ -392,12 +396,12 @@ test("the climate at a point says its season, as the look rules have it", () => 
     const sample = () => [255, 0, 102, 254];
     return new Function('THREE', 'world', 'atlas', 'sampleAtlasClimate', 'seasonOf', `${source('sampleClimate')}; return sampleClimate;`)(THREE, world, atlas, sample, seasonOf);
   };
-  assert.deepEqual(make(2)(0, 0), { tempC: 32, precipMm: 0, alpha: 254, season: 0.4 });
+  assert.deepEqual(make(2)(0, 0), { tempC: 32, precipMm: 0, alpha: 254, season: 0.4, rasterSeason: 0.4 });
   assert.equal(make(1)(0, 0).season, 0.4);
   const own = new Function('THREE', 'world', 'atlas', 'worldToGrid', 'seasonOf', `${source('sampleClimate')}; return sampleClimate;`);
   const world = { meta: { hasClimate: true, size: 2, tempRange: [0, 1], precipRange: [0, 1], climateVersion: 1 }, climate: Uint8Array.from({ length: 16 }, () => 51) };
   const c = own(THREE, world, null, () => ({ u: 0, v: 0 }), seasonOf)(0, 0);
-  assert.equal(c.season, 0.4, 'not the raster\'s 0.2');
+  assert.deepEqual([c.season, c.rasterSeason], [0.4, 0.2]);
 });
 
 test('the name shown goes by the look at the point and by the snow drawn there', () => {
@@ -410,10 +414,35 @@ test('the name shown goes by the look at the point and by the snow drawn there',
   assert.match(given, /macroNoise: fbm3\(x \* 0\.008, z \* 0\.008\),/);
   assert.match(given, /iceCover: isEarthIce\(\) \? iceCoverFromAlpha\(clim\.alpha\) : null,/);
   assert.match(given, /\bheightUnits,/);
-  assert.match(code, /zone = landZone\(\{ snowy, slopeDeg: slope, onCoast, look: sampleLook\(pt\.x, pt\.z\) \}\);/);
+  assert.match(code, /zone = landZone\(\{ snowy, slopeDeg: slope, onCoast, coldRock: coldRockAt\(clim\), look: sampleLook\(pt\.x, pt\.z\) \}\);/);
 });
 
 test('the trees sink for the main view, not for the minimap', () => {
   assert.match(source('animate'), /\baimTrees\(\{\s*on: state\.camMode !== 'diorama',[\s\S]*?\}\);\s*updateTelemetry\(\);\s*renderer\.render\(scene, camera\);/);
   assert.match(source('drawMinimap'), /sinkTrees\(false\);\s*try \{\s*draw\(\);\s*\} finally \{[\s\S]*?sinkTrees\(true\);/);
+});
+
+test('the close trees and plants of BedMachine\'s cold rock are its stones; tundra with a summer keeps its heath', () => {
+  const coldRockAt = (earth) =>
+    new Function('isColdRock', 'iceCoverFromAlpha', 'isEarthIce', `${source('coldRockAt')}; return coldRockAt;`)(isColdRock, iceCoverFromAlpha, () => earth);
+  // alpha 254: BedMachine covers it, and none of it is ice
+  const dryValleys = { tempC: -16, season: 0.4, rasterSeason: 12.5 / 21, alpha: 254 };
+  const kangerlussuaq = { tempC: -5, season: 0.5, rasterSeason: 0.6, alpha: 254 };
+  assert.equal(coldRockAt(true)(dryValleys), true);
+  assert.equal(coldRockAt(true)({ ...dryValleys, rasterSeason: 1 }), false, "the raster's season, as the ground has it");
+  assert.equal(coldRockAt(true)(kangerlussuaq), false);
+  assert.equal(coldRockAt(true)({ ...dryValleys, alpha: 255 }), false, 'not covered');
+  assert.equal(coldRockAt(false)(dryValleys), false, 'off Earth the alpha is no ice class');
+
+  const itemsAt = (clim) => {
+    const given = {
+      world: { meta: { worldSpan: 4800, maxElev: 100 } }, atlas: {}, closeGroundHere: {}, state: { vScale: 1 }, THREE: { MathUtils: { radToDeg: (r) => (r * 180) / Math.PI, degToRad: (d) => (d * Math.PI) / 180 } },
+      sampleMasks: () => ({ lake: 0, river: 0, moisture: 0.5 }), sampleHeight: () => 20, sampleSlopeDeg: () => 0, sampleLook: () => LOOK.TUNDRA, sampleClimate: () => clim, sampleIceCode: () => 0,
+      onYoungGround: () => false, isMountainIce: () => false, snowyAt: () => false, coldRockAt: coldRockAt(true), inAmericas: () => false, landMetresPerUnit: () => 33, canGrow, PLANT_SHORE_M, LOOKS,
+    };
+    const closeGround = new Function(...Object.keys(given), `${source('closeGround')}; return closeGround;`)(...Object.values(given));
+    return [0, 1, 2, 3, 4, 5].flatMap((i) => cellItems(i, 0, closeGround)).map((p) => p.kind);
+  };
+  assert.deepEqual([...new Set(itemsAt(dryValleys))], ['stone']);
+  assert.ok(itemsAt(kangerlussuaq).includes('shrub') || itemsAt(kangerlussuaq).includes('heath'), `${new Set(itemsAt(kangerlussuaq))}`);
 });

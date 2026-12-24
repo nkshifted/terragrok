@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import { EARTH_WORLD_SPAN } from '../src/earthGrid.js';
-import { ICE_GLSL, iceCoverFromAlpha } from '../src/iceShading.js';
+import { ICE_GLSL, iceCoverFromAlpha, iceSummerC, SUMMER_GUESS_C } from '../src/iceShading.js';
 import { FAR_N } from '../src/tileStream.js';
 import { iceFunctions, vectorFunctions } from './glslToJs.mjs';
 
@@ -172,4 +172,10 @@ test('mountain ice: no crack is narrowed on a slope that shows cracks', () => {
 
 test("mountain ice: the shader's far cell is a far copy's", () => {
   assert.equal(Number(ICE_GLSL.match(/const float FAR_CELL = ([\d.]+);/)[1]), EARTH_WORLD_SPAN / FAR_N);
+});
+
+test("JavaScript's warmest month, and the one summer never frees of snow, are the shader's", () => {
+  const glsl = iceFunctions('iceSummerC', 'summerGuess');
+  for (const [tempC, season] of [[-16, 0.6], [3.2, 0.6], [20, 0]]) assert.ok(Math.abs(glsl.iceSummerC(tempC, season) - iceSummerC(tempC, season)) < 1e-9);
+  assert.ok(Math.abs(glsl.summerGuess(SUMMER_GUESS_C, 0) - 0.5) < 1e-9);
 });

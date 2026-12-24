@@ -176,6 +176,13 @@ uv run python scripts/deploy_tiles.py --worlds STAGE --dry-run
 **The explorer.** [`viewer/src/main.js`](viewer/src/main.js) renders with a geometry clipmap, a
 custom terrain shader, river ribbons, lake surfaces, instanced grass and props.
 
+**Land looks.** What grows where is one of 11 looks (rainforest, savanna, desert, tundra, boreal
+forest and so on), chosen in the browser from each tile's climate, with no extra files
+([`viewer/src/landLooks.js`](viewer/src/landLooks.js)). A look sets the trees, a ring of closer trees
+and plants round the explorer, the ground's colour, the grass and the zone name shown. Snow lies
+where the warmest month is below a line that rises with height
+([`viewer/src/snowLine.js`](viewer/src/snowLine.js)), and ice-free polar rock is bare, a Polar Desert.
+
 **The explorer's body.** [`viewer/src/character.js`](viewer/src/character.js) loads a rigged
 glTF character and plays walk / jog / sprint / swim / jump clips to match what the player is
 doing; `C` (or the Explorer buttons) switches between five explorers. Four are presets of an outfit

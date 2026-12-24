@@ -2,9 +2,9 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import { createGrassField } from '../src/grass.js';
-import { ICE_GLSL } from '../src/iceShading.js';
+import { ICE_GLSL, iceCoverFromAlpha } from '../src/iceShading.js';
 import { LOOK, LOOKS, LOOK_GLSL, lookPaletteData } from '../src/landLooks.js';
-import { SNOW_GLSL } from '../src/snowLine.js';
+import { isColdRock, SNOW_GLSL } from '../src/snowLine.js';
 import { createTerrainMaterial, createWaterMaterial, lookPaletteTexture, oneCellIceTexture, oneCellLookTexture } from '../src/terrainShader.js';
 import { iceFunctions, runnable, vectorFunctions } from './glslToJs.mjs';
 
@@ -307,6 +307,21 @@ test('a world not of the Earth has its year-round white by the snow line\'s summ
   assert.ok(Math.abs(at(-4.4, 0.4) - 0.5) < 1e-6, 'half at a summer of 4 C');
   assert.equal(at(-6.8, 1, 0.4), 1, 'the world\'s one season, not the raster\'s');
   assert.ok(at(-4.4, 0.4, -1, 0) > 0.9 && at(-4.4, 0.4, -1, 1) < 0.1, "the edge wobbles as on Earth");
+});
+
+test("cold rock is named and left unplanted where the ground's is half drawn", () => {
+  const line = own.match(/float coldRock = [^;]*;/)[0];
+  const run = runnable(line, [], ['bareGroundEarth', 'summerC', 'inland'], 'coldRock');
+  // Ground with no ice on it: half drawn where the rule's warmest month is
+  for (let summerC = -5.05; summerC < 9; summerC += 0.2) {
+    const drawn = run({ bareGroundEarth: ice.earthBareGround(254 / 255, 0), summerC, inland: 1 });
+    assert.equal(isColdRock({ tempC: summerC - 10.5, season: 0.5, iceCover: 0 }), drawn > 0.5, `summer ${summerC}`);
+  }
+  // And half a cover of ice is where the ground is half ice
+  for (const alpha of [200, 140, 128, 126, 60, 0].map((a) => a / 255)) {
+    const bare = ice.earthBareGround(alpha, ice.earthIceMask(alpha, NO_ICE, -5, 0));
+    assert.equal(isColdRock({ tempC: -20, season: 0.5, iceCover: iceCoverFromAlpha(alpha * 255) }), bare > 0.5, `alpha ${alpha * 255}`);
+  }
 });
 
 // The looks in the ground's colour (landLooks.js)

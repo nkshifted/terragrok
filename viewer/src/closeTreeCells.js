@@ -37,7 +37,7 @@ export function cellRandom(ci, cj, salt = 0) {
 
 /**
  * The trees, then the plants, of cell (ci, cj), which begins at x = ci * CELL, z = cj * CELL.
- * `ground(x, z)` gives what canGrow() reads, and { look, inAmericas, snowy }, or null where nothing grows;
+ * `ground(x, z)` gives what canGrow() reads, and { look, inAmericas, snowy, coldRock }, or null where nothing grows;
  * moisture and hNorm, for the tints, are passed on. y is the ground's, before the vertical scale. An item
  * is gone at `fadeAt` units from the explorer: 100 to 160 for a tree, 40 to 60 for a plant.
  */
@@ -62,7 +62,8 @@ export function cellItems(ci, cj, ground) {
     } else if (!(first || look.dense || !look.trees.length) || !canGrow(here, PLANT_SHORE_M)) return;
     const trees = here.inAmericas && look.treesAmericas ? look.treesAmericas : look.trees;
     const kind = pickKind(isTree ? trees : look.plants, which, here.inAmericas);
-    if (!kind) return;
+    // Cold rock keeps its stones
+    if (!kind || (here.coldRock && kind !== 'stone')) return;
     const fadeAt = isTree ? 100 + far * (RING - 100) : 40 + far * (PLANT_RING - 40);
     items.push({ kind, x, z, y: here.elevUnits, scale, rotY, fadeAt, moisture: here.moisture, hNorm: here.hNorm });
   };

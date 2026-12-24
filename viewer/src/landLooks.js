@@ -4,6 +4,7 @@
 // tile. Pure: no three.js, no DOM.
 import { closeupLatLon, EARTH_WORLD_SPAN } from './earthGrid.js';
 import { frameOf } from './earthFrame.js';
+import { iceSummerC } from './iceShading.js';
 
 export const LOOK_N = 256;
 
@@ -188,7 +189,7 @@ export function lookPaletteData() {
 
 /** The look of a climate: yearly mean, yearly rain, season strength 0..1, latitude's size. */
 export function lookByClimate(tempC, rainMm, season, absLat) {
-  const warmest = tempC + 21 * season; // as iceSummerC
+  const warmest = iceSummerC(tempC, season);
   if (warmest < 10) return season < 0.3 && absLat < 50 ? LOOK.MOUNTAIN : LOOK.TUNDRA;
   const need = 20 * tempC + (season > 0.55 ? 280 : 140);
   if (rainMm < need / 2) return tempC < 12.5 && season > 0.3 ? LOOK.COLD_DESERT : LOOK.DESERT;

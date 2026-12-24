@@ -9,6 +9,14 @@ export function iceCoverFromAlpha(a) {
   return Math.min(1, Math.max(0, (254 - a) / 254));
 }
 
+/** The warmest month, roughly, in JavaScript: iceSummerC() below. `season` is the season strength, 0..1. */
+export function iceSummerC(tempC, season) {
+  return tempC + 21 * season;
+}
+
+/** The warmest month, in °C, at which summerGuess() below is half. */
+export const SUMMER_GUESS_C = 4;
+
 /**
  * GLSL for Earth's ice (used where the terrain / grass shaders' uEarthIce is 1).
  * The including shader must already declare `float vnoise(vec2)` and `float fbm3(vec2)` (as

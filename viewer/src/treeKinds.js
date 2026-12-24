@@ -477,7 +477,8 @@ function sinks(material) {
   return material;
 }
 
-// Leaves let light through: a crown's shaded side is dim, not black, under a low sun
+// Leaves let light through: a crown's shaded side is dim, not black, under a low sun. All that
+// treeMaterial draws glows a little by it, stones and cactus too
 const GLOW_GLSL = `#include <emissivemap_fragment>
   totalEmissiveRadiance += diffuseColor.rgb * 0.16;`;
 
