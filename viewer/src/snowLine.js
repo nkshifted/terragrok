@@ -37,4 +37,10 @@ float snowLineC(float elevRealM, float shiftC, float macroNoise) {
   float height = clamp((elevRealM - ${float(LOW_M)}) / ${float(HIGH_M - LOW_M)}, 0.0, 1.0);
   return ${float(LOW_C)} + ${float(HIGH_C - LOW_C)} * height - shiftC + (macroNoise - 0.5) * ${float(NOISE_C)};
 }
+
+// snowShare() above, by the warmest month: iceSummerC()
+float snowShare(float summerC, float elevRealM, float shiftC, float macroNoise) {
+  float line = snowLineC(elevRealM, shiftC, macroNoise);
+  return 1.0 - smoothstep(line - ${float(EDGE_C)}, line, summerC);
+}
 `;

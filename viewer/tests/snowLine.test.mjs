@@ -34,3 +34,18 @@ test('the snow line in GLSL is the one in JavaScript', () => {
     near(glsl.snowLineC(...place), snowLineC(...place));
   }
 });
+
+test('the share of snow in GLSL, by the warmest month, is the one in JavaScript', () => {
+  const glsl = vectorFunctions(SNOW_GLSL, ['snowLineC', 'snowShare']);
+  let seed = 11;
+  const random = () => (seed = (seed * 48271) % 2147483647) / 2147483647;
+  let edge = 0;
+  for (let i = 0; i < 200; i++) {
+    const [elevRealM, shiftC, macroNoise, season] = [random() * 4000 - 200, random() < 0.5 ? 0 : 4.5, random(), random()];
+    const summerC = snowLineC(elevRealM, shiftC, macroNoise) - 2 + random() * 3; // about the edge
+    const want = snowShare({ tempC: summerC - 21 * season, season, elevRealM, shiftC, macroNoise });
+    near(glsl.snowShare(summerC, elevRealM, shiftC, macroNoise), want);
+    if (want > 0 && want < 1) edge++;
+  }
+  assert.ok(edge > 40, `${edge}`);
+});

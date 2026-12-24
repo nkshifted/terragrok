@@ -591,10 +591,11 @@ ${ICE_GLSL}${LOOK_GLSL}${SNOW_GLSL}
           // True Hot Sand Desert (Sahara / Namib / Arabian ergs with subtle wind ripples!)
           desertMask = smoothstep(12.0, 20.0, tempC) * (1.0 - smoothstep(0.16, 0.46, precipNorm));
           // What grows here (landLooks.js); where that is known, it says what is desert. Nothing
-          // grows on the beach and the sea bed, and the noise takes time
+          // grows on the beach and the sea bed, and the noise takes time. The topographic style (2)
+          // keeps its own colours
           vec4 lookGround = vec4(0.0);
           vec2 lookKnown = vec2(0.0);
-          if (realElev > 1.0) blendLooks(lookUv(vUv, vWorldPos.xz), midNoise, lookGround, lookKnown);
+          if (uStyleMode != 2 && realElev > 1.0) blendLooks(lookUv(vUv, vWorldPos.xz), midNoise, lookGround, lookKnown);
           desertMask = desertMask * (1.0 - lookKnown.x) + lookKnown.y;
           float duneRipple = 0.5 + 0.5 * sin(vWorldPos.x * 0.16 + vWorldPos.z * 0.09 + macroNoise * 4.5);
           vec3 duneCol = mix(desertDune, desertSand, duneRipple * 0.55 + midNoise * 0.45);
@@ -730,8 +731,7 @@ ${ICE_GLSL}${LOOK_GLSL}${SNOW_GLSL}
         if (uHasClimate == 1) {
           // By the warmest month, not the year's mean: a cold winter does not keep a forest white
           float snowSummerC = iceSummerC(tempC, uSeasonFixed >= 0.0 ? uSeasonFixed : cl.b);
-          float snowLine = snowLineC(realElev, uSnowShiftC, macroNoise);
-          float alpineSnow = (1.0 - smoothstep(snowLine - 1.2, snowLine, snowSummerC)) * smoothstep(0.4, 3.5, elev);
+          float alpineSnow = snowShare(snowSummerC, realElev, uSnowShiftC, macroNoise) * smoothstep(0.4, 3.5, elev);
           // Cold alone would bury the ice-free ground: only drifts lie there
           float drifts = smoothstep(0.52, 0.72, fbm3(vWorldPos.xz * 0.03 + 9.0)) * 0.55;
           alpineSnow *= mix(1.0, drifts, bareGroundEarth);

@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import { createGrassField } from '../src/grass.js';
 import { ICE_GLSL } from '../src/iceShading.js';
 import { LOOK, LOOKS, LOOK_GLSL, lookPaletteData } from '../src/landLooks.js';
-import { SNOW_GLSL, snowLineC } from '../src/snowLine.js';
+import { SNOW_GLSL } from '../src/snowLine.js';
 import { createTerrainMaterial, createWaterMaterial, lookPaletteTexture, oneCellIceTexture, oneCellLookTexture } from '../src/terrainShader.js';
 import { iceFunctions, runnable, vectorFunctions } from './glslToJs.mjs';
 
@@ -234,10 +234,11 @@ const snowAndRubble = runnable(
   own.slice(own.indexOf('float snowSummerC'), own.indexOf('} else {', own.indexOf('float snowSummerC'))) + own.match(/moraine \*= [^;]*;/)[0],
   ICE_NAMES,
   ['moraine', 'iceMask', 'coldSnow', 'glacierMask', 'bareGroundEarth', 'groundSnow', 'snowMask', 'iceAlpha', 'iceCode', 'summerC', 'edgeWobble',
-    'tempC', 'cl', 'baseSlope', 'elev', 'realElev', 'lake', 'macroNoise', 'uSnowShiftC', 'uSeasonFixed', 'sinter', 'vWorldPos', 'fbm3', 'snowLineC'],
+    'tempC', 'cl', 'baseSlope', 'elev', 'realElev', 'lake', 'macroNoise', 'uSnowShiftC', 'uSeasonFixed', 'sinter', 'vWorldPos', 'fbm3', 'snowShare'],
   '{ rubble: moraine, snow: snowMask }',
 );
 
+const { snowShare } = vectorFunctions(SNOW_GLSL, ['snowLineC', 'snowShare']);
 const NO_ICE = 1 / 255;
 const HALF = 128 / 255;
 const EARTH_SCALE = 100 / 3; // real metres a unit
@@ -249,7 +250,7 @@ function groundAt({ code = NO_ICE, alpha = 1, summerC, tempC, baseSlope = 0, ele
   return snowAndRubble({
     moraine: 1 - iceMask, iceMask, coldSnow, glacierMask: iceMask + coldSnow, bareGroundEarth: ice.earthBareGround(alpha, iceMask),
     groundSnow: 0, snowMask: 0, iceAlpha: alpha, iceCode: code, summerC, edgeWobble: 0, tempC, baseSlope, elev,
-    cl: { b: season }, realElev: elev * EARTH_SCALE, uSeasonFixed, snowLineC,
+    cl: { b: season }, realElev: elev * EARTH_SCALE, uSeasonFixed, snowShare,
     lake: 0, macroNoise: 0.5, uSnowShiftC: 0, sinter: 0, vWorldPos: { xz: 0 }, fbm3: () => 0.5,
   });
 }
@@ -342,7 +343,7 @@ const groundOf = (code, mottle = 0.25) => {
   return a.map((v, i) => v * (1 - mottle) + b[i] * mottle);
 };
 
-test('looks: one look all round is its own mottle, for one read of the palette', () => {
+test('looks: one look all round is its own mottle, and the palette is read for one cell, not four', () => {
   const { SAVANNA } = LOOK;
   const { ground, known, reads } = blendOf([SAVANNA, SAVANNA, SAVANNA, SAVANNA], [0.4, 0.6]);
   near(ground, [...groundOf(SAVANNA).map((v) => v * 0.85), 0.85]);
@@ -379,6 +380,23 @@ test('looks: the desert mask is the climate\'s only where no look is known', () 
   assert.equal(mask(0.1, { x: 1, y: 1 }), 1);
 });
 
+test('looks: the topographic style keeps its own colours, and the beach and sea bed are not looked up', () => {
+  const glsl = `\nvoid blendLooks(vec2 at, float mottle, inout vec4 ground, inout vec2 known) {
+ground = vec4(1.0);
+known = vec2(1.0, 0.0);
+}
+vec2 looks() {
+${between('vec4 lookGround =', 'float duneRipple')}
+return vec2(lookGround.a, desertMask);\n}`;
+  const at = (uStyleMode, realElev) => {
+    const given = { uStyleMode, realElev, vUv: [0, 0], vWorldPos: [0, 0, 0], midNoise: 0.5, lookUv: (uv) => uv };
+    return vectorFunctions(glsl.replace('desertMask = ', 'float desertMask = ').replace('desertMask * (', '0.6 * ('), ['blendLooks', 'looks'], given).looks();
+  };
+  for (const style of [0, 1]) assert.deepEqual(at(style, 60), [1, 0]);
+  assert.deepEqual(at(2, 60), [0, 0.6]);
+  assert.deepEqual(at(0, 0.5), [0, 0.6]);
+});
+
 test('looks: laid after the climate\'s colours, before the ice and the mottling', () => {
   const order = ['coldTundra * 0.85', 'grassCol * (1.0 - lookGround.a)', 'glacierMask * 0.96', 'grassCol * 0.84'].map((s) => own.indexOf(s));
   assert.ok(order[0] > 0);
@@ -410,6 +428,10 @@ test('the shore: as it was where a unit is a metre, and without climate', () => 
     near(shoreAt(elev, 33.3, 0), was);
   }
   assert.match(own, /bareGround \* inland\)/);
+});
+
+test('the ground has its snow from the shared function', () => {
+  assert.match(own, /float alpineSnow = snowShare\(snowSummerC, realElev, uSnowShiftC, macroNoise\) \* smoothstep\(0\.4, 3\.5, elev\);/);
 });
 
 test('the snow line and the looks are in the ground\'s shader once', () => {
