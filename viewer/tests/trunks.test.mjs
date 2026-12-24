@@ -62,11 +62,34 @@ test('one who is in a trunk walks out, and is not thrown out', () => {
   assert.ok(Number.isFinite(middle.x) && middle.x > 0.29);
 });
 
-test('between two trunks one squeezes through any gap, and stays out of both', () => {
-  for (const [half, through] of [[1.15, true], [1.4, true], [0.9, false]]) {
-    const pair = [{ x: 0, z: half, r: 1 }, { x: 0, z: -half, r: 1 }];
-    const at = walk(-5, 0.1, 0.47, 80, pair);
-    assert.equal(at.x > 5, through, `${half}: ${JSON.stringify(at)}`);
-    for (const t of pair) assert.ok(off(at, t) >= 1);
+test('between two trunks one squeezes through any gap, wherever one comes from, and stays out of both', () => {
+  for (const r of [0.4, 1, 2]) {
+    for (const gap of [0.3, 0.6, 1, 1.3, -0.2]) {
+      const pair = [{ x: 0, z: r + gap / 2, r }, { x: 0, z: -r - gap / 2, r }];
+      for (let z = -0.5; z <= 0.5; z += 0.01) {
+        const at = walk(-5, z, 0.47, 80, pair);
+        // Grown together, they are walked round or hold
+        if (gap > 0) assert.ok(at.x > 5, `r ${r}, gap ${gap}, from ${z}: ${JSON.stringify(at)}`);
+        for (const t of pair) assert.ok(off(at, t) >= r);
+      }
+    }
+  }
+});
+
+test('no step goes further than it is long, nor past a thin trunk beside a thick one', () => {
+  const pair = [{ x: 0, z: 0.945, r: 1.35 }, { x: 0, z: -0.945, r: 0.15 }];
+  let seed = 5;
+  const n = () => (seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 4294967296;
+  for (let i = 0; i < 40000; i++) {
+    const from = { x: 3 * n() - 1.5, z: 4 * n() - 2 };
+    if (pair.some((t) => off(from, t) < t.r)) continue;
+    const a = 2 * Math.PI * n();
+    const to = walkPast(from.x, from.z, from.x + 0.19 * Math.cos(a), from.z + 0.19 * Math.sin(a), pair);
+    const [dx, dz] = [to.x - from.x, to.z - from.z];
+    assert.ok(Math.hypot(dx, dz) < 0.19 * 1.11, `${JSON.stringify(from)} to ${JSON.stringify(to)}`);
+    for (const t of pair) { // the way there keeps out of the wood
+      const k = Math.min(1, Math.max(0, ((t.x - from.x) * dx + (t.z - from.z) * dz) / (dx * dx + dz * dz || 1)));
+      assert.ok(off({ x: from.x + dx * k, z: from.z + dz * k }, t) > t.r - 0.04);
+    }
   }
 });

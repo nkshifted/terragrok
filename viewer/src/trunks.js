@@ -7,7 +7,7 @@ const SLIM = 0.1; // half their width where they squeeze between two trunks
  *  frame, and the thickest trunk with a body beside it. */
 export const TRUNK_REACH = 10;
 
-const STRIDE = 0.4; // a long step is taken in parts, so as not to pass through a thin trunk
+const STRIDE = 0.2; // a longer step is taken in parts, so as not to pass through a thin trunk
 
 /**
  * Where a step from (x, z) to (nx, nz) ends among `trunks`, each { x, z, r }. One who is in a trunk
@@ -21,16 +21,20 @@ export function walkPast(x, z, nx, nz, trunks) {
   let turned = false;
   for (let i = 0; i < parts; i++) {
     const to = { x: at.x + dx, z: at.z + dz };
-    const held = trunks.filter((t) => Math.hypot(to.x - t.x, to.z - t.z) < t.r + BODY);
     let next = beside(at, to, trunks, BODY);
     // Caught between two: through, if there is any gap at all
-    if (held.length > 1 && headway(at, next, dx, dz) < 0.2) next = beside(at, to, trunks, SLIM) ?? next;
+    if (!next || (headway(at, next, dx, dz) < 0.2 && trunks.filter((t) => touches(t, at) || touches(t, to)).length > 1)) {
+      const slim = beside(at, to, trunks, SLIM);
+      if (headway(at, slim, dx, dz) > 0.05) next = slim;
+    }
     if (next !== to) turned = true;
     if (!next) break;
     at = next;
   }
   return turned ? at : { x: nx, z: nz };
 }
+
+const touches = (t, p) => Math.hypot(p.x - t.x, p.z - t.z) < t.r + BODY + 0.01;
 
 /** What part of the step (dx, dz) a move makes good. */
 const headway = (from, to, dx, dz) => (to ? ((to.x - from.x) * dx + (to.z - from.z) * dz) / (dx * dx + dz * dz || 1) : 0);
@@ -48,7 +52,8 @@ function beside(from, to, trunks, body) {
       const [ux, uz] = d > 1e-6 ? [(at.x - t.x) / d, (at.z - t.z) / d] : [(from.x - t.x) / room, (from.z - t.z) / room];
       at = { x: t.x + ux * room, z: t.z + uz * room };
     }
-    if (free) return at;
+    // A push out of two at once may land beyond them: no step goes further than it is long
+    if (free) return Math.hypot(at.x - from.x, at.z - from.z) <= 1.1 * Math.hypot(to.x - from.x, to.z - from.z) + 1e-9 ? at : null;
   }
   return null;
 }
