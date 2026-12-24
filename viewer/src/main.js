@@ -39,12 +39,16 @@ import {
 } from './earthGrid.js';
 import { CHARACTER_PRESETS, createCharacter } from './character.js';
 import { createVehicles } from './vehicles.js';
+import { ISO_DIST, globeUrl, isoFrom } from './globeTrip.js';
+import { headingOf, loadHeading, saveHeading, yawFor } from './heading.js';
+import { SURF_CELLS, surfRaster } from './surf.js';
 import { LAKE_SWIM_DEPTH, NOT_SEA_MASK, VEHICLES, WALK_SPEED, decayCarry, seaDepthMetres, seaSwell, underSea } from './vehiclePhysics.js';
 import { createBergField } from './icebergs.js';
 import { createBergRide } from './bergRide.js';
 import { createCalving } from './iceCalving.js';
 import { clearSight, fallCarry, fallsOffIce, stopsAtWall, wallBetween, wallDepth } from './iceFront.js';
 import {
+  ATLAS_TILES,
   buildSeamAtlas,
   sampleAtlasClimate,
   sampleAtlasHeight,
@@ -192,6 +196,7 @@ let lakeObj = null;
 let grassObj = null;
 let propsGroup = null;
 let heightFloatTex = null;
+let surfTex = null;
 let maskTex = null;
 let climateTex = null;
 // Bedrock weights for the terrain shader; null when the world has no rock map
@@ -1110,7 +1115,7 @@ canvas.addEventListener(
   (e) => {
     e.preventDefault();
     if (state.camMode === 'diorama') {
-      camRig.dioramaDist = THREE.MathUtils.clamp(camRig.dioramaDist * (1 + e.deltaY * 0.001), 160, 7400);
+      camRig.dioramaDist = THREE.MathUtils.clamp(camRig.dioramaDist * (1 + e.deltaY * 0.001), ISO_DIST.min, ISO_DIST.max);
     } else if (state.camMode === 'third') {
       camRig.dist = THREE.MathUtils.clamp(camRig.dist * (1 + e.deltaY * 0.001), 8, 120);
     }
@@ -1240,6 +1245,14 @@ function setLook(uniforms, tex) {
   uniforms.uTileSpan.value = meta.worldSpan;
   uniforms.uMetresPerUnit.value = landMetresPerUnit(meta);
   uniforms.uSeasonFixed.value = seasonOf(meta) ?? -1;
+}
+
+/** Show surf where these rasters have wide open water; they cover `tiles` tiles each way. */
+function showSurf(heights, masks, size, tiles) {
+  const cells = SURF_CELLS * tiles;
+  surfTex?.dispose();
+  surfTex = makeAtlasTexture(surfRaster(heights, masks, size, cells), cells, THREE.RedFormat, THREE.UnsignedByteType, true);
+  waterMat.uniforms.uSurf.value = surfTex;
 }
 
 function replaceTextureData(tex, data) {
@@ -1453,6 +1466,7 @@ function rebuildChart(stitched, win, { farLimit = 0, newMap = false, t0 = perfor
   const wu = waterMat.uniforms;
   wu.uHeightTex.value = heightFloatTex;
   wu.uMasks.value = maskTex;
+  showSurf(atlas.heights, atlas.masks, W, ATLAS_TILES);
   wu.uWorldSpan.value = atlasSpan;
   wu.uGridSize.value = W;
   wu.uCellReg.value = 1;
@@ -2219,6 +2233,8 @@ function disposeWorldScene() {
     maskTex.dispose();
     maskTex = null;
   }
+  surfTex?.dispose();
+  surfTex = null;
   if (climateTex) {
     climateTex.dispose();
     climateTex = null;
@@ -2363,6 +2379,7 @@ function installWorld(worldId, data) {
   const waterGeo = new THREE.PlaneGeometry(worldSpan * 1.6, worldSpan * 1.6, 128, 128);
   waterGeo.rotateX(-Math.PI / 2);
   waterMat = createWaterMaterial(heightFloatTex, maskTex, worldSpan, size);
+  showSurf(heights, masks, size, 1);
   if (canHaveFronts(meta)) waterMat.defines.ICE_FRONT = 1;
   waterMat.uniforms.uVScale.value = state.vScale;
   waterMat.uniforms.uLandCut.value = state.camMode === 'diorama' ? 1 : 0;
@@ -2537,12 +2554,14 @@ function syncWorldLinks(worldId, meta) {
     planetLink.onclick = null;
     if (meta.earth) {
       // Earth was picked from the globe page's map, so that is where "back" goes; the link is
-      // filled in when clicked, with wherever the explorer has walked to since
+      // filled in when clicked, with wherever the explorer has walked to since, or the middle of
+      // the isometric view, which the pin does not follow
       planetLink.href = '/planet.html?earth=1';
       planetLink.textContent = appMode.has('planets') ? '← Earth Map' : '← Earth';
       planetLink.onclick = () => {
-        const { lat, lon } = explorerLatLon();
-        planetLink.href = `/planet.html?earth=${lat.toFixed(4)},${lon.toFixed(4)}`;
+        const map = state.camMode === 'diorama';
+        const { lat, lon } = map ? explorerLatLon(camRig.dioramaCenter.x, camRig.dioramaCenter.z) : explorerLatLon();
+        planetLink.href = globeUrl({ lat, lon, home: world.meta.id, iso: map ? { dist: camRig.dioramaDist } : null });
       };
     } else if (meta.closeup) {
       // A close-up of a place on Earth: back to the Earth map, pinned there
@@ -3812,7 +3831,7 @@ function updateTelemetry() {
   // the compass reads the same either side of the switch. At a pole there is no north to show.
   const yaw = state.camMode === 'diorama' ? camRig.dioramaYaw : camRig.yaw;
   const north = trueNorthYaw(world.meta, pt.x, pt.z);
-  const heading = ((THREE.MathUtils.radToDeg(north - yaw) % 360) + 360) % 360;
+  const heading = headingOf(yaw, north);
   if (elCompassRose) elCompassRose.style.transform = `rotate(${(-heading).toFixed(1)}deg)`;
   if (elCompassHeading) {
     const names = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'];
@@ -4351,13 +4370,41 @@ async function init() {
     const p = closeupXZ({ lat: c.latDeg, lon: c.lonDeg, km: c.km }, at[0], at[1]);
     if (p.inside) relocateExplorerTo(p.x, p.z);
   }
+  resumeHeading();
   // &view=iso: arrive in the isometric view ("Go to" from the map keeps you on the map)
-  setCameraMode(new URLSearchParams(window.location.search).get('view') === 'iso' ? 'diorama' : 'third');
+  const iso = isoFrom(window.location.search);
+  if (iso) {
+    camRig.dioramaCenter.set(player.pos.x, getDioramaPlaneY(), player.pos.z);
+    if (iso.dist) camRig.dioramaDist = iso.dist;
+  }
+  setCameraMode(iso ? 'diorama' : 'third');
   setStyleMode(0);
   state.sunElevDeg = 26;
   document.getElementById('sun-slider').value = '26';
   updateSun();
   animate();
+  vehicles.preload(); // once the world is up, so as not to hold up its files
+}
+
+/** Face the way the page was left facing, as for the globe and back. Opening a world aims the view
+ *  from its plains at its highest peak, which means nothing at the place a link names. */
+function resumeHeading() {
+  const heading = isRealPlace() ? loadHeading() : null;
+  if (heading === null) return;
+  camRig.yaw = yawFor(heading, trueNorthYaw(world.meta, player.pos.x, player.pos.z));
+  player.yaw = camRig.yaw + Math.PI;
+}
+
+window.addEventListener('pagehide', () => {
+  if (!isRealPlace()) return;
+  const map = state.camMode === 'diorama';
+  const at = map ? camRig.dioramaCenter : player.pos;
+  saveHeading(headingOf(map ? camRig.dioramaYaw : camRig.yaw, trueNorthYaw(world.meta, at.x, at.z)));
+});
+
+/** Is the world on screen Earth, or a close-up of it: one with a true north? */
+function isRealPlace() {
+  return Boolean(world?.meta?.earth || world?.meta?.closeup);
 }
 
 /** The latitude and longitude of a point of the world (the explorer's, if none is given), or

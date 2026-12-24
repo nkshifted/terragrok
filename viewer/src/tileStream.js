@@ -173,8 +173,10 @@ export function createTileStreamController({ onChange, getPlayerPos, serverTiles
     if (!have || !sameFarCopy(have, copy)) far.set(entry.key, copy);
   }
 
+  // A tile's files are fetched with no-cache: the browser keeps them, so coming back to a place does
+  // not download them again, but asks each time whether they are still the same (a tile may be baked again)
   async function fetchBytes(url, Type, expected) {
-    const resp = await fetch(url, { cache: 'no-store' });
+    const resp = await fetch(url, { cache: 'no-cache' });
     if (!resp.ok) throw new Error(`${url}: HTTP ${resp.status}`);
     const arr = new Type(await resp.arrayBuffer());
     if (expected != null && arr.length !== expected) {
@@ -245,7 +247,7 @@ export function createTileStreamController({ onChange, getPlayerPos, serverTiles
   async function loadTile(st) {
     if (st.ocean) return oceanTile(st);
     const base = worldsUrl(encodeURIComponent(st.tileId));
-    const meta = await fetch(`${base}.json`, { cache: 'no-store' }).then((r) => {
+    const meta = await fetch(`${base}.json`, { cache: 'no-cache' }).then((r) => {
       if (!r.ok) throw new Error(`${base}.json: HTTP ${r.status}`);
       return r.json();
     });
@@ -277,8 +279,8 @@ export function createTileStreamController({ onChange, getPlayerPos, serverTiles
         if (r.climate && r.climate.length !== climateSize * climateSize * 4) throw new Error(`${base}: wrong climate size`);
         return r;
       }),
-      fetch(`${base}.rivers.json`, { cache: 'no-store' }).then((r) => (r.ok ? r.json() : [])),
-      fetch(`${base}.lakes.json`, { cache: 'no-store' }).then((r) => (r.ok ? r.json() : [])),
+      fetch(`${base}.rivers.json`, { cache: 'no-cache' }).then((r) => (r.ok ? r.json() : [])),
+      fetch(`${base}.lakes.json`, { cache: 'no-cache' }).then((r) => (r.ok ? r.json() : [])),
       meta.hasRock ? fetchBytes(`${base}.rock.u8`, Uint8Array, climateSize * climateSize * 4) : null,
     ]);
     const raw = { heights, size, masks, climate, climateSize, rock, ice: tileIce(meta, ice) };

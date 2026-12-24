@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { RIVER_CHANNEL } from './surf.js';
 import { ICE_GLSL } from './iceShading.js';
 import { LOOK_GLSL, lookPaletteData } from './landLooks.js';
 import { SNOW_GLSL } from './snowLine.js';
@@ -60,6 +61,17 @@ export function blankEdgeTexture() {
     blankEdge.needsUpdate = true;
   }
   return blankEdge;
+}
+
+let calm = null;
+
+/** A surf raster (surf.js) for a map without one: no surf anywhere. One, shared: not to be disposed of. */
+function calmTexture() {
+  if (!calm) {
+    calm = new THREE.DataTexture(new Uint8Array([0]), 1, 1, THREE.RedFormat, THREE.UnsignedByteType);
+    calm.needsUpdate = true;
+  }
+  return calm;
 }
 
 /**
@@ -939,6 +951,8 @@ export function createWaterMaterial(heightFloatTex, maskTex, worldSpan, gridSize
     uniforms: {
       uHeightTex: { value: heightFloatTex },
       uMasks: { value: maskTex },
+      // Where waves break (surf.js), over the same square
+      uSurf: { value: calmTexture() },
       // Span, texel count and world-XZ centre of the height / mask textures
       uWorldSpan: { value: worldSpan },
       uGridSize: { value: gridSize },
@@ -972,6 +986,7 @@ export function createWaterMaterial(heightFloatTex, maskTex, worldSpan, gridSize
     fragmentShader: /* glsl */ `
       uniform sampler2D uHeightTex;
       uniform sampler2D uMasks;
+      uniform sampler2D uSurf;
       uniform float uWorldSpan;
       uniform float uGridSize;
       uniform float uCellReg;
@@ -1004,9 +1019,17 @@ export function createWaterMaterial(heightFloatTex, maskTex, worldSpan, gridSize
                    mix(hash21(i + vec2(0.0, 1.0)), hash21(i + vec2(1.0, 1.0)), u.x), u.y);
       }
 
+      vec2 texelAt(vec2 uv) {
+        return mix((uv * (uGridSize - 1.0) + 0.5) / uGridSize, uv, uCellReg);
+      }
+
       float heightAt(vec2 uv) {
-        vec2 t = mix((uv * (uGridSize - 1.0) + 0.5) / uGridSize, uv, uCellReg);
-        return texture2D(uHeightTex, t).r;
+        return texture2D(uHeightTex, texelAt(uv)).r;
+      }
+
+      // 1 off a river's channel, 0 in it
+      float offRiver(float riverMask) {
+        return 1.0 - smoothstep(${(RIVER_CHANNEL * 0.5).toFixed(3)}, ${(RIVER_CHANNEL * 1.5).toFixed(3)}, riverMask);
       }
 
       // How close the shore is: 1 at the water's edge, falling to 0 about 4 world units out.
@@ -1026,11 +1049,29 @@ export function createWaterMaterial(heightFloatTex, maskTex, worldSpan, gridSize
         return near;
       }
 
+      // On land: how close open water is, 1 at its edge and 0 about 6 world units inland. The swell
+      // stands higher than a low plain does, so this is what keeps the sea from washing over it.
+      float seaNear(vec2 uv) {
+        float near = 0.0;
+        for (int ring = 0; ring < 2; ring++) {
+          float r = ring == 0 ? 2.0 : 4.5;
+          float weight = ring == 0 ? 1.0 : 0.5;
+          for (int k = 0; k < 8; k++) {
+            float a = (float(k) + 0.5 * float(ring)) * 0.7853982;
+            vec2 at = texelAt(uv + vec2(cos(a), sin(a)) * r / uWorldSpan);
+            vec4 there = texture2D(uMasks, at);
+            float open = there.g > 0.05 ? 0.0 : offRiver(there.r);
+            near = max(near, weight * open * (1.0 - smoothstep(-0.1, 0.0, texture2D(uHeightTex, at).r)));
+          }
+        }
+        return near;
+      }
+
       void main() {
         vec2 uv = (vWorldPos.xz - uTexOrigin) / uWorldSpan + 0.5;
         uv.y = 1.0 - uv.y;
         bool inMap = (uv.x >= 0.0 && uv.x <= 1.0 && uv.y >= 0.0 && uv.y <= 1.0);
-        vec2 texUv = mix((uv * (uGridSize - 1.0) + 0.5) / uGridSize, uv, uCellReg);
+        vec2 texUv = texelAt(uv);
         // Never draw the y=0 ocean sheet underneath an inland crater lake whose floor dips below sea level!
         vec4 masks = inMap ? texture2D(uMasks, texUv) : vec4(0.0);
         if (masks.g > 0.05) discard;
@@ -1066,6 +1107,16 @@ export function createWaterMaterial(heightFloatTex, maskTex, worldSpan, gridSize
           if (seaKeep < 0.004) discard;
         }
 
+        // Waves break by the sea and large lakes only. Elsewhere the sheet keeps to its bed: the
+        // swell must not carry it over a river's banks
+        float surf = inMap ? texture2D(uSurf, uv).r * offRiver(masks.r) : 0.0;
+        float onLand = inMap && !offWall ? smoothstep(-0.04, 0.04, heightAt(uv)) : 0.0;
+        if (onLand > 0.0) {
+          surf *= mix(1.0, seaNear(uv), onLand);
+          seaKeep *= mix(1.0, smoothstep(0.0, 0.5, surf), onLand);
+          if (seaKeep < 0.004) discard;
+        }
+
         // Dual scrolling wave normals
         vec2 p1 = vWorldPos.xz * 0.14 + vec2(uTime * 0.45, uTime * 0.28);
         vec2 p2 = vWorldPos.xz * 0.27 - vec2(uTime * 0.32, -uTime * 0.41);
@@ -1080,7 +1131,7 @@ export function createWaterMaterial(heightFloatTex, maskTex, worldSpan, gridSize
         // Shoreline foam: animated bands along the coast. Measured from the shore, not by depth: a
         // shelf a few metres deep can be tens of kilometres wide, and a map draws depth at 1/20.
         // An ice wall has its own wet foot instead (iceScenery.js)
-        float shoreMask = inMap && !offWall ? shoreNear(uv) : 0.0;
+        float shoreMask = surf > 0.0 && !offWall ? shoreNear(uv) * surf : 0.0;
         float foamRipple = sin(shoreMask * 9.0 - uTime * 1.1 + w1 * 3.0) * 0.5 + 0.5;
         float foam = smoothstep(0.42, 0.72, shoreMask + foamRipple * shoreMask * 0.5);
         baseCol = mix(baseCol, vec3(0.92, 0.97, 1.0), foam * 0.85);
