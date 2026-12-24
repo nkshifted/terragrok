@@ -2501,8 +2501,8 @@ function checkMapSwitch() {
 /** What swapWorld needs, made off the frame it runs on: the tiles around (x, z) of a home
  *  tile's map, and their stitched atlas, its ice raised. */
 async function prepareSwap(data, rock, { x, z }) {
-  const { heights, masks, climate, ice } = data;
-  const home = { heights, masks, climate, rock, ice, look: data.look, rivers: data.splines, lakes: data.lakes };
+  const { heights, masks, climate, ice, look } = data;
+  const home = { heights, masks, climate, rock, ice, look, rivers: data.splines, lakes: data.lakes };
   const staged = await tileStream.prepare(data.meta, home, { x, z });
   await nextTask();
   const meanClimate = meanClimateOf(climate);

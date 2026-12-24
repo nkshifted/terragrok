@@ -65,8 +65,21 @@ test("the home tile's ice is read, drawn, and given to the props and the stream"
 });
 
 test("a map switch brings the new home tile's ice", () => {
-  assert.match(main, /const \{ heights, masks, climate, ice \} = data;\s*const home = \{[^}]*\bice\b[^}]*\};/);
+  assert.match(main, /const \{ heights, masks, climate, ice\b[^}]*\} = data;\s*const home = \{[^}]*\bice\b[^}]*\};/);
   assert.match(main, /const \{[^}]*\bice\b[^}]*\} = data;\s*world = \{[^}]*\brock: swap\.rock, ice\b[^}]*\};/);
+});
+
+test("the home tile's look is worked out and given to the stream", () => {
+  assert.match(source('fetchWorldData'), /return \{[^}]*\blook: tileLook\(meta, climate\)/);
+  const code = source('installWorld');
+  assert.match(code, /const \{[^}]*\blook\b[^}]*\} = data;/);
+  assert.match(code, /\bworld = \{[^}]*\blook\b[^}]*\};/);
+  assert.match(code, /\btileStream\.start\(meta, \{[^}]*\blook\b[^}]*\}\);/);
+});
+
+test("a map switch brings the new home tile's look", () => {
+  assert.match(source('prepareSwap'), /const \{[^}]*\blook\b[^}]*\} = data;\s*const home = \{[^}]*\blook,[^}]*\};/);
+  assert.match(source('swapWorld'), /const \{[^}]*\blook\b[^}]*\} = data;\s*world = \{[^}]*\blook\b[^}]*\};/);
 });
 
 test("every file of the home tile is checked with the server, not taken from the browser's cache", () => {

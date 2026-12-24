@@ -335,11 +335,11 @@ export function buildSeamAtlas({
         if (keepClimateAlpha && own.hasMountainIce) hasMountains = true;
         if (isMapped(own.ice)) {
           ice ??= new Uint8Array(W * W);
-          fillIce(ice, W, c0, r0, tileN, own.ice);
+          fillLayer(ice, W, c0, r0, tileN, own.ice);
         }
-        if (own.look.n > 1 || own.look.data[0] !== 0) {
+        if (isMapped(own.look)) {
           look ??= { data: new Uint8Array((ATLAS_TILES * LOOK_N) ** 2), n: ATLAS_TILES * LOOK_N };
-          fillLook(look, si * LOOK_N, sj * LOOK_N, own.look);
+          fillLayer(look.data, look.n, si * LOOK_N, sj * LOOK_N, LOOK_N, own.look);
         }
       }
       const wOwn = tileWeight(t);
@@ -467,23 +467,14 @@ function hasSea(heights, masks, W, tileN, known) {
   return false;
 }
 
-/** Lay a tile's ice in its slot, each cell the nearest of the layer's. */
-function fillIce(ice, W, c0, r0, tileN, { data, n }) {
-  for (let r = 0; r < tileN; r++) {
+/** Lay a tile's layer (ice or look) in its slot of `out`, W cells wide: `side` cells a side, each
+ *  the nearest of the layer's. */
+function fillLayer(out, W, c0, r0, side, { data, n }) {
+  for (let r = 0; r < side; r++) {
     const di = (r0 + r) * W + c0;
-    const row = Math.floor((r * n) / tileN) * n;
-    if (n === tileN) ice.set(data.subarray(row, row + n), di);
-    else for (let c = 0; c < tileN; c++) ice[di + c] = data[row + Math.floor((c * n) / tileN)];
-  }
-}
-
-/** Lay a tile's look in its slot of the atlas's layer. */
-function fillLook(look, c0, r0, { data, n }) {
-  for (let r = 0; r < LOOK_N; r++) {
-    const di = (r0 + r) * look.n + c0;
-    const row = Math.floor((r * n) / LOOK_N) * n;
-    if (n === LOOK_N) look.data.set(data.subarray(row, row + n), di);
-    else for (let c = 0; c < LOOK_N; c++) look.data[di + c] = data[row + Math.floor((c * n) / LOOK_N)];
+    const row = Math.floor((r * n) / side) * n;
+    if (n === side) out.set(data.subarray(row, row + n), di);
+    else for (let c = 0; c < side; c++) out[di + c] = data[row + Math.floor((c * n) / side)];
   }
 }
 
