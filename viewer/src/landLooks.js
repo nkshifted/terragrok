@@ -1,0 +1,314 @@
+// What grows on the land: the table of looks and the rules that choose one by climate
+// (docs/superpowers/specs/2026-12-23-land-looks-design.md). A tile's look layer is {data, n}, as the
+// ice's is (iceLayer.js): n x n codes, rows from the north, or n = 1 where one holds for the whole
+// tile. Pure: no three.js, no DOM.
+import { closeupLatLon, EARTH_WORLD_SPAN } from './earthGrid.js';
+import { frameOf } from './earthFrame.js';
+
+export const LOOK_N = 256;
+
+/** The codes. They never change meaning; 0 is "not mapped". */
+export const LOOK = {
+  JUNGLE: 1,
+  SAVANNA: 2,
+  DESERT: 3,
+  COLD_DESERT: 4,
+  PRAIRIE: 5,
+  MEDITERRANEAN: 6,
+  BROADLEAF: 7,
+  CONIFER: 8,
+  RAIN_CONIFER: 9,
+  TUNDRA: 10,
+  MOUNTAIN: 11,
+};
+
+// trees and plants are [kind, share]. keep is the chance that a try grows a tree. ground is a
+// two-colour mottle and own how far it replaces the ground's colour. grass is [base, tip].
+/** By code. */
+export const LOOKS = [
+  null,
+  {
+    name: 'Rainforest',
+    dense: true,
+    trees: [['jungleTall', 0.6], ['broadleaf', 0.15], ['palm', 0.25]],
+    keep: 0.95,
+    plants: [['bigLeaf', 1]],
+    ground: ['#1d3a17', '#2b4d1c'],
+    own: 0.95,
+    grass: ['#1b3b16', '#3c6b28'],
+    grassHeight: 0.9,
+    grassShare: 0.25,
+  },
+  {
+    name: 'Savanna',
+    dense: false,
+    trees: [['acacia', 0.85], ['scrub', 0.15]],
+    keep: 0.1,
+    plants: [['scrub', 1]],
+    ground: ['#a8803f', '#a3623a'],
+    own: 0.85,
+    grass: ['#a07a32', '#dcb95c'],
+    grassHeight: 2.4,
+    grassShare: 1,
+  },
+  {
+    name: 'Desert',
+    dense: false,
+    trees: [['scrub', 1]],
+    treesAmericas: [['cactus', 0.6], ['scrub', 0.4]],
+    keep: 0.015,
+    plants: [['scrub', 1]],
+    ground: ['#ddb775', '#c99657'], // not used: the desert keeps today's sand
+    own: 0,
+    grass: ['#a89058', '#cdb878'],
+    grassHeight: 0.7,
+    grassShare: 0.02,
+  },
+  {
+    name: 'Cold Desert',
+    dense: false,
+    trees: [['scrub', 1]],
+    keep: 0.02,
+    plants: [['scrub', 0.5], ['stone', 0.5]],
+    ground: ['#94897a', '#aba08e'],
+    own: 0.95,
+    grass: ['#8f8767', '#b9ae88'],
+    grassHeight: 0.6,
+    grassShare: 0.06,
+  },
+  {
+    name: 'Grassland',
+    dense: false,
+    trees: [['broadleaf', 1]],
+    keep: 0.006,
+    plants: [],
+    ground: ['#8c9a4a', '#b3a65a'],
+    own: 0.9,
+    grass: ['#7d8f40', '#d2c878'],
+    grassHeight: 2.0,
+    grassShare: 1,
+  },
+  {
+    name: 'Mediterranean Woodland',
+    dense: false,
+    trees: [['olive', 0.7], ['cypress', 0.3]],
+    keep: 0.35,
+    plants: [['scrub', 1]],
+    ground: ['#a39a58', '#8c8a4a'],
+    own: 0.85,
+    grass: ['#8d8a48', '#cfc27a'],
+    grassHeight: 0.8,
+    grassShare: 0.6,
+  },
+  {
+    name: 'Temperate Forest',
+    dense: true,
+    trees: [['broadleaf', 0.8], ['pine', 0.2]],
+    keep: 0.85,
+    plants: [['fern', 1]],
+    ground: ['#3f6b2b', '#55813a'],
+    own: 0.7,
+    grass: ['#3a6a2a', '#7fb84c'],
+    grassHeight: 1,
+    grassShare: 0.8,
+  },
+  {
+    name: 'Boreal Forest',
+    dense: true,
+    trees: [['spruce', 0.85], ['birch', 0.15]],
+    keep: 0.85,
+    plants: [['fern', 0.5], ['shrub', 0.5]],
+    ground: ['#3c4d2b', '#596339'],
+    own: 0.9,
+    grass: ['#40522e', '#7f8a4e'],
+    grassHeight: 0.6,
+    grassShare: 0.35,
+  },
+  {
+    name: 'Coastal Rainforest',
+    dense: true,
+    trees: [['giant', 0.55], ['spruce', 0.45]],
+    keep: 0.85,
+    plants: [['fern', 1]],
+    ground: ['#26421f', '#3a5a26'],
+    own: 0.95,
+    grass: ['#274a20', '#5c8a38'],
+    grassHeight: 0.8,
+    grassShare: 0.4,
+  },
+  {
+    name: 'Tundra',
+    dense: false,
+    trees: [],
+    keep: 0,
+    plants: [['shrub', 0.6], ['stone', 0.4]],
+    ground: ['#7d5a38', '#6f7046'],
+    own: 0.95,
+    grass: ['#6b6a40', '#a58d52'],
+    grassHeight: 0.5,
+    grassShare: 0.5,
+  },
+  {
+    name: 'Alpine',
+    dense: false,
+    trees: [],
+    keep: 0,
+    plants: [['shrub', 0.4], ['stone', 0.6]],
+    ground: ['#7c8052', '#8a8678'],
+    own: 0.85,
+    grass: ['#6f7547', '#a5a268'],
+    grassHeight: 0.5,
+    grassShare: 0.5,
+  },
+];
+
+/** The look of a climate: yearly mean, yearly rain, season strength 0..1, latitude's size. */
+export function lookByClimate(tempC, rainMm, season, absLat) {
+  const warmest = tempC + 21 * season; // as iceSummerC
+  if (warmest < 10) return season < 0.3 && absLat < 50 ? LOOK.MOUNTAIN : LOOK.TUNDRA;
+  const need = 20 * tempC + (season > 0.55 ? 280 : 140);
+  if (rainMm < need / 2) return tempC < 12.5 && season > 0.3 ? LOOK.COLD_DESERT : LOOK.DESERT;
+  if (tempC >= 18 && season < 0.4) return rainMm >= 1630 ? LOOK.JUNGLE : LOOK.SAVANNA;
+  if ((warmest < 12 && season < 0.6) || (tempC < 14 && season < 0.18 && absLat < 30)) return LOOK.MOUNTAIN;
+  // Cool, foggy coasts
+  if (tempC < 13.5 && season < 0.25 && rainMm >= 1000 && absLat > 34 && absLat < 46) return LOOK.RAIN_CONIFER;
+  if (tempC >= 11.5 && season >= 0.25 && season < 0.5 && rainMm < 970 && absLat < 46) return LOOK.MEDITERRANEAN;
+  if (rainMm < need || (season > 0.55 && tempC > 0 && rainMm < need + 120)) return LOOK.PRAIRIE;
+  if (tempC < 13.5 && season < 0.45 && rainMm >= 1700) return LOOK.RAIN_CONIFER;
+  return tempC < 3.8 ? LOOK.CONIFER : LOOK.BROADLEAF;
+}
+
+/** The season strength to use for a whole world, or null: read it from the climate raster. */
+export function seasonOf(meta) {
+  return meta.climateVersion >= 2 ? null : 0.4;
+}
+
+// Latitude's size at z of the tile; a world that is not of the Earth is at 40
+function absLatAt(meta) {
+  const frame = frameOf(meta);
+  if (frame) return (z) => Math.abs(frame.toLatLon(0, z).lat);
+  const c = meta.closeup;
+  if (!c) return () => 40;
+  const place = { lat: c.latDeg, lon: c.lonDeg, km: c.km };
+  return (z) => Math.abs(closeupLatLon(place, 0, z).lat);
+}
+
+/** A layer with one code for the whole tile. */
+export function oneCellLook(code) {
+  return { data: Uint8Array.of(code), n: 1 };
+}
+
+/**
+ * A tile's look layer, from its climate.
+ * @param {object} meta  the tile's JSON
+ * @param {Uint8Array | null} climate  its climate raster: RGBA, temperature, rain, season
+ */
+export function tileLook(meta, climate) {
+  if (!climate) return oneCellLook(0);
+  const size = meta.climateSize || meta.size;
+  const [t0, t1] = meta.tempRange || [-12.0, 28.0];
+  const [p0, p1] = meta.precipRange || [0.0, 1200.0];
+  const season = seasonOf(meta);
+  const latAt = absLatAt(meta);
+  const n = LOOK_N;
+  // The climate's pixel nearest the middle of cell i
+  const pixel = (i) => Math.round(((i + 0.5) / n) * (size - 1));
+  const columns = Int32Array.from({ length: n }, (_, c) => pixel(c) * 4);
+  const data = new Uint8Array(n * n);
+  for (let r = 0; r < n; r++) {
+    const absLat = latAt(((r + 0.5) / n - 0.5) * EARTH_WORLD_SPAN);
+    const row = pixel(r) * size * 4;
+    for (let c = 0; c < n; c++) {
+      const at = row + columns[c];
+      data[r * n + c] = lookByClimate(
+        t0 + (climate[at] / 255) * (t1 - t0),
+        p0 + (climate[at + 1] / 255) * (p1 - p0),
+        season ?? climate[at + 2] / 255,
+        absLat,
+      );
+    }
+  }
+  return { data, n };
+}
+
+/** The code of the cell at (u, v), 0..1 across a tile from its west edge and its north edge. */
+export function lookCodeAt({ data, n }, u, v) {
+  return data[Math.min(n - 1, Math.floor(v * n)) * n + Math.min(n - 1, Math.floor(u * n))];
+}
+
+// The shaders' noise (grass.js), step by step in 32-bit floats as the graphics card does it: the
+// hash turns a difference in the last bit into another number
+const f = Math.fround;
+const HASH_X = f(127.1);
+const HASH_Y = f(311.7);
+const HASH_ADD = f(34.53);
+const fract = (x) => f(x - Math.floor(x));
+const mix = (a, b, t) => f(f(a * f(1 - t)) + f(b * t));
+const fade = (t) => f(f(t * t) * f(3 - f(2 * t)));
+
+function hash21(x, y) {
+  const px = fract(f(x * HASH_X));
+  const py = fract(f(y * HASH_Y));
+  const d = f(f(px * f(px + HASH_ADD)) + f(py * f(py + HASH_ADD)));
+  return fract(f(f(px + d) * f(py + d)));
+}
+
+export function vnoise(x, y) {
+  const px = f(x);
+  const py = f(y);
+  const ix = Math.floor(px);
+  const iy = Math.floor(py);
+  const ux = fade(fract(px));
+  const uy = fade(fract(py));
+  return mix(mix(hash21(ix, iy), hash21(ix + 1, iy), ux), mix(hash21(ix, iy + 1), hash21(ix + 1, iy + 1), ux), uy);
+}
+
+export function fbm3(x, y) {
+  let px = f(x);
+  let py = f(y);
+  let v = 0;
+  let a = 0.5;
+  for (let i = 0; i < 3; i++) {
+    v = f(v + f(a * vnoise(px, py)));
+    // mat2(0.8, 0.6, -0.6, 0.8) * p * 2.04
+    const qx = f(f(f(0.8) * px) + f(f(-0.6) * py));
+    py = f(f(f(f(0.6) * px) + f(f(0.8) * py)) * f(2.04));
+    px = f(qx * f(2.04));
+    a *= 0.5;
+  }
+  return v;
+}
+
+// The borders' shift: three cells at most, none within reach of a tile's edge, so that a tile needs
+// nothing of its neighbour's
+const SHIFT_MAX = 56;
+const SHIFT_REACH = 75;
+
+/** How far, in x and z, to move the place whose look is read. */
+export function lookShift(x, z, tileSpan) {
+  const tx = x / tileSpan + 0.5;
+  const tz = z / tileSpan + 0.5;
+  const fx = tx - Math.floor(tx);
+  const fz = tz - Math.floor(tz);
+  const edge = Math.min(fx, 1 - fx, fz, 1 - fz) * tileSpan;
+  const noise = (ox, oz) => 2 * (0.7 * vnoise(x * 0.018 + ox, z * 0.018 + oz) + 0.3 * vnoise(x * 0.09 + ox, z * 0.09 + oz)) - 1;
+  const dx = noise(11.3, 47.9);
+  const dz = noise(83.1, 5.7);
+  const reach = (SHIFT_MAX * Math.min(1, edge / SHIFT_REACH)) / Math.max(1, Math.hypot(dx, dz));
+  return [dx * reach, dz * reach];
+}
+
+/** lookShift() in GLSL. The including shader must already declare `float vnoise(vec2)`. */
+export const LOOK_GLSL = /* glsl */ `
+float lookNoise(vec2 xz, vec2 o) {
+  return 2.0 * (0.7 * vnoise(xz * 0.018 + o) + 0.3 * vnoise(xz * 0.09 + o)) - 1.0;
+}
+
+vec2 lookShift(vec2 xz, float tileSpan) {
+  vec2 t = fract(xz / tileSpan + 0.5);
+  vec2 e = min(t, 1.0 - t) * tileSpan;
+  vec2 d = vec2(lookNoise(xz, vec2(11.3, 47.9)), lookNoise(xz, vec2(83.1, 5.7)));
+  float reach = ${SHIFT_MAX.toFixed(1)} * min(1.0, min(e.x, e.y) / ${SHIFT_REACH.toFixed(1)}) / max(1.0, length(d));
+  return d * reach;
+}
+`;
