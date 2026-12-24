@@ -281,3 +281,8 @@ test('the name shown goes by the look at the point and by the snow drawn there',
   assert.match(given, /heightUnits: elev \/ \(state\.vScale \|\| 1\),/);
   assert.match(code, /zone = landZone\(\{ snowy, slopeDeg: slope, onCoast, look: sampleLook\(pt\.x, pt\.z\) \}\);/);
 });
+
+test('the trees sink for the main view, not for the minimap', () => {
+  assert.match(source('animate'), /\baimTrees\(\{\s*on: state\.camMode !== 'diorama',[\s\S]*?\}\);\s*updateTelemetry\(\);\s*renderer\.render\(scene, camera\);/);
+  assert.match(source('drawMinimap'), /sinkTrees\(false\);\s*try \{\s*draw\(\);\s*\} finally \{[\s\S]*?sinkTrees\(true\);/);
+});

@@ -4,7 +4,7 @@ import { blankEdgeTexture, createSkyDome, createTerrainMaterial, createWaterMate
 import { buildLakeSystem, buildRiverSystem } from './rivers.js';
 import { createGrassField } from './grass.js';
 import { buildWorldProps, updatePropsTransform } from './props.js';
-import { aimTrees } from './treeKinds.js';
+import { aimTrees, sinkTrees } from './treeKinds.js';
 import { createVolcanoFx } from './volcanoFx.js';
 import { buildTerrainClipmapGeometry } from './clipmap.js';
 import { createTileStreamController, farTilesNow } from './tileStream.js';
@@ -3749,6 +3749,9 @@ function updateTelemetry() {
   if (elSub && elSub.textContent !== sub) elSub.textContent = sub;
 }
 
+// The point of the explorer that trees must not hide
+const explorerChest = new THREE.Vector3();
+
 function animate() {
   requestAnimationFrame(animate);
   const dt = Math.min(clock.getDelta(), 0.05);
@@ -3800,10 +3803,12 @@ function animate() {
   skyDome.position.copy(camera.position);
 
   explorerChest.set(player.pos.x, player.pos.y + 1.5, player.pos.z);
+  const aloft = vehicles.riding ? VEHICLES[vehicles.kind].medium === 'air' : !player.grounded;
   aimTrees({
     on: state.camMode !== 'diorama',
     eye: state.camMode === 'first' ? explorerChest : camera.position,
     me: explorerChest,
+    up: aloft ? Math.max(0, player.pos.y - sampleHeight(player.pos.x, player.pos.z)) : 0,
   });
 
   updateTelemetry();
@@ -3812,9 +3817,6 @@ function animate() {
   if (world) updateMapLabels();
   updateScaleBar();
 }
-
-// The point of the explorer that trees must not hide
-const explorerChest = new THREE.Vector3();
 
 // ---------- Minimap (minimap.js) ----------
 const minimapSettings = loadMinimapSettings();
@@ -3869,9 +3871,11 @@ function drawMinimap() {
       explorer.visible = false;
       skyDome.visible = false;
       setFogDensity(fogDensityFor('diorama'));
+      sinkTrees(false);
       try {
         draw();
       } finally {
+        sinkTrees(true);
         if (grassObj) grassObj.mesh.visible = grassWas;
         explorer.visible = explorerWas;
         skyDome.visible = skyWas;

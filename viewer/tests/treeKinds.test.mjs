@@ -112,38 +112,49 @@ const ME = { x: 100, y: 21.5, z: -40 }; // the explorer's chest, on ground at 20
 const FAR = { x: 100, y: 26, z: -10 }; // a camera 30 units off, a little above
 const treeOf = (kind, x, z, { y = 20, scale = 1 } = {}) => {
   const { reach, crownFrom, top } = KINDS[kind];
-  return { x, y, z, scale, reach: reach * scale, crownFrom: crownFrom * scale, top: top * scale };
+  return { x, y, z, reach: reach * scale, crownFrom: crownFrom * scale, top: top * scale };
 };
 const TALL = Object.keys(KINDS).filter((kind) => KINDS[kind].tall);
 const smooth = (a, b, x) => THREE.MathUtils.smoothstep(x, a, b);
 
-test('no tall tree stands within 4 units of the explorer, whatever the view', () => {
+test('no tall tree stands within 4 units of the explorer, whatever the view and the slope', () => {
   for (const kind of TALL) {
     for (const eye of [FAR, ME, { x: 104, y: 60, z: -36 }]) {
-      assert.equal(sinkShare(treeOf(kind, ME.x, ME.z), eye, ME), 1);
-      for (let a = 0; a < 6; a += 0.5) {
-        const tree = treeOf(kind, ME.x + 3.9 * Math.cos(a), ME.z + 3.9 * Math.sin(a), { scale: 0.7 });
-        assert.equal(sinkShare(tree, eye, ME), 1, kind);
+      for (const scale of [0.5, 1.5]) {
+        for (const slope of [-1, -0.5, 0, 0.5, 1]) {
+          for (let a = 0; a < 6; a += 0.5) {
+            for (const d of [0, 3.9]) {
+              const tree = treeOf(kind, ME.x + d * Math.cos(a), ME.z + d * Math.sin(a), { y: 20 + d * slope, scale });
+              for (const up of [0, 4]) assert.equal(sinkShare(tree, eye, ME, up), 1, `${kind} x${scale}, slope ${slope}, ${up} up`);
+            }
+          }
+        }
       }
     }
   }
 });
 
+test('the circle goes as the explorer rises from the ground', () => {
+  const at = (up) => sinkShare(treeOf('palm', ME.x + 2, ME.z, { y: ME.y - 1.5 - up }), ME, ME, up);
+  assert.ok(at(12) > 0.2 && at(12) < 0.8);
+  assert.equal(at(20), 0);
+});
+
 test('a crown in the line from the camera to the explorer sinks by its own radius', () => {
   const broadleaf = (d) => sinkShare(treeOf('broadleaf', ME.x + d, -22, { y: 19, scale: 1.4 }), FAR, ME);
   assert.equal(broadleaf(4.7), 1);
-  assert.equal(broadleaf(1.4 * KINDS.broadleaf.reach + 4), 0);
+  assert.equal(broadleaf(1.4 * KINDS.broadleaf.reach + 6), 0);
   const palm = (d) => sinkShare(treeOf('palm', ME.x + d, -22, { y: 16 }), FAR, ME);
   assert.equal(palm(6), 1);
-  assert.ok(Math.abs(palm(7.5) - 0.5) < 1e-6);
-  assert.equal(palm(9), 0);
+  assert.ok(Math.abs(palm(8.5) - 0.5) < 1e-6);
+  assert.equal(palm(11), 0);
 });
 
 test('under a high crown only the trunk is in the way', () => {
   const at = (d) => sinkShare(treeOf('jungleTall', ME.x + d, -22), FAR, ME);
   assert.equal(at(3.9), 1);
-  assert.ok(Math.abs(at(5.5) - 0.5) < 1e-6);
-  assert.equal(at(7), 0);
+  assert.ok(Math.abs(at(6.5) - 0.5) < 1e-6);
+  assert.equal(at(9), 0);
 });
 
 test('a tree whose top is well under the line stays', () => {
@@ -151,14 +162,14 @@ test('a tree whose top is well under the line stays', () => {
   assert.equal(sinkShare(treeOf('broadleaf', 100, -22), eye, ME), 0);
   // a glider over a wood
   const pilot = { x: 100, y: 80, z: -40 };
-  for (const kind of TALL) assert.equal(sinkShare(treeOf(kind, 101, -40), { x: 100, y: 88, z: -10 }, pilot), 0, kind);
+  for (const kind of TALL) assert.equal(sinkShare(treeOf(kind, 101, -40), { x: 100, y: 88, z: -10 }, pilot, 58.5), 0, kind);
 });
 
 test('a tree stays beyond the explorer, and behind the camera', () => {
   for (const kind of TALL) {
     const r = Math.max(4, KINDS[kind].reach + 1);
-    assert.equal(sinkShare(treeOf(kind, 100, ME.z - r - 3), FAR, ME), 0, kind);
-    assert.equal(sinkShare(treeOf(kind, 100, FAR.z + r + 3), FAR, ME), 0, kind);
+    assert.equal(sinkShare(treeOf(kind, 100, ME.z - r - 5), FAR, ME), 0, kind);
+    assert.equal(sinkShare(treeOf(kind, 100, FAR.z + r + 5), FAR, ME), 0, kind);
   }
 });
 
@@ -172,7 +183,7 @@ test('in first person only the circle of 4 holds', () => {
   for (const kind of TALL) {
     for (const d of [3, 4.7, 5.5, 6.4, 8]) {
       const got = sinkShare(treeOf(kind, ME.x + d, ME.z, { scale: 1.5 }), head, head);
-      assert.ok(Math.abs(got - (1 - smooth(4, 7, d))) < 1e-9, `${kind} at ${d}: ${got}`);
+      assert.ok(Math.abs(got - (1 - smooth(4, 9, d))) < 1e-9, `${kind} at ${d}: ${got}`);
     }
   }
 });
@@ -181,27 +192,31 @@ test('a low plant never sinks', () => {
   assert.equal(sinkShare({ x: ME.x, y: 20, z: ME.z, scale: 1, reach: 0, crownFrom: 0, top: 0 }, FAR, ME), 0);
 });
 
-test('nothing pops: a small move of the camera, the explorer or the height changes a tree by little', () => {
+/** The most that any tree's share changes for each unit walked, the camera following at this pitch. */
+function quickest(pitch) {
   const step = 0.05;
+  let seed = 11;
+  const n = () => (seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 4294967296;
+  let most = 0;
   for (const kind of TALL) {
-    for (let i = 0; i < 400; i++) {
-      const n = (k) => (Math.sin(i * 12.9 + k * 78.2) + 1) / 2;
-      const yaw = n(1) * 6.28;
-      const pitch = -0.3 + 1.5 * n(2);
-      const dist = 8 + 60 * n(3);
-      const eye = { x: ME.x + Math.sin(yaw) * Math.cos(pitch) * dist, y: ME.y + 2.7 + Math.sin(pitch) * dist, z: ME.z + Math.cos(yaw) * Math.cos(pitch) * dist };
-      const along = n(4);
-      const tree = treeOf(kind, ME.x + (eye.x - ME.x) * along + 16 * n(5) - 8, ME.z + (eye.z - ME.z) * along + 16 * n(6) - 8, { y: 14 + 12 * n(7), scale: 0.7 + 0.8 * n(8) });
-      const was = sinkShare(tree, eye, ME);
-      assert.ok(was >= 0 && was <= 1);
-      for (const axis of ['x', 'y', 'z']) {
-        const moved = [
-          sinkShare(tree, { ...eye, [axis]: eye[axis] + step }, ME),
-          sinkShare(tree, { ...eye, [axis]: eye[axis] + step }, { ...ME, [axis]: ME[axis] + step }),
-        ];
-        for (const now of moved) assert.ok(Math.abs(now - was) < 0.12, `${kind} ${axis}: ${was} to ${now}`);
-      }
+    for (let i = 0; i < 12000; i++) {
+      const dist = [8, 18, 60][i % 3];
+      const [out, up] = [Math.cos(pitch) * dist, 2.7 + Math.sin(pitch) * dist];
+      const eye = { x: ME.x + out, y: ME.y + up, z: ME.z };
+      const tree = treeOf(kind, ME.x - 14 + (out + 28) * n(), ME.z + 32 * n() - 16, { y: 8 + 24 * n(), scale: 0.5 + n() });
+      const way = 2 * Math.PI * n();
+      const [dx, dz] = [step * Math.cos(way), step * Math.sin(way)];
+      const on = (p) => ({ x: p.x + dx, y: p.y, z: p.z + dz });
+      most = Math.max(most, Math.abs(sinkShare(tree, on(eye), on(ME)) - sinkShare(tree, eye, ME)) / step);
     }
+  }
+  return most;
+}
+
+test('nothing pops: a unit walked changes no tree by half, nor by its whole where the camera looks steeply down', () => {
+  for (const [pitch, limit] of [[-0.1, 0.5], [0.09, 0.5], [0.35, 0.5], [0.7, 1], [1, 1], [1.25, 1]]) {
+    const most = quickest(pitch);
+    assert.ok(most < limit, `pitch ${pitch}: ${most.toFixed(2)} a unit`);
   }
 });
 
@@ -253,15 +268,15 @@ test('the shader sinks by the same share as sinkShare, and not at all when it is
   for (const kind of ['jungleTall', 'giant', 'palm', 'pine', 'fern']) {
     const aCrown = [...kindGeometry(kind).attributes.aCrown.array.slice(0, 3)];
     for (const eye of [FAR, ME, { x: 120, y: 45, z: -30 }]) {
-      for (const on of [true, false]) {
-        aimTrees({ on, eye, me: ME });
-        const given = { aCrown, uSinkOn: uniforms.uSinkOn.value, uSinkEye: uniforms.uSinkEye.value.toArray(), uSinkMe: uniforms.uSinkMe.value.toArray() };
+      for (const [on, up] of [[true, 0], [true, 11], [false, 0]]) {
+        aimTrees({ on, eye, me: ME, up });
+        const given = { aCrown, uSinkOn: uniforms.uSinkOn.value, uSinkEye: uniforms.uSinkEye.value.toArray(), uSinkMe: uniforms.uSinkMe.value.toArray(), uSinkUp: uniforms.uSinkUp.value };
         const gl = vectorFunctions(SINK_GLSL, ['sinkShare', 'treeSink'], given);
         for (let i = 0; i < 60; i++) {
           const foot = [90 + (i % 10) * 4, 18 + (i % 3), -48 + Math.floor(i / 10) * 8];
           const size = 0.7 + (i % 7) * 0.12;
           const [reach, crownFrom, top] = aCrown.map((v) => v * size);
-          const want = on ? sinkShare({ x: foot[0], y: foot[1], z: foot[2], scale: size, reach, crownFrom, top }, eye, ME) : 0;
+          const want = on ? sinkShare({ x: foot[0], y: foot[1], z: foot[2], reach, crownFrom, top }, eye, ME, up) : 0;
           assert.ok(Math.abs(gl.treeSink(foot, size) - want) < 1e-6, `${kind} ${i} ${on}`);
         }
       }
@@ -278,7 +293,7 @@ test('the tree and its shadow shrink to the foot by one shared aim', () => {
     const sunk = shader.vertexShader.indexOf('transformed *= 1.0 - treeSink(');
     assert.ok(grown > 0 && sunk > grown && sunk < shader.vertexShader.indexOf('#include <project_vertex>'));
   }
-  for (const name of ['uSinkOn', 'uSinkEye', 'uSinkMe']) assert.equal(lit.uniforms[name], shadow.uniforms[name]);
+  for (const name of ['uSinkOn', 'uSinkEye', 'uSinkMe', 'uSinkUp']) assert.equal(lit.uniforms[name], shadow.uniforms[name]);
   assert.equal(treeDepthMaterial(), treeDepthMaterial());
   assert.equal(treeDepthMaterial().depthPacking, THREE.RGBADepthPacking);
 });

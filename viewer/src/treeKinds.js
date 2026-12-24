@@ -1,6 +1,6 @@
 // The shapes of the trees and low plants. Each is made once, in vertex colours, for one shared material:
 // props.js and the ring of close plants draw them as instances, tinted a little. Units are the world's
-// (the explorer is 1.8 tall), a tree's foot at y = 0.
+// (the explorer is 3.3 tall), a tree's foot at y = 0.
 import * as THREE from 'three';
 import { mergeGeometries, mergeVertices } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 
@@ -354,25 +354,29 @@ export function clumpGeometry(kind) {
 // ---------- Trees that would hide the explorer ----------
 
 const { clamp, lerp, smoothstep } = THREE.MathUtils;
+const SOFTER = 4; // keeps a tree under half a share a unit walked, up to a pitch of 0.35
 
 /**
  * How far a tree is sunk, 0 to 1, so that the camera sees the explorer. Its foot is at x, y, z; reach,
- * crownFrom and top are its kind's times its scale, and a reach of 0 never sinks. `me` is the point looked at.
+ * crownFrom and top are its kind's times its scale, and a reach of 0 never sinks. `me` is the point looked at,
+ * `up` how far the explorer is above the ground: a glider clears no circle in the wood under it.
  */
-export function sinkShare({ x, y, z, reach, crownFrom, top }, eye, me) {
+export function sinkShare({ x, y, z, reach, crownFrom, top }, eye, me, up = 0) {
   if (reach <= 0) return 0;
   const [lx, ly, lz] = [me.x - eye.x, me.y - eye.y, me.z - eye.z];
   const ground = Math.max(lx * lx + lz * lz, 1e-6);
   const t = clamp(((x - eye.x) * lx + (z - eye.z) * lz) / ground, 0, 1);
   const d = Math.hypot(eye.x + lx * t - x, eye.z + lz * t - z);
+  const steep = Math.abs(ly) / Math.sqrt(ground);
+  const soft = 2 + SOFTER * steep; // the steeper, the faster a step moves the line up or down the tree
   const span = reach / Math.sqrt(ground); // a steep line passes a crown at many heights
   const h0 = eye.y + ly * clamp(t - span, 0, 1) - y;
   const h1 = eye.y + ly * clamp(t + span, 0, 1) - y;
   const [low, high] = [Math.min(h0, h1), Math.max(h0, h1)];
   const apart = smoothstep(Math.hypot(lx, ly, lz), 0, 4);
-  const r = lerp(4, Math.max(4, reach + 1), smoothstep(high, crownFrom - 1, crownFrom + 1) * apart);
-  const line = (1 - smoothstep(d, r, r + 3)) * (1 - smoothstep(low, top, top + 2));
-  const near = (1 - smoothstep(Math.hypot(me.x - x, me.z - z), 4, 7)) * (1 - smoothstep(me.y - y, top, top + 2));
+  const r = lerp(4, Math.max(4, reach + 1), smoothstep(high, crownFrom + 1 - soft, crownFrom + 1) * apart);
+  const line = (1 - smoothstep(d, r, r + 5)) * (1 - smoothstep(low, top, top + soft));
+  const near = (1 - smoothstep(Math.hypot(me.x - x, me.z - z), 4, 9)) * (1 - smoothstep(up, 4, 20));
   return Math.max(line, near);
 }
 
@@ -382,25 +386,27 @@ attribute vec3 aCrown;
 uniform float uSinkOn;
 uniform vec3 uSinkEye;
 uniform vec3 uSinkMe;
+uniform float uSinkUp;
 
-float sinkShare(vec3 foot, vec3 crown, vec3 eye, vec3 me) {
+float sinkShare(vec3 foot, vec3 crown, vec3 eye, vec3 me, float up) {
   vec3 along = me - eye;
   float ground = max(dot(along.xz, along.xz), 0.000001);
   float t = clamp(dot(foot.xz - eye.xz, along.xz) / ground, 0.0, 1.0);
   float d = length(eye.xz + along.xz * t - foot.xz);
+  float soft = 2.0 + ${SOFTER.toFixed(1)} * abs(along.y) / sqrt(ground);
   float span = crown.x / sqrt(ground);
   float h0 = eye.y + along.y * clamp(t - span, 0.0, 1.0) - foot.y;
   float h1 = eye.y + along.y * clamp(t + span, 0.0, 1.0) - foot.y;
   float apart = smoothstep(0.0, 4.0, length(along));
-  float r = mix(4.0, max(4.0, crown.x + 1.0), smoothstep(crown.y - 1.0, crown.y + 1.0, max(h0, h1)) * apart);
-  float line = (1.0 - smoothstep(r, r + 3.0, d)) * (1.0 - smoothstep(crown.z, crown.z + 2.0, min(h0, h1)));
-  float near = (1.0 - smoothstep(4.0, 7.0, length(me.xz - foot.xz))) * (1.0 - smoothstep(crown.z, crown.z + 2.0, me.y - foot.y));
+  float r = mix(4.0, max(4.0, crown.x + 1.0), smoothstep(crown.y + 1.0 - soft, crown.y + 1.0, max(h0, h1)) * apart);
+  float line = (1.0 - smoothstep(r, r + 5.0, d)) * (1.0 - smoothstep(crown.z, crown.z + soft, min(h0, h1)));
+  float near = (1.0 - smoothstep(4.0, 9.0, length(me.xz - foot.xz))) * (1.0 - smoothstep(4.0, 20.0, up));
   return max(line, near);
 }
 
 float treeSink(vec3 foot, float size) {
   if (uSinkOn < 0.5 || aCrown.x <= 0.0) return 0.0;
-  return sinkShare(foot, aCrown * size, uSinkEye, uSinkMe);
+  return sinkShare(foot, aCrown * size, uSinkEye, uSinkMe, uSinkUp);
 }
 `;
 
@@ -414,13 +420,25 @@ const SHRINK_GLSL = `
 `;
 
 // Shared by the trees' material and their shadows'
-const aim = { uSinkOn: { value: 0 }, uSinkEye: { value: new THREE.Vector3() }, uSinkMe: { value: new THREE.Vector3() } };
+const aim = {
+  uSinkOn: { value: 0 },
+  uSinkEye: { value: new THREE.Vector3() },
+  uSinkMe: { value: new THREE.Vector3() },
+  uSinkUp: { value: 0 },
+};
 
-/** Call before each frame. `eye` is the camera; where it is the explorer's own, give `me` for both. */
-export function aimTrees({ on, eye, me }) {
-  aim.uSinkOn.value = on ? 1 : 0;
+/** Call before each frame. `eye` is the camera; where it is the explorer's own, give `me` for both;
+ *  `up` is as for sinkShare. */
+export function aimTrees({ on, eye, me, up }) {
+  sinkTrees(on);
   aim.uSinkEye.value.copy(eye);
   aim.uSinkMe.value.copy(me);
+  aim.uSinkUp.value = up;
+}
+
+/** Sinking on or off, for a drawing by another camera. */
+export function sinkTrees(on) {
+  aim.uSinkOn.value = on ? 1 : 0;
 }
 
 function sinks(material) {
