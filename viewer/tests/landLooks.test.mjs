@@ -128,6 +128,13 @@ test('the shift never leaves the tile, and is 0 at its edges', () => {
   }
 });
 
+test('the shift belongs to the tile, not to where the home tile is', () => {
+  for (const [x, z] of points(2000)) {
+    const here = lookShift(x, z, SPAN);
+    lookShift(x + 3 * SPAN, z - 5 * SPAN, SPAN).forEach((there, i) => assert.ok(Math.abs(there - here[i]) < 1e-3, `${x}, ${z}`));
+  }
+});
+
 test('the shift in GLSL is the one in JavaScript', () => {
   const glsl = vectorFunctions(LOOK_GLSL, ['lookNoise', 'lookShift'], { vnoise: ([x, y]) => vnoise(x, y) });
   for (const [x, z] of points(200)) {

@@ -284,14 +284,17 @@ export function fbm3(x, y) {
 const SHIFT_MAX = 56;
 const SHIFT_REACH = 75;
 
-/** How far, in x and z, to move the place whose look is read. */
+/** How far, in x and z, to move the place whose look is read. The noise is read at the place within
+ *  its tile: the same after the home tile moves, and in small numbers for 32-bit floats. */
 export function lookShift(x, z, tileSpan) {
   const tx = x / tileSpan + 0.5;
   const tz = z / tileSpan + 0.5;
   const fx = tx - Math.floor(tx);
   const fz = tz - Math.floor(tz);
   const edge = Math.min(fx, 1 - fx, fz, 1 - fz) * tileSpan;
-  const noise = (ox, oz) => 2 * (0.7 * vnoise(x * 0.018 + ox, z * 0.018 + oz) + 0.3 * vnoise(x * 0.09 + ox, z * 0.09 + oz)) - 1;
+  const x0 = (fx - 0.5) * tileSpan;
+  const z0 = (fz - 0.5) * tileSpan;
+  const noise = (ox, oz) => 2 * (0.7 * vnoise(x0 * 0.018 + ox, z0 * 0.018 + oz) + 0.3 * vnoise(x0 * 0.09 + ox, z0 * 0.09 + oz)) - 1;
   const dx = noise(11.3, 47.9);
   const dz = noise(83.1, 5.7);
   const reach = (SHIFT_MAX * Math.min(1, edge / SHIFT_REACH)) / Math.max(1, Math.hypot(dx, dz));
@@ -307,7 +310,8 @@ float lookNoise(vec2 xz, vec2 o) {
 vec2 lookShift(vec2 xz, float tileSpan) {
   vec2 t = fract(xz / tileSpan + 0.5);
   vec2 e = min(t, 1.0 - t) * tileSpan;
-  vec2 d = vec2(lookNoise(xz, vec2(11.3, 47.9)), lookNoise(xz, vec2(83.1, 5.7)));
+  vec2 p = (t - 0.5) * tileSpan;
+  vec2 d = vec2(lookNoise(p, vec2(11.3, 47.9)), lookNoise(p, vec2(83.1, 5.7)));
   float reach = ${SHIFT_MAX.toFixed(1)} * min(1.0, min(e.x, e.y) / ${SHIFT_REACH.toFixed(1)}) / max(1.0, length(d));
   return d * reach;
 }
