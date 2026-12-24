@@ -636,7 +636,7 @@ ${ICE_GLSL}${LOOK_GLSL}${SNOW_GLSL}
         grassCol = mix(grassCol * 0.84, grassCol * 1.13, macroNoise * 0.55 + midNoise * 0.30 + fineNoise * 0.15);
 
         // Beach transition (wet shore -> dry sand -> grass/desert/glacier)
-        vec3 sandCol = mix(wetSand, drySand, smoothstep(0.3, 2.8, elev));
+        vec3 sandCol = mix(wetSand, drySand, smoothstep(0.3, 2.8, realElev));
         // Beaches are ground-up bedrock: black on volcanic coasts, near-white on limestone
         sandCol = mix(sandCol, vec3(0.15, 0.14, 0.15), wVolcanic * 0.85);
         sandCol = mix(sandCol, vec3(0.93, 0.90, 0.80), wLime * 0.6);
@@ -704,7 +704,7 @@ ${ICE_GLSL}${LOOK_GLSL}${SNOW_GLSL}
         albedo = mix(albedo, mix(albedo, redMesa * 1.08, 0.45), uRedRock * (1.0 - smoothstep(0.25, 0.7, effMoist)));
         albedo = mix(albedo, rockCol, screeMask);
         // Ice-free ground among the ice sheets: where summer is too cold for tundra, bare rock
-        float coldRock = bareGroundEarth * (1.0 - smoothstep(1.0, 5.0, summerC)) * smoothstep(2.0, 7.5, elev);
+        float coldRock = bareGroundEarth * (1.0 - smoothstep(1.0, 5.0, summerC)) * inland;
         if (coldRock > 0.001) {
           vec3 iceFree = mix(rubbleColor(vWorldPos.xz, macroNoise), rockCol, smoothstep(0.10, 0.30, baseSlope));
           albedo = mix(albedo, iceFree, coldRock * 0.92);

@@ -416,3 +416,32 @@ test('the snow line and the looks are in the ground\'s shader once', () => {
   assert.equal(frag.split(SNOW_GLSL).length, 2);
   assert.equal(frag.split(LOOK_GLSL).length, 2);
 });
+
+/** How dry the sand is, and how far cold ice-free ground is bare rock, at `elev` units. */
+function sandAndRockAt(elev, uMetresPerUnit, uHasClimate = 1) {
+  const glsl = `\nvec2 sandAndRock() {
+${between('float realElev', '// Triplanar rock')}
+${between('vec3 sandCol =', '// Beaches are ground-up')}
+${between('float inland', 'albedo = mix(albedo, grassCol')}
+${between('float coldRock =', 'if (coldRock')}
+return vec2(sandCol.x, coldRock);\n}`;
+  const given = { elev, uMetresPerUnit, uHasClimate, wetSand: [0, 0, 0], drySand: [1, 1, 1], bareGroundEarth: 1, summerC: 0 };
+  return vectorFunctions(glsl, ['sandAndRock'], given).sandAndRock();
+}
+
+test('the shore: sand dries, and cold ground is bare rock, by real metres', () => {
+  const earth = 33.3;
+  assert.equal(sandAndRockAt(3 / earth, earth)[0], 1);
+  assert.equal(sandAndRockAt(0.3 / earth, earth)[0], 0);
+  assert.equal(sandAndRockAt(60 / earth, earth)[1], 1);
+  assert.equal(sandAndRockAt(1 / earth, earth)[1], 0);
+});
+
+test('the shore: sand and cold rock are as they were where a unit is a metre, and without climate', () => {
+  const smooth = (a, b, x) => ((t) => t * t * (3 - 2 * t))(Math.min(1, Math.max(0, (x - a) / (b - a))));
+  for (const elev of [-3, 0.5, 1, 2, 2.5, 3, 4.7, 7.2, 60]) {
+    const was = [smooth(0.3, 2.8, elev), smooth(2, 7.5, elev)];
+    near(sandAndRockAt(elev, 1), was);
+    near(sandAndRockAt(elev, 33.3, 0), was);
+  }
+});
