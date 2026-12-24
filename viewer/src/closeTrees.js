@@ -7,7 +7,10 @@ import { tintOf } from './props.js';
 import { growRing, KINDS, kindGeometry, treeDepthMaterial, treeMaterial } from './treeKinds.js';
 
 const ROOM = 6000; // instances a kind, at first
-const MAKE_MS = 1.5; // what a frame may spend on new cells
+// What a frame may spend on new cells: more in a slow one, or a rider outruns the ring
+const MAKE_MS = 1.5;
+const MAKE_MOST_MS = 4;
+const MAKE_PART = 0.06;
 const FILL_EVERY_MS = 100; // while cells are being made. A frame that fills the buffers makes none
 const GROW_MS = 500; // from nothing to whole, or back
 const LONGEST_MS = 50; // a frame counts as no longer than this, so that a pause makes no jump
@@ -104,8 +107,8 @@ export function createCloseTrees(scene, ground, now = () => performance.now(), r
   }
 
   /** Makes the cells that are missing or out of date, nearest first, while there is time. */
-  function makeCells(t0) {
-    for (; next < REACH.length && now() - t0 < MAKE_MS; next++) {
+  function makeCells(t0, ms) {
+    for (; next < REACH.length && now() - t0 < ms; next++) {
       const i = ci + REACH[next][0];
       const j = cj + REACH[next][1];
       const key = keyOf(i, j);
@@ -168,7 +171,8 @@ export function createCloseTrees(scene, ground, now = () => performance.now(), r
      *  grows and shrinks with it, but goes at once in the isometric view and the topographic style. */
     update({ x, z, vScale, isometric, topographic, height }) {
       const t0 = now();
-      const step = Math.min(t0 - (last ?? t0), LONGEST_MS) / GROW_MS;
+      const frame = t0 - (last ?? t0);
+      const step = Math.min(frame, LONGEST_MS) / GROW_MS;
       last = t0;
       const wanted = ringShare({ isometric, topographic, height });
       if (isometric || topographic) grown = 0;
@@ -188,7 +192,7 @@ export function createCloseTrees(scene, ground, now = () => performance.now(), r
       if (vScale !== drawnScale || (stale && !resting && (next >= REACH.length || t0 - filledAt >= FILL_EVERY_MS))) {
         fill(vScale);
         filledAt = t0;
-      } else if (!resting) makeCells(t0);
+      } else if (!resting) makeCells(t0, THREE.MathUtils.clamp(frame * MAKE_PART, MAKE_MS, MAKE_MOST_MS));
       resting = false;
     },
 

@@ -3915,13 +3915,14 @@ function animate() {
   // isometric view) several tiles from home never leaves it and shows black space instead.
   skyDome.position.copy(camera.position);
 
-  explorerMiddle.set(player.pos.x, player.pos.y + 1.65, player.pos.z);
+  explorerMiddle.set(player.pos.x, player.pos.y + (vehicles.riding ? 2.5 : 1.65), player.pos.z);
   const aloft = vehicles.riding ? VEHICLES[vehicles.kind].medium === 'air' : !player.grounded;
   const up = aloft ? Math.max(0, player.pos.y - sampleHeight(player.pos.x, player.pos.z)) : 0;
   aimTrees({
     on: state.camMode === 'third',
     eye: camera.position,
     me: explorerMiddle,
+    riding: vehicles.riding,
   });
   if (world) closeTrees.update({
     x: player.pos.x,

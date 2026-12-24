@@ -128,6 +128,18 @@ test('a tree one stands at is whole: beside, a little before them too, behind an
   }
 });
 
+test('a rider and their mount are seen too', () => {
+  const middle = { ...ME, y: 22.5 };
+  for (const [dx, y] of [[0, 25], [4, 21.5], [-4, 21.5], [0, 20.2]]) { // their head, the ends of a car, its wheels
+    for (const ahead of [1, 2, 4]) {
+      const spot = { x: ME.x + dx, y, z: ME.z };
+      const t = 1 - ahead / 30;
+      const p = { x: FAR.x + (spot.x - FAR.x) * t, y: FAR.y + (spot.y - FAR.y) * t, z: FAR.z + (spot.z - FAR.z) * t };
+      assert.ok(windowShare(p, FAR, middle, true) > 0.95, `${dx},${y}, ${ahead} ahead`);
+    }
+  }
+});
+
 test('leaves that the camera stands in are clear', () => {
   assert.equal(windowShare({ ...FAR, z: FAR.z + 1 }, FAR, ME), 1);
   assert.equal(windowShare({ ...FAR, z: FAR.z + 6 }, FAR, ME), 0);
@@ -189,16 +201,21 @@ test('a crown keeps some of its colour in the shade', () => {
 });
 
 test('the shader opens the window as windowShare does, for trees only, and only when it is on', () => {
-  const { uniforms, fragmentShader } = compiled(treeMaterial(), 'standard');
+  const { uniforms, fragmentShader, vertexShader } = compiled(treeMaterial(), 'standard');
   assert.ok(fragmentShader.includes(WINDOW_GLSL));
+  // Each corner's place in the world, once it has its size
+  const steps = ['mat4 treeAt = modelMatrix * instanceMatrix;', 'transformed *= treeFade(', '#include <project_vertex>', 'vTreeAt = (treeAt * vec4(transformed, 1.0)).xyz;', 'vTall = aTall;'];
+  steps.map((line) => vertexShader.indexOf(line)).reduce((was, at, i) => (assert.ok(at > was, steps[i]), at), 0);
   for (const eye of [FAR, { x: 120, y: 45, z: -30 }]) {
-    aimTrees({ on: true, eye, me: ME });
-    const given = { uWindowEye: uniforms.uWindowEye.value.toArray(), uWindowMe: uniforms.uWindowMe.value.toArray() };
+   for (const riding of [false, true]) {
+    aimTrees({ on: true, eye, me: ME, riding });
+    const given = { uWindowRiding: uniforms.uWindowRiding.value, uWindowEye: uniforms.uWindowEye.value.toArray(), uWindowMe: uniforms.uWindowMe.value.toArray() };
     const gl = vectorFunctions(WINDOW_GLSL, ['windowShare'], given);
     for (let i = 0; i < 400; i++) {
       const p = { x: 92 + (i % 10) * 2.7, y: 19 + (i % 7) * 3, z: -44 + Math.floor(i / 10) };
-      assert.ok(Math.abs(gl.windowShare([p.x, p.y, p.z]) - windowShare(p, eye, ME)) < 1e-6, `${i}`);
+      assert.ok(Math.abs(gl.windowShare([p.x, p.y, p.z]) - windowShare(p, eye, ME, riding)) < 1e-6, `${i}`);
     }
+   }
   }
   assert.match(fragmentShader, /if \(uWindowOn > 0\.5 && vTall > 0\.5 && windowShare\(vTreeAt\) > /);
   assert.equal(uniforms.uWindowOn.value, 1);

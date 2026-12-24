@@ -2,8 +2,10 @@
 
 /** Half the explorer's width. */
 export const BODY = 0.6;
-/** A step looks at the trunks this near: more than the longest step and the thickest trunk. */
-export const TRUNK_REACH = 8;
+const SLIM = 0.1; // half their width where they squeeze between two trunks
+/** A step looks at the trunks this near: more than the longest step, off a diving glider in a slow
+ *  frame, and the thickest trunk with a body beside it. */
+export const TRUNK_REACH = 10;
 
 const STRIDE = 0.4; // a long step is taken in parts, so as not to pass through a thin trunk
 
@@ -19,7 +21,10 @@ export function walkPast(x, z, nx, nz, trunks) {
   let turned = false;
   for (let i = 0; i < parts; i++) {
     const to = { x: at.x + dx, z: at.z + dz };
-    const next = beside(at, to, trunks);
+    const held = trunks.filter((t) => Math.hypot(to.x - t.x, to.z - t.z) < t.r + BODY);
+    let next = beside(at, to, trunks, BODY);
+    // Caught between two: through, if there is any gap at all
+    if (held.length > 1 && headway(at, next, dx, dz) < 0.2) next = beside(at, to, trunks, SLIM) ?? next;
     if (next !== to) turned = true;
     if (!next) break;
     at = next;
@@ -27,13 +32,16 @@ export function walkPast(x, z, nx, nz, trunks) {
   return turned ? at : { x: nx, z: nz };
 }
 
+/** What part of the step (dx, dz) a move makes good. */
+const headway = (from, to, dx, dz) => (to ? ((to.x - from.x) * dx + (to.z - from.z) * dz) / (dx * dx + dz * dz || 1) : 0);
+
 /** `to`, moved out to the side of any trunk it is in; null if there is no room there. */
-function beside(from, to, trunks) {
+function beside(from, to, trunks, body) {
   let at = to;
   for (let pass = 0; pass < 3; pass++) {
     let free = true;
     for (const t of trunks) {
-      const room = Math.min(t.r + BODY, Math.hypot(from.x - t.x, from.z - t.z));
+      const room = Math.min(t.r + body, Math.hypot(from.x - t.x, from.z - t.z));
       const d = Math.hypot(at.x - t.x, at.z - t.z);
       if (d >= room - 1e-6) continue;
       free = false;

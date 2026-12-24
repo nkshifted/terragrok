@@ -359,14 +359,15 @@ const { smoothstep } = THREE.MathUtils;
 // on keeps its foot, and by what is WIDE_FROM units or more before them. It narrows towards the camera
 const HUG = [0.7, 2];
 const WIDE = [3, 3];
+const RIDING = [4.5, 3.5]; // at every distance: a horse or a car is longer than its rider
 const WIDE_FROM = 6;
 const EDGE = 1.6; // where its soft edge ends, as a part of its size
 
 /**
  * How much of a tree's leaves and wood at p is left out, 0 to 1, so that the camera at `eye` sees the
- * explorer, whose middle is `me`: what lies between the two, and close about the camera.
+ * explorer, whose middle is `me`, and what they ride: what lies between the two, and close about the camera.
  */
-export function windowShare(p, eye, me) {
+export function windowShare(p, eye, me, riding = false) {
   const [lx, ly, lz] = [me.x - eye.x, me.y - eye.y, me.z - eye.z];
   const [px, py, pz] = [p.x - eye.x, p.y - eye.y, p.z - eye.z];
   const far = Math.max(Math.hypot(lx, ly, lz), 0.001);
@@ -376,7 +377,7 @@ export function windowShare(p, eye, me) {
   const up = Math.sqrt(Math.max(qx * qx + qy * qy + qz * qz - side * side, 0));
   const t = Math.max(on / far, 0.001);
   const wide = smoothstep(far - on, 1, WIDE_FROM);
-  const [w, h] = [0, 1].map((i) => (HUG[i] + (WIDE[i] - HUG[i]) * wide) * t);
+  const [w, h] = [0, 1].map((i) => (riding ? RIDING[i] : HUG[i] + (WIDE[i] - HUG[i]) * wide) * t);
   const line = (1 - smoothstep(Math.hypot(side / w, up / h), 1, EDGE)) * smoothstep(far - on, 0, 0.4);
   const near = 1 - smoothstep(Math.hypot(px, py, pz), 2, 5);
   return Math.max(line, near);
@@ -389,6 +390,7 @@ export const WINDOW_GLSL = `
 uniform float uWindowOn;
 uniform vec3 uWindowEye;
 uniform vec3 uWindowMe;
+uniform float uWindowRiding;
 varying vec3 vTreeAt;
 varying float vTall;
 
@@ -401,7 +403,9 @@ float windowShare(vec3 p) {
   float side = (off.x * along.z - off.z * along.x) / max(length(along.xz), 0.001);
   float up = sqrt(max(dot(off, off) - side * side, 0.0));
   float t = max(on / far, 0.001);
-  vec2 size = mix(${vec2(HUG)}, ${vec2(WIDE)}, smoothstep(1.0, ${WIDE_FROM.toFixed(1)}, far - on)) * t;
+  vec2 size = mix(${vec2(HUG)}, ${vec2(WIDE)}, smoothstep(1.0, ${WIDE_FROM.toFixed(1)}, far - on));
+  if (uWindowRiding > 0.5) size = ${vec2(RIDING)};
+  size *= t;
   float line = (1.0 - smoothstep(1.0, ${EDGE.toFixed(2)}, length(vec2(side, up) / size))) * smoothstep(0.0, 0.4, far - on);
   float near = 1.0 - smoothstep(2.0, 5.0, length(to));
   return max(line, near);
@@ -450,14 +454,17 @@ const aim = {
   uWindowOn: { value: 0 },
   uWindowEye: { value: new THREE.Vector3() },
   uWindowMe: { value: new THREE.Vector3() },
+  uWindowRiding: { value: 0 },
   uGrown: { value: 0 },
 };
 
-/** Call before each frame: the camera, the explorer's middle, and whether trees between them are seen through. */
-export function aimTrees({ on, eye, me }) {
+/** Call before each frame: the camera, the explorer's middle, whether they ride, and whether trees
+ *  between them are seen through. */
+export function aimTrees({ on, eye, me, riding }) {
   openWindow(on);
   aim.uWindowEye.value.copy(eye);
   aim.uWindowMe.value.copy(me);
+  aim.uWindowRiding.value = riding ? 1 : 0;
 }
 
 /** The window open or shut, for a drawing by another camera. */

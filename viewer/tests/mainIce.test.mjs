@@ -418,7 +418,8 @@ test('the name shown goes by the look at the point and by the snow drawn there',
 });
 
 test('trees are seen through in the main view, not on the minimap', () => {
-  assert.match(source('animate'), /\baimTrees\(\{\s*on: state\.camMode === 'third',[\s\S]*?\}\);\s*updateTelemetry\(\);\s*renderer\.render\(scene, camera\);/);
+  assert.match(source('animate'), /explorerMiddle\.set\(player\.pos\.x, player\.pos\.y \+ \(vehicles\.riding \? 2\.5 : 1\.65\), player\.pos\.z\);/);
+  assert.match(source('animate'), /\baimTrees\(\{\s*on: state\.camMode === 'third',\s*eye: camera\.position,\s*me: explorerMiddle,\s*riding: vehicles\.riding,\s*\}\);[\s\S]*?updateTelemetry\(\);\s*renderer\.render\(scene, camera\);/);
   assert.match(source('drawMinimap'), /openWindow\(false\);\s*try \{\s*draw\(\);\s*\} finally \{[\s\S]*?openWindow\(true\);/);
 });
 

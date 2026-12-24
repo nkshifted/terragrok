@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { BODY, walkPast } from '../src/trunks.js';
+import { KINDS } from '../src/treeKinds.js';
+import { BODY, TRUNK_REACH, walkPast } from '../src/trunks.js';
 
 const TREE = { x: 0, z: 0, r: 1 };
 const off = (p, t = TREE) => Math.hypot(p.x - t.x, p.z - t.z);
@@ -27,16 +28,27 @@ test('off its middle, one slides round and goes on', () => {
   assert.ok(at.x > 5, JSON.stringify(at));
 });
 
-test('no step, however long, goes through a trunk', () => {
-  for (const length of [0.47, 1, 3, 6]) {
-    for (let z = -1.5; z <= 1.5; z += 0.25) {
-      let at = { x: -5, z };
-      for (let i = 0; i < 40; i++) {
-        at = walkPast(at.x, at.z, at.x + length, at.z, [TREE]);
-        assert.ok(off(at) >= 1 + BODY - 1e-5, `${length} at ${z}`);
+test('no step, however long, goes through a trunk, however thin', () => {
+  for (const r of [0.16, 1]) {
+    const tree = { ...TREE, r };
+    for (const length of [0.47, 1, 3, 6]) {
+      for (let z = -1.5; z <= 1.5; z += 0.25) {
+        let at = { x: -5.1, z };
+        for (let i = 0; i < 40; i++) {
+          const was = at;
+          at = walkPast(at.x, at.z, at.x + length, at.z, [tree]);
+          assert.ok(off(at) >= r + BODY - 1e-5, `${length} at ${z}`);
+          if (Math.abs(z) < 0.01 && was.x < 0) assert.ok(at.x < 0, `${length} through ${r}`);
+        }
       }
     }
   }
+});
+
+test('a step sees every trunk that it could reach', () => {
+  const longest = 128 * 0.05; // off a diving glider, in the longest frame
+  const thickest = Math.max(...Object.values(KINDS).map((kind) => (kind.trunk ?? 0) * 1.5));
+  assert.ok(TRUNK_REACH > longest + thickest + BODY);
 });
 
 test('one who is in a trunk walks out, and is not thrown out', () => {
@@ -50,9 +62,11 @@ test('one who is in a trunk walks out, and is not thrown out', () => {
   assert.ok(Number.isFinite(middle.x) && middle.x > 0.29);
 });
 
-test('two trunks too close to pass between hold, and one is in neither', () => {
-  const pair = [{ x: 0, z: 1.4, r: 1 }, { x: 0, z: -1.4, r: 1 }];
-  const at = walk(-5, 0.1, 0.47, 80, pair);
-  assert.ok(at.x < 0);
-  for (const t of pair) assert.ok(off(at, t) >= 1 + BODY - 1e-5);
+test('between two trunks one squeezes through any gap, and stays out of both', () => {
+  for (const [half, through] of [[1.15, true], [1.4, true], [0.9, false]]) {
+    const pair = [{ x: 0, z: half, r: 1 }, { x: 0, z: -half, r: 1 }];
+    const at = walk(-5, 0.1, 0.47, 80, pair);
+    assert.equal(at.x > 5, through, `${half}: ${JSON.stringify(at)}`);
+    for (const t of pair) assert.ok(off(at, t) >= 1);
+  }
 });

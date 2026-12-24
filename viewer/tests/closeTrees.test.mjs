@@ -409,7 +409,11 @@ test('the readout and the close trees ask one place whether snow lies', () => {
 });
 
 test('one on foot walks round the trunks of the trees that are drawn', () => {
-  assert.match(source('footStep'), /const \{ x: nextX, z: nextZ \} = walkPast\(x, z, toX, toZ, trunksHere\(\)\);/);
+  const footStep = new Function('player', 'state', 'atlas', 'walkPast', 'trunksHere', 'stopsAtBerg', 'stopsAtWall', 'resolveWalk', `${source('footStep')}; return footStep;`)(
+    { pos: { x: 1, y: 2, z: 3 } }, { vScale: 4 }, null,
+    (x, z, nx, nz, trunks) => (assert.deepEqual([x, z, nx, nz, trunks], [1, 3, 5, 6, ['oak']]), { x: 2, z: 4 }),
+    () => ['oak'], () => false, () => false, (x, z, nx, nz) => ({ x: nx, z: nz, blocked: false }));
+  assert.deepEqual(footStep(5, 6), { x: 2, z: 4, blocked: false });
   const asked = [];
   const groups = [{ visible: true, id: 'shown' }, { visible: false, id: 'hidden' }];
   const trunksHere = new Function('player', 'state', 'closeTrees', 'allProps', 'trunksNear', 'TRUNK_REACH', `${source('trunksHere')}; return trunksHere;`)(
