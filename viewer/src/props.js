@@ -420,6 +420,21 @@ export function updatePropsTransform(group, vScale, isDiorama) {
   placeRocks(rockMesh, rocks, vScale);
 }
 
+/** Adds to `out`, as { x, z, r }, the trunks of a tile's trees within `reach` of (x, z) that go up past the height y. */
+export function trunksNear(group, x, z, reach, y, vScale, out) {
+  for (const mesh of Object.values(group.userData.treeMeshes).flat()) {
+    const { center, radius } = mesh.boundingSphere;
+    if (Math.hypot(center.x - x, center.z - z) > radius + reach) continue;
+    const { kind, items } = mesh.userData;
+    const { trunk, height } = KINDS[kind];
+    for (const p of items) {
+      if (Math.abs(p.wx - x) > reach || Math.abs(p.wz - z) > reach) continue;
+      const scale = p.scale * (GROWN[kind] ?? 1);
+      if (p.baseElev * vScale + height * scale > y) out.push({ x: p.wx, z: p.wz, r: trunk * scale });
+    }
+  }
+}
+
 function placeRocks(mesh, rocks, vScale) {
   const [at, turn, size] = [new THREE.Vector3(), new THREE.Quaternion(), new THREE.Vector3()];
   const angles = new THREE.Euler();

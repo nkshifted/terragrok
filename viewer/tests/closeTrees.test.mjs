@@ -70,6 +70,24 @@ test('every tree that is not wholly faded is there, wherever in its cell the exp
   assert.deepEqual([...next].sort(), [...corner].sort());
 });
 
+test('a frame that fills the buffers makes no cells, and while there are cells to make they are filled ten times a second', () => {
+  const { at, trees, update } = ring({ cost: 0.01 });
+  let fills = 0;
+  let was = '';
+  for (let i = 0; i < 60; i++) {
+    const n = at.asked.length;
+    update();
+    at.ms += 16;
+    const now = trees.group.children.map((mesh) => mesh.count).join();
+    if (now !== was) {
+      fills++;
+      assert.equal(at.asked.length, n, `update ${i}`);
+    }
+    was = now;
+  }
+  assert.ok(fills >= 7 && fills <= 11, `${fills}`);
+});
+
 test('clear leaves nothing at once', () => {
   const { trees, settle } = ring();
   settle();
@@ -88,7 +106,7 @@ test('refresh keeps the old trees until each cell is made again, and rests in th
   const asked = at.asked.length;
   update();
   assert.equal(at.asked.length, asked);
-  update();
+  for (let i = 0; i < 8; i++) update({}, (at.ms += 16));
   const during = heights(trees);
   assert.equal(during.length, before.length);
   const raised = during.filter((y) => y > 15).length;
@@ -101,11 +119,17 @@ test('an update stops making cells when their time is up, and the nearest come f
   const { at, update } = ring({ cost: 0.05 });
   const far = []; // how far off the cells made in each update are, from the explorer's
   const corner = (w) => Math.floor(w / CELL) * CELL;
-  for (let i = 0; i < 400; i++) {
+  let idle = 0;
+  for (let i = 0; i < 9000; i++) {
     const [t0, n] = [at.ms, at.asked.length];
     update();
     assert.ok(at.ms - t0 <= 4, `${at.ms - t0} ms`);
-    if (at.asked.length === n) break;
+    at.ms += 16;
+    if (at.asked.length === n) {
+      if (at.asked.length && ++idle > 1) break; // the first idle one of two fills the buffers
+      continue;
+    }
+    idle = 0;
     far.push(at.asked.slice(n).map(([x, z]) => Math.hypot(corner(x), corner(z))));
   }
   assert.ok(far.length > 20);
@@ -242,21 +266,44 @@ test('plants further than they are seen are not drawn', () => {
   const { trees, settle } = ring({ look: LOOK.TUNDRA });
   settle();
   const lines = drawn(trees).map((line) => line.split(' ').map(Number));
-  assert.ok(lines.length > 300 && lines.length < 1000, `${lines.length}`);
-  assert.ok(lines.every((p) => Math.hypot(p[13], p[15]) < 90));
+  assert.ok(lines.length > 1000 && lines.length < 2000, `${lines.length}`);
+  assert.ok(lines.every((p) => Math.hypot(p[13], p[15]) < 135));
+});
+
+test('the trunks near a place are those of the trees drawn there, not of plants', () => {
+  const { trees, update, settle } = ring();
+  settle();
+  const near = (y, vScale = 1) => {
+    const out = [];
+    trees.trunksNear(12, -7, 30, y, vScale, out);
+    return out;
+  };
+  const got = near(12);
+  const want = trees.group.children.filter((mesh) => KINDS[mesh.name].tall).flatMap((mesh) =>
+    Array.from({ length: mesh.count }, (_, i) => {
+      const m = mesh.instanceMatrix.array.slice(i * 16, i * 16 + 16);
+      return { x: m[12], z: m[14], r: KINDS[mesh.name].trunk * m[5] };
+    })).filter((t) => Math.hypot(t.x - 12, t.z + 7) < 30);
+  assert.ok(want.length > 20);
+  for (const t of want) assert.ok(got.some((g) => Math.abs(g.x - t.x) < 1e-3 && Math.abs(g.z - t.z) < 1e-3 && Math.abs(g.r - t.r) < 1e-3));
+  assert.equal(near(12 + 60).length, 0, 'over their tops');
+  assert.equal(near(24 + 60, 2).length, 0);
+  assert.equal(near(24, 2).length, got.length);
+  update({ topographic: true });
+  assert.equal(near(12).length, 0, 'none is drawn');
 });
 
 test('the buffers double when they are full', () => {
   const { trees, settle } = ring();
   settle();
   const mesh = trees.group.children[0];
-  assert.equal(mesh.instanceMatrix.count, 3000);
+  assert.equal(mesh.instanceMatrix.count, 6000);
   const small = createCloseTrees(new THREE.Scene(), () => FLAT, () => 0, 100);
   for (let i = 0; i < 3; i++) small.update({ x: 0, z: 0, vScale: 1, isometric: false, topographic: false, height: 0 });
   assert.equal(drawn(small).length, drawn(trees).length);
   assert.deepEqual(drawn(small), drawn(trees));
   for (const { count, instanceMatrix, instanceColor, geometry } of small.group.children) {
-    assert.ok(count <= instanceMatrix.count && [100, 200, 400, 800, 1600].includes(instanceMatrix.count));
+    assert.ok(count <= instanceMatrix.count && [100, 200, 400, 800, 1600, 3200, 6400].includes(instanceMatrix.count));
     assert.equal(instanceColor.count, instanceMatrix.count);
     assert.equal(geometry.attributes.aFade.count, instanceMatrix.count);
   }
@@ -273,7 +320,7 @@ test('growing frees the old buffers on the graphics card, and never the shared c
     geometry.addEventListener('dispose', () => freed.push([geometry.index, Object.keys(geometry.attributes), geometry.attributes.aFade?.count]));
     return add.call(small.group, mesh);
   };
-  update(0);
+  for (let i = 0; i < 3; i++) update(0);
   assert.ok(freed.length >= 3);
   for (const one of freed) assert.deepEqual(one, [null, ['aFade'], 100]);
 });
@@ -359,4 +406,16 @@ test('the readout and the close trees ask one place whether snow lies', () => {
   assert.equal(main.match(/\bisSnowy\(/g).length, 1);
   assert.match(source('snowyAt'), /\bisSnowy\(/);
   for (const name of ['closeGround', 'updateTelemetry']) assert.match(source(name), /\bsnowyAt\(/);
+});
+
+test('one on foot walks round the trunks of the trees that are drawn', () => {
+  assert.match(source('footStep'), /const \{ x: nextX, z: nextZ \} = walkPast\(x, z, toX, toZ, trunksHere\(\)\);/);
+  const asked = [];
+  const groups = [{ visible: true, id: 'shown' }, { visible: false, id: 'hidden' }];
+  const trunksHere = new Function('player', 'state', 'closeTrees', 'allProps', 'trunksNear', 'TRUNK_REACH', `${source('trunksHere')}; return trunksHere;`)(
+    { pos: { x: 1, y: 2, z: 3 } }, { vScale: 4 },
+    { trunksNear: (...args) => (asked.push(['ring', ...args.slice(0, 5)]), args[5].push('a')) },
+    () => groups, (g, ...args) => (asked.push([g.id, ...args.slice(0, 5)]), args[5].push('b')), 8);
+  assert.deepEqual(trunksHere(), ['a', 'b']);
+  assert.deepEqual(asked, [['ring', 1, 3, 8, 2, 4], ['shown', 1, 3, 8, 2, 4]]);
 });

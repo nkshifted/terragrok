@@ -5,19 +5,19 @@ import * as THREE from 'three';
 import { mergeGeometries, mergeVertices } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 
 /** height; reach, the crown's radius; tall, true for a tree and false for a low plant. A tree has also
- *  crownFrom and top, the heights at which its crown begins and ends. */
+ *  trunk, the radius that stops one who walks into it. */
 export const KINDS = {
-  pine: { height: 8, reach: 2.2, crownFrom: 1.6, top: 8, tall: true },
-  broadleaf: { height: 6, reach: 2.7, crownFrom: 2.6, top: 6.3, tall: true },
-  jungleTall: { height: 17, reach: 6.8, crownFrom: 10.6, top: 17, tall: true },
-  palm: { height: 8, reach: 5, crownFrom: 5.3, top: 7.9, tall: true },
-  acacia: { height: 7, reach: 4.7, crownFrom: 5, top: 7, tall: true },
-  olive: { height: 5, reach: 2.7, crownFrom: 2, top: 4.8, tall: true },
-  cypress: { height: 9, reach: 0.9, crownFrom: 0.6, top: 9, tall: true },
-  spruce: { height: 10, reach: 2, crownFrom: 1.2, top: 10, tall: true },
-  birch: { height: 8, reach: 2, crownFrom: 3.6, top: 7.7, tall: true },
-  giant: { height: 32, reach: 4.4, crownFrom: 13.5, top: 32, tall: true },
-  cactus: { height: 4.5, reach: 1.4, crownFrom: 1.6, top: 4.5, tall: true },
+  pine: { height: 8, reach: 2.2, trunk: 0.35, tall: true },
+  broadleaf: { height: 6, reach: 2.7, trunk: 0.4, tall: true },
+  jungleTall: { height: 17, reach: 6.8, trunk: 0.85, tall: true },
+  palm: { height: 8, reach: 5, trunk: 0.3, tall: true },
+  acacia: { height: 7, reach: 4.7, trunk: 0.38, tall: true },
+  olive: { height: 5, reach: 2.7, trunk: 0.45, tall: true },
+  cypress: { height: 9, reach: 0.9, trunk: 0.6, tall: true },
+  spruce: { height: 10, reach: 2, trunk: 0.27, tall: true },
+  birch: { height: 8, reach: 2, trunk: 0.22, tall: true },
+  giant: { height: 32, reach: 4.4, trunk: 1.35, tall: true },
+  cactus: { height: 4.5, reach: 1.4, trunk: 0.42, tall: true },
   scrub: { height: 1, reach: 0.7, tall: false },
   shrub: { height: 0.6, reach: 0.9, tall: false },
   fern: { height: 0.8, reach: 1.1, tall: false },
@@ -137,14 +137,12 @@ function strip(g) {
 
 /**
  * One geometry of all the parts, each corner stored once: the material shades by face. Each corner carries
- * aCrown, the reach, crownFrom and top of one tree of the kind, or zeros for a low plant.
+ * aTall, 1 for a tree and 0 for a low plant.
  */
 function join(kind, parts) {
   const g = mergeVertices(mergeGeometries(parts.map((p) => (strip(p).index ? p.toNonIndexed() : p))), 1e-3);
   g.computeVertexNormals();
-  const { reach, crownFrom, top, tall } = KINDS[kind];
-  const crown = tall ? [reach, crownFrom, top] : [0, 0, 0];
-  g.setAttribute('aCrown', new THREE.BufferAttribute(Float32Array.from({ length: g.attributes.position.count * 3 }, (_, i) => crown[i % 3]), 3));
+  g.setAttribute('aTall', new THREE.BufferAttribute(new Float32Array(g.attributes.position.count).fill(KINDS[kind].tall ? 1 : 0), 1));
   return g;
 }
 
@@ -354,78 +352,87 @@ export function clumpGeometry(kind) {
   return clumpShapes[kind] ? once(`${kind} clump`, () => join(kind, clumpShapes[kind]())) : null;
 }
 
-// ---------- Trees that would hide the explorer ----------
+// ---------- The window before the explorer ----------
 
-const { clamp, lerp, smoothstep } = THREE.MathUtils;
-const SOFTER = 4; // keeps a tree under half a share a unit walked, up to a pitch of 0.35
+const { smoothstep } = THREE.MathUtils;
+// Half the window's width and height at the explorer: by what stands next to them, so that a trunk they lean
+// on keeps its foot, and by what is WIDE_FROM units or more before them. It narrows towards the camera
+const HUG = [0.7, 2];
+const WIDE = [3, 3];
+const WIDE_FROM = 6;
+const EDGE = 1.6; // where its soft edge ends, as a part of its size
 
 /**
- * How far a tree is sunk, 0 to 1, so that the camera sees the explorer. Its foot is at x, y, z; reach,
- * crownFrom and top are its kind's times its scale, and a reach of 0 never sinks. `me` is the point looked at,
- * `up` how far the explorer is above the ground: a glider clears no circle in the wood under it.
+ * How much of a tree's leaves and wood at p is left out, 0 to 1, so that the camera at `eye` sees the
+ * explorer, whose middle is `me`: what lies between the two, and close about the camera.
  */
-export function sinkShare({ x, y, z, reach, crownFrom, top }, eye, me, up = 0) {
-  if (reach <= 0) return 0;
+export function windowShare(p, eye, me) {
   const [lx, ly, lz] = [me.x - eye.x, me.y - eye.y, me.z - eye.z];
-  const ground = Math.max(lx * lx + lz * lz, 1e-6);
-  const t = clamp(((x - eye.x) * lx + (z - eye.z) * lz) / ground, 0, 1);
-  const d = Math.hypot(eye.x + lx * t - x, eye.z + lz * t - z);
-  const steep = Math.abs(ly) / Math.sqrt(ground);
-  const soft = 2 + SOFTER * steep; // the steeper, the faster a step moves the line up or down the tree
-  const span = reach / Math.sqrt(ground); // a steep line passes a crown at many heights
-  const h0 = eye.y + ly * clamp(t - span, 0, 1) - y;
-  const h1 = eye.y + ly * clamp(t + span, 0, 1) - y;
-  const [low, high] = [Math.min(h0, h1), Math.max(h0, h1)];
-  const apart = smoothstep(Math.hypot(lx, ly, lz), 0, 4);
-  const r = lerp(4, Math.max(4, reach + 1), smoothstep(high, crownFrom + 1 - soft, crownFrom + 1) * apart);
-  const line = (1 - smoothstep(d, r, r + 5)) * (1 - smoothstep(low, top, top + soft));
-  const near = (1 - smoothstep(Math.hypot(me.x - x, me.z - z), 4, 9)) * (1 - smoothstep(up, 4, 20));
+  const [px, py, pz] = [p.x - eye.x, p.y - eye.y, p.z - eye.z];
+  const far = Math.max(Math.hypot(lx, ly, lz), 0.001);
+  const on = (px * lx + py * ly + pz * lz) / far; // how far along the line
+  const [qx, qy, qz] = [px - (lx / far) * on, py - (ly / far) * on, pz - (lz / far) * on];
+  const side = (qx * lz - qz * lx) / Math.max(Math.hypot(lx, lz), 0.001);
+  const up = Math.sqrt(Math.max(qx * qx + qy * qy + qz * qz - side * side, 0));
+  const t = Math.max(on / far, 0.001);
+  const wide = smoothstep(far - on, 1, WIDE_FROM);
+  const [w, h] = [0, 1].map((i) => (HUG[i] + (WIDE[i] - HUG[i]) * wide) * t);
+  const line = (1 - smoothstep(Math.hypot(side / w, up / h), 1, EDGE)) * smoothstep(far - on, 0, 0.4);
+  const near = 1 - smoothstep(Math.hypot(px, py, pz), 2, 5);
   return Math.max(line, near);
 }
 
-const FADE_OVER = 8;
+const vec2 = (v) => `vec2(${v.map((n) => n.toFixed(2)).join(', ')})`;
+
+/** windowShare again, for a place in the world. */
+export const WINDOW_GLSL = `
+uniform float uWindowOn;
+uniform vec3 uWindowEye;
+uniform vec3 uWindowMe;
+varying vec3 vTreeAt;
+varying float vTall;
+
+float windowShare(vec3 p) {
+  vec3 along = uWindowMe - uWindowEye;
+  vec3 to = p - uWindowEye;
+  float far = max(length(along), 0.001);
+  float on = dot(to, along) / far;
+  vec3 off = to - along * (on / far);
+  float side = (off.x * along.z - off.z * along.x) / max(length(along.xz), 0.001);
+  float up = sqrt(max(dot(off, off) - side * side, 0.0));
+  float t = max(on / far, 0.001);
+  vec2 size = mix(${vec2(HUG)}, ${vec2(WIDE)}, smoothstep(1.0, ${WIDE_FROM.toFixed(1)}, far - on)) * t;
+  float line = (1.0 - smoothstep(1.0, ${EDGE.toFixed(2)}, length(vec2(side, up) / size))) * smoothstep(0.0, 0.4, far - on);
+  float near = 1.0 - smoothstep(2.0, 5.0, length(to));
+  return max(line, near);
+}
+`;
+
+// Its soft edge is a fine grain of pixels drawn and not: what is seen through needs no sorting
+const CUT_GLSL = `
+  if (uWindowOn > 0.5 && vTall > 0.5 && windowShare(vTreeAt) > fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))))) discard;
+#include <clipping_planes_fragment>`;
+
+// ---------- The close ring's edge ----------
+
+const GROWS_OVER = 0.15; // of its distance
 
 /** How much of a tree or plant of the close ring is left at `d` units from the explorer over the ground.
  *  `fadeAt` is where it is gone. */
 export function fadeShare(fadeAt, d) {
-  return 1 - smoothstep(d, fadeAt - FADE_OVER, fadeAt);
+  return 1 - smoothstep(d, fadeAt * (1 - GROWS_OVER), fadeAt);
 }
 
-/** sinkShare again; treeSink, a tree's own share by its foot and scale; and treeFade, what is left of an
- *  instance of the close ring. The scatter's have no aFade, which then reads 0: they never fade. */
-export const SINK_GLSL = `
-attribute vec3 aCrown;
+/** treeFade: what is left of an instance of the close ring. The scatter's have no aFade, which then reads
+ *  0: they never fade. */
+export const FADE_GLSL = `
 attribute float aFade;
 uniform float uGrown;
-uniform float uSinkOn;
-uniform vec3 uSinkEye;
-uniform vec3 uSinkMe;
-uniform float uSinkUp;
-
-float sinkShare(vec3 foot, vec3 crown, vec3 eye, vec3 me, float up) {
-  vec3 along = me - eye;
-  float ground = max(dot(along.xz, along.xz), 0.000001);
-  float t = clamp(dot(foot.xz - eye.xz, along.xz) / ground, 0.0, 1.0);
-  float d = length(eye.xz + along.xz * t - foot.xz);
-  float soft = 2.0 + ${SOFTER.toFixed(1)} * abs(along.y) / sqrt(ground);
-  float span = crown.x / sqrt(ground);
-  float h0 = eye.y + along.y * clamp(t - span, 0.0, 1.0) - foot.y;
-  float h1 = eye.y + along.y * clamp(t + span, 0.0, 1.0) - foot.y;
-  float apart = smoothstep(0.0, 4.0, length(along));
-  float r = mix(4.0, max(4.0, crown.x + 1.0), smoothstep(crown.y + 1.0 - soft, crown.y + 1.0, max(h0, h1)) * apart);
-  float line = (1.0 - smoothstep(r, r + 5.0, d)) * (1.0 - smoothstep(crown.z, crown.z + soft, min(h0, h1)));
-  float near = (1.0 - smoothstep(4.0, 9.0, length(me.xz - foot.xz))) * (1.0 - smoothstep(4.0, 20.0, up));
-  return max(line, near);
-}
-
-float treeSink(vec3 foot, float size) {
-  if (uSinkOn < 0.5 || aCrown.x <= 0.0) return 0.0;
-  return sinkShare(foot, aCrown * size, uSinkEye, uSinkMe, uSinkUp);
-}
+uniform vec3 uWindowMe;
 
 float treeFade(vec3 foot) {
   if (aFade <= 0.0) return 1.0;
-  return uGrown * (1.0 - smoothstep(aFade - ${FADE_OVER.toFixed(1)}, aFade, length(uSinkMe.xz - foot.xz)));
+  return uGrown * (1.0 - smoothstep(aFade * ${(1 - GROWS_OVER).toFixed(2)}, aFade, length(uWindowMe.xz - foot.xz)));
 }
 `;
 
@@ -435,31 +442,27 @@ const SHRINK_GLSL = `
 #else
   mat4 treeAt = modelMatrix;
 #endif
-  transformed *= 1.0 - treeSink(treeAt[3].xyz, length(treeAt[0].xyz));
   transformed *= treeFade(treeAt[3].xyz);
 `;
 
 // Shared by the trees' material and their shadows'
 const aim = {
-  uSinkOn: { value: 0 },
-  uSinkEye: { value: new THREE.Vector3() },
-  uSinkMe: { value: new THREE.Vector3() },
-  uSinkUp: { value: 0 },
+  uWindowOn: { value: 0 },
+  uWindowEye: { value: new THREE.Vector3() },
+  uWindowMe: { value: new THREE.Vector3() },
   uGrown: { value: 0 },
 };
 
-/** Call before each frame. `eye` is the camera; where it is the explorer's own, give `me` for both;
- *  `up` is as for sinkShare. */
-export function aimTrees({ on, eye, me, up }) {
-  sinkTrees(on);
-  aim.uSinkEye.value.copy(eye);
-  aim.uSinkMe.value.copy(me);
-  aim.uSinkUp.value = up;
+/** Call before each frame: the camera, the explorer's middle, and whether trees between them are seen through. */
+export function aimTrees({ on, eye, me }) {
+  openWindow(on);
+  aim.uWindowEye.value.copy(eye);
+  aim.uWindowMe.value.copy(me);
 }
 
-/** Sinking on or off, for a drawing by another camera. */
-export function sinkTrees(on) {
-  aim.uSinkOn.value = on ? 1 : 0;
+/** The window open or shut, for a drawing by another camera. */
+export function openWindow(on) {
+  aim.uWindowOn.value = on ? 1 : 0;
 }
 
 /** How far the whole close ring has grown in, 0 to 1. */
@@ -467,14 +470,11 @@ export function growRing(share) {
   aim.uGrown.value = share;
 }
 
-function sinks(material) {
-  material.onBeforeCompile = (shader) => {
-    Object.assign(shader.uniforms, aim);
-    shader.vertexShader = shader.vertexShader
-      .replace('#include <common>', `#include <common>${SINK_GLSL}`)
-      .replace('#include <begin_vertex>', `#include <begin_vertex>${SHRINK_GLSL}`);
-  };
-  return material;
+function fades(shader) {
+  Object.assign(shader.uniforms, aim);
+  shader.vertexShader = shader.vertexShader
+    .replace('#include <common>', `#include <common>${FADE_GLSL}`)
+    .replace('#include <begin_vertex>', `#include <begin_vertex>${SHRINK_GLSL}`);
 }
 
 // Leaves let light through: a crown's shaded side is dim, not black, under a low sun. All that
@@ -484,17 +484,26 @@ const GLOW_GLSL = `#include <emissivemap_fragment>
 
 export function treeMaterial() {
   return once('material', () => {
-    const material = sinks(new THREE.MeshStandardMaterial({ vertexColors: true, flatShading: true, roughness: 0.87 }));
-    const sink = material.onBeforeCompile;
+    const material = new THREE.MeshStandardMaterial({ vertexColors: true, flatShading: true, roughness: 0.87 });
     material.onBeforeCompile = (shader) => {
-      sink(shader);
-      shader.fragmentShader = shader.fragmentShader.replace('#include <emissivemap_fragment>', GLOW_GLSL);
+      fades(shader);
+      shader.vertexShader = shader.vertexShader
+        .replace('#include <common>', '#include <common>\nattribute float aTall;\nvarying vec3 vTreeAt;\nvarying float vTall;')
+        .replace('#include <project_vertex>', '#include <project_vertex>\n  vTreeAt = (treeAt * vec4(transformed, 1.0)).xyz;\n  vTall = aTall;');
+      shader.fragmentShader = shader.fragmentShader
+        .replace('#include <common>', `#include <common>${WINDOW_GLSL}`)
+        .replace('#include <clipping_planes_fragment>', CUT_GLSL)
+        .replace('#include <emissivemap_fragment>', GLOW_GLSL);
     };
     return material;
   });
 }
 
-/** For customDepthMaterial of every mesh drawn with treeMaterial: a sunk tree casts no shadow. */
+/** For customDepthMaterial of every mesh drawn with treeMaterial. A tree's shadow has no window. */
 export function treeDepthMaterial() {
-  return once('depth', () => sinks(new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking })));
+  return once('depth', () => {
+    const material = new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking });
+    material.onBeforeCompile = fades;
+    return material;
+  });
 }

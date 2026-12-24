@@ -16,7 +16,7 @@ function around(ground, reach = RING) {
   for (let ci = -n; ci < n; ci++) for (let cj = -n; cj < n; cj++) items.push(...cellItems(ci, cj, ground));
   return items.filter((p) => Math.hypot(p.x, p.z) < reach);
 }
-const isTree = (p) => p.fadeAt >= 100;
+const isTree = (p) => p.fadeAt >= 250;
 
 test('a cell gives the same items each time, whatever was asked before', () => {
   const ground = flat(LOOK.JUNGLE);
@@ -71,13 +71,13 @@ test('a forest is a forest and open land stays open', () => {
   assert.ok(few > 250 && few < 330, `savanna plants ${few}`);
 });
 
-test('trees go between 100 and 160 units off, plants between 40 and 60', () => {
+test('trees go between 250 and 480 units off, plants between 80 and 120', () => {
   LOOKS.forEach((look, code) => {
     if (!look) return;
     const [trees, plants] = [look.trees, look.plants].map((list) => list.map(([kind]) => kind));
     for (const p of around(flat(code))) {
-      if (isTree(p)) assert.ok(p.fadeAt <= 160 && trees.includes(p.kind));
-      else assert.ok(p.fadeAt >= 40 && p.fadeAt <= 60 && plants.includes(p.kind) && !KINDS[p.kind].tall);
+      if (isTree(p)) assert.ok(p.fadeAt <= 480 && trees.includes(p.kind));
+      else assert.ok(p.fadeAt >= 80 && p.fadeAt <= 120 && plants.includes(p.kind) && !KINDS[p.kind].tall);
     }
   });
 });

@@ -189,9 +189,10 @@ would break the shared edge samples.
   changes meaning, and 0 is "not mapped".
 - Only `landLooks.js` reads the climate rules that choose a look. Everything else (trees, ground,
   grass, names) reads the layer.
-- `landLooks.js`, `snowLine.js`, `treeRules.js` and `closeTreeCells.js` stay free of three.js.
+- `landLooks.js`, `snowLine.js`, `treeRules.js`, `trunks.js` and `closeTreeCells.js` stay free of three.js.
 - Tune a look's colours, densities and kinds in the `LOOKS` table in `landLooks.js`; the shaders get
-  their palette from it (`lookPaletteData`). Tree shapes are in `treeKinds.js`.
+  their palette from it (`lookPaletteData`). Tree shapes are in `treeKinds.js`; a tree's
+  `trunk` there is what stops the explorer. How far the close trees reach is in `closeTreeCells.js`.
 
 ## The planet's "today" is frozen
 

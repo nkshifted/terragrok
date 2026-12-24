@@ -6,9 +6,9 @@ import { CELL, cellItems, cellRandom, PLANT_RING, RING, ringShare } from './clos
 import { tintOf } from './props.js';
 import { growRing, KINDS, kindGeometry, treeDepthMaterial, treeMaterial } from './treeKinds.js';
 
-const ROOM = 3000; // instances a kind, at first
-// What a frame may spend on new cells. Filling the buffers again comes on top, and the two stay in 4 ms
-const MAKE_MS = 1.5;
+const ROOM = 6000; // instances a kind, at first
+const MAKE_MS = 1.5; // what a frame may spend on new cells
+const FILL_EVERY_MS = 100; // while cells are being made. A frame that fills the buffers makes none
 const GROW_MS = 500; // from nothing to whole, or back
 const LONGEST_MS = 50; // a frame counts as no longer than this, so that a pause makes no jump
 const TREE_SINK = 0.3; // units into the ground, as in props.js
@@ -55,6 +55,8 @@ export function createCloseTrees(scene, ground, now = () => performance.now(), r
   let grown = 0; // the share of its size the whole ring has
   let last = null; // when update was called before
   let drawnScale = NaN;
+  let stale = false; // the buffers are behind the cells
+  let filledAt = -Infinity;
 
   function meshOf(kind) {
     let mesh = meshes.get(kind);
@@ -103,16 +105,14 @@ export function createCloseTrees(scene, ground, now = () => performance.now(), r
 
   /** Makes the cells that are missing or out of date, nearest first, while there is time. */
   function makeCells(t0) {
-    let made = false;
     for (; next < REACH.length && now() - t0 < MAKE_MS; next++) {
       const i = ci + REACH[next][0];
       const j = cj + REACH[next][1];
       const key = keyOf(i, j);
       if (cells.get(key)?.made === turn) continue;
       cells.set(key, makeCell(i, j));
-      made = true;
+      stale = true;
     }
-    return made;
   }
 
   /** Writes every instance again, from the cells. */
@@ -125,6 +125,10 @@ export function createCloseTrees(scene, ground, now = () => performance.now(), r
       const plants = apart(di, dj) < PLANT_RING;
       for (const p of cell.items) {
         if (!plants && p.fadeAt <= PLANT_RING) continue;
+        // Wholly faded, wherever in their cell the explorer stands
+        const dx = Math.max(0, Math.abs(p.x - (ci + 0.5) * CELL) - CELL / 2);
+        const dz = Math.max(0, Math.abs(p.z - (cj + 0.5) * CELL) - CELL / 2);
+        if (dx * dx + dz * dz >= p.fadeAt * p.fadeAt) continue;
         const mesh = meshOf(p.kind);
         const i = mesh.count++;
         if (i >= mesh.instanceMatrix.count) setRoom(mesh, mesh.instanceMatrix.count * 2);
@@ -154,6 +158,7 @@ export function createCloseTrees(scene, ground, now = () => performance.now(), r
       }
     }
     drawnScale = vScale;
+    stale = false;
   }
 
   return {
@@ -174,16 +179,30 @@ export function createCloseTrees(scene, ground, now = () => performance.now(), r
 
       const i = Math.floor(x / CELL);
       const j = Math.floor(z / CELL);
-      let changed = false;
       if (i !== ci || j !== cj) {
         [ci, cj] = [i, j];
         next = 0;
         for (const [key, cell] of cells) if (apart(cell.ci - i, cell.cj - j) >= RING) cells.delete(key);
-        changed = true;
+        stale = true;
       }
-      if (resting) resting = false;
-      else changed = makeCells(t0) || changed;
-      if (changed || vScale !== drawnScale) fill(vScale);
+      if (vScale !== drawnScale || (stale && !resting && (next >= REACH.length || t0 - filledAt >= FILL_EVERY_MS))) {
+        fill(vScale);
+        filledAt = t0;
+      } else if (!resting) makeCells(t0);
+      resting = false;
+    },
+
+    /** Adds to `out`, as { x, z, r }, the trunks within `reach` of (x, z) that go up past the height y. */
+    trunksNear(x, z, reach, y, vScale, out) {
+      if (!group.visible) return;
+      for (let i = Math.floor((x - reach) / CELL); i <= Math.floor((x + reach) / CELL); i++) {
+        for (let j = Math.floor((z - reach) / CELL); j <= Math.floor((z + reach) / CELL); j++) {
+          for (const p of cells.get(keyOf(i, j))?.items ?? []) {
+            const { trunk, height, tall } = KINDS[p.kind];
+            if (tall && p.y * vScale + height * p.scale > y) out.push({ x: p.x, z: p.z, r: trunk * p.scale });
+          }
+        }
+      }
     },
 
     /** The ground may have moved a little: make every cell again, each drawn as it was until then. */
@@ -198,6 +217,7 @@ export function createCloseTrees(scene, ground, now = () => performance.now(), r
       cells.clear();
       next = 0;
       grown = 0;
+      filledAt = -Infinity;
       for (const mesh of meshes.values()) mesh.count = 0;
     },
   };

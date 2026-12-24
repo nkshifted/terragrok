@@ -182,6 +182,7 @@ forest and so on), chosen in the browser from each tile's climate, with no extra
 and plants round the explorer, the ground's colour, the grass and the zone name shown. Snow lies
 where the warmest month is below a line that rises with height
 ([`viewer/src/snowLine.js`](viewer/src/snowLine.js)), and ice-free polar rock is bare, a Polar Desert.
+Trunks stop one on foot, and the camera sees the explorer through what stands between them.
 
 **The explorer's body.** [`viewer/src/character.js`](viewer/src/character.js) loads a rigged
 glTF character and plays walk / jog / sprint / swim / jump clips to match what the player is

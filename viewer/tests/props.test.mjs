@@ -2,8 +2,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { oneCellIce } from '../src/iceLayer.js';
 import { LOOK, LOOKS, lookShift, oneCellLook } from '../src/landLooks.js';
-import { buildWorldProps, updatePropsTransform } from '../src/props.js';
-import { clumpGeometry, kindGeometry, treeDepthMaterial } from '../src/treeKinds.js';
+import { buildWorldProps, trunksNear, updatePropsTransform } from '../src/props.js';
+import { clumpGeometry, KINDS, kindGeometry, treeDepthMaterial } from '../src/treeKinds.js';
 import { landMetresPerUnit } from '../src/zones.js';
 
 // A flat, warm, wet tile; `landCols` of its columns are land at `landH` world units, the rest sea.
@@ -267,4 +267,21 @@ test('the sphere that the rocks are culled by holds them all, at any vertical sc
   const none = buildWorldProps(tile({ landH: -5 }), 1).userData.rockMesh;
   assert.equal(none.count, 0);
   assert.ok(Number.isFinite(none.boundingSphere.radius));
+});
+
+test('the trunks near a place are those of the trees as drawn, up to their tops', () => {
+  const group = buildWorldProps(tile(), 2, { originX: 4800 });
+  const near = (y) => {
+    const out = [];
+    trunksNear(group, 4900, 100, 150, y, 2, out);
+    return out;
+  };
+  const got = near(40);
+  const want = meshesOf(group).flatMap((mesh) => Array.from({ length: mesh.count }, (_, i) => {
+    const m = mesh.instanceMatrix.array.slice(i * 16, i * 16 + 16);
+    return { x: m[12], z: m[14], r: KINDS[mesh.userData.kind].trunk * m[5] };
+  })).filter((t) => Math.abs(t.x - 4900) < 149.9 && Math.abs(t.z - 100) < 149.9);
+  assert.ok(want.length > 10);
+  for (const t of want) assert.ok(got.some((g) => Math.abs(g.x - t.x) < 1e-2 && Math.abs(g.z - t.z) < 1e-2 && Math.abs(g.r - t.r) < 1e-3));
+  assert.equal(near(80).length, 0);
 });

@@ -3,8 +3,9 @@ import './style.css';
 import { blankEdgeTexture, createSkyDome, createTerrainMaterial, createWaterMaterial, oneCellIceTexture, oneCellLookTexture, swellHeight } from './terrainShader.js';
 import { buildLakeSystem, buildRiverSystem } from './rivers.js';
 import { createGrassField } from './grass.js';
-import { buildWorldProps, updatePropsTransform } from './props.js';
-import { aimTrees, sinkTrees } from './treeKinds.js';
+import { buildWorldProps, updatePropsTransform, trunksNear } from './props.js';
+import { TRUNK_REACH, walkPast } from './trunks.js';
+import { aimTrees, openWindow } from './treeKinds.js';
 import { createCloseTrees } from './closeTrees.js';
 import { canGrow, inAmericas, isYoung, PLANT_SHORE_M } from './treeRules.js';
 import { createVolcanoFx } from './volcanoFx.js';
@@ -3406,10 +3407,20 @@ function meetBergs(dt, moving) {
   player.pos.z = step.z;
 }
 
-/** One step on foot: resolveWalk, but from the water not up an ice wall nor into an iceberg; along
- *  it if one can. */
-function footStep(nextX, nextZ) {
+/** The trunks about the explorer, of the trees that are drawn. */
+function trunksHere() {
+  const { x, y, z } = player.pos;
+  const trunks = [];
+  closeTrees.trunksNear(x, z, TRUNK_REACH, y, state.vScale, trunks);
+  for (const g of allProps()) if (g.visible) trunksNear(g, x, z, TRUNK_REACH, y, state.vScale, trunks);
+  return trunks;
+}
+
+/** One step on foot: resolveWalk, but round the trunks of trees, and from the water not up an ice wall
+ *  nor into an iceberg; along it if one can. */
+function footStep(toX, toZ) {
   const { x, z } = player.pos;
+  const { x: nextX, z: nextZ } = walkPast(x, z, toX, toZ, trunksHere());
   for (const [tx, tz] of [[nextX, nextZ], [nextX, z], [x, nextZ]]) {
     if (stopsAtBerg(x, z, tx, tz)) continue;
     if (!stopsAtWall(atlas, x, z, tx, tz, player.pos.y, state.vScale, player.seaJump)) return resolveWalk(x, z, tx, tz);
@@ -3852,8 +3863,7 @@ function updateTelemetry() {
   if (elSub && elSub.textContent !== sub) elSub.textContent = sub;
 }
 
-// The point of the explorer that trees must not hide
-const explorerChest = new THREE.Vector3();
+const explorerMiddle = new THREE.Vector3(); // which trees must not hide
 
 function animate() {
   requestAnimationFrame(animate);
@@ -3905,14 +3915,13 @@ function animate() {
   // isometric view) several tiles from home never leaves it and shows black space instead.
   skyDome.position.copy(camera.position);
 
-  explorerChest.set(player.pos.x, player.pos.y + 1.5, player.pos.z);
+  explorerMiddle.set(player.pos.x, player.pos.y + 1.65, player.pos.z);
   const aloft = vehicles.riding ? VEHICLES[vehicles.kind].medium === 'air' : !player.grounded;
   const up = aloft ? Math.max(0, player.pos.y - sampleHeight(player.pos.x, player.pos.z)) : 0;
   aimTrees({
-    on: state.camMode !== 'diorama',
-    eye: state.camMode === 'first' ? explorerChest : camera.position,
-    me: explorerChest,
-    up,
+    on: state.camMode === 'third',
+    eye: camera.position,
+    me: explorerMiddle,
   });
   if (world) closeTrees.update({
     x: player.pos.x,
@@ -3985,11 +3994,11 @@ function drawMinimap() {
       explorer.visible = false;
       skyDome.visible = false;
       setFogDensity(fogDensityFor('diorama'));
-      sinkTrees(false);
+      openWindow(false);
       try {
         draw();
       } finally {
-        sinkTrees(true);
+        openWindow(true);
         if (grassObj) grassObj.mesh.visible = grassWas;
         closeTrees.group.visible = closeTreesWere;
         explorer.visible = explorerWas;
