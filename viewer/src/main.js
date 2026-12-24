@@ -10,6 +10,7 @@ import { createTileStreamController, farTilesNow } from './tileStream.js';
 import { buildWithin, decorSignature, nearestFirst, sameWindow } from './chartWork.js';
 import { nextTask } from './nextTask.js';
 import { iceCodeAt, tileIce } from './iceLayer.js';
+import { lookCodeAt, lookShift, tileLook } from './landLooks.js';
 import { loadTileRasters } from './tilePack.js';
 import { createIceFrontClient, createWorkerRecord } from './iceFrontClient.js';
 import { createIceScenery } from './iceScenery.js';
@@ -44,6 +45,7 @@ import {
   sampleAtlasHeight,
   sampleAtlasIceCode,
   sampleAtlasLift,
+  sampleAtlasLook,
   sampleAtlasMasks,
   seamOffsetAt,
   tileAt,
@@ -1985,6 +1987,16 @@ function sampleIceCode(x, z) {
   return iceCodeAt(world.ice, u / (size - 1), v / (size - 1));
 }
 
+/** The look code (landLooks.js) at world XZ, the borders shifted: as sampleIceCode. */
+function sampleLook(x, z) {
+  if (!world) return 0;
+  const [dx, dz] = lookShift(x, z, world.meta.worldSpan);
+  if (atlas) return sampleAtlasLook(atlas, x + dx, z + dz);
+  const { size } = world.meta;
+  const { u, v } = worldToGrid(x + dx, z + dz);
+  return lookCodeAt(world.look, u / (size - 1), v / (size - 1));
+}
+
 function sampleClimate(x, z) {
   if (!world || !world.meta.hasClimate || !world.climate) return null;
   const { size, tempRange, precipRange } = world.meta;
@@ -2106,7 +2118,7 @@ async function loadWorld(worldId) {
   loader.classList.add('hidden');
 }
 
-/** A world's home tile: its meta and rasters, ice layer (iceLayer.js), rivers and lakes. */
+/** A world's home tile: its meta and rasters, ice and look layers, rivers and lakes. */
 async function fetchWorldData(worldId) {
   // A close-up made in this browser is read from IndexedDB (or this page's memory), the rest from /worlds
   const local = isLocalId(worldId);
@@ -2137,7 +2149,7 @@ async function fetchWorldData(worldId) {
     fetches.push(fetch(worldsUrl(`${worldId}.rock.u8`), { cache: 'no-cache' }).then((r) => (r.ok ? r.arrayBuffer() : null)));
   }
   const [{ heights, masks, climate, ice }, splines, lakes, rockBuf] = await Promise.all(fetches);
-  return { meta, heights, masks, climate, ice: tileIce(meta, ice), splines, lakes, rockBuf };
+  return { meta, heights, masks, climate, ice: tileIce(meta, ice), look: tileLook(meta, climate), splines, lakes, rockBuf };
 }
 
 /** The rock raster that came with a world's files, if it is the right size. */
@@ -2148,12 +2160,12 @@ function rockOf(meta, rockBuf) {
 
 /** Put a fetched world on screen, from scratch: its scene, its place in the page, its stream. */
 function installWorld(worldId, data) {
-  const { meta, heights, masks, climate, ice, splines, lakes, rockBuf } = data;
+  const { meta, heights, masks, climate, ice, look, splines, lakes, rockBuf } = data;
   disposeWorldScene();
 
   const rockN = meta.climateSize || meta.size;
   const rock = rockOf(meta, rockBuf);
-  world = { meta, heights, masks, climate, rock, ice, splines, lakes };
+  world = { meta, heights, masks, climate, rock, ice, look, splines, lakes };
   syncWorldPanels(worldId, meta, splines, lakes);
 
   const { size, worldSpan, maxElev } = meta;
@@ -2299,7 +2311,7 @@ function installWorld(worldId, data) {
     });
   }
   homeMeanClimate = meanClimateOf(climate);
-  tileStream.start(meta, { heights, masks, climate, rock, ice, rivers: splines, lakes });
+  tileStream.start(meta, { heights, masks, climate, rock, ice, look, rivers: splines, lakes });
   syncPoleMarker(meta);
 }
 
@@ -2490,7 +2502,7 @@ function checkMapSwitch() {
  *  tile's map, and their stitched atlas, its ice raised. */
 async function prepareSwap(data, rock, { x, z }) {
   const { heights, masks, climate, ice } = data;
-  const home = { heights, masks, climate, rock, ice, rivers: data.splines, lakes: data.lakes };
+  const home = { heights, masks, climate, rock, ice, look: data.look, rivers: data.splines, lakes: data.lakes };
   const staged = await tileStream.prepare(data.meta, home, { x, z });
   await nextTask();
   const meanClimate = meanClimateOf(climate);
@@ -2567,8 +2579,8 @@ async function switchMap(target) {
  * far tiles are rebuilt a few a frame, nearest first.
  */
 function swapWorld(worldId, data, swap) {
-  const { meta, heights, masks, climate, ice, splines, lakes } = data;
-  world = { meta, heights, masks, climate, rock: swap.rock, ice, splines, lakes };
+  const { meta, heights, masks, climate, ice, look, splines, lakes } = data;
+  world = { meta, heights, masks, climate, rock: swap.rock, ice, look, splines, lakes };
   syncWorldPanels(worldId, meta, splines, lakes);
   // The home tile's figures that the ground and grass were made with
   terrainMat.uniforms.uMaxElev.value = meta.maxElev;

@@ -8,11 +8,13 @@ import {
   sampleAtlasHeight,
   sampleAtlasIce,
   sampleAtlasIceCode,
+  sampleAtlasLook,
   seamOffsetAt,
   tileAt,
   tileKey,
 } from '../src/seamAtlas.js';
 import { oneCellIce } from '../src/iceLayer.js';
+import { LOOK_N, oneCellLook } from '../src/landLooks.js';
 
 const N = 64; // atlas texels per tile in tests
 const SPAN = 4800;
@@ -244,4 +246,51 @@ test('mountain ice counts as ice only where the window has sea', () => {
   assert.equal(hasIce(iceTile(0, 0, iceAt(3, 10), { alpha: 254 }), iceTile(1, 0, oneCellIce(1), sea)), false, 'bare by BedMachine');
   assert.equal(hasIce(iceTile(0, 0, iceAt(3, 10), { ghost: true }), iceTile(1, 0, oneCellIce(1), sea)), false, 'ice of a ghost');
   assert.equal(hasIce(iceTile(0, 0, oneCellIce(0), { alpha: 0 })), true, 'an ice sheet needs no sea, as ever');
+});
+
+/** A tile at one height with `look` (landLooks.js). */
+function lookTile(qi, qj, look, { ghost = false } = {}) {
+  const size = 33;
+  const heights = new Float32Array(size * size).fill(20);
+  return { qi, qj, ghost, slot: prepareTileSlot({ heights, size, look }, N, 16) };
+}
+
+test('a slot keeps its look layer as given', () => {
+  const look = oneCellLook(3);
+  assert.equal(lookTile(0, 0, look).slot.look, look);
+  assert.deepEqual(lookTile(0, 0, undefined).slot.look, oneCellLook(0), 'not mapped if not given');
+});
+
+test('the atlas lays each tile\'s look in its own slot, on a grid of its own', () => {
+  const fine = { data: new Uint8Array(LOOK_N * LOOK_N).fill(2), n: LOOK_N };
+  fine.data[3 * LOOK_N + 10] = 7;
+  const tiles = tileMap(lookTile(0, 0, fine), lookTile(1, 1, oneCellLook(5)), lookTile(-1, 0, oneCellLook(9), { ghost: true }));
+  const atlas = buildSeamAtlas({ ...OPTS, tiles });
+  const W = ATLAS_TILES * LOOK_N;
+  assert.equal(atlas.look.n, W);
+  const want = new Uint8Array(W * W);
+  for (let r = 0; r < LOOK_N; r++) {
+    want.set(fine.data.subarray(r * LOOK_N, (r + 1) * LOOK_N), (LOOK_N + r) * W + LOOK_N);
+    want.fill(5, (2 * LOOK_N + r) * W + 2 * LOOK_N, (2 * LOOK_N + r) * W + W);
+  }
+  assert.deepEqual(atlas.look.data, want);
+
+  // The middle of cell i of the home tile
+  const at = (i) => ((i + 0.5) / LOOK_N - 0.5) * SPAN;
+  assert.equal(sampleAtlasLook(atlas, at(10), at(3)), 7);
+  assert.equal(sampleAtlasLook(atlas, at(3), at(10)), 2);
+  assert.equal(sampleAtlasLook(atlas, SPAN, SPAN), 5);
+  assert.equal(sampleAtlasLook(atlas, -SPAN, 0), 0, 'a ghost');
+  assert.equal(sampleAtlasLook(atlas, 0, -SPAN), 0, 'no tile');
+  for (const [x, z] of [[2 * SPAN, 0], [-2 * SPAN, 0], [0, 2 * SPAN], [0, -2 * SPAN]]) {
+    assert.equal(sampleAtlasLook(atlas, x, z), 0, `outside at ${x},${z}`);
+  }
+});
+
+test('no look layer is made where no tile has one', () => {
+  const tiles = tileMap(lookTile(0, 0, oneCellLook(0)), lookTile(1, 0, undefined), lookTile(0, 1, oneCellLook(4), { ghost: true }));
+  const atlas = buildSeamAtlas({ ...OPTS, tiles });
+  assert.equal(atlas.look, null);
+  assert.equal(sampleAtlasLook(atlas, 0, 0), 0);
+  assert.equal(sampleAtlasLook(null, 0, 0), 0);
 });

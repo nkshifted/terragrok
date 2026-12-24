@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import { gzipSync } from 'node:zlib';
 
 import { oneCellIce } from '../src/iceLayer.js';
+import { LOOK_N, oneCellLook, tileLook } from '../src/landLooks.js';
 import { createTileStreamController, farTilesNow } from '../src/tileStream.js';
 
 const SIZE = 8;
@@ -69,6 +70,49 @@ test("prepare() gives every tile's ice, near and far", async (t) => {
   assert.equal(near.earth_n_x03_y01, undefined);
   assert.deepEqual(evenly(far.earth_n_x03_y01), [256, 200]);
   assert.deepEqual(far.earth_sea_n_3_3, oneCellIce(1));
+});
+
+test("prepare() gives every tile's look, near and far", async (t) => {
+  const mapped = { hasClimate: true };
+  const baked = {
+    earth_n_x01_y01: tileMeta('earth_n_x01_y01', { polar: 'n', pi: 1, pj: 1, grid: 4 }, mapped), // home
+    earth_n_x02_y01: tileMeta('earth_n_x02_y01', {}, mapped),
+    earth_n_x01_y02: tileMeta('earth_n_x01_y02', {}), // no climate
+    earth_n_x03_y01: tileMeta('earth_n_x03_y01', {}, mapped), // outside the window
+  };
+  const files = { 'earth_manifest.json': JSON.stringify({ polar: { n: { tiles: [[1, 1], [2, 1], [1, 2], [3, 1]] } } }) };
+  for (const [id, meta] of Object.entries(baked)) {
+    files[`${id}.json`] = JSON.stringify(meta);
+    files[`${id}.height.u16z`] = gzipSync(new Uint8Array(SIZE * SIZE * 2));
+    files[`${id}.masks.u8z`] = packedPlane(SIZE, 0, 4);
+    if (meta.hasClimate) files[`${id}.climate.u8z`] = packedPlane(SIZE, 200, 4);
+  }
+  t.mock.method(globalThis, 'fetch', async (url) => {
+    const file = files[url.split('/').pop()];
+    return file ? new Response(file) : new Response(null, { status: 404 });
+  });
+
+  const homeMeta = baked.earth_n_x01_y01;
+  const homeLook = oneCellLook(8);
+  const home = { heights: new Float32Array(SIZE * SIZE), masks: new Uint8Array(SIZE * SIZE * 4), climate: null, rock: null, look: homeLook, rivers: [], lakes: [] };
+  const stream = createTileStreamController({ onChange() {}, getPlayerPos: () => ({ x: 0, z: 0 }) });
+  const staged = await stream.prepare(homeMeta, home, { x: 0, z: 0 });
+
+  const near = Object.fromEntries(staged.window.map((e) => [e.tileId, e.slot.look]));
+  const far = Object.fromEntries(staged.far.map((e) => [e.tileId, e.look]));
+  const climate = new Uint8Array(SIZE * SIZE * 4).fill(200);
+  const lookOf = (id) => tileLook(baked[id], climate);
+
+  assert.equal(staged.home.slot.look, homeLook);
+  assert.equal(staged.homeFar.look, homeLook);
+  assert.equal(near.earth_n_x02_y01.n, LOOK_N);
+  assert.deepEqual(near.earth_n_x02_y01, lookOf('earth_n_x02_y01'));
+  assert.equal(far.earth_n_x02_y01, near.earth_n_x02_y01, "a far copy's layer is the slot's own");
+  assert.deepEqual(far.earth_n_x03_y01, lookOf('earth_n_x03_y01'));
+  for (const layers of [near, far]) {
+    assert.deepEqual(layers.earth_n_x01_y02, oneCellLook(0), 'no climate');
+    assert.deepEqual(layers.earth_sea_n_0_0, oneCellLook(0), 'open sea');
+  }
 });
 
 test('a far copy is made anew only when its tile has changed', async (t) => {

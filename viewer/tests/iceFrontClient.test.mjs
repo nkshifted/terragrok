@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { liftMessage } from '../src/iceFront.worker.js';
 import { createIceFrontClient, createWorkerRecord } from '../src/iceFrontClient.js';
+import { oneCellLook } from '../src/landLooks.js';
 import { buildSeamAtlas, prepareTileSlot, sampleAtlasHeight, sampleAtlasLift, tileKey } from '../src/seamAtlas.js';
 
 const WIN = { centerQi: 0, centerQj: 0 };
@@ -9,7 +10,7 @@ const SPAN = 1200;
 const N = 64;
 
 /** Nine tiles of a flat shelf, 1.5 high west of x = 0, and sea east of it; `mapped` is each one's own ice layer. */
-function shelfAtlas({ ice = true, mapped } = {}) {
+function shelfAtlas({ ice = true, mapped, look } = {}) {
   const m = N + 1;
   const tiles = new Map();
   for (const qi of [-1, 0, 1]) {
@@ -18,7 +19,7 @@ function shelfAtlas({ ice = true, mapped } = {}) {
       for (let i = 0; i < m * m; i++) heights[i] = (qi + (i % m) / N - 0.5) * SPAN < 0 ? 1.5 : -5;
       const climate = new Uint8Array(m * m * 4);
       for (let i = 3; i < climate.length; i += 4) climate[i] = ice ? 0 : 255;
-      const slot = prepareTileSlot({ heights, size: m, climate, climateSize: m, ice: mapped }, N, N / 2);
+      const slot = prepareTileSlot({ heights, size: m, climate, climateSize: m, ice: mapped, look }, N, N / 2);
       tiles.set(tileKey(qi, qj), { qi, qj, ghost: false, slot });
     }
   }
@@ -128,6 +129,18 @@ test('the mapped ice goes with the atlas and comes back', async () => {
   assert.equal(workers[0].sent[0].ice.length, 0, 'moved back too');
   assert.deepEqual(lifted.ice, ice);
   assert.ok(lifted.front);
+});
+
+test('an atlas that went through the worker still has its look', async () => {
+  const { client, workers } = clientWith();
+  const atlas = shelfAtlas({ look: oneCellLook(6) });
+  const { look } = atlas;
+  const run = client.run(WIN, atlas);
+  await settle();
+  workers[0].answer();
+  const lifted = await run;
+  assert.equal(lifted.look, look);
+  assert.ok(lifted.look.data.every((v) => v === 6));
 });
 
 test('without mapped ice there is none to send', async () => {

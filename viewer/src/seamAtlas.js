@@ -24,6 +24,7 @@
 
 import { iceShareOfCode, isMapped, isMountainIce, oneCellIce } from './iceLayer.js';
 import { iceCoverFromAlpha } from './iceShading.js';
+import { LOOK_N, lookCodeAt, oneCellLook } from './landLooks.js';
 import { SEA_DEPTH, underSea } from './vehiclePhysics.js';
 
 export const ATLAS_TILES = 3;
@@ -64,9 +65,10 @@ function sampleNode(src, size, u, v) {
  * Resample a tile's native rasters onto its cell-registered atlas slot. Done once per tile
  * (cache the result) so re-stitching after a neighbour lands does not touch unchanged tiles.
  *
- * @param {{heights: Float32Array, size: number, masks?: Uint8Array, climate?: Uint8Array, climateSize?: number, rock?: Uint8Array, ice?: {data: Uint8Array, n: number}}} tile
+ * @param {{heights: Float32Array, size: number, masks?: Uint8Array, climate?: Uint8Array, climateSize?: number, rock?: Uint8Array, ice?: {data: Uint8Array, n: number}, look?: {data: Uint8Array, n: number}}} tile
  *        `rock` (bedrock weights, see experiments/volcano.py) is on the climate raster's grid.
  *        `ice` is the tile's ice layer (iceLayer.js); not mapped if not given.
+ *        `look` is its look layer (landLooks.js), the same.
  */
 export function prepareTileSlot(tile, tileN = 1024, climN = 512) {
   const { heights, size } = tile;
@@ -132,6 +134,7 @@ export function prepareTileSlot(tile, tileN = 1024, climN = 512) {
 
   const ice = tile.ice ?? oneCellIce(0);
   const mountainIce = hasMountainIce(ice, climate, climN);
+  const look = tile.look ?? oneCellLook(0);
 
   // Exact edge profiles from the native raster, sampled at the slot's texel centres
   const edges = { W: new Float32Array(tileN), E: new Float32Array(tileN), N: new Float32Array(tileN), S: new Float32Array(tileN) };
@@ -149,7 +152,7 @@ export function prepareTileSlot(tile, tileN = 1024, climN = 512) {
     SW: heights[last * size],
     SE: heights[last * size + last],
   };
-  return { grid, masks, climate, rock, ice, edges, corners, tileN, climN, hasIce, hasMountainIce: mountainIce };
+  return { grid, masks, climate, rock, ice, look, edges, corners, tileN, climN, hasIce, hasMountainIce: mountainIce };
 }
 
 /** Is any cell of an ice layer mountain ice, by the slot's climate (climN x climN, or null)? */
@@ -232,8 +235,9 @@ function tileWeight(t) {
  *        (iceShading.js), so copy a real tile's own alpha and give ghosts and empty slots 255
  *        ("not covered"). Otherwise the alpha is the ghost flag: 255 real, 0 ghost / empty.
  * @returns {object} `ice` in it is the mapped ice (iceLayer.js) on the heights' grid, 0 for ghosts
- *        and empty slots, or null where no tile is mapped. `meta.hasIce` says whether there may be
- *        ice fronts to find: an ice sheet, or mountain ice and sea.
+ *        and empty slots, or null where no tile is mapped. `look` is the look layer (landLooks.js)
+ *        on a grid of its own, LOOK_N cells a tile, in the same way. `meta.hasIce` says whether
+ *        there may be ice fronts to find: an ice sheet, or mountain ice and sea.
  */
 export function buildSeamAtlas({
   centerQi = 0,
@@ -263,6 +267,7 @@ export function buildSeamAtlas({
   let hasIce = false;
   let hasMountains = false; // mountain ice, that is
   let ice = null;
+  let look = null;
 
   const pxPerM = tileN / worldSpan;
   const bandPx = Math.min(tileN * 0.5, Math.max(2, bandM * pxPerM));
@@ -332,6 +337,10 @@ export function buildSeamAtlas({
           ice ??= new Uint8Array(W * W);
           fillIce(ice, W, c0, r0, tileN, own.ice);
         }
+        if (own.look.n > 1 || own.look.data[0] !== 0) {
+          look ??= { data: new Uint8Array((ATLAS_TILES * LOOK_N) ** 2), n: ATLAS_TILES * LOOK_N };
+          fillLook(look, si * LOOK_N, sj * LOOK_N, own.look);
+        }
       }
       const wOwn = tileWeight(t);
       // Corner offsets (0 where nothing else touches the corner)
@@ -396,7 +405,7 @@ export function buildSeamAtlas({
     known,
     hasIce,
   };
-  return { heights, masks, climate, rock, ice, hasRock, meta, slots };
+  return { heights, masks, climate, rock, ice, look, hasRock, meta, slots };
 }
 
 /**
@@ -465,6 +474,16 @@ function fillIce(ice, W, c0, r0, tileN, { data, n }) {
     const row = Math.floor((r * n) / tileN) * n;
     if (n === tileN) ice.set(data.subarray(row, row + n), di);
     else for (let c = 0; c < tileN; c++) ice[di + c] = data[row + Math.floor((c * n) / tileN)];
+  }
+}
+
+/** Lay a tile's look in its slot of the atlas's layer. */
+function fillLook(look, c0, r0, { data, n }) {
+  for (let r = 0; r < LOOK_N; r++) {
+    const di = (r0 + r) * look.n + c0;
+    const row = Math.floor((r * n) / LOOK_N) * n;
+    if (n === LOOK_N) look.data.set(data.subarray(row, row + n), di);
+    else for (let c = 0; c < LOOK_N; c++) look.data[di + c] = data[row + Math.floor((c * n) / LOOK_N)];
   }
 }
 
@@ -643,6 +662,16 @@ export function sampleAtlasIceCode(atlas, x, z) {
   const cz = Math.round(fz);
   if (cx < 0 || cz < 0 || cx >= W || cz >= W) return 0;
   return atlas.ice[cz * W + cx];
+}
+
+/** Nearest look code (landLooks.js) at world XZ; 0, not mapped, with no layer and outside. */
+export function sampleAtlasLook(atlas, x, z) {
+  if (!atlas?.look) return 0;
+  const { meta, look } = atlas;
+  const u = (x - meta.centerX) / meta.atlasSpan + 0.5;
+  const v = (z - meta.centerZ) / meta.atlasSpan + 0.5;
+  if (u < 0 || v < 0 || u >= 1 || v >= 1) return 0;
+  return lookCodeAt(look, u, v);
 }
 
 /** Nearest mapped share of ice (0..1) at world XZ; null where it is not mapped, and outside. */

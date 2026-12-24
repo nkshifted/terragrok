@@ -1,4 +1,5 @@
 import { farIce, oneCellIce, tileIce } from './iceLayer.js';
+import { tileLook } from './landLooks.js';
 import { nextTask } from './nextTask.js';
 import { prepareTileSlot, tileAt, tileKey } from './seamAtlas.js';
 import { loadTileRasters } from './tilePack.js';
@@ -89,6 +90,7 @@ function makeFarCopy(entry) {
     climate,
     rock,
     ice: farIce(slot.ice, FAR_N),
+    look: slot.look, // no finer than a far copy
   };
 }
 
@@ -104,6 +106,7 @@ function sameFarCopy(a, b) {
     sameData(a.climate, b.climate) &&
     sameData(a.rock, b.rock) &&
     sameData(a.ice.data, b.ice.data) &&
+    sameData(a.look.data, b.look.data) &&
     JSON.stringify([a.meta, a.lakes]) === JSON.stringify([b.meta, b.lakes])
   );
 }
@@ -280,6 +283,8 @@ export function createTileStreamController({ onChange, getPlayerPos, serverTiles
     ]);
     const raw = { heights, size, masks, climate, climateSize, rock, ice: tileIce(meta, ice) };
     await nextTask();
+    raw.look = tileLook(meta, climate);
+    await nextTask();
     entry.slot = prepareTileSlot(raw, ATLAS_TILE_N, ATLAS_CLIM_N);
     entry.rivers = rivers;
     entry.lakes = lakes;
@@ -448,6 +453,7 @@ export function createTileStreamController({ onChange, getPlayerPos, serverTiles
           climateSize: homeMeta.climateSize || size,
           rock: home.rock,
           ice: home.ice,
+          look: home.look,
         },
         ATLAS_TILE_N,
         ATLAS_CLIM_N
@@ -517,7 +523,7 @@ export function createTileStreamController({ onChange, getPlayerPos, serverTiles
 
   /**
    * @param {object} homeMeta  the home world's meta JSON
-   * @param {{heights: Float32Array, masks: Uint8Array, climate: Uint8Array|null, ice: {data: Uint8Array, n: number}, rivers: object[], lakes: object[]}} home
+   * @param {{heights: Float32Array, masks: Uint8Array, climate: Uint8Array|null, ice: {data: Uint8Array, n: number}, look: {data: Uint8Array, n: number}, rivers: object[], lakes: object[]}} home
    * @param {object} [staged]  from prepare(): start live, with the tiles around the player loaded
    */
   function start(homeMeta, home, staged = null) {
