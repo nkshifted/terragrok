@@ -57,6 +57,8 @@ test('where a biome turns with the climate', () => {
   assert.equal(at(1, 17.9, 1800, 0.1), LOOK.BROADLEAF);
   assert.equal(at(2, 25, 1100, 0.1), LOOK.BROADLEAF);
   assert.equal(at(2, 25, 1099, 0.1), LOOK.SAVANNA);
+  assert.equal(at(7, 28, 250, 0.27), LOOK.SAVANNA);
+  assert.equal(at(7, 28, 249, 0.27), LOOK.DESERT);
   assert.equal(at(13, 12.4, 200, 0.31), LOOK.COLD_DESERT);
   assert.equal(at(13, 12.5, 200, 0.31), LOOK.DESERT);
   assert.equal(at(13, 12.4, 200, 0.3), LOOK.DESERT);

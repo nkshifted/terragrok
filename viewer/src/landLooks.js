@@ -91,7 +91,7 @@ export const LOOKS = [
     grassShare: 0.6,
   },
   {
-    name: 'Temperate Forest',
+    name: 'Broadleaf Forest',
     dense: true,
     trees: [['broadleaf', 0.8], ['pine', 0.2]],
     keep: 0.85,
@@ -103,7 +103,7 @@ export const LOOKS = [
     grassShare: 0.8,
   },
   {
-    name: 'Boreal Forest',
+    name: 'Conifer Forest',
     dense: true,
     trees: [['spruce', 0.85], ['birch', 0.15]],
     keep: 0.85,

@@ -106,9 +106,9 @@ test('every look gives its own name, and ground not mapped is a meadow', () => {
   assert.equal(landZone({ ...ground, look: 0 }), 'Meadow Plains');
 });
 
-test('Siberia is Boreal Forest and the Serengeti Savanna', () => {
+test('Siberia is Conifer Forest and the Serengeti Savanna', () => {
   const ground = { snowy: false, slopeDeg: 3, onCoast: false };
-  assert.equal(landZone({ ...ground, look: lookAt('Siberia') }), 'Boreal Forest');
+  assert.equal(landZone({ ...ground, look: lookAt('Siberia') }), 'Conifer Forest');
   assert.equal(landZone({ ...ground, look: lookAt('Serengeti') }), 'Savanna');
 });
 
