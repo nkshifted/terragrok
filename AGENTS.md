@@ -148,9 +148,10 @@ lakes and to where BedMachine has under half cover, per pixel; never decide any 
 river is cut or drawn on them. A tile with glacier ice has one more file, `<id>.ice.u8z` (`iceSize` in
 its JSON), with BedMachine's ice in it too: 1 is no ice, 255 all ice, and 0, which the bake never
 writes, is what the explorer takes as "not mapped". Version 18 changed only the tiles with a glacier in
-their padded ground or a river the glaciers change (`changed_since_17`), and those with a river the sea
-hides, found from the baked tile's own files (`sea_hides_a_river`); `--upgrade` takes bake 17 to 18
-and leaves older tiles for `--all`. `check_tiles.py --edges` compares neighbours on all three maps.
+their padded ground or a river the glaciers change and those with a river the sea
+hides. A lake that lies in our sea (`lakes_in_sea`: at least half of the whole lake, never of the part a
+tile sees) is left out, as its raised shore stood as an islet; version 19 changed only the tiles such a
+lake reaches (`changed_since_18`). `--upgrade` takes bake 18 to 19 and leaves older tiles for `--all`. `check_tiles.py --edges` compares neighbours on all three maps.
 
 A lake's level comes from its HydroLAKES record, not from the tile's ground, so both tiles of
 a lake that crosses an edge agree. The solver's `lake_seed` argument and `HOLLOW_FOLLOW_M` were

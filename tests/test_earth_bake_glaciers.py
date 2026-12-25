@@ -1,4 +1,4 @@
-"""The bake's mountain glaciers: the share on a tile's pixels, the ice file, and which tiles bake 18 changes."""
+"""The bake's mountain glaciers: the share on a tile's pixels, and the ice file."""
 
 from __future__ import annotations
 
@@ -167,6 +167,7 @@ def _stand_ins(monkeypatch, ground_m=1500.0, land=True):
     ring = np.array([(x - 0.3, y - 0.3), (x + 0.3, y - 0.3), (x + 0.3, y + 0.3), (x - 0.3, y + 0.3), (x - 0.3, y - 0.3)])
     lakes = {"off": np.array([0, 5]), "xy": ring, "bbox": np.array([[*ring.min(axis=0), *ring.max(axis=0)]]), "ring_lake": np.array([0]), "elev": np.array([1500.0]), "depth": np.array([40.0])}  # fmt: skip
     monkeypatch.setattr(earth_hydro, "load_lakes", lambda: lakes)
+    monkeypatch.setattr(eb, "lakes_in_sea", lambda: np.array([False]))
     line = np.stack([MID_LON + np.linspace(-2.0, 2.0, 200), np.full(200, MID_LAT)], axis=1)
     net = {**earth_hydro.build_network([line], [900.0], [1], [0]), "drawn_rules": np.zeros(1)}
     monkeypatch.setattr(earth_hydro, "load_map_rivers", lambda: net)
@@ -269,29 +270,6 @@ def test_the_flat_sea_at_a_pole_has_no_ice_file(monkeypatch, tmp_path):
     stale.write_bytes(b"old")
     meta = eb.bake_tile(pole, n=128, worlds_dir=tmp_path)
     assert (tmp_path / f"{pole.id}.json").exists() and not stale.exists() and "iceSize" not in meta
-
-
-def test_changed_since_17(monkeypatch):
-    n, margin = 128, 16
-    west, south, east, north = ALPS.bounds(n, margin)
-    inner_west = ALPS.bounds(n, 0)[0]
-    none = {"changed_bbox": np.zeros((0, 4))}
-    monkeypatch.setattr(eb, "load_map_rivers", lambda: none)
-    _use(monkeypatch, BoxShares())
-    assert not eb.changed_since_17(ALPS, n, margin)
-    # In the margin alone, whatever the ground there is
-    _use(monkeypatch, BoxShares((west - 1.0, south, (west + inner_west) / 2.0, north)))
-    assert eb.changed_since_17(ALPS, n, margin)
-    # A block with ice beside the tile, but none on it
-    beside = BoxShares((west - 1.0, south, west - 0.01, north))
-    beside.any_in = lambda *a, **k: True
-    _use(monkeypatch, beside)
-    assert not eb.changed_since_17(ALPS, n, margin)
-    # A river the glaciers change, reaching into the margin; and one that does not
-    monkeypatch.setattr(eb, "load_map_rivers", lambda: {"changed_bbox": np.array([[west - 1.0, south, west + 0.01, north]])})
-    assert eb.changed_since_17(ALPS, n, margin)
-    monkeypatch.setattr(eb, "load_map_rivers", lambda: {"changed_bbox": np.array([[east + 0.01, south, east + 1.0, north]])})
-    assert not eb.changed_since_17(ALPS, n, margin)
 
 
 def _overview(monkeypatch, tmp_path, name, shares, land=True):

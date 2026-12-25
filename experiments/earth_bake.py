@@ -50,11 +50,11 @@ import earth_source
 from earth_frame import MercatorFrame, PolarFrame, TileFrame  # noqa: E402
 from earth_polar import POLAR_GRID, POLE_TILE, PROJ_M_PER_UNIT, ground_m_per_unit, lonlat_to_xz, xz_to_lonlat  # noqa: E402
 from earth_glaciers import load_shares  # noqa: E402
-from earth_hydro import MAX_RIVER_WIDTH_M, _hits, carve_block, load_map_rivers, network_reach_px, network_rivers, out_at_sea, real_lakes, seeded_lakes  # noqa: E402
+from earth_hydro import _hits, carve_block, load_lakes, load_map_rivers, network_reach_px, network_rivers, real_lakes, seeded_lakes  # noqa: E402
 from earth_ice import RELIEF_K_MAX, RELIEF_TARGET, IceSample, apply_ice, base_exaggeration, ice_at, ice_at_lonlat, ice_tiles  # noqa: E402
-from river_carve import carve_channels, reach_px  # noqa: E402
+from river_carve import carve_channels  # noqa: E402
 from paths import OUT_DIR, VIEWER_WORLDS_DIR  # noqa: E402
-from tile_pack import pack_heights, pack_planes, unpack_planes  # noqa: E402
+from tile_pack import pack_heights, pack_planes  # noqa: E402
 
 CACHE_DIR = OUT_DIR / "earth_cache"
 CLIMATE_CACHE_DIR = CACHE_DIR / "climate"  # read_climate's per-tile cache
@@ -73,7 +73,7 @@ MAX_SLOPE_DEG = 72.0
 MANIFEST_NAME = "earth_manifest.json"
 # Raised whenever a change here or in the steps a tile goes through alters what is baked. A tile
 # of an older version is baked again by the next run, so a planet is never left half and half.
-BAKE_VERSION = 18  # 11: flat sea from the old source's coarse soundings (since removed), rivers stamped segment by segment; 12: those stamps rounded alike in every tile; 13: river slopes, climate and refinement alike in neighbouring tiles; 14: rivers and lakes cut before the desert dunes, which keep away from them; lake strips too thin to draw left to the river; 15: ground, sea and land from the Copernicus and GEBCO chunk sets, the sea floor's whole depth, heights packed over a wider range; 16: no river where its line runs between two visits to one lake (over an island or a headland); 17: slopes relaxed pixel by pixel, not by a test over the whole window; no river cut where the ice lasts; ground never read finer than a source pixel (near the poles); 18: mapped mountain glaciers: an ice file for the tiles that have them, no river on them, and rivers that start at their edge; no river water in the sea beyond a short mouth
+BAKE_VERSION = 19  # 11: flat sea from the old source's coarse soundings (since removed), rivers stamped segment by segment; 12: those stamps rounded alike in every tile; 13: river slopes, climate and refinement alike in neighbouring tiles; 14: rivers and lakes cut before the desert dunes, which keep away from them; lake strips too thin to draw left to the river; 15: ground, sea and land from the Copernicus and GEBCO chunk sets, the sea floor's whole depth, heights packed over a wider range; 16: no river where its line runs between two visits to one lake (over an island or a headland); 17: slopes relaxed pixel by pixel, not by a test over the whole window; no river cut where the ice lasts; ground never read finer than a source pixel (near the poles); 18: mapped mountain glaciers: an ice file for the tiles that have them, no river on them, and rivers that start at their edge; no river water in the sea beyond a short mouth; 19: no lake that lies in the sea
 # The map tile's height file spans the deepest trench (-10935 m is -547 here) to above the highest
 # ice (448): 1/64 m a step. Close-ups pack with tile_pack's own, narrower range.
 MAP_HEIGHT_OFFSET = -576.0
@@ -85,68 +85,89 @@ def frame_of(earth: dict) -> TileFrame:
     return PolarFrame(earth["polar"], earth["pi"], earth["pj"]) if "polar" in earth else MercatorFrame(earth["gi"], earth["gj"])
 
 
-def changed_since_17(frame: TileFrame, n: int = TILE_PX, margin: int = MARGIN_PX) -> bool:
-    """May bake 18 draw this tile differently from bake 17? It does where the padded tile has any
-    mapped glacier, or a river that the glaciers change (load_map_rivers); what 18 changes in the sea is
-    found from the baked tile instead (sea_hides_a_river). The glacier is taken before
-    it is cut to land, lakes and BedMachine's ground, so this errs toward yes. One thing it lets by:
-    runs of river join by bounding box, so where a changed reach joins one just outside the padded tile,
-    a tile this says no to may have an older `q` or order of rivers in its rivers.json, which nothing reads."""
-    bounds = frame.bounds(n, margin)
-    if len(_hits(load_map_rivers()["changed_bbox"], bounds)):
-        return True
-    shares = load_shares()
-    lon2, lat2 = frame.lonlat(n, margin)
-    foot2 = frame.footprint_m(n, lat2)
-    if not shares.any_in(bounds, float(foot2.max())):
-        return False
-    # In bands of rows, to stop at the first ice: reading a whole tile takes seconds
-    bands = (slice(r, r + 128) for r in range(0, len(lat2), 128))
-    return any(shares.at(lon2[b], lat2[b], foot2[b]).any() for b in bands)
+def _inside(ring: np.ndarray, side: int) -> np.ndarray:
+    """Points (lon, lat) inside a closed ring: those of a side x side grid over its box that are in it, or its
+    first vertex where none is."""
+    (west, south), (east, north) = ring.min(axis=0), ring.max(axis=0)
+    at = (np.arange(side) + 0.5) / side
+    x, y = (v.ravel() for v in np.meshgrid(west + at * (east - west), south + at * (north - south)))
+    (x0, y0), (x1, y1) = ring[:-1].T, ring[1:].T
+    odd = np.zeros(len(x), dtype=bool)
+    for p in np.array_split(np.arange(len(x)), max(1, len(x) * len(x0) // 2_000_000)):
+        crosses = (y0 > y[p, None]) != (y1 > y[p, None])
+        with np.errstate(divide="ignore", invalid="ignore"):
+            east_of = x[p, None] < x0 + (y[p, None] - y0) * (x1 - x0) / (y1 - y0)
+        odd[p] = (crosses & east_of).sum(axis=1) % 2 == 1
+    return np.stack([x[odd], y[odd]], axis=1) if odd.any() else ring[:1]
 
 
-def sea_hides_a_river(frame: TileFrame, worlds_dir: Path, n: int = TILE_PX, margin: int = MARGIN_PX) -> bool:
-    """Does the tile of bake 17 in `worlds_dir` draw a river where the sea hides it in bake 18
-    (earth_hydro.out_at_sea)? Its rivers.json has the points the bake drew, in order, so only their
-    pixels are asked for land, and no tile is baked to find out. Errs toward yes: a run in the file may
-    start past the open ground that feeds it (at the tile's edge). A river just outside the tile is not in the
-    file, but its mark on the river mask inside the tile's edge is, and any such mark in the sea is a yes."""
-    runs = [np.array(r["points"], dtype=np.float64)[:, :2] for r in json.loads((worlds_dir / f"{frame.id}.rivers.json").read_text())]
-    lon2, lat2 = frame.lonlat(n, margin)
-    foot2 = frame.footprint_m(n, lat2)
+def _land_at(lonlat: np.ndarray) -> np.ndarray:
+    """Is each (lon, lat) land in the bake, as final_land has it? By the ground's own pixel there: averaging
+    over a box, as a tile's samples do, takes many times as long for points so far apart."""
+    ground = earth_source.ground("90")
+    land = np.array([not earth_source.point_is_sea(float(lon), float(lat), ground) for lon, lat in lonlat])
+    ice = ice_at_lonlat(*lonlat.T)
+    return final_land(land, ice, apply_ice(np.zeros(len(land), np.float32), ice)[1])
 
-    def land_at(px: np.ndarray) -> np.ndarray:
-        """bake_tile's land at (row, col) pixels of the padded tile."""
-        at, which = np.unique(px, axis=0, return_inverse=True)
-        row, col = at.T
-        lon, lat = lon2[row, col], lat2[row, col]
-        elev_m, land = earth_source.sample(lon, lat, foot2[row, col], earth_source.ground("90"), earth_source.depth())
-        ice = ice_at_lonlat(lon, lat)
-        return final_land(land, ice, apply_ice(elev_m, ice)[1])[which.ravel()]
 
-    if runs:
-        at = (np.concatenate(runs)[:, ::-1] / WORLD_SPAN_M + 0.5) * (n - 1) + margin
-        # The file rounds to a centimetre: a point that near a pixel's edge is on land if both pixels are
-        slack = 0.01 * (n - 1) / WORLD_SPAN_M + 1e-6
-        corners = [np.floor(at + 0.5 + np.array(d) * slack).astype(np.int64) for d in ((-1, -1), (-1, 1), (1, -1), (1, 1))]
-        ashore = land_at(np.concatenate(corners)).reshape(4, -1).all(axis=0)
-        ends = np.cumsum([len(r) for r in runs])[:-1]
-        if any(out_at_sea(a, ~a).any() for a in np.split(ashore, ends)):
+IN_SEA_SHARE = 0.5  # a lake with this much of it in our sea is left out
+_IN_SEA_RULES = np.array([1.0, IN_SEA_SHARE])  # the first number: raise it when the ground or the rule changes
+
+
+def lakes_in_sea(cache: Path | None = None) -> np.ndarray:
+    """For each lake of load_lakes(), does at least IN_SEA_SHARE of it lie in our sea? HydroLAKES has fjords,
+    lagoons and glacier fronts as lakes that our ground has as sea. A whole lake is asked about, never the
+    part a tile sees, so tiles agree. Worked out once (a few minutes) and kept beside the lakes."""
+    lakes = load_lakes()
+    cache = cache or CACHE_DIR / "hydro" / "lakes_in_sea.npz"
+    rules = np.append(_IN_SEA_RULES, len(lakes["elev"]))
+    if cache.exists():
+        with np.load(cache) as z:
+            if np.array_equal(z["rules"], rules):
+                return z["in_sea"]
+    shore = np.unique(lakes["ring_lake"], return_index=True)[1]  # a lake's first ring is its shore
+    corner = np.floor(lakes["bbox"][shore][:, :2])
+    todo = np.lexsort((corner[:, 0], corner[:, 1]))  # by square degree, as the ground is stored
+    share = np.zeros(len(shore))
+    # A few points of every lake, then more of those that have any in the sea
+    for side in (5, 16):
+        for some in np.array_split(todo, max(1, len(todo) // 1000)):
+            if not len(some):
+                continue
+            points = [_inside(lakes["xy"][lakes["off"][r] : lakes["off"][r + 1]].astype(np.float64), side) for r in shore[some]]
+            counts = np.array([len(p) for p in points])
+            sea = ~_land_at(np.concatenate(points))
+            share[some] = np.add.reduceat(sea, np.cumsum(counts) - counts, dtype=np.int64) / counts
+        todo = todo[share[todo] > 0.0]
+    in_sea = share >= IN_SEA_SHARE
+    cache.parent.mkdir(parents=True, exist_ok=True)
+    tmp = cache.with_name(f"{cache.stem}.{os.getpid()}.npz")
+    np.savez(tmp, rules=rules, in_sea=in_sea)
+    tmp.replace(cache)
+    print(f"  {int(in_sea.sum())} of {len(in_sea)} lakes lie in the sea", flush=True)
+    return in_sea
+
+
+def changed_since_18(frame: TileFrame, n: int = TILE_PX, margin: int = MARGIN_PX) -> bool:
+    """May bake 19 draw this tile differently from bake 18? It does where bake 18 cut a lake that 19 leaves
+    out (lakes_in_sea): one whose outline reaches the padded tile."""
+    lakes, in_sea = load_lakes(), lakes_in_sea()
+    hits = _hits(lakes["bbox"], frame.bounds(n, margin))
+    for r in hits[in_sea[lakes["ring_lake"][hits]]]:
+        px = frame.to_px(lakes["xy"][lakes["off"][r] : lakes["off"][r + 1]], n, margin)
+        if (px.max(axis=0) >= 0).all() and (px.min(axis=0) <= n + 2 * margin - 1).all():
             return True
-    mark = unpack_planes((worlds_dir / f"{frame.id}.masks.u8z").read_bytes(), n)[..., 0] > 0
-    inside = reach_px(MAX_RIVER_WIDTH_M, WORLD_SPAN_M / (n - 1))
-    mark[inside:-inside, inside:-inside] = False
-    return bool(mark.any()) and not land_at(np.argwhere(mark) + margin).all()
+    return False
 
 
 def _upgrade_tile(path: Path, worlds_dir: Path, min_free_gb: float) -> str:
-    """Bake or mark one tile of bake 17: "baked", "marked", or what stopped it."""
+    """Bake or mark one tile of bake 18: "baked", "marked", or what stopped it."""
     import shutil
 
     meta = json.loads(path.read_text())
     frame = frame_of(meta["earth"])
     try:
-        if changed_since_17(frame) or sea_hides_a_river(frame, worlds_dir):
+        if changed_since_18(frame):
             free_gb = shutil.disk_usage(worlds_dir).free / 1e9
             if free_gb < min_free_gb:
                 return f"{path.stem}: {free_gb:.1f} GB free is under --min-free-gb {min_free_gb}"
@@ -162,9 +183,9 @@ def _upgrade_tile(path: Path, worlds_dir: Path, min_free_gb: float) -> str:
 
 
 def upgrade_touched(min_free_gb: float = 15.0, worlds_dir: Path = VIEWER_WORLDS_DIR, jobs: int = 1) -> None:
-    """Bring the tiles of bake 17 in `worlds_dir` (Mercator and polar) to this BAKE_VERSION without
+    """Bring the tiles of bake 18 in `worlds_dir` (Mercator and polar) to this BAKE_VERSION without
     baking all of them again: those it changed are baked, the others are the same under both and are
-    just marked (but for a `q` or the rivers' order in a rivers.json, which nothing reads: changed_since_17).
+    just marked (changed_since_18).
     Older tiles are left for `bake_all`. Safe to stop and run again."""
     from concurrent.futures import ProcessPoolExecutor, as_completed
 
@@ -175,16 +196,17 @@ def upgrade_touched(min_free_gb: float = 15.0, worlds_dir: Path = VIEWER_WORLDS_
     # outlines the run stops now
     load_shares()
     load_map_rivers()
+    lakes_in_sea()
     todo, older = [], 0
     for path in sorted(worlds_dir.glob("earth_*x*_y*.json")):
         if path.name.count(".") != 1:
             continue  # the tile's rivers / lakes files
         bake = (json.loads(path.read_text()).get("earth") or {}).get("bake")
-        if bake == 17:
+        if bake == 18:
             todo.append(path)
-        elif bake is not None and bake < 17:
+        elif bake is not None and bake < 18:
             older += 1
-    print(f"{len(todo)} tiles of bake 17 to look at, {older} older ones left for --all", flush=True)
+    print(f"{len(todo)} tiles of bake 18 to look at, {older} older ones left for --all", flush=True)
     counts, failures = {"baked": 0, "marked": 0}, []
     with ProcessPoolExecutor(jobs) as pool:
         for k, fut in enumerate(as_completed([pool.submit(_upgrade_tile, p, worlds_dir, min_free_gb) for p in todo]), 1):
@@ -462,7 +484,7 @@ def bake_tile(frame: TileFrame, n: int = TILE_PX, worlds_dir: Path = VIEWER_WORL
     assert margin >= network_reach_px(world_m_per_px), "the margin must cover what a tile's rivers depend on"
     elev, lake_pad, level_pad = real_lakes(
         elev, frame, n, margin, v_scale=V_SCALE, ice=None if ice is None else ice.ice, relief_at=lambda lon, lat: frame.relief_at(lon, lat, V_SCALE),
-        inland_lake=earth_source.lake_is_inland,
+        inland_lake=earth_source.lake_is_inland, in_sea=lakes_in_sea(),
     )
     # After the lakes, which win over the glaciers (and lose to BedMachine's ice, above)
     glacier = glacier_on_tile(frame, n, margin, land, lake_pad, ice)
@@ -1141,7 +1163,7 @@ def main() -> None:
     ap.add_argument("--tile", help="gi,gj of the tile to bake")
     ap.add_argument("--ring", type=int, default=0, help="also bake this many rings of tiles around it")
     ap.add_argument("--force", action="store_true", help="re-bake tiles that already exist (also with --polar)")
-    ap.add_argument("--upgrade", action="store_true", help="bring the bake 17 tiles of --worlds, Mercator and polar, to this bake: re-bake only those it changed and mark the rest as current; older tiles are left for --all")
+    ap.add_argument("--upgrade", action="store_true", help="bring the bake 18 tiles of --worlds, Mercator and polar, to this bake: re-bake only those it changed and mark the rest as current; older tiles are left for --all")
     ap.add_argument("--jobs", type=int, default=1, help="with --upgrade: tiles worked on at once")
     ap.add_argument("--worlds", type=Path, default=VIEWER_WORLDS_DIR, help="the folder the tiles are baked into and read from")
     ap.add_argument("--overview", action="store_true", help="write the map the globe page's Earth picker shows")

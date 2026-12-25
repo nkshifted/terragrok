@@ -134,6 +134,7 @@ def test_heights_agree_at_the_switch(tmp_path, monkeypatch):
     # No mapped river is this far south, and the glacier outlines may not be built here
     monkeypatch.setattr(earth_hydro, "load_map_rivers", earth_hydro.load_rivers)
     monkeypatch.setattr(eb, "load_shares", lambda: SimpleNamespace(any_in=lambda bounds, footprint_m=None: False))
+    monkeypatch.setattr(eb, "lakes_in_sea", lambda: None)  # nor any lake
     n = 129
     lon0, lat0 = 40.0, -83.0
     merc = MercatorFrame(*merc_tile_at(lon0, lat0))

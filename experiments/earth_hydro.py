@@ -700,6 +700,7 @@ def real_lakes(
     relief_at: Callable[[float, float], float] | None = None,
     *,
     inland_lake: Callable[[int], bool],
+    in_sea: np.ndarray | None = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Cut the real lakes of a padded tile into `elev` (world metres): a basin at each lake's
     real surface height. Returns (elev, lake mask, lake surface level).
@@ -716,7 +717,10 @@ def real_lakes(
     shore, whichever tile reads it, so its level and depth are the same in every tile.
 
     `inland_lake(lake)` says whether a lake at or below sea level is inland (it keeps its own
-    level, as the Dead Sea does) or a coastal lagoon (it takes the sea's)."""
+    level, as the Dead Sea does) or a coastal lagoon (it takes the sea's).
+
+    `in_sea[lake]` marks the lakes that lie in our sea (earth_bake.lakes_in_sea; None for none): they
+    are left out whole. Their water is not drawn, and their raised shores would stand as islets."""
     from PIL import Image, ImageDraw
 
     pad_n = elev.shape[0]
@@ -733,6 +737,8 @@ def real_lakes(
     for r in _hits(lakes["bbox"], bounds):
         px = frame.to_px(lakes["xy"][lakes["off"][r] : lakes["off"][r + 1]], n, margin)
         lake = int(lakes["ring_lake"][r])
+        if in_sea is not None and in_sea[lake]:
+            continue
         shore = r == 0 or lakes["ring_lake"][r - 1] != lake
         poly = [(float(x), float(y)) for x, y in px]
         if not shore:
@@ -874,7 +880,7 @@ def network_rivers(
     (carve_block): a river that runs onto a glacier ends at its edge.
     `land`: what is not sea (final_land; ground below sea level that the sea does not reach is land).
     With it no water is drawn in the sea but for a short mouth (out_at_sea). The bed is still cut
-    there, under the sea: HydroLAKES has lakes in the sea too, and one whose raised shore no river cuts
+    there, under the sea: a lake half in the sea keeps its raised shore, and one that no river cuts
     through would stand in it as a ring of land with a lake inside.
     `filled`: pixels of that sea the finished tile has as dry ground (dry_landlocked_basins). Water is
     drawn on them, but they feed no mouth beyond: only this tile knows them, and a neighbour would not
