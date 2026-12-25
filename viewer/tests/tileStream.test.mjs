@@ -155,6 +155,12 @@ test("a streamed tile's look is by its regions, asked for beside its other files
 
 test("a region file that does not come holds a tile up 1500 ms, then it has the climate's look for good", async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
+  let waiting = false; // on a busy machine the tile's files take a while to unpack, and the wait begins after
+  const timeout = globalThis.setTimeout;
+  t.mock.method(globalThis, 'setTimeout', (run, ms, ...rest) => {
+    if (ms === 1500) waiting = true;
+    return timeout(run, ms, ...rest);
+  });
   let arrive;
   const { east, look, climate } = streamWithRegions(t, () => new Promise((r) => (arrive = r)));
   let got = null;
@@ -162,7 +168,8 @@ test("a region file that does not come holds a tile up 1500 ms, then it has the 
   const settle = async () => {
     for (let i = 0; i < 100; i++) await new Promise(setImmediate);
   };
-  await settle();
+  for (let i = 0; i < 100 && !waiting; i++) await settle();
+  assert.ok(waiting);
   t.mock.timers.tick(1499);
   await settle();
   assert.equal(got, null);
