@@ -201,7 +201,7 @@ export function buildWorldProps(worldData, vScale = 1.0, opts = {}) {
     // By a low shore the ground where the tree stands, a little off the cell's middle, may be under the sea
     if (here.shoreM !== undefined) {
       ground.elevUnits = tree.baseElev;
-      if (!canGrow(ground, here.shoreM)) return;
+      if (!canGrow(ground, here.shoreM)) tree.drowned = true; // left out once the tints are drawn
     }
     trees[kind].push(tree);
   };
@@ -267,26 +267,30 @@ export function buildWorldProps(worldData, vScale = 1.0, opts = {}) {
   const treeMeshes = {};
   const blocks = density < 1 ? 1 : BLOCKS;
   const blockOf = (w) => Math.max(0, Math.min(blocks - 1, Math.floor((w / worldSpan + 0.5) * blocks)));
-  for (const [kind, items] of Object.entries(trees)) {
-    if (!items.length) {
-      delete trees[kind];
-      continue;
-    }
+  for (const [kind, grown] of Object.entries(trees)) {
+    const items = grown.filter((p) => !p.drowned);
+    if (items.length) trees[kind] = items;
+    else delete trees[kind];
     // Those of a dense look apart: the isometric view draws them as clumps
     const sizes = new Uint32Array(blocks * blocks * 2);
     const partOf = Uint8Array.from(items, (p) => (blockOf(p.wz - originZ) * blocks + blockOf(p.wx - originX)) * 2 + (p.dense ? 1 : 0));
     for (const at of partOf) sizes[at]++;
     const parts = Array.from(sizes, (n) => (n ? { items: new Array(n), tints: new Float32Array(n * 3) } : null));
     sizes.fill(0);
-    for (let k = 0; k < items.length; k++) {
-      const at = partOf[k];
+    let k = 0;
+    for (const p of grown) {
+      // A drowned tree draws its tint too: which ones drown changes as the tiles beside this one load,
+      // and no other tree may change its colour for that
+      tintOf(kind, p, rand);
+      if (p.drowned) continue;
+      const at = partOf[k++];
       const i = sizes[at]++;
-      tintOf(kind, items[k], rand);
-      parts[at].items[i] = items[k];
+      parts[at].items[i] = p;
       parts[at].tints[i * 3] = tint.r;
       parts[at].tints[i * 3 + 1] = tint.g;
       parts[at].tints[i * 3 + 2] = tint.b;
     }
+    if (!items.length) continue;
     treeMeshes[kind] = parts.filter(Boolean).map((part) => {
       const mesh = instances(kindGeometry(kind), treeMaterial(), part.tints);
       mesh.customDepthMaterial = treeDepthMaterial();

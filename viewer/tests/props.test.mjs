@@ -189,6 +189,33 @@ test('a tree of a low shore is not left standing below it; the others stand wher
   assert.deepEqual(trees(grown(LOOK.MANGROVE, low, { surfaceAt: () => -1 })), trees(grown(LOOK.MANGROVE, low)));
 });
 
+test('a tree refused for the ground drawn under it changes no other tree\'s colour', () => {
+  const n = 256;
+  const at = (x) => 0.03 * (x > 600 && x < 900 ? 0.3 : 6);
+  const low = tile({ landH: 0.2, earth: { gi: 41, gj: 33, vScale: 0.03 } });
+  // West | east. Of the last, every tree of one kind is refused
+  for (const [west, east, sunk] of [[LOOK.SAVANNA, LOOK.WETLAND, at], [LOOK.BROADLEAF, LOOK.WETLAND, at], [LOOK.CONIFER, LOOK.MANGROVE, (x) => (x > -100 ? 0 : 0.2)]]) {
+    const look = { data: Uint8Array.from({ length: n * n }, (_, i) => (i % n < n / 2 ? west : east)), n };
+    const build = (surfaceAt) => {
+      const group = buildWorldProps({ ...low, look }, 1, { surfaceAt });
+      const total = treeCount(group);
+      const colours = new Map();
+      for (const mesh of meshesOf(group)) {
+        assert.equal(mesh.count, mesh.userData.items.length);
+        mesh.userData.items.forEach((p, i) => colours.set(`${mesh.userData.kind} ${p.wx} ${p.wz}`, [...mesh.instanceColor.array.slice(i * 3, i * 3 + 3)]));
+      }
+      assert.equal(colours.size, total);
+      return { colours, rocks: places(group.userData.rocks), kinds: Object.keys(group.userData.trees), meshes: Object.keys(group.userData.treeMeshes) };
+    };
+    const [all, fewer] = [build(() => 0.2), build(sunk)];
+    assert.ok(fewer.colours.size > 0 && fewer.colours.size < all.colours.size);
+    for (const [tree, colour] of fewer.colours) assert.deepEqual(colour, all.colours.get(tree), tree);
+    assert.deepEqual(fewer.rocks, all.rocks);
+    assert.deepEqual(fewer.kinds, fewer.meshes);
+    if (east === LOOK.MANGROVE) assert.ok(all.kinds.includes('mangrove') && !fewer.kinds.includes('mangrove'));
+  }
+});
+
 test('cactus grows on a desert tile of the Americas', () => {
   const at = (gi) => {
     const t = tile();
