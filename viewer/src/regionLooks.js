@@ -23,7 +23,7 @@ const BIOME_RULES = [
   LOOK.BROADLEAF, // 4 temperate broadleaf forests
   LOOK.CONIFER, // 5 temperate conifer forests
   LOOK.CONIFER, // 6 boreal forests
-  (c) => (c.rainMm < 250 ? LOOK.DESERT : LOOK.SAVANNA), // 7 tropical grasslands and savannas
+  (c) => (c.rainMm < 150 ? LOOK.DESERT : LOOK.SAVANNA), // 7 tropical grasslands and savannas
   LOOK.PRAIRIE, // 8 temperate grasslands
   LOOK.WETLAND, // 9 flooded grasslands
   LOOK.MOUNTAIN, // 10 montane grasslands
