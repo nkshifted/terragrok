@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { RIVER_CHANNEL } from './surf.js';
 import { ICE_GLSL } from './iceShading.js';
-import { LOOK_GLSL, lookPaletteData } from './landLooks.js';
+import { LOOK_GLSL, lookPaletteData, PALETTE_CODES } from './landLooks.js';
 import { SNOW_GLSL } from './snowLine.js';
 
 let blankRock = null;
@@ -36,7 +36,7 @@ let lookPalette = null;
 /** The table of looks (lookPaletteData). Shared by all that ask for it: never dispose of it. */
 export function lookPaletteTexture() {
   if (!lookPalette) {
-    lookPalette = new THREE.DataTexture(lookPaletteData(), 16, 4, THREE.RGBAFormat, THREE.FloatType);
+    lookPalette = new THREE.DataTexture(lookPaletteData(), PALETTE_CODES, 4, THREE.RGBAFormat, THREE.FloatType);
     lookPalette.needsUpdate = true;
   }
   return lookPalette;

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import {
-  LOOK, LOOKS, LOOK_N, LOOK_GLSL, fbm3, lookByClimate, lookCodeAt, lookPaletteData, lookReader, lookShift, oneCellLook, seasonOf, tileLook, vnoise,
+  LOOK, LOOKS, LOOK_N, LOOK_GLSL, fbm3, lookByClimate, lookCodeAt, lookPaletteData, lookReader, lookShift, oneCellLook, PALETTE_CODES, seasonOf, tileLook, vnoise,
 } from '../src/landLooks.js';
 import { lookOfRegion } from '../src/regionLooks.js';
 import { vectorFunctions } from './glslToJs.mjs';
@@ -19,11 +19,16 @@ test('codes never change meaning', () => {
   assert.deepEqual(LOOK, {
     JUNGLE: 1, SAVANNA: 2, DESERT: 3, COLD_DESERT: 4, PRAIRIE: 5, MEDITERRANEAN: 6,
     BROADLEAF: 7, CONIFER: 8, RAIN_CONIFER: 9, TUNDRA: 10, MOUNTAIN: 11,
-    WETLAND: 12, MANGROVE: 13, REDWOOD: 14,
+    WETLAND: 12, MANGROVE: 13, REDWOOD: 14, GUM_FOREST: 15, GUM_WOODLAND: 16,
+    BAOBAB: 17, BAOBAB_MADAGASCAR: 18, PINE_SAVANNA: 19, PINE_MOUNTAIN: 20, CLOUD_FOREST: 21, MONSOON: 22,
   });
   assert.equal(LOOKS[0], null);
-  assert.equal(LOOKS.length, 15);
-  assert.deepEqual(LOOKS.slice(12).map((l) => l.name), ['Wetland', 'Mangrove', 'Redwood Forest']);
+  assert.equal(LOOKS.length, 23);
+  assert.deepEqual(LOOKS.slice(12).map((l) => l.name), [
+    'Wetland', 'Mangrove', 'Redwood Forest', 'Eucalypt Forest', 'Eucalypt Woodland', 'Baobab Savanna',
+    'Baobab Savanna', 'Pine Savanna', 'Mountain Pine Forest', 'Cloud Forest', 'Monsoon Forest',
+  ]);
+  assert.ok(LOOKS.length <= PALETTE_CODES);
 });
 
 test('shares add up to 1, and a look without trees keeps none', () => {
@@ -48,7 +53,16 @@ test('wetland, mangrove, redwood and the other cool rainforests have what grows 
   assert.deepEqual([wet.shoreM, mangrove.shoreM], [0.5, 0.5]);
   // Mud: dark, and as green as it is brown
   for (const hex of mangrove.ground) assert.ok(parseInt(hex.slice(1, 3), 16) < 0x48 && parseInt(hex.slice(3, 5), 16) < 0x48, hex);
-  assert.equal(lookPaletteData().length, 16 * 4 * 4);
+  assert.equal(lookPaletteData().length, PALETTE_CODES * 4 * 4);
+});
+
+test('the regional trees: many baobabs in Madagascar and few in Africa, and each in its own land', () => {
+  const share = (code, kind) => LOOKS[code].trees.find(([k]) => k === kind)?.[1] ?? 0;
+  assert.ok(share(LOOK.BAOBAB_MADAGASCAR, 'baobab') > 3 * share(LOOK.BAOBAB, 'baobab') && share(LOOK.BAOBAB, 'baobab') > 0);
+  assert.ok(LOOKS[LOOK.GUM_FOREST].keep > 3 * LOOKS[LOOK.GUM_WOODLAND].keep);
+  assert.ok(share(LOOK.PINE_SAVANNA, 'longleaf') === 1 && !LOOKS[LOOK.PINE_SAVANNA].dense);
+  assert.ok(share(LOOK.CLOUD_FOREST, 'cloudTree') && share(LOOK.CLOUD_FOREST, 'treeFern'));
+  assert.ok(share(LOOK.MONSOON, 'teak') && LOOKS[LOOK.MONSOON].plants.some(([k]) => k === 'bamboo'));
 });
 
 const TEMP = [-16, 32];
@@ -255,8 +269,8 @@ test('fbm3 is three octaves of vnoise, turned and halved', () => {
 
 test('the palette: a column a code, with the ground, the grass and their numbers', () => {
   const data = lookPaletteData();
-  assert.equal(data.length, 16 * 4 * 4);
-  const at = (code, row) => [...data.subarray((row * 16 + code) * 4, (row * 16 + code) * 4 + 4)];
+  assert.equal(data.length, PALETTE_CODES * 4 * 4);
+  const at = (code, row) => [...data.subarray((row * PALETTE_CODES + code) * 4, (row * PALETTE_CODES + code) * 4 + 4)];
   const near = (got, want) => got.forEach((v, i) => assert.ok(Math.abs(v - want[i]) < 1e-6, `${got}, not ${want}`));
   // As the shaders use them, not converted to linear
   near(at(LOOK.SAVANNA, 0), [0xa8 / 255, 0x80 / 255, 0x3f / 255, 0.85]);
@@ -264,13 +278,13 @@ test('the palette: a column a code, with the ground, the grass and their numbers
   near(at(LOOK.SAVANNA, 2), [0xa0 / 255, 0x7a / 255, 0x32 / 255, 2.4]);
   near(at(LOOK.SAVANNA, 3), [0xdc / 255, 0xb9 / 255, 0x5c / 255, 1]);
   const marks = { [LOOK.DESERT]: 1, [LOOK.WETLAND]: -1, [LOOK.MANGROVE]: -1 };
-  for (let code = 0; code < 16; code++) assert.equal(at(code, 1)[3], marks[code] ?? 0);
-  for (const code of [0, 15]) for (let row = 0; row < 4; row++) assert.deepEqual(at(code, row), [0, 0, 0, 0]);
+  for (let code = 0; code < PALETTE_CODES; code++) assert.equal(at(code, 1)[3], marks[code] ?? 0);
+  for (const code of [0, LOOKS.length, PALETTE_CODES - 1]) for (let row = 0; row < 4; row++) assert.deepEqual(at(code, row), [0, 0, 0, 0]);
 });
 
 test('the shaders read the cell that lookCodeAt does, from a texture whose rows run from the south', () => {
   const n = 4;
-  const layer = { data: Uint8Array.from({ length: n * n }, (_, i) => i % 15), n };
+  const layer = { data: Uint8Array.from({ length: n * n }, (_, i) => i % LOOKS.length), n };
   const glsl = vectorFunctions(LOOK_GLSL, ['lookNoise', 'lookShift', 'lookCell', 'lookCodeOf', 'lookUv'], {
     vnoise: ([x, y]) => vnoise(x, y),
     uLook: null,

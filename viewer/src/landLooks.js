@@ -190,13 +190,110 @@ export const LOOKS = [
     grassHeight: 0.8,
     grassShare: 0.4,
   },
+  {
+    name: 'Eucalypt Forest',
+    dense: true,
+    trees: [['eucalyptus', 1]],
+    keep: 0.7,
+    plants: [['fern', 0.6], ['shrub', 0.4]],
+    ground: ['#5a5f38', '#6f6a42'],
+    own: 0.85,
+    grass: ['#59683a', '#a3a566'],
+    grassHeight: 0.8,
+    grassShare: 0.5,
+  },
+  {
+    name: 'Eucalypt Woodland',
+    dense: false,
+    trees: [['eucalyptus', 0.9], ['scrub', 0.1]],
+    keep: 0.16,
+    plants: [['scrub', 1]],
+    ground: ['#a5693f', '#a98450'],
+    own: 0.85,
+    grass: ['#97803e', '#d9c07a'],
+    grassHeight: 1.4,
+    grassShare: 0.8,
+  },
+  {
+    name: 'Baobab Savanna',
+    dense: false,
+    trees: [['baobab', 0.12], ['acacia', 0.78], ['scrub', 0.1]],
+    keep: 0.1,
+    plants: [['scrub', 1]],
+    ground: ['#a5773d', '#a85f38'],
+    own: 0.85,
+    grass: ['#9c7a34', '#d8b75e'],
+    grassHeight: 1.8,
+    grassShare: 0.9,
+  },
+  {
+    name: 'Baobab Savanna',
+    dense: false,
+    trees: [['baobab', 0.45], ['acacia', 0.45], ['scrub', 0.1]],
+    keep: 0.1,
+    plants: [['scrub', 1]],
+    ground: ['#a5773d', '#a85f38'],
+    own: 0.85,
+    grass: ['#9c7a34', '#d8b75e'],
+    grassHeight: 1.8,
+    grassShare: 0.9,
+  },
+  {
+    name: 'Pine Savanna',
+    dense: false,
+    trees: [['longleaf', 1]],
+    keep: 0.22,
+    plants: [['fern', 0.5], ['scrub', 0.5]],
+    ground: ['#7d8245', '#94894f'],
+    own: 0.85,
+    grass: ['#6f8f3c', '#c5c46c'],
+    grassHeight: 1.5,
+    grassShare: 1,
+  },
+  {
+    name: 'Mountain Pine Forest',
+    dense: true,
+    trees: [['longleaf', 0.7], ['broadleaf', 0.3]],
+    keep: 0.6,
+    plants: [['shrub', 0.5], ['fern', 0.5]],
+    ground: ['#6b6a3f', '#7f7448'],
+    own: 0.85,
+    grass: ['#66763a', '#b0a860'],
+    grassHeight: 0.8,
+    grassShare: 0.6,
+  },
+  {
+    name: 'Cloud Forest',
+    dense: true,
+    trees: [['cloudTree', 0.75], ['treeFern', 0.25]],
+    keep: 0.95,
+    plants: [['fern', 0.7], ['bigLeaf', 0.3]],
+    ground: ['#273f22', '#3b5230'],
+    own: 0.95,
+    grass: ['#2c4d26', '#648a42'],
+    grassHeight: 0.8,
+    grassShare: 0.4,
+  },
+  {
+    name: 'Monsoon Forest',
+    dense: true,
+    trees: [['teak', 0.9], ['palm', 0.1]],
+    keep: 0.7,
+    plants: [['bamboo', 0.6], ['scrub', 0.4]],
+    ground: ['#8a6f3f', '#9a8049'],
+    own: 0.85,
+    grass: ['#8a7a3a', '#c9b468'],
+    grassHeight: 0.9,
+    grassShare: 0.6,
+  },
 ];
 
-const PALETTE_CODES = 16;
+/** The columns of the shaders' table: more than there are codes. */
+export const PALETTE_CODES = 32;
 const PALETTE_ROWS = 4;
 
 /**
- * The table for the shaders: RGBA floats, a column for each of 16 codes and 4 rows: ground 1 and own;
+ * The table for the shaders: RGBA floats, a column for each of PALETTE_CODES codes and 4 rows: ground 1 and own;
  * ground 2 and 1 for desert, -1 for a look with a low shore (shoreM), else 0; the grass's base and its
  * height; its tip and its share. Colours are the hex channels / 255, as the shaders use them: not
  * converted to linear.

@@ -19,12 +19,19 @@ const TABLE = {
   giant: [32, 90, true],
   mangrove: [5, 92, true],
   fir: [16, 90, true],
+  eucalyptus: [15, 92, true],
+  baobab: [14, 150, true],
+  longleaf: [14, 92, true],
+  cloudTree: [7, 92, true],
+  treeFern: [4.8, 60, true],
+  teak: [11, 92, true],
   cactus: [4.5, 70, true],
   scrub: [1, 40, false],
   shrub: [0.6, 40, false],
   fern: [0.8, 40, false],
   bigLeaf: [1.6, 40, false],
   reed: [1.6, 40, false],
+  bamboo: [2.6, 40, false],
   stone: [0.5, 40, false],
 };
 
@@ -79,6 +86,14 @@ test('a mangrove is as wide as it is high and stands on roots; a fir is narrower
     return c.array.reduce((sum, v) => sum + v, 0) / c.count;
   };
   assert.ok(light('fir') < 0.6 * light('spruce'));
+});
+
+test('a baobab is all trunk; a longleaf pine and a gum are bare for half their height', () => {
+  assert.ok(KINDS.baobab.trunk > 1.5 * KINDS.giant.trunk);
+  for (const kind of ['longleaf', 'eucalyptus']) {
+    const p = kindGeometry(kind).attributes.position;
+    for (let i = 0; i < p.count; i++) if (p.getY(i) < KINDS[kind].height / 2) assert.ok(Math.hypot(p.getX(i), p.getZ(i)) < 1, kind);
+  }
 });
 
 /** How many separate trees a shape holds: its unjoined parts that go below the ground. */

@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
 import { createGrassField } from '../src/grass.js';
-import { LOOK, LOOKS, LOOK_GLSL, lookPaletteData } from '../src/landLooks.js';
+import { LOOK, LOOKS, LOOK_GLSL, lookPaletteData, PALETTE_CODES } from '../src/landLooks.js';
 import { SNOW_GLSL } from '../src/snowLine.js';
 import { iceFunctions, vectorFunctions } from './glslToJs.mjs';
 
@@ -43,7 +43,7 @@ function blade({
       rock: [0, rock, 0, 0],
     })[texture],
     texelFetch: (texture, [x, y]) =>
-      texture === 'look' ? [code / 255, 0, 0, 1] : [...palette.subarray((y * 16 + x) * 4, (y * 16 + x) * 4 + 4)],
+      texture === 'look' ? [code / 255, 0, 0, 1] : [...palette.subarray((y * PALETTE_CODES + x) * 4, (y * PALETTE_CODES + x) * 4 + 4)],
     textureSize: () => [256, 256],
     lookUv: (uv) => uv,
     hash21: () => hash,

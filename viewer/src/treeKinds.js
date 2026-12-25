@@ -19,12 +19,19 @@ export const KINDS = {
   giant: { height: 32, reach: 4.4, trunk: 1.35, tall: true },
   mangrove: { height: 5, reach: 2.5, trunk: 1.25, tall: true }, // its trunk is its ring of roots
   fir: { height: 16, reach: 2.15, trunk: 0.38, tall: true },
+  eucalyptus: { height: 15, reach: 4, trunk: 0.42, tall: true },
+  baobab: { height: 14, reach: 5.4, trunk: 2.2, tall: true },
+  longleaf: { height: 14, reach: 2.7, trunk: 0.33, tall: true },
+  cloudTree: { height: 7, reach: 3.3, trunk: 0.5, tall: true },
+  treeFern: { height: 4.8, reach: 2.6, trunk: 0.26, tall: true },
+  teak: { height: 11, reach: 3, trunk: 0.42, tall: true },
   cactus: { height: 4.5, reach: 1.4, trunk: 0.42, tall: true },
   scrub: { height: 1, reach: 0.7, tall: false },
   shrub: { height: 0.6, reach: 0.9, tall: false },
   fern: { height: 0.8, reach: 1.1, tall: false },
   bigLeaf: { height: 1.6, reach: 1.6, tall: false },
   reed: { height: 1.6, reach: 0.6, tall: false },
+  bamboo: { height: 2.6, reach: 1.3, tall: false },
   stone: { height: 0.5, reach: 0.8, tall: false },
 };
 
@@ -153,6 +160,12 @@ const SPRUCE = ['#28523d', '#386a4a'];
 const FIR = ['#152c20', '#24452f'];
 const MANGROVE = ['#27431f', '#33582a', '#557a38'];
 const ROOT = '#5b4a3a';
+const GUM = ['#64775a', '#a2ae86']; // below, above
+const GUM_BARK = '#cdc3b0';
+const LONGLEAF = ['#3f6a35', '#4d7d3c', '#6f9a4c'];
+const CLOUD = ['#2f4a2a', '#3c5c30', '#6a7f45'];
+const MOSS = '#4f5a34';
+const TEAK = ['#5c6e2e', '#97a04c'];
 const GIANT = ['#2d5a38', '#47804e'];
 const whorl = (y, r, h, sides, [low, top], opts) => loft([[y + h * 0.06, 0, low], [y, r, low], [y + h, 0, top]], sides, { wobble: 0.18, ...opts });
 
@@ -268,6 +281,70 @@ const shapes = {
       whorl(12.9, 0.55, 3.1, 6, FIR, { seed: 6 }),
     ];
   },
+  eucalyptus() {
+    return [
+      loft([[0, 0.5, '#8f8371'], [1.4, 0.34, GUM_BARK], [7.4, 0.24, '#ddd5c5', 0.35]], 4),
+      branch([0.3, 7, 0], [-1.7, 12, 0.5], 0.2, 0.1, 3, GUM_BARK),
+      branch([0.3, 7, 0], [1.6, 11, -0.8], 0.2, 0.1, 3, GUM_BARK),
+      ball(2.1, 0.85, GUM, { x: -1.4, y: 13.2, z: 0.4, seed: 1 }),
+      ball(1.8, 0.8, GUM, { x: 1.8, y: 11.6, z: -0.8, seed: 4 }),
+      ball(1.3, 0.8, GUM, { x: 0.4, y: 10, z: 1.4, seed: 7 }),
+    ];
+  },
+  baobab() {
+    // A bottle of a trunk, bare to its top, and a few short arms with small crowns
+    const wood = '#8d7565';
+    const green = ['#5b6f35', '#6c8040', '#8b9a50'];
+    const arms = [[3.4, 12.2, 0.6, 1.9], [-0.7, 12.7, 3.1, 1.8], [-3.3, 12, -0.7, 2], [0.9, 12.9, -2.9, 1.8]];
+    return [
+      loft([[0, 2.6, '#75604f'], [3.2, 2.15, wood], [8.6, 1.45, '#9c8473'], [10, 0, '#9c8473']], 8, { wobble: 0.05 }),
+      ...arms.flatMap(([x, y, z, r], i) => [
+        branch([x * 0.2, 8.8, z * 0.2], [x, y + 0.1, z], 0.5, 0.16, 3, wood),
+        dome(r, 1.1, 0.3, 5, green, { x, y, z, seed: i * 3 }),
+      ]),
+    ];
+  },
+  longleaf() {
+    // Bare for more than half its height, then needles in tufts at the ends of short branches
+    const tufts = [[1.3, 8.6, 0.4, 1.3], [-1.2, 10, 0.5, 1.4], [0.5, 11.2, -1, 1.35], [0.1, 12.4, 0.2, 1.4]];
+    return [
+      loft([[0, 0.4, '#6b4a35'], [12.4, 0.16, '#96694a']], 5),
+      ...tufts.map(([x, y, z, r], i) => dome(r, i === 3 ? 1.6 : 1.1, 0.4, 5, LONGLEAF, { x, y, z, seed: i * 2 })),
+    ];
+  },
+  cloudTree() {
+    // Crooked, mossy from root to branch
+    return [
+      loft([[0, 0.6, MOSS], [1.5, 0.36, '#5a5238', 0.35], [3, 0.3, MOSS, -0.2, 0.25], [4.6, 0.2, '#5a5238', 0.3]], 4),
+      branch([-0.1, 2.9, 0.2], [-1.6, 4.2, 0.8], 0.18, 0.1, 3, MOSS),
+      dome(2.1, 2.1, 0.6, 6, CLOUD, { x: 0.5, y: 4.8, z: -0.2, seed: 1 }),
+      dome(1.4, 1.2, 0.5, 5, CLOUD, { x: -1.7, y: 4.2, z: 0.8, seed: 4 }),
+    ];
+  },
+  treeFern() {
+    return [
+      loft([[0, 0.3, '#3f3226'], [3.9, 0.17, '#54432f', 0.2]], 4),
+      leaves(8, { x: 0.2, y: 3.85, length: 2.2, width: 0.8, rise: 0.9, drop: 1.1, seed: 0.2 }, ['#3d6f2c', '#79a848']),
+    ];
+  },
+  teak() {
+    return [
+      loft([[0, 0.5, '#8c8070'], [1.3, 0.32, '#a19481'], [7, 0.2, '#a19481', 0.15]], 4),
+      ball(2.3, 1.05, TEAK, { x: 0.2, y: 8.6, seed: 1 }),
+      ball(1.7, 0.95, TEAK, { x: -1.2, y: 6.6, z: 0.8, seed: 4 }),
+      ball(1.5, 0.95, TEAK, { x: 1.3, y: 6.1, z: -0.7, seed: 6 }),
+    ];
+  },
+  bamboo() {
+    // Canes leaning out of one root, and leaves among them
+    const canes = Array.from({ length: 8 }, (_, i) => {
+      const a = i * 2.4;
+      const out = i ? 0.45 + 0.7 * noise(i) : 0.1;
+      const [x, z] = [Math.cos(a) * out, Math.sin(a) * out];
+      return loft([[-0.05, 0.09, '#6f8038', x * 0.3, z * 0.3], [i ? 1.8 + 0.6 * noise(i + 9) : 2.6, 0, i % 3 ? '#8fa84a' : '#b3ad5a', x, z]], 3, { seed: i });
+    });
+    return [...canes, leaves(4, { y: 1.3, length: 1.2, width: 0.45, rise: 0.6, drop: 0.7, under: false, seed: 0.6 }, ['#58792f', '#8ba545'])];
+  },
   cactus() {
     const green = '#55804a';
     const pale = '#6f9a5c';
@@ -373,6 +450,31 @@ const clumpShapes = {
     clump(4, 4, (x, z, size, seed) => [
       loft([[FOOT, 1.3 * size, ROOT], [2.4 * size, 0.3, ROOT]], 3, { x, z }),
       dome(2.4 * size, 1.9, 0.6, 5, MANGROVE, { x, y: 3.05 * size, z, seed }),
+    ]),
+  eucalyptus: () =>
+    clump(4, 6, (x, z, size, seed) => [
+      loft([[FOOT, 0.45, GUM_BARK], [12 * size, 0.2, GUM_BARK]], 3, { x, z }),
+      ball(2.5 * size, 0.9, GUM, { x, y: 12.6 * size, z, seed }),
+    ]),
+  longleaf: () =>
+    clump(4, 5, (x, z, size, seed) => [
+      loft([[FOOT, 0.35, '#6b4a35'], [11 * size, 0.2, '#96694a']], 3, { x, z }),
+      dome(1.9 * size, 3.4, 0.6, 5, LONGLEAF, { x, y: 10.4 * size, z, seed }),
+    ]),
+  cloudTree: () =>
+    clump(4, 4, (x, z, size, seed) => [
+      loft([[FOOT, 0.5, MOSS], [4.6 * size, 0.25, MOSS]], 3, { x, z }),
+      dome(2.5 * size, 2.2, 0.7, 5, CLOUD, { x, y: 4.6 * size, z, seed }),
+    ]),
+  treeFern: () =>
+    clump(3, 3.6, (x, z, size, seed) => [
+      loft([[FOOT, 0.28, '#3f3226'], [3.9 * size, 0.18, '#54432f']], 3, { x, z }),
+      leaves(7, { x, y: 3.85 * size, z, length: 2.2, width: 0.9, rise: 0.9, drop: 1.1, seed, under: false }, ['#3d6f2c', '#79a848']),
+    ]),
+  teak: () =>
+    clump(4, 5, (x, z, size, seed) => [
+      loft([[FOOT, 0.42, '#8c8070'], [7 * size, 0.25, '#a19481']], 3, { x, z }),
+      ball(2.6 * size, 1.1, TEAK, { x, y: 8 * size, z, seed }),
     ]),
   fir: () =>
     clump(4, 3.6, (x, z, size, seed) => [

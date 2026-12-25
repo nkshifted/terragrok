@@ -3,7 +3,7 @@ import { test } from 'node:test';
 
 import { createGrassField } from '../src/grass.js';
 import { ICE_GLSL, iceCoverFromAlpha } from '../src/iceShading.js';
-import { LOOK, LOOKS, LOOK_GLSL, lookPaletteData } from '../src/landLooks.js';
+import { LOOK, LOOKS, LOOK_GLSL, lookPaletteData, PALETTE_CODES } from '../src/landLooks.js';
 import { isColdRock, SNOW_GLSL } from '../src/snowLine.js';
 import { createTerrainMaterial, createWaterMaterial, lookPaletteTexture, oneCellIceTexture, oneCellLookTexture } from '../src/terrainShader.js';
 import { iceFunctions, runnable, vectorFunctions } from './glslToJs.mjs';
@@ -348,7 +348,7 @@ test('ground and grass have no look until they are given one, and one palette', 
     assert.equal(uniforms.uSeasonFixed.value, -1);
   }
   const { image } = lookPaletteTexture();
-  assert.deepEqual([image.width, image.height, image.data], [16, 4, lookPaletteData()]);
+  assert.deepEqual([image.width, image.height, image.data], [PALETTE_CODES, 4, lookPaletteData()]);
   assert.equal(oneCellLookTexture(5), oneCellLookTexture(5));
   assert.deepEqual([...oneCellLookTexture(5).image.data], [5]);
 });
@@ -365,7 +365,7 @@ function blendOf(codes, at, mottle = 0.25) {
     texelFetch(texture, [x, y]) {
       if (texture === 'look') return [codes[y * 2 + x] / 255, 0, 0, 1];
       reads++;
-      return [...palette.subarray((y * 16 + x) * 4, (y * 16 + x) * 4 + 4)];
+      return [...palette.subarray((y * PALETTE_CODES + x) * 4, (y * PALETTE_CODES + x) * 4 + 4)];
     },
   };
   const names = ['lookCell', 'lookCodeOf', 'addLook', 'blendLooks'];
@@ -462,7 +462,7 @@ return vec4(inland, desertMask, lookGround);\n}`;
   const given = {
     elev: m / uMetresPerUnit, uMetresPerUnit, uHasClimate: 1, uStyleMode: 0, vUv: [0.4, 0.6], vWorldPos: [0, 0, 0], midNoise: 0.25,
     lookUv: (uv) => uv, uLook: 'look', uLookPalette: 'palette', textureSize: () => [2, 2],
-    texelFetch: (texture, [x, y]) => (texture === 'look' ? [code / 255, 0, 0, 1] : [...palette.subarray((y * 16 + x) * 4, (y * 16 + x) * 4 + 4)]),
+    texelFetch: (texture, [x, y]) => (texture === 'look' ? [code / 255, 0, 0, 1] : [...palette.subarray((y * PALETTE_CODES + x) * 4, (y * PALETTE_CODES + x) * 4 + 4)]),
   };
   const names = ['lowShoreShare', 'lookCell', 'lookCodeOf', 'addLook', 'blendLooks', 'ground'];
   const [inland, desertMask, ...look] = vectorFunctions(LOOK_GLSL + lines + glsl, names, given).ground();

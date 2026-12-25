@@ -43,7 +43,7 @@ test('the tree line beats the region', () => {
 test('each biome has its look', () => {
   const warm = climate(24, 1500, 0.2);
   const want = [
-    LOOK.JUNGLE, LOOK.BROADLEAF, LOOK.BROADLEAF, LOOK.BROADLEAF, LOOK.CONIFER, LOOK.CONIFER, LOOK.SAVANNA,
+    LOOK.JUNGLE, LOOK.BROADLEAF, LOOK.PINE_MOUNTAIN, LOOK.BROADLEAF, LOOK.CONIFER, LOOK.CONIFER, LOOK.SAVANNA,
     LOOK.PRAIRIE, LOOK.WETLAND, LOOK.MOUNTAIN, LOOK.TUNDRA, LOOK.MEDITERRANEAN, LOOK.DESERT, LOOK.MANGROVE,
   ];
   want.forEach((look, i) => assert.equal(lookOfRegion(PLAIN, i + 1, warm), look, `biome ${i + 1}`));
@@ -82,15 +82,22 @@ test('regions that their biome gets wrong', () => {
   for (const [name, code, biome, c, look] of [
     ['Iceland', 712, 6, climate(4, 1300, 0.31), LOOK.TUNDRA],
     ['Etosha Pan', 71, 9, climate(23, 381, 0.21), LOOK.DESERT],
-    ['Southeast US conifer savannas', 400, 8, climate(18, 1376, 0.44), LOOK.BROADLEAF],
+    ['Southeast US conifer savannas', 400, 8, climate(18, 1376, 0.44), LOOK.PINE_SAVANNA],
     ['Uruguayan savanna', 575, 7, climate(18, 1391, 0.28), LOOK.PRAIRIE],
     ['Mitchell Grass Downs', 188, 7, climate(25, 400, 0.27), LOOK.PRAIRIE],
     ['Southeast US mixed woodlands and savannas', 401, 8, climate(18, 1300, 0.4), LOOK.BROADLEAF],
     ['Highveld', 82, 10, climate(16, 642, 0.29), LOOK.PRAIRIE],
     ['Kalahari', 98, 13, climate(21, 360, 0.31), LOOK.SAVANNA],
     ['Godavari-Krishna mangroves', 317, 13, climate(28, 1256, 0.16), LOOK.MANGROVE],
-    ['Upper Gangetic Plains, dry', 288, 1, climate(25, 981, 0.41), LOOK.SAVANNA],
-    ['East Deccan', 229, 1, climate(26, 1468, 0.25), LOOK.BROADLEAF],
+    ['Upper Gangetic Plains', 288, 1, climate(25, 800, 0.41), LOOK.MONSOON],
+    ['Upper Gangetic Plains, dry', 288, 1, climate(25, 799, 0.41), LOOK.SAVANNA],
+    ['East Deccan', 229, 1, climate(26, 1468, 0.25), LOOK.MONSOON],
+    ['Eastern Cordillera Real, high', 461, 1, climate(17.9, 1800, 0.02), LOOK.CLOUD_FOREST],
+    ['Eastern Cordillera Real, low', 461, 1, climate(18, 1800, 0.02), LOOK.JUNGLE],
+    ['Madagascar succulent woodlands', 101, 13, climate(25, 750, 0.15), LOOK.BAOBAB_MADAGASCAR],
+    ['Southeast Australia temperate forests', 177, 4, climate(12, 950, 0.25), LOOK.GUM_FOREST],
+    ['Queensland tropical rain forests', 151, 1, climate(23, 1700, 0.15), LOOK.JUNGLE],
+    ['Eastern Australia mulga', 192, 8, climate(20, 400, 0.35), LOOK.SAVANNA],
     ['Norwegian fjords', 781, 11, climate(4.3, 1743, 0.45), LOOK.CONIFER],
   ]) assert.equal(lookOfRegion(code, biome, c), look, name);
 });

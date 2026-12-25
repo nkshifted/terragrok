@@ -19,6 +19,14 @@ export const LOOK = {
   WETLAND: 12,
   MANGROVE: 13,
   REDWOOD: 14,
+  GUM_FOREST: 15,
+  GUM_WOODLAND: 16,
+  BAOBAB: 17,
+  BAOBAB_MADAGASCAR: 18,
+  PINE_SAVANNA: 19,
+  PINE_MOUNTAIN: 20,
+  CLOUD_FOREST: 21,
+  MONSOON: 22,
 };
 
 /** The look of a climate: yearly mean, yearly rain, season strength 0..1, latitude's size. */

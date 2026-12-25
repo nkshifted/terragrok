@@ -5,7 +5,7 @@ export const BODY = 0.6;
 const SLIM = 0.1; // half their width where they squeeze between two trunks
 /** A step looks at the trunks this near: more than the longest step, off a diving glider in a slow
  *  frame, and the thickest trunk with a body beside it. */
-export const TRUNK_REACH = 10;
+export const TRUNK_REACH = 11;
 
 const STRIDE = 0.2; // a longer step is taken in parts, so as not to pass through a thin trunk
 
