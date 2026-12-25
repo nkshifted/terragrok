@@ -193,11 +193,12 @@ would break the shared edge samples.
 
 ## The explorer's land looks
 
-- A tile's look layer holds one code a cell (`LOOK` in `viewer/src/landLooks.js`). A code never
+- A tile's look layer holds one code a cell (`LOOK` in `viewer/src/climateLooks.js`). A code never
   changes meaning, and 0 is "not mapped".
-- Only `landLooks.js` reads the climate rules that choose a look. Everything else (trees, ground,
-  grass, names) reads the layer.
-- `landLooks.js`, `snowLine.js`, `treeRules.js`, `trunks.js` and `closeTreeCells.js` stay free of three.js.
+- `tileLook` in `landLooks.js` makes the layer: by region (`regionLooks.js`, where a region is retuned),
+  or by climate (`climateLooks.js`) where there is none. Everything else (trees, ground, grass, names)
+  reads the layer.
+- `landLooks.js`, `climateLooks.js`, `regionLooks.js`, `snowLine.js`, `treeRules.js`, `trunks.js` and `closeTreeCells.js` stay free of three.js.
 - Tune a look's colours, densities and kinds in the `LOOKS` table in `landLooks.js`; the shaders get
   their palette from it (`lookPaletteData`). Tree shapes are in `treeKinds.js`; a tree's
   `trunk` there is what stops the explorer. How far the close trees reach is in `closeTreeCells.js`.

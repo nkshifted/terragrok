@@ -3,7 +3,7 @@
 // more has a file. Whatever goes wrong, there are no regions and the climate chooses the looks.
 import { earthTileFor, frameOf } from './earthFrame.js';
 import { closeupLatLon, EARTH_WORLD_SPAN } from './earthGrid.js';
-import { LOOK_N } from './landLooks.js';
+import { LOOK_N, vnoise } from './landLooks.js';
 import { decodePlanes, gunzip } from './tilePack.js';
 import { WORLDS_BASE, worldsUrl } from './worldsUrl.js';
 
@@ -38,16 +38,32 @@ const orNull = (promise, what) =>
     return null;
   });
 
+const MAP_CELL_KM = 40075 / 80 / N; // a map tile's cell, at the equator
+const WANDER = 2; // map cells, at most
+
+/**
+ * Where to read the region of (x, z) of a close-up: up to two map cells off. One map cell covers many of a
+ * close-up's, and without this the borders between regions would be stairs.
+ */
+export function closeupWander({ lat, km }) {
+  const cell = (MAP_CELL_KM * Math.cos((lat * Math.PI) / 180) * EARTH_WORLD_SPAN) / km;
+  return (x, z) => {
+    const noise = (o) => 2 * (0.65 * vnoise(x / cell / 2.5 + o, z / cell / 2.5 + o) + 0.35 * vnoise((x / cell) * 1.1 + o, (z / cell) * 1.1 + o)) - 1;
+    return [x + WANDER * cell * noise(200.3), z + WANDER * cell * noise(271.9)];
+  };
+}
+
 /** Which tile each cell of a close-up is on, and which of the tile's cells: {ids, tileOf, cellOf}. */
 function closeupCells({ latDeg, lonDeg, km }) {
   const place = { lat: latDeg, lon: lonDeg, km };
   const middle = (i) => ((i + 0.5) / N - 0.5) * EARTH_WORLD_SPAN;
+  const wander = closeupWander(place);
   const cell = (w) => Math.max(0, Math.min(N - 1, Math.floor((w / EARTH_WORLD_SPAN + 0.5) * N)));
   const tiles = new Map(); // by id: {at: its place in ids, frame}
   const tileOf = new Uint8Array(N * N);
   const cellOf = new Uint16Array(N * N);
   for (let i = 0; i < N * N; i++) {
-    const { lat, lon } = closeupLatLon(place, middle(i % N), middle(Math.floor(i / N)));
+    const { lat, lon } = closeupLatLon(place, ...wander(middle(i % N), middle(Math.floor(i / N))));
     const t = earthTileFor(lat, lon);
     let tile = tiles.get(t.id);
     if (!tile) {

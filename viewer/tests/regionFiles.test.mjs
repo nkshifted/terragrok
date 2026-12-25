@@ -6,7 +6,7 @@ import { gzipSync } from 'node:zlib';
 import { frameOf } from '../src/earthFrame.js';
 import { closeupLatLon, EARTH_WORLD_SPAN } from '../src/earthGrid.js';
 import { LOOK_N, tileLook } from '../src/landLooks.js';
-import { createRegions, inTime, REGIONS_WAIT_MS } from '../src/regionFiles.js';
+import { closeupWander, createRegions, inTime, REGIONS_WAIT_MS } from '../src/regionFiles.js';
 
 const N = LOOK_N;
 const BIOMES = [0, 11, 1, 2, 3, 4, 5, 6];
@@ -110,10 +110,12 @@ test('a world that is not of the Earth asks for nothing', async () => {
   assert.deepEqual(regions.asked, []);
 });
 
-/** The middle of each of a close-up's cells, as {i, lat, lon}. */
+/** Where each of a close-up's cells is read, as {i, lat, lon}. */
 function cellsOf({ closeup: { latDeg, lonDeg, km } }) {
   const middle = (i) => ((i + 0.5) / N - 0.5) * EARTH_WORLD_SPAN;
-  return Array.from({ length: N * N }, (_, i) => ({ i, ...closeupLatLon({ lat: latDeg, lon: lonDeg, km }, middle(i % N), middle(Math.floor(i / N))) }));
+  const place = { lat: latDeg, lon: lonDeg, km };
+  const wander = closeupWander(place);
+  return Array.from({ length: N * N }, (_, i) => ({ i, ...closeupLatLon(place, ...wander(middle(i % N), middle(Math.floor(i / N)))) }));
 }
 /** Where a place is in a tile, as [row, column] in cells, by the tile's frame. */
 function cellIn(meta, { lat, lon }) {
@@ -142,6 +144,29 @@ test("a close-up's cells each read the tile they are on, across four tiles", asy
   }
   assert.equal(seen.size, 4);
   assert.deepEqual(regions.asked.toSorted(), ['earth_x40_y28.u8z', 'earth_x40_y29.u8z', 'index.json']);
+});
+
+test("a region's border in a close-up is no staircase, and stays within two map cells of its place", async () => {
+  // A slanting border: a step of one map cell is 20 of the close-up's
+  const regions = served({ earth_x40_y28: [2, 3] }, { 'earth_x40_y28.u8z': regionFile((r, c) => (c > 128 + (r - 128) / 3 ? 1 : 0)) });
+  const near = closeup(45.8, 2.25, 27);
+  const { codes } = await regions.forCloseup(near);
+  assert.equal(new Set(codes).size, 2);
+  let longest = 0;
+  for (let c = 1; c < N; c++) {
+    for (let r = 0, run = 0; r < N; r++) {
+      run = codes[r * N + c] !== codes[r * N + c - 1] ? run + 1 : 0;
+      longest = Math.max(longest, run);
+    }
+  }
+  assert.ok(longest > 0 && longest < 20, `${longest} cells in a straight line`);
+  const cell = ((40075 / 80 / N) * Math.cos((45.8 * Math.PI) / 180) * EARTH_WORLD_SPAN) / 27;
+  const wander = closeupWander({ lat: 45.8, km: 27 });
+  for (let i = 0; i < 2000; i++) {
+    const [x, z] = [i * 2.4 - 2400, 2400 - i * 1.7];
+    const [to, down] = wander(x, z);
+    assert.ok(Math.abs(to - x) <= 2 * cell && Math.abs(down - z) <= 2 * cell);
+  }
 });
 
 test('a close-up across 180 degrees reads the tiles on both sides', async () => {
@@ -180,8 +205,9 @@ test('a close-up near a pole reads the polar map past 83 degrees, and Mercator b
 test('a close-up with one tile broken keeps the rest, and one with none has no regions', async (t) => {
   warnings(t);
   const regions = served({ earth_x40_y28: [2, 3], earth_x41_y28: [4] }, { 'earth_x40_y28.u8z': HTML });
-  const { codes } = await regions.forCloseup(closeup(46, 4.5, 60));
-  for (let i = 0; i < codes.length; i++) assert.equal(codes[i], i % N < N / 2 ? 0 : 4);
+  const near = closeup(46, 4.5, 60);
+  const { codes } = await regions.forCloseup(near);
+  for (const { i, lon } of cellsOf(near)) assert.equal(codes[i], lon < 4.5 ? 0 : 4);
   assert.equal(await regions.forCloseup(closeup(0, -150, 60)), null);
 });
 

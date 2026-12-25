@@ -1,6 +1,6 @@
 # Natural regions choose the looks: design
 
-Bead terragrok-8pg. Status: waiting for approval. Step 2 of [the land looks](2026-12-23-land-looks-design.md);
+Bead terragrok-8pg. Status: approved 2026-12-25, built. Step 2 of [the land looks](2026-12-23-land-looks-design.md);
 it replaces that document's "Step 2".
 
 ## Why
