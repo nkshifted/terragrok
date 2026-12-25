@@ -7,6 +7,7 @@ import { iceSummerC } from './iceShading.js';
 
 const ROCK_AND_ICE = 1;
 const TREE_LINE_C = 10; // the warmest month
+const TROPIC = 23.5; // degrees: a cool moist forest nearer the equator is on a mountain, in cloud
 
 // A rule is a look, or a function (climate, biome) that gives one
 const ruled = (of, climate, biome) => (typeof of === 'function' ? of(climate, biome) : of);
@@ -20,7 +21,7 @@ const monsoon = (c) => (c.rainMm >= 800 ? LOOK.MONSOON : LOOK.SAVANNA);
 
 const BIOME_RULES = [
   byClimate,
-  (c) => (c.tempC < 18 ? LOOK.BROADLEAF : LOOK.JUNGLE), // 1 tropical moist forests
+  (c) => (c.tempC < 18 && c.absLat > TROPIC ? LOOK.BROADLEAF : cloudForest(c)), // 1 tropical moist forests
   tropicalDry, // 2 tropical dry forests
   LOOK.PINE_MOUNTAIN, // 3 tropical conifer forests
   LOOK.BROADLEAF, // 4 temperate broadleaf forests

@@ -55,6 +55,8 @@ test('where a biome turns with the climate', () => {
   const at = (biome, ...c) => lookOfRegion(PLAIN, biome, climate(...c));
   assert.equal(at(1, 18, 1800, 0.1), LOOK.JUNGLE);
   assert.equal(at(1, 17.9, 1800, 0.1), LOOK.BROADLEAF);
+  assert.equal(at(1, 17.9, 1800, 0.1, 23), LOOK.CLOUD_FOREST); // a mountain of the tropics
+  assert.equal(at(1, 18, 1800, 0.1, 23), LOOK.JUNGLE);
   assert.equal(at(2, 25, 1100, 0.1), LOOK.BROADLEAF);
   assert.equal(at(2, 25, 1099, 0.1), LOOK.SAVANNA);
   assert.equal(at(7, 28, 150, 0.27), LOOK.SAVANNA);

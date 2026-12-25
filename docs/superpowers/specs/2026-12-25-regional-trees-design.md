@@ -23,7 +23,8 @@ all woods the same round trees. A gum tree, a baobab or a longleaf pine tells yo
 New trees: eucalyptus, baobab, longleaf pine, cloud tree, tree fern, teak; bamboo is a low plant. All are
 made in code, as the others are.
 
-- Cloud forest has only the cool upper slopes, under 18 °C; the warm lower ones stay jungle. No mist.
+- Cloud forest has only the cool upper slopes, under 18 °C; the warm lower ones stay jungle. So has any
+  moist forest of the tropics that is as cool, whatever its region, or temperate woods would stand beside it. No mist.
 - Monsoon forest turns to thorn savanna under 800 mm of rain a year.
 - Madagascar's baobabs have a code of their own under the same name, because a look has one list of trees.
 - Australia's deserts, mulga, Mitchell grass and Queensland rainforest stay as they are.
