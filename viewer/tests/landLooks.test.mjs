@@ -1,25 +1,29 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import {
   LOOK, LOOKS, LOOK_N, LOOK_GLSL, fbm3, lookByClimate, lookCodeAt, lookPaletteData, lookReader, lookShift, oneCellLook, seasonOf, tileLook, vnoise,
 } from '../src/landLooks.js';
+import { lookOfRegion } from '../src/regionLooks.js';
 import { vectorFunctions } from './glslToJs.mjs';
 
 const places = JSON.parse(readFileSync(new URL('./fixtures/lookPlaces.json', import.meta.url)));
 
-test('the 71 places', () => {
+test('the places, by climate alone', () => {
   for (const p of places) assert.equal(LOOKS[lookByClimate(p.t, p.p, p.s, Math.abs(p.lat))].name, p.look, p.place);
-  assert.equal(places.length, 71);
+  assert.equal(places.length, 77);
 });
 
 test('codes never change meaning', () => {
   assert.deepEqual(LOOK, {
     JUNGLE: 1, SAVANNA: 2, DESERT: 3, COLD_DESERT: 4, PRAIRIE: 5, MEDITERRANEAN: 6,
     BROADLEAF: 7, CONIFER: 8, RAIN_CONIFER: 9, TUNDRA: 10, MOUNTAIN: 11,
+    WETLAND: 12, MANGROVE: 13, REDWOOD: 14,
   });
   assert.equal(LOOKS[0], null);
-  assert.equal(LOOKS.length, 12);
+  assert.equal(LOOKS.length, 15);
+  assert.deepEqual(LOOKS.slice(12).map((l) => l.name), ['Wetland', 'Mangrove', 'Redwood Forest']);
 });
 
 test('shares add up to 1, and a look without trees keeps none', () => {
@@ -98,6 +102,55 @@ test('a world off the Earth scale uses 0.4', () => {
   const still = tileLook(meta, climateOf(14, 700, 0));
   assert.deepEqual(still, tileLook(meta, climateOf(14, 700, 1)));
   assert.deepEqual(codesOf(still), [LOOK.MEDITERRANEAN]);
+});
+
+// Climates of all sorts, in no order
+const mixedClimate = (size) => {
+  let seed = 7;
+  return Uint8Array.from({ length: size * size * 4 }, () => (seed = (seed * 48271) % 2147483647) >> 8);
+};
+
+test('without regions a tile is what it was before there were any', () => {
+  const climate = mixedClimate(64);
+  const meta = metaOf({ size: 64, earth: { gi: 10, gj: 27 } });
+  const look = tileLook(meta, climate);
+  assert.equal(createHash('sha1').update(look.data).digest('hex'), '30ed213468c77c6835c2c7ac2931d2993c3fa701');
+  assert.deepEqual(tileLook(meta, climate, null), look);
+  assert.deepEqual(tileLook(meta, null, { codes: 389, biomes: [] }), oneCellLook(0));
+});
+
+test('one region for the whole tile, or one for each cell', () => {
+  const biomes = [];
+  biomes[389] = 8; // Central Tallgrass prairie
+  biomes[582] = 9; // Everglades
+  const meta = metaOf({ earth: { gi: 10, gj: 30 } });
+  const climate = climateOf(9, 896, 0.71); // Iowa's
+  assert.deepEqual(codesOf(tileLook(meta, climate)), [LOOK.BROADLEAF]);
+  assert.deepEqual(codesOf(tileLook(meta, climate, { codes: 389, biomes })), [LOOK.PRAIRIE]);
+  // The north-west quarter prairie, the north-east wetland, the south in no region
+  const codes = Uint16Array.from({ length: LOOK_N * LOOK_N }, (_, i) => {
+    if (i >= (LOOK_N * LOOK_N) / 2) return 0;
+    return i % LOOK_N < LOOK_N / 2 ? 389 : 582;
+  });
+  const look = tileLook(meta, climate, { codes, biomes });
+  assert.equal(lookCodeAt(look, 0.499, 0.499), LOOK.PRAIRIE);
+  assert.equal(lookCodeAt(look, 0.501, 0.499), LOOK.WETLAND);
+  assert.equal(lookCodeAt(look, 0.499, 0.501), LOOK.BROADLEAF);
+  assert.equal(lookCodeAt(look, 0.501, 0.501), LOOK.BROADLEAF);
+});
+
+test('a tile gives each cell the look of its region in its own climate', () => {
+  const climate = mixedClimate(LOOK_N); // a pixel a cell
+  const known = places.map((p) => p.region);
+  const biomes = [];
+  for (const p of places) biomes[p.region] = p.biome;
+  const codes = Uint16Array.from({ length: LOOK_N * LOOK_N }, (_, i) => known[i % known.length]);
+  const { data } = tileLook(metaOf({ size: LOOK_N }), climate, { codes, biomes });
+  for (let i = 0; i < data.length; i += 97) {
+    const [t, p, s] = climate.subarray(i * 4);
+    const at = { tempC: -16 + (t / 255) * 48, rainMm: (p / 255) * 1800, season: s / 255, absLat: 40 };
+    assert.equal(data[i], lookOfRegion(codes[i], biomes[codes[i]], at), `cell ${i}`);
+  }
 });
 
 const SPAN = 4800;
@@ -197,12 +250,12 @@ test('the palette: a column a code, with the ground, the grass and their numbers
   near(at(LOOK.SAVANNA, 2), [0xa0 / 255, 0x7a / 255, 0x32 / 255, 2.4]);
   near(at(LOOK.SAVANNA, 3), [0xdc / 255, 0xb9 / 255, 0x5c / 255, 1]);
   for (let code = 0; code < 16; code++) assert.equal(at(code, 1)[3], code === LOOK.DESERT ? 1 : 0);
-  for (const code of [0, 12, 15]) for (let row = 0; row < 4; row++) assert.deepEqual(at(code, row), [0, 0, 0, 0]);
+  for (const code of [0, 15]) for (let row = 0; row < 4; row++) assert.deepEqual(at(code, row), [0, 0, 0, 0]);
 });
 
 test('the shaders read the cell that lookCodeAt does, from a texture whose rows run from the south', () => {
   const n = 4;
-  const layer = { data: Uint8Array.from({ length: n * n }, (_, i) => i % 12), n };
+  const layer = { data: Uint8Array.from({ length: n * n }, (_, i) => i % 15), n };
   const glsl = vectorFunctions(LOOK_GLSL, ['lookNoise', 'lookShift', 'lookCell', 'lookCodeOf', 'lookUv'], {
     vnoise: ([x, y]) => vnoise(x, y),
     uLook: null,

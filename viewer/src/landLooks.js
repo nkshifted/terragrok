@@ -1,27 +1,16 @@
-// What grows on the land: the table of looks and the rules that choose one by climate
-// (docs/superpowers/specs/2026-12-23-land-looks-design.md). A tile's look layer is {data, n}, as the
+// What grows on the land: the table of looks, and a tile's looks by its natural regions
+// (regionLooks.js) or, without them, by its climate (climateLooks.js). See
+// docs/superpowers/specs/2026-12-23-land-looks-design.md. A tile's look layer is {data, n}, as the
 // ice's is (iceLayer.js): n x n codes, rows from the north, or n = 1 where one holds for the whole
 // tile. Pure: no three.js, no DOM.
 import { closeupLatLon, EARTH_WORLD_SPAN } from './earthGrid.js';
 import { frameOf } from './earthFrame.js';
-import { iceSummerC } from './iceShading.js';
+import { LOOK, lookByClimate } from './climateLooks.js';
+import { lookOfRegion } from './regionLooks.js';
+
+export { LOOK, lookByClimate };
 
 export const LOOK_N = 256;
-
-/** The codes. They never change meaning; 0 is "not mapped". */
-export const LOOK = {
-  JUNGLE: 1,
-  SAVANNA: 2,
-  DESERT: 3,
-  COLD_DESERT: 4,
-  PRAIRIE: 5,
-  MEDITERRANEAN: 6,
-  BROADLEAF: 7,
-  CONIFER: 8,
-  RAIN_CONIFER: 9,
-  TUNDRA: 10,
-  MOUNTAIN: 11,
-};
 
 // trees and plants are [kind, share]. keep is the chance that a try grows a tree. ground is a
 // two-colour mottle and own how far it replaces the ground's colour. grass is [base, tip].
@@ -161,6 +150,42 @@ export const LOOKS = [
     grassHeight: 0.5,
     grassShare: 0.5,
   },
+  {
+    name: 'Wetland',
+    dense: false,
+    trees: [['broadleaf', 1]],
+    keep: 0.03,
+    plants: [['fern', 0.5], ['bigLeaf', 0.5]],
+    ground: ['#3b4527', '#4d5630'],
+    own: 0.95,
+    grass: ['#4f6a2c', '#a9a657'],
+    grassHeight: 2.2,
+    grassShare: 1,
+  },
+  {
+    name: 'Mangrove',
+    dense: true,
+    trees: [['broadleaf', 1]],
+    keep: 0.95,
+    plants: [['bigLeaf', 1]],
+    ground: ['#3a3a24', '#46492b'],
+    own: 0.95,
+    grass: ['#2f4a22', '#5c7a35'],
+    grassHeight: 0.6,
+    grassShare: 0.15,
+  },
+  {
+    name: 'Redwood Forest',
+    dense: true,
+    trees: [['giant', 0.55], ['spruce', 0.45]],
+    keep: 0.85,
+    plants: [['fern', 1]],
+    ground: ['#26421f', '#3a5a26'],
+    own: 0.95,
+    grass: ['#274a20', '#5c8a38'],
+    grassHeight: 0.8,
+    grassShare: 0.4,
+  },
 ];
 
 const PALETTE_CODES = 16;
@@ -187,22 +212,6 @@ export function lookPaletteData() {
   return data;
 }
 
-/** The look of a climate: yearly mean, yearly rain, season strength 0..1, latitude's size. */
-export function lookByClimate(tempC, rainMm, season, absLat) {
-  const warmest = iceSummerC(tempC, season);
-  if (warmest < 10) return season < 0.3 && absLat < 50 ? LOOK.MOUNTAIN : LOOK.TUNDRA;
-  const need = 20 * tempC + (season > 0.55 ? 280 : 140);
-  if (rainMm < need / 2) return tempC < 12.5 && season > 0.3 ? LOOK.COLD_DESERT : LOOK.DESERT;
-  if (tempC >= 18 && season < 0.4) return rainMm >= 1630 ? LOOK.JUNGLE : LOOK.SAVANNA;
-  if ((warmest < 12 && season < 0.6) || (tempC < 14 && season < 0.18 && absLat < 30)) return LOOK.MOUNTAIN;
-  // Cool, foggy coasts
-  if (tempC < 13.5 && season < 0.25 && rainMm >= 1000 && absLat > 34 && absLat < 46) return LOOK.RAIN_CONIFER;
-  if (tempC >= 11.5 && season >= 0.25 && season < 0.5 && rainMm < 970 && absLat < 46) return LOOK.MEDITERRANEAN;
-  if (rainMm < need || (season > 0.55 && tempC > 0 && rainMm < need + 120)) return LOOK.PRAIRIE;
-  if (tempC < 13.5 && season < 0.45 && rainMm >= 1700) return LOOK.RAIN_CONIFER;
-  return tempC < 3.8 ? LOOK.CONIFER : LOOK.BROADLEAF;
-}
-
 /** The season strength to use for a whole world, or null: read it from the climate raster. */
 export function seasonOf(meta) {
   return meta.climateVersion >= 2 ? null : 0.4;
@@ -224,33 +233,38 @@ export function oneCellLook(code) {
 }
 
 /**
- * A tile's look layer, from its climate.
+ * A tile's look layer, from its regions and its climate.
  * @param {object} meta  the tile's JSON
  * @param {Uint8Array | null} climate  its climate raster: RGBA, temperature, rain, season
+ * @param {{codes: Uint16Array | number, biomes: number[]} | null} regions  the region of each of its
+ *        LOOK_N x LOOK_N cells, rows from the north, or the one region of them all; and each
+ *        region's biome. Null: the climate alone chooses.
  */
-export function tileLook(meta, climate) {
+export function tileLook(meta, climate, regions = null) {
   if (!climate) return oneCellLook(0);
   const size = meta.climateSize || meta.size;
   const [t0, t1] = meta.tempRange || [-12.0, 28.0];
   const [p0, p1] = meta.precipRange || [0.0, 1200.0];
   const season = seasonOf(meta);
   const latAt = absLatAt(meta);
+  const codes = regions?.codes ?? 0;
+  const oneCode = typeof codes === 'number';
   const n = LOOK_N;
   // The climate's pixel nearest the middle of cell i
   const pixel = (i) => Math.round(((i + 0.5) / n) * (size - 1));
   const columns = Int32Array.from({ length: n }, (_, c) => pixel(c) * 4);
   const data = new Uint8Array(n * n);
+  const here = { tempC: 0, rainMm: 0, season: 0, absLat: 0 }; // one for all the cells
   for (let r = 0; r < n; r++) {
-    const absLat = latAt(((r + 0.5) / n - 0.5) * EARTH_WORLD_SPAN);
+    here.absLat = latAt(((r + 0.5) / n - 0.5) * EARTH_WORLD_SPAN);
     const row = pixel(r) * size * 4;
     for (let c = 0; c < n; c++) {
       const at = row + columns[c];
-      data[r * n + c] = lookByClimate(
-        t0 + (climate[at] / 255) * (t1 - t0),
-        p0 + (climate[at + 1] / 255) * (p1 - p0),
-        season ?? climate[at + 2] / 255,
-        absLat,
-      );
+      here.tempC = t0 + (climate[at] / 255) * (t1 - t0);
+      here.rainMm = p0 + (climate[at + 1] / 255) * (p1 - p0);
+      here.season = season ?? climate[at + 2] / 255;
+      const code = oneCode ? codes : codes[r * n + c];
+      data[r * n + c] = lookOfRegion(code, regions?.biomes[code], here);
     }
   }
   return { data, n };

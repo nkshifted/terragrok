@@ -102,7 +102,7 @@ test('the land is named for snow, then cliff, then coast, then its look', () => 
 
 test('every look gives its own name, and ground not mapped is a meadow', () => {
   const ground = { snowy: false, slopeDeg: 3, onCoast: false };
-  for (let code = 1; code <= 11; code++) assert.equal(landZone({ ...ground, look: code }), LOOKS[code].name);
+  for (let code = 1; code < LOOKS.length; code++) assert.equal(landZone({ ...ground, look: code }), LOOKS[code].name);
   assert.equal(landZone({ ...ground, look: 0 }), 'Meadow Plains');
 });
 
