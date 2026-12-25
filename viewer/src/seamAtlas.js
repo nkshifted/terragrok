@@ -31,6 +31,8 @@ export const ATLAS_TILES = 3;
 const HALF = (ATLAS_TILES - 1) / 2;
 const GHOST_WEIGHT = 1e-3;
 const EMPTY_HEIGHT = -30;
+// Where each of a tile's corners is in its slot's `corners`
+const CORNER = { NW: 0, NE: 1, SW: 2, SE: 3 };
 
 export function tileKey(qi, qj) {
   return `${qi},${qj}`;
@@ -146,12 +148,9 @@ export function prepareTileSlot(tile, tileN = 1024, climN = 512) {
     edges.S[k] = sampleNode(heights, size, t, 1);
   }
   const last = size - 1;
-  const corners = {
-    NW: heights[0],
-    NE: heights[last],
-    SW: heights[last * size],
-    SE: heights[last * size + last],
-  };
+  // In a typed array, not an object of four numbers: V8 (Node 24.22) now and then gave such an object
+  // another tile's numbers, and the ground was bent to meet corners that were not there (terragrok-kuj)
+  const corners = Float32Array.of(heights[0], heights[last], heights[last * size], heights[last * size + last]);
   return { grid, masks, climate, rock, ice, look, edges, corners, tileN, climN, hasIce, hasMountainIce: mountainIce };
 }
 
@@ -293,7 +292,7 @@ export function buildSeamAtlas({
       if (!t) continue;
       const w = tileWeight(t);
       sw += w;
-      sh += w * t.slot.corners[which];
+      sh += w * t.slot.corners[CORNER[which]];
       count++;
     }
     return count >= 2 ? sh / sw : null;
@@ -352,7 +351,7 @@ export function buildSeamAtlas({
         ['SE', qi + 1, qj + 1],
       ]) {
         const target = cornerTarget(ci, cj);
-        cOff[name] = target == null ? 0 : target - own.corners[name];
+        cOff[name] = target == null ? 0 : target - own.corners[CORNER[name]];
       }
       // Raw edge offsets toward the weighted target shared with each neighbour
       const rawEdge = (nb, ownEdge, nbEdge) => {
