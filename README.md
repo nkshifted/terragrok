@@ -173,11 +173,21 @@ uv run python scripts/stage_worlds.py viewer/public/worlds out/polar_worlds STAG
 uv run python scripts/deploy_tiles.py --worlds STAGE --dry-run
 ```
 
+**Natural regions.** Which region of RESOLVE Ecoregions 2017 each part of a tile is in, in small files
+of their own ([`experiments/earth_regions.py`](experiments/earth_regions.py)) that the explorer fetches
+beside the tile's ([`viewer/src/regionFiles.js`](viewer/src/regionFiles.js)). They go up on their own,
+the index last. Without them the looks are by climate.
+
+```bash
+uv run python experiments/earth_regions.py --out out/regions
+uv run python scripts/deploy_tiles.py --regions out/regions --dry-run   # without --dry-run: send them
+```
+
 **The explorer.** [`viewer/src/main.js`](viewer/src/main.js) renders with a geometry clipmap, a
 custom terrain shader, river ribbons, lake surfaces, instanced grass and props.
 
-**Land looks.** What grows where is one of 11 looks (rainforest, savanna, desert, tundra, boreal
-forest and so on), chosen in the browser from each tile's climate, with no extra files
+**Land looks.** What grows where is one of 14 looks (rainforest, savanna, desert, tundra, boreal
+forest and so on), chosen in the browser from each tile's natural regions and climate
 ([`viewer/src/landLooks.js`](viewer/src/landLooks.js)). A look sets the trees, a ring of closer trees
 and plants round the explorer, the ground's colour, the grass and the zone name shown. Snow lies
 where the warmest month is below a line that rises with height

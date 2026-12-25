@@ -16,6 +16,7 @@ import { nextTask } from './nextTask.js';
 import { iceCodeAt, isMountainIce, tileIce } from './iceLayer.js';
 import { iceCoverFromAlpha } from './iceShading.js';
 import { fbm3, lookCodeAt, LOOKS, lookShift, seasonOf, tileLook } from './landLooks.js';
+import { createRegions, inTime } from './regionFiles.js';
 import { loadTileRasters } from './tilePack.js';
 import { isColdRock } from './snowLine.js';
 import { createIceFrontClient, createWorkerRecord } from './iceFrontClient.js';
@@ -2265,6 +2266,8 @@ async function loadWorld(worldId) {
   loader.classList.add('hidden');
 }
 
+const regions = createRegions(); // one for the page: they share its index
+
 /** A world's home tile: its meta and rasters, ice and look layers, rivers and lakes. */
 async function fetchWorldData(worldId) {
   // A close-up made in this browser is read from IndexedDB (or this page's memory), the rest from /worlds
@@ -2287,6 +2290,7 @@ async function fetchWorldData(worldId) {
           if (!r.ok) throw new Error(`${url}: HTTP ${r.status}`);
           return r.arrayBuffer();
         });
+  const regionsComing = meta.closeup ? regions.forCloseup(meta) : regions.forTile(meta, worldId);
   const fetches = [
     loadTileRasters(local ? worldId : worldsUrl(worldId), meta, getBuffer),
     readJson('rivers.json'),
@@ -2296,7 +2300,7 @@ async function fetchWorldData(worldId) {
     fetches.push(fetch(worldsUrl(`${worldId}.rock.u8`), { cache: 'no-cache' }).then((r) => (r.ok ? r.arrayBuffer() : null)));
   }
   const [{ heights, masks, climate, ice }, splines, lakes, rockBuf] = await Promise.all(fetches);
-  return { meta, heights, masks, climate, ice: tileIce(meta, ice), look: tileLook(meta, climate), splines, lakes, rockBuf };
+  return { meta, heights, masks, climate, ice: tileIce(meta, ice), look: tileLook(meta, climate, await inTime(regionsComing)), splines, lakes, rockBuf };
 }
 
 /** The rock raster that came with a world's files, if it is the right size. */
@@ -2446,6 +2450,7 @@ function installWorld(worldId, data) {
   // (Demo worlds and drill-down children are not part of a planet chart; start() ignores them.)
   if (!tileStream) {
     tileStream = createTileStreamController({
+      regions,
       // A generated planet's neighbours come from the server (/api/tiles/stream); Earth's are static files
       serverTiles: () => appMode.has('planets'),
       onChange: () => {

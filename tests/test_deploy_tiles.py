@@ -466,3 +466,89 @@ def test_deploy_without_polar_files_needs_no_polar_key(tmp_path, monkeypatch, ca
     folder = _worlds(tmp_path, MERC)
     _run_main(monkeypatch, tmp_path, folder, True)
     assert "polar tiles none" in capsys.readouterr().out
+
+
+def _regions(tmp_path, tiles, files, **changes):
+    folder = tmp_path / "regions"
+    folder.mkdir()
+    (folder / "index.json").write_text(json.dumps({"version": 1, "n": 256, "biomes": [0, 11, 1], "tiles": tiles, **changes}))
+    _touch(folder, files)
+    return folder
+
+
+def _run_regions(monkeypatch, folder, *more, run=None):
+    """main() with --regions. `run` stands in for subprocess.run; without it any call fails the test."""
+    import deploy_tiles
+
+    def boom(*a, **k):
+        raise AssertionError("aws or tofu was called")
+
+    monkeypatch.setattr(deploy_tiles.subprocess, "run", run or boom)
+    monkeypatch.setattr(sys, "argv", ["deploy_tiles.py", "--regions", str(folder), *more])
+    deploy_tiles.main()
+
+
+REGION_TILES = {"earth_x42_y10": [0, 2], "earth_x43_y10": [2], "earth_n_x17_y18": [1, 2]}
+REGION_FILES = ["earth_x42_y10.u8z", "earth_n_x17_y18.u8z"]
+
+
+def test_regions_dry_run_prints_the_plan_and_calls_nothing(tmp_path, monkeypatch, capsys):
+    folder = _regions(tmp_path, REGION_TILES, REGION_FILES)
+    _run_regions(monkeypatch, folder, "--dry-run")
+    out = capsys.readouterr().out
+    assert "2 tile files" in out and "3 tiles" in out
+    assert "s3://<bucket>/regions/index.json" in out and "<r2_endpoint>" in out
+    assert out.rstrip().endswith("purge the zone cache (purge_everything)")
+
+
+def test_regions_go_up_tiles_first_then_the_index_then_the_purge(tmp_path, monkeypatch, capsys):
+    import deploy_tiles
+
+    folder = _regions(tmp_path, REGION_TILES, REGION_FILES)
+    done = []
+    monkeypatch.setattr(deploy_tiles, "tofu_output", lambda name: f"secret-{name}")
+    monkeypatch.setattr(deploy_tiles, "purge_cache", lambda zone, token: done.append(["purge", zone, token]))
+    _run_regions(monkeypatch, folder, run=lambda command, env, check: done.append(command))
+    tiles, index, purge = done
+    dest = "s3://secret-bucket_name/regions/"
+    assert tiles[:5] == ["aws", "s3", "sync", str(folder), dest]
+    assert [tiles[i + 1] for i, a in enumerate(tiles) if a in ("--exclude", "--include")] == ["*", "earth_*.u8z"]
+    assert tiles[tiles.index("--content-type") + 1] == "application/octet-stream"
+    assert tiles[tiles.index("--cache-control") + 1] == "public, max-age=3600"
+    # cp, not sync, which can pass over a changed file of the same size
+    assert index[:5] == ["aws", "s3", "cp", str(folder / "index.json"), dest + "index.json"]
+    assert index[index.index("--content-type") + 1] == "application/json"
+    assert index[index.index("--cache-control") + 1] == "no-cache"
+    assert purge == ["purge", "secret-zone_id", "secret-deploy_token"]
+    out = capsys.readouterr().out
+    assert not any(name in out for name in ("secret-r2", "secret-zone", "secret-deploy"))
+
+
+@pytest.mark.parametrize("dry_run", [True, False])
+@pytest.mark.parametrize(
+    ("changes", "files", "says"),
+    [
+        ({"version": 2}, REGION_FILES, "version 1"),
+        ({"tiles": {}}, REGION_FILES, "no tiles"),
+        ({}, REGION_FILES[:1], "earth_n_x17_y18"),
+    ],
+)
+def test_regions_refuses_a_folder_that_is_not_whole(tmp_path, monkeypatch, dry_run, changes, files, says):
+    folder = _regions(tmp_path, **{"tiles": REGION_TILES, "files": files, **changes})
+    with pytest.raises(SystemExit, match=says):
+        _run_regions(monkeypatch, folder, *(["--dry-run"] if dry_run else []))
+
+
+@pytest.mark.parametrize("text", [None, "<!doctype html>", "[]"])
+def test_regions_refuses_a_missing_or_unreadable_index(tmp_path, monkeypatch, text):
+    if text is not None:
+        (tmp_path / "index.json").write_text(text)
+    with pytest.raises(SystemExit, match="index.json"):
+        _run_regions(monkeypatch, tmp_path, "--dry-run")
+
+
+def test_regions_goes_alone(tmp_path, monkeypatch):
+    folder = _regions(tmp_path, REGION_TILES, REGION_FILES)
+    for more in (["--closeup-pieces", "x"], ["--only", "depth/"], ["--remove", "copernicus/"]):
+        with pytest.raises(SystemExit):
+            _run_regions(monkeypatch, folder, *more, "--dry-run")

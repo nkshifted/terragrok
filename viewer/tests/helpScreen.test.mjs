@@ -76,6 +76,7 @@ test('both pages credit every Earth data source in every mode, with a link to ea
         /GEBCO_2026 Grid/, /Copernicus/, // elevation and sea floor
         /HydroSHEDS version 1 database which is © World Wildlife Fund, Inc\. \(2006-2022\)/, /Lehner/, /Messager/, // water
         /CHELSA/, /Karger/, // climate
+        /RESOLVE Ecoregions 2017/, /Dinerstein/, // natural regions
         /BedMachine Greenland/, /BedMachine Antarctica/, /Morlighem/, // ice
         /RGI 7\.0 Consortium/, /10\.5067\/f6jmovy5navz/, // glaciers
         /DLR e\.V\. 2010-2014/, /Airbus Defence and Space GmbH 2014-2018/, // Copernicus DEM
@@ -94,15 +95,16 @@ test('both pages credit every Earth data source in every mode, with a link to ea
 test('the CC BY credits link the licence and say what was changed', () => {
   const { credits } = helpContent(mode('earth'), 'explorer');
   const by = (what) => credits.find((c) => c.what === what).text;
-  for (const what of ['Lakes', 'Glaciers']) {
+  for (const what of ['Lakes', 'Natural regions', 'Glaciers']) {
     assert.match(by(what), /CC BY 4\.0, https:\/\/creativecommons\.org\/licenses\/by\/4\.0\//, what);
     assert.match(by(what), /Changed here: /, what);
   }
   assert.match(by('Lakes'), /1 km².*simplified.*thin.*ice shelves.*beds/);
+  assert.match(by('Natural regions'), /drawn on a grid.*our coasts.*our own choice of trees and ground/);
   assert.match(by('Glaciers'), /rasterised.*cut to our land and lakes/);
 });
 
 test('the credits line, shown while the credits are folded, names every source', () => {
   const { creditsSummary } = helpContent(mode('earth'), 'explorer');
-  for (const want of [/Copernicus/, /GEBCO/, /HydroSHEDS © WWF/, /CHELSA/, /BedMachine/, /Randolph Glacier Inventory/]) assert.match(creditsSummary, want);
+  for (const want of [/Copernicus/, /GEBCO/, /HydroSHEDS © WWF/, /CHELSA/, /RESOLVE Ecoregions/, /BedMachine/, /Randolph Glacier Inventory/]) assert.match(creditsSummary, want);
 });

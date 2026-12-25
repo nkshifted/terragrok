@@ -96,7 +96,7 @@ test("a map switch brings the new home tile's ice", () => {
 });
 
 test("the home tile's look is worked out and given to the stream", () => {
-  assert.match(source('fetchWorldData'), /return \{[^}]*\blook: tileLook\(meta, climate\)/);
+  assert.match(source('fetchWorldData'), /return \{[^}]*\blook: tileLook\(meta, climate, await inTime\(regionsComing\)\)/);
   const code = source('installWorld');
   assert.match(code, /const \{[^}]*\blook\b[^}]*\} = data;/);
   assert.match(code, /\bworld = \{[^}]*\blook\b[^}]*\};/);

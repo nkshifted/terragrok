@@ -178,6 +178,12 @@ both bakes' files into a new folder with one merged manifest, then `scripts/depl
 --worlds STAGE_DIR`. `deploy_tiles.py` refuses a manifest with no Mercator tiles, and polar files
 whose pole the manifest does not list.
 
+The natural regions (`experiments/earth_regions.py --out out/regions`) are files of their own, under
+`regions/`, and no tile's JSON names them. `scripts/deploy_tiles.py --regions out/regions` sends the
+tiles' files, then `index.json`, then purges the cache; it refuses a folder whose index is not whole.
+In the browser only `viewer/src/regionFiles.js` reads them. A missing, bad or late (1.5 s) file means the
+climate's looks for that tile, never an error.
+
 Earth tiles are stored packed (`*.height.u16z`, `*.masks.u8z`, `*.climate.u8z`, `*.ice.u8z`; `packed` in
 the tile's JSON). `experiments/tile_pack.py` writes them and `viewer/src/tilePack.js` reads
 them; a fixture written by the Python tests is decoded by the node tests, so change both

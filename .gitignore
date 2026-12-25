@@ -33,3 +33,6 @@ viewer/public/worlds/earth_*
 
 # The close-up pieces (experiments/closeup_pieces.py): big, served from R2; dev may symlink out/closeup_pieces here
 viewer/public/worlds/closeup_pieces
+
+# The natural regions (experiments/earth_regions.py), served from R2 too; dev may symlink out/regions here
+viewer/public/worlds/regions

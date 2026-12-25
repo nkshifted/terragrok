@@ -1,6 +1,7 @@
 import { farIce, oneCellIce, tileIce } from './iceLayer.js';
 import { tileLook } from './landLooks.js';
 import { nextTask } from './nextTask.js';
+import { inTime } from './regionFiles.js';
 import { prepareTileSlot, tileAt, tileKey } from './seamAtlas.js';
 import { loadTileRasters } from './tilePack.js';
 import { worldsUrl } from './worldsUrl.js';
@@ -137,9 +138,11 @@ export function farTilesNow(missing, { centerQi, centerQj }, limit, shown = new 
  * Earth's tiles are static files and never touch the server; a generated planet's are only
  * streamed when `serverTiles()` says the app's mode has the planet server.
  *
- * @param {{ onChange: () => void, getPlayerPos: () => {x: number, z: number}, serverTiles?: () => boolean }} deps
+ * @param {{ onChange: () => void, getPlayerPos: () => {x: number, z: number}, serverTiles?: () => boolean,
+ *   regions?: { forTile: (meta: object, tileId: string) => Promise<object | null> } }} deps
+ *   `regions` is the page's reader of natural regions (regionFiles.js); without it looks are by climate
  */
-export function createTileStreamController({ onChange, getPlayerPos, serverTiles = () => true }) {
+export function createTileStreamController({ onChange, getPlayerPos, serverTiles = () => true, regions = null }) {
   let homeWorldId = null;
   let worldSpan = 4800;
   let timer = null;
@@ -273,6 +276,7 @@ export function createTileStreamController({ onChange, getPlayerPos, serverTiles
       return entry;
     }
     const climateSize = meta.climateSize || size;
+    const regionsComing = regions?.forTile(meta, st.tileId) ?? null;
     const [{ heights, masks, climate, ice }, rivers, lakes, rock] = await Promise.all([
       loadTileRasters(base, meta, async (url) => (await fetchBytes(url, Uint8Array, null)).buffer).then((r) => {
         if (r.heights.length !== size * size || r.masks.length !== size * size * 4) throw new Error(`${base}: wrong raster size`);
@@ -284,8 +288,9 @@ export function createTileStreamController({ onChange, getPlayerPos, serverTiles
       meta.hasRock ? fetchBytes(`${base}.rock.u8`, Uint8Array, climateSize * climateSize * 4) : null,
     ]);
     const raw = { heights, size, masks, climate, climateSize, rock, ice: tileIce(meta, ice) };
+    const tileRegions = await inTime(regionsComing);
     await nextTask();
-    raw.look = tileLook(meta, climate);
+    raw.look = tileLook(meta, climate, tileRegions);
     await nextTask();
     entry.slot = prepareTileSlot(raw, ATLAS_TILE_N, ATLAS_CLIM_N);
     entry.rivers = rivers;

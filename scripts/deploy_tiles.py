@@ -22,6 +22,9 @@ full deploy carries the .entries of every ground set index7.json names, in one s
 as --only does for the sets it names. Order: the chunks (aws s3 sync, one --include per prefix, so
 nothing else is sent), then the entries, then each set's index.json, then index7.json.
 
+--regions DIR sends the natural regions (out/regions, made by experiments/earth_regions.py) under regions/:
+the tiles' files, then index.json, then the cache is purged. It refuses a folder whose index is not whole.
+
 --remove PREFIX (repeatable, with --closeup-pieces) deletes closeup_pieces/<PREFIX> from the bucket
 (aws s3 rm --recursive for a folder prefix ending in /, aws s3 rm for a single file such as dry.binz),
 then purges the cache. It refuses, before any aws call, an empty prefix, index7.json, depth/, ice/, a
@@ -335,6 +338,59 @@ def remove_pieces(folder: Path, prefixes: list[str], dry_run: bool) -> None:
     print(f"removed {', '.join(prefixes)} under {PIECES_PREFIX} and purged the cache")
 
 
+REGIONS_PREFIX = "regions/"
+
+
+def check_regions(folder: Path) -> dict[str, list[int]]:
+    """The tiles folder/index.json lists, by id. SystemExit, before any aws call, unless it is a version 1
+    index and every tile of two or more regions has its file."""
+    path = folder / "index.json"
+    try:
+        index = json.loads(path.read_text())
+    except (OSError, ValueError) as error:
+        raise SystemExit(f"{path} is unreadable: {error}") from error
+    if not isinstance(index, dict) or index.get("version") != 1:
+        raise SystemExit(f"{path} is not a version 1 index of regions")
+    tiles = index.get("tiles")
+    if not tiles:
+        raise SystemExit(f"{path} lists no tiles: make the regions first (experiments/earth_regions.py)")
+    missing = [t for t, codes in tiles.items() if len(codes) > 1 and not (folder / f"{t}.u8z").is_file()]
+    if missing:
+        raise SystemExit(f"{path} lists {len(missing)} tiles of two or more regions with no file: {', '.join(missing[:5])}")
+    return tiles
+
+
+def region_commands(bucket: str, endpoint: str, folder: Path) -> list[list[str]]:
+    """The aws calls: the tiles' files, then the index that names them. The index by cp: sync can pass
+    over a changed file of the same size."""
+    dest = f"s3://{bucket}/{REGIONS_PREFIX}"
+    common = ["--endpoint-url", endpoint, "--only-show-errors"]
+    return [
+        ["aws", "s3", "sync", str(folder), dest, *common, "--exclude", "*", "--include", "earth_*.u8z",
+         "--content-type", "application/octet-stream", "--cache-control", CACHE],
+        ["aws", "s3", "cp", str(folder / "index.json"), dest + "index.json", *common,
+         "--cache-control", "no-cache", "--content-type", "application/json"],
+    ]  # fmt: skip
+
+
+def deploy_regions(folder: Path, dry_run: bool) -> None:
+    tiles = check_regions(folder)
+    sizes = [p.stat().st_size for p in folder.glob("earth_*.u8z")]
+    print(f"regions under {REGIONS_PREFIX}: {len(sizes)} tile files, {sum(sizes)} bytes, and an index of {len(tiles)} tiles")
+    if dry_run:
+        for command in region_commands("<bucket>", "<r2_endpoint>", folder):
+            print(shlex.join(command))
+        print("then: purge the zone cache (purge_everything)")
+        return
+    bucket = tofu_output("bucket_name")
+    endpoint = tofu_output("r2_endpoint")
+    env = child_env(os.environ, tofu_output("r2_access_key_id"), tofu_output("r2_secret_access_key"))
+    for command in region_commands(bucket, endpoint, folder):
+        subprocess.run(command, env=env, check=True)
+    purge_cache(tofu_output("zone_id"), tofu_output("deploy_token"))
+    print(f"uploaded the regions to {bucket}/{REGIONS_PREFIX} and purged the cache")
+
+
 def child_env(base: dict[str, str], access_key_id: str, secret_access_key: str) -> dict[str, str]:
     """The upload's environment: R2 keys set, stray AWS settings that could break R2 auth dropped."""
     env = {k: v for k, v in base.items() if k not in ("AWS_PROFILE", "AWS_SESSION_TOKEN", "AWS_DEFAULT_PROFILE")}
@@ -378,7 +434,13 @@ def main() -> None:
     parser.add_argument("--closeup-pieces", type=Path, help="upload this folder (out/closeup_pieces) under closeup_pieces/ instead of the tiles")
     parser.add_argument("--only", action="append", metavar="PREFIX", help="with --closeup-pieces: upload only the files under this prefix (ground90/, depth/, ground30/, index7.json); repeatable")
     parser.add_argument("--remove", action="append", metavar="PREFIX", help="with --closeup-pieces: delete closeup_pieces/PREFIX from the bucket (a folder ending in /, or one file), then purge the cache; repeatable")
+    parser.add_argument("--regions", type=Path, metavar="DIR", help="upload this folder (out/regions) under regions/ instead of the tiles, then purge the cache")
     args = parser.parse_args()
+    if args.regions and (args.closeup_pieces or args.only or args.remove):
+        parser.error("--regions goes alone")
+    if args.regions:
+        deploy_regions(args.regions, args.dry_run)
+        return
     if (args.only or args.remove) and not args.closeup_pieces:
         parser.error("--only and --remove need --closeup-pieces")
     if args.only and args.remove:

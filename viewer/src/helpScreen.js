@@ -193,6 +193,14 @@ const CREDITS = [
     url: 'https://chelsa-climate.org',
   },
   {
+    what: 'Natural regions',
+    text:
+      'Dinerstein, E. et al. (2017), An Ecoregion-Based Approach to Protecting Half the Terrestrial Realm, ' +
+      'BioScience 67. RESOLVE Ecoregions 2017 (CC BY 4.0, https://creativecommons.org/licenses/by/4.0/). Changed ' +
+      'here: drawn on a grid and carried to our coasts, with our own choice of trees and ground for each region.',
+    url: 'https://ecoregions.appspot.com',
+  },
+  {
     what: 'Ice sheets',
     text:
       'Morlighem, M. et al. (2026), IceBridge BedMachine Greenland, Version 7, NASA NSIDC DAAC, ' +
@@ -227,7 +235,8 @@ const CREDITS = [
  *  wording above is folded away (HydroSHEDS asks for its statement "in a reasonably prominent manner"). */
 const CREDITS_SUMMARY =
   'Elevation: Copernicus DEM (DLR, Airbus, EU/ESA); sea floor: GEBCO; rivers and lakes: HydroSHEDS © WWF; ' +
-  'climate: CHELSA; ice: BedMachine (NASA NSIDC), Randolph Glacier Inventory; names: Natural Earth. ' +
+  'climate: CHELSA; natural regions: RESOLVE Ecoregions 2017; ice: BedMachine (NASA NSIDC), ' +
+  'Randolph Glacier Inventory; names: Natural Earth. ' +
   'Open for the full credits.';
 
 const MODE_NAMES = {

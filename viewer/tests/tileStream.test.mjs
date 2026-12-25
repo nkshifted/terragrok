@@ -115,6 +115,66 @@ test("prepare() gives every tile's look, near and far", async (t) => {
   }
 });
 
+/** A stream over one row of a polar map, home and the tile to its east, whose regions are `forTile`'s. */
+function streamWithRegions(t, forTile) {
+  const home = tileMeta('earth_n_x00_y00', { polar: 'n', pi: 0, pj: 0, grid: 2 });
+  const east = tileMeta('earth_n_x01_y00', { polar: 'n', pi: 1, pj: 0, grid: 2 }, { hasClimate: true });
+  const files = {
+    'earth_manifest.json': JSON.stringify({ polar: { n: { tiles: [[0, 0], [1, 0]] } } }),
+    'earth_n_x01_y00.json': JSON.stringify(east),
+    'earth_n_x01_y00.height.u16z': gzipSync(new Uint8Array(SIZE * SIZE * 2)),
+    'earth_n_x01_y00.masks.u8z': packedPlane(SIZE, 0, 4),
+    'earth_n_x01_y00.climate.u8z': packedPlane(SIZE, 200, 4),
+  };
+  const events = [];
+  t.mock.method(globalThis, 'fetch', async (url) => {
+    const name = url.split('/').pop();
+    await new Promise(setImmediate);
+    events.push(`came ${name}`);
+    return files[name] ? new Response(files[name]) : new Response(null, { status: 404 });
+  });
+  const regions = { forTile: (meta, id) => (events.push(`regions ${id}`), forTile(meta, id)) };
+  const stream = createTileStreamController({ regions, onChange() {}, getPlayerPos: () => ({ x: 0, z: 0 }) });
+  const rasters = { heights: new Float32Array(SIZE * SIZE), masks: new Uint8Array(SIZE * SIZE * 4), climate: null, rock: null, rivers: [], lakes: [] };
+  const look = () => stream.prepare(home, rasters, { x: 0, z: 0 }).then((s) => s.window.find((e) => e.tileId === east.id).slot.look);
+  return { east, events, look, climate: new Uint8Array(SIZE * SIZE * 4).fill(200) };
+}
+/** Do two look layers hold the same? deepEqual takes a minute to say how they differ. */
+const sameLook = (a, b) => a.n === b.n && Buffer.compare(a.data, b.data) === 0;
+// Tropical moist forest is rainforest, whatever the climate
+const RAINFOREST = { codes: 2, biomes: [0, 11, 1] };
+
+test("a streamed tile's look is by its regions, asked for beside its other files; open sea asks for none", async (t) => {
+  const { east, events, look, climate } = streamWithRegions(t, async () => RAINFOREST);
+  const got = await look();
+  assert.ok(sameLook(got, tileLook(east, climate, RAINFOREST)));
+  assert.ok(!sameLook(got, tileLook(east, climate)));
+  assert.deepEqual(events.filter((e) => e.startsWith('regions')), ['regions earth_n_x01_y00']);
+  assert.ok(events.indexOf('regions earth_n_x01_y00') < events.indexOf('came earth_n_x01_y00.height.u16z'), events.join());
+});
+
+test("a region file that does not come holds a tile up 1500 ms, then it has the climate's look for good", async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let arrive;
+  const { east, look, climate } = streamWithRegions(t, () => new Promise((r) => (arrive = r)));
+  let got = null;
+  look().then((l) => (got = l));
+  const settle = async () => {
+    for (let i = 0; i < 100; i++) await new Promise(setImmediate);
+  };
+  await settle();
+  t.mock.timers.tick(1499);
+  await settle();
+  assert.equal(got, null);
+  t.mock.timers.tick(1);
+  for (let i = 0; i < 50 && !got; i++) await settle();
+  const byClimate = tileLook(east, climate);
+  assert.ok(sameLook(got, byClimate));
+  arrive(RAINFOREST);
+  await settle();
+  assert.ok(sameLook(got, byClimate));
+});
+
 test('a far copy is made anew only when its tile has changed', async (t) => {
   const SPAN = 4800;
   const pos = { x: 0, z: 0 };
