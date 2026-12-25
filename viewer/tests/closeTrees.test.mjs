@@ -344,7 +344,7 @@ function closeGround(over = {}) {
     state: { vScale: 2 },
     terrainMat: { uniforms: { uSnowShiftC: { value: 0 } } },
     LOOKS: { 1: { trees: [1], plants: [] }, 3: { trees: [1], treesAmericas: [1], plants: [] }, 5: { trees: [], plants: [] } },
-    MANGROVE_SHORE_M: 0.5,
+    LOW_SHORE_M: 0.5,
     landMetresPerUnit: () => 33,
     canGrow: () => true,
     sampleMasks: () => ({ river: 0, lake: 0, moisture: 0.5 }),
@@ -396,7 +396,7 @@ test("the page's ground is null where nothing is mapped or grows, the cheap reas
   assert.ok(closeGround({ atlas: {} }).ask(2401, 0));
 });
 
-test("the page's ground goes down to where a mangrove can stand", () => {
+test("the page's ground goes down to the lowest shore of a look", () => {
   const at = (m) => closeGround({ canGrow, sampleHeight: () => (2 * m) / 33, sampleSlopeDeg: () => 0 }).ask(0, 0);
   assert.ok(at(0.51));
   assert.equal(at(0.49), null);

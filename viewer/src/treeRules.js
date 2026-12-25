@@ -6,8 +6,8 @@ import { closeupLatLon } from './earthGrid.js';
 const SHORE_M = 5.5; // real metres: no trees below this (a beach), unless it is a lake's dry shore
 /** The same for low plants, for canGrow(). */
 export const PLANT_SHORE_M = 1;
-/** The same for mangroves, which stand at the water: the lowest of all. */
-export const MANGROVE_SHORE_M = 0.5;
+/** The same for all that grows in a marsh or a mangrove, which go down to the water: the lowest of all. */
+export const LOW_SHORE_M = 0.5;
 const STEEPEST_DEG = 27;
 
 /**

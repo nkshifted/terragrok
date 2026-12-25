@@ -7,7 +7,7 @@ import { buildWorldProps, updatePropsTransform, trunksNear } from './props.js';
 import { TRUNK_REACH, walkPast } from './trunks.js';
 import { aimTrees, openWindow } from './treeKinds.js';
 import { createCloseTrees } from './closeTrees.js';
-import { canGrow, inAmericas, isYoung, MANGROVE_SHORE_M } from './treeRules.js';
+import { canGrow, inAmericas, isYoung, LOW_SHORE_M } from './treeRules.js';
 import { createVolcanoFx } from './volcanoFx.js';
 import { buildTerrainClipmapGeometry } from './clipmap.js';
 import { createTileStreamController, farTilesNow } from './tileStream.js';
@@ -2154,7 +2154,7 @@ function closeGround(x, z) {
   here.ice = false;
   here.slopeDeg = 0;
   // Water first; the rest costs more. cellItems() has each look's own shore
-  if (!canGrow(here, MANGROVE_SHORE_M)) return null;
+  if (!canGrow(here, LOW_SHORE_M)) return null;
   here.look = sampleLook(x, z);
   const look = LOOKS[here.look];
   if (!look || !(look.trees.length || look.plants.length)) return null;

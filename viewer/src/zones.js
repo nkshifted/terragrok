@@ -61,7 +61,8 @@ export function isSnowy({ tempC, season, elevRealM, shiftC, macroNoise, heightUn
 export function landZone({ snowy, slopeDeg, onCoast, coldRock, look }) {
   if (snowy) return 'Glacial Alpine';
   if (slopeDeg > CLIFF_DEG) return 'Mountain Cliff';
-  if (onCoast) return 'Sandy Coast';
+  // (a marsh and a mangrove have no sand)
+  if (onCoast && LOOKS[look]?.shoreM === undefined) return 'Sandy Coast';
   if (coldRock) return 'Polar Desert';
   return LOOKS[look]?.name ?? 'Meadow Plains';
 }

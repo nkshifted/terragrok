@@ -310,18 +310,18 @@ export function createTerrainMaterial(
       }
 ${ICE_GLSL}${LOOK_GLSL}${SNOW_GLSL}
       // Add a cell's look to the ground's colour, times its share, and that share; and to what is
-      // known: how much is mapped, and how much is desert
-      void addLook(int code, float weight, float mottle, inout vec4 ground, inout vec2 known) {
+      // known: how much is mapped, how much is desert, and how much has a low shore
+      void addLook(int code, float weight, float mottle, inout vec4 ground, inout vec3 known) {
         if (code != 0) {
           vec4 one = texelFetch(uLookPalette, ivec2(code, 0), 0);
           vec4 two = texelFetch(uLookPalette, ivec2(code, 1), 0);
           ground += vec4(mix(one.rgb, two.rgb, mottle), 1.0) * one.a * weight;
-          known += vec2(1.0, two.a) * weight;
+          known += vec3(1.0, max(two.a, 0.0), max(-two.a, 0.0)) * weight;
         }
       }
 
       // The looks of the four cells nearest to a uv, each by how near it is
-      void blendLooks(vec2 at, float mottle, inout vec4 ground, inout vec2 known) {
+      void blendLooks(vec2 at, float mottle, inout vec4 ground, inout vec3 known) {
         ivec2 n = textureSize(uLook, 0);
         ivec2 lo = lookCell(at - 0.5 / vec2(n));
         ivec2 hi = min(lo + 1, n - 1);
@@ -588,6 +588,7 @@ ${ICE_GLSL}${LOOK_GLSL}${SNOW_GLSL}
         vec3 glacierIce  = vec3(0.73, 0.88, 0.96);
 
         float desertMask = 0.0;
+        float lowShore = 0.0; // how much of the land here has no beach: a marsh or a mangrove
         float glacierMask = 0.0;
         // Earth only (uEarthIce): warmest month, ice from the ice class or the map, and the edge's wobble
         float summerC = 20.0;
@@ -606,8 +607,16 @@ ${ICE_GLSL}${LOOK_GLSL}${SNOW_GLSL}
           // grows on the beach and the sea bed, and the noise takes time. The topographic style (2)
           // keeps its own colours
           vec4 lookGround = vec4(0.0);
-          vec2 lookKnown = vec2(0.0);
-          if (uStyleMode != 2 && realElev > 1.0) blendLooks(lookUv(vUv, vWorldPos.xz), midNoise, lookGround, lookKnown);
+          vec3 lookKnown = vec3(0.0);
+          if (uStyleMode != 2 && lowShoreShare(realElev) > 0.0) {
+            blendLooks(lookUv(vUv, vWorldPos.xz), midNoise, lookGround, lookKnown);
+            // On a beach the look has no part in the colours
+            if (realElev <= 1.0 && lookKnown.z == 0.0) {
+              lookGround = vec4(0.0);
+              lookKnown = vec3(0.0);
+            }
+            lowShore = lookKnown.z;
+          }
           desertMask = desertMask * (1.0 - lookKnown.x) + lookKnown.y;
           float duneRipple = 0.5 + 0.5 * sin(vWorldPos.x * 0.16 + vWorldPos.z * 0.09 + macroNoise * 4.5);
           vec3 duneCol = mix(desertDune, desertSand, duneRipple * 0.55 + midNoise * 0.45);
@@ -655,7 +664,7 @@ ${ICE_GLSL}${LOOK_GLSL}${SNOW_GLSL}
         sandCol = mix(sandCol, vec3(0.93, 0.90, 0.80), wLime * 0.6);
         sandCol = mix(sandCol, glacierIce * 0.95, glacierMask * 0.85);
         vec3 albedo = mix(seabed, sandCol, smoothstep(-5.0, 0.8, elev));
-        float inland = smoothstep(2.0, 7.5, realElev);
+        float inland = mix(smoothstep(2.0, 7.5, realElev), lowShoreShare(realElev), lowShore);
         albedo = mix(albedo, grassCol, inland);
 
         // Detailed stratified rock on slopes & high peaks (red sandstone mesas in deserts, glacial blue ice in polar!)

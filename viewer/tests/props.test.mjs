@@ -161,15 +161,32 @@ test('a look decides how many trees there are, and of what kinds', () => {
   assert.ok(far > 0.54 && far <= 0.6, `far ${far}`);
 });
 
-test('mangroves stand at the water, the trees of every other look 5.5 m up', () => {
+test('the trees of a wetland and mangroves stand at the water, those of every other look 5.5 m up', () => {
   LOOKS.forEach((look, code) => {
     if (!look?.trees.length) return;
     const trees = (m) => treeCount(grown(code, tile({ landH: m * 0.03, earth: { gi: 41, gj: 33, vScale: 0.03 } })));
-    const shore = code === LOOK.MANGROVE ? 0.5 : 5.5;
+    const shore = [LOOK.WETLAND, LOOK.MANGROVE].includes(code) ? 0.5 : 5.5;
     assert.equal(trees(shore - 0.05), 0, look.name);
     assert.ok(trees(shore + 0.05) > 0, look.name);
     assert.equal(trees(shore + 0.05), trees(400), look.name);
   });
+});
+
+test('a tree of a low shore is not left standing below it; the others stand where they did', () => {
+  // The drawn ground falls below the sea to the east, where the tile's own cells do not
+  const surfaceAt = (x) => (x < 300 ? 0.6 : 0.3) * 0.03;
+  const low = tile({ landH: 0.6 * 0.03, earth: { gi: 41, gj: 33, vScale: 0.03 } });
+  for (const code of [LOOK.WETLAND, LOOK.MANGROVE]) {
+    const all = Object.values(trees(grown(code, low))).flat();
+    const kept = Object.values(trees(grown(code, low, { surfaceAt }))).flat();
+    assert.ok(kept.length > 0 && kept.length < all.length);
+    assert.deepEqual(kept, all.filter(([x]) => x < 300));
+  }
+  const high = tile({ landH: 0.2, earth: { gi: 41, gj: 33, vScale: 0.03 } });
+  for (const code of [LOOK.JUNGLE, LOOK.SAVANNA]) assert.deepEqual(trees(grown(code, high, { surfaceAt })), trees(grown(code, high)));
+  // Dry ground below the sea, marked in the lake mask, is no shore
+  for (let i = 1; i < low.masks.length; i += 4) low.masks[i] = 30;
+  assert.deepEqual(trees(grown(LOOK.MANGROVE, low, { surfaceAt: () => -1 })), trees(grown(LOOK.MANGROVE, low)));
 });
 
 test('cactus grows on a desert tile of the Americas', () => {

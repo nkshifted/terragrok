@@ -197,7 +197,13 @@ export function buildWorldProps(worldData, vScale = 1.0, opts = {}) {
     if (!kind) return;
     const elev = heights[idx];
     const hNorm = elev / Math.max(maxElev, 1);
-    trees[kind].push(treeAt(wx, wz, elev, grown * (1.0 - hNorm * 0.38), masks[idx * 4 + 3] / 255, hNorm, rotY, here.dense));
+    const tree = treeAt(wx, wz, elev, grown * (1.0 - hNorm * 0.38), masks[idx * 4 + 3] / 255, hNorm, rotY, here.dense);
+    // By a low shore the ground where the tree stands, a little off the cell's middle, may be under the sea
+    if (here.shoreM !== undefined) {
+      ground.elevUnits = tree.baseElev;
+      if (!canGrow(ground, here.shoreM)) return;
+    }
+    trees[kind].push(tree);
   };
 
   const codes = new Set();

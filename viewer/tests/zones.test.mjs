@@ -100,6 +100,16 @@ test('the land is named for snow, then cliff, then coast, then its look', () => 
   assert.equal(landZone({ ...all, snowy: false, slopeDeg: 28, onCoast: false }), 'Rainforest');
 });
 
+test('by the sea a marsh and a mangrove are called what they are: they have no sand', () => {
+  const coast = { snowy: false, slopeDeg: 3, onCoast: true };
+  assert.equal(landZone({ ...coast, look: LOOK.WETLAND }), 'Wetland');
+  assert.equal(landZone({ ...coast, look: LOOK.MANGROVE }), 'Mangrove');
+  for (let code = 0; code < LOOKS.length; code++) {
+    if (![LOOK.WETLAND, LOOK.MANGROVE].includes(code)) assert.equal(landZone({ ...coast, look: code }), 'Sandy Coast');
+  }
+  assert.equal(landZone({ ...coast, look: LOOK.MANGROVE, slopeDeg: 40 }), 'Mountain Cliff');
+});
+
 test('every look gives its own name, and ground not mapped is a meadow', () => {
   const ground = { snowy: false, slopeDeg: 3, onCoast: false };
   for (let code = 1; code < LOOKS.length; code++) assert.equal(landZone({ ...ground, look: code }), LOOKS[code].name);

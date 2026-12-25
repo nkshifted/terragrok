@@ -61,7 +61,7 @@ export function cellItems(ci, cj, ground) {
     if (!look || here.snowy) return;
     if (isTree) {
       if (chance >= look.keep * (look.dense ? 1 : 0.5) || !canGrow(here, look.shoreM)) return;
-    } else if (!(first || look.dense || !look.trees.length) || !canGrow(here, PLANT_SHORE_M)) return;
+    } else if (!(first || look.dense || !look.trees.length) || !canGrow(here, look.shoreM ?? PLANT_SHORE_M)) return;
     const trees = here.inAmericas && look.treesAmericas ? look.treesAmericas : look.trees;
     const kind = pickKind(isTree ? trees : look.plants, which, here.inAmericas);
     // Cold rock keeps its stones

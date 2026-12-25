@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { canGrow, inAmericas, isYoung, MANGROVE_SHORE_M, pickKind, PLANT_SHORE_M } from '../src/treeRules.js';
+import { canGrow, inAmericas, isYoung, LOW_SHORE_M, pickKind, PLANT_SHORE_M } from '../src/treeRules.js';
 
 const good = { elevUnits: 20, metresPerUnit: 1, lake: 0, river: 0, young: false, ice: false, slopeDeg: 0 };
 const grows = (change) => canGrow({ ...good, ...change });
@@ -69,11 +69,11 @@ test('low plants stand from a metre up', () => {
   assert.equal(canGrow(at(0.9), PLANT_SHORE_M), false);
 });
 
-test('a mangrove stands down to half a metre above the sea', () => {
+test('a look with a low shore has trees down to half a metre above the sea', () => {
   const at = (m) => ({ ...good, elevUnits: m / 33, metresPerUnit: 33 });
-  assert.equal(MANGROVE_SHORE_M, 0.5);
-  assert.equal(canGrow(at(0.51), MANGROVE_SHORE_M), true);
-  assert.equal(canGrow(at(0.49), MANGROVE_SHORE_M), false);
+  assert.equal(LOW_SHORE_M, 0.5);
+  assert.equal(canGrow(at(0.51), LOW_SHORE_M), true);
+  assert.equal(canGrow(at(0.49), LOW_SHORE_M), false);
   assert.equal(canGrow(at(5.4), undefined), false); // a look without a shore of its own
 });
 

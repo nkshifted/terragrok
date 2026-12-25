@@ -58,15 +58,23 @@ test('plants stand nearer the shore than trees', () => {
   assert.ok(!items.some(isTree));
 });
 
-test('mangroves stand at the water, the trees of every other look 5.5 m up', () => {
+test('the trees of a wetland and mangroves stand at the water, those of every other look 5.5 m up', () => {
   LOOKS.forEach((look, code) => {
     if (!look?.trees.length) return;
     const trees = (m) => around(flat(code, { elevUnits: m / 33 })).filter(isTree).length;
-    const shore = code === LOOK.MANGROVE ? 0.5 : 5.5;
+    const shore = [LOOK.WETLAND, LOOK.MANGROVE].includes(code) ? 0.5 : 5.5;
     assert.equal(trees(shore - 0.05), 0, look.name);
     assert.ok(trees(shore + 0.05) > 0, look.name);
     assert.equal(trees(shore + 0.05), trees(400), look.name);
   });
+});
+
+test('reeds go down to the water with the marsh, other plants to a metre', () => {
+  const plants = (look, m) => around(flat(look, { elevUnits: m / 33 })).filter((p) => !isTree(p)).length;
+  assert.ok(plants(LOOK.WETLAND, 0.55) > 100);
+  assert.equal(plants(LOOK.WETLAND, 0.45), 0);
+  assert.equal(plants(LOOK.JUNGLE, 0.95), 0);
+  assert.ok(plants(LOOK.JUNGLE, 1.05) > 100);
 });
 
 test('a forest is a forest and open land stays open', () => {

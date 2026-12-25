@@ -43,9 +43,11 @@ test('wetland, mangrove, redwood and the other cool rainforests have what grows 
   assert.deepEqual([mangrove.trees, mangrove.keep, mangrove.dense], [[['mangrove', 1]], 0.9, true]);
   assert.deepEqual(redwood.trees, [['giant', 0.55], ['spruce', 0.45]]);
   assert.deepEqual([rain.trees, rain.plants], [[['fir', 0.7], ['spruce', 0.3]], [['fern', 1]]]);
-  // Only the mangrove stands at the water's edge
-  assert.deepEqual(LOOKS.filter((l) => l?.shoreM !== undefined), [mangrove]);
-  assert.equal(mangrove.shoreM, 0.5);
+  // These two alone go down to the water
+  assert.deepEqual(LOOKS.filter((l) => l?.shoreM !== undefined), [wet, mangrove]);
+  assert.deepEqual([wet.shoreM, mangrove.shoreM], [0.5, 0.5]);
+  // Mud: dark, and as green as it is brown
+  for (const hex of mangrove.ground) assert.ok(parseInt(hex.slice(1, 3), 16) < 0x48 && parseInt(hex.slice(3, 5), 16) < 0x48, hex);
   assert.equal(lookPaletteData().length, 16 * 4 * 4);
 });
 
@@ -261,7 +263,8 @@ test('the palette: a column a code, with the ground, the grass and their numbers
   near(at(LOOK.SAVANNA, 1), [0xa3 / 255, 0x62 / 255, 0x3a / 255, 0]);
   near(at(LOOK.SAVANNA, 2), [0xa0 / 255, 0x7a / 255, 0x32 / 255, 2.4]);
   near(at(LOOK.SAVANNA, 3), [0xdc / 255, 0xb9 / 255, 0x5c / 255, 1]);
-  for (let code = 0; code < 16; code++) assert.equal(at(code, 1)[3], code === LOOK.DESERT ? 1 : 0);
+  const marks = { [LOOK.DESERT]: 1, [LOOK.WETLAND]: -1, [LOOK.MANGROVE]: -1 };
+  for (let code = 0; code < 16; code++) assert.equal(at(code, 1)[3], marks[code] ?? 0);
   for (const code of [0, 15]) for (let row = 0; row < 4; row++) assert.deepEqual(at(code, row), [0, 0, 0, 0]);
 });
 

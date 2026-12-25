@@ -353,6 +353,8 @@ test('ground and grass have no look until they are given one, and one palette', 
   assert.deepEqual([...oneCellLookTexture(5).image.data], [5]);
 });
 
+const { lowShoreShare } = vectorFunctions(LOOK_GLSL, ['lowShoreShare']);
+
 /** blendLooks() over a layer of 2 x 2 codes, [south-west, south-east, north-west, north-east]. */
 function blendOf(codes, at, mottle = 0.25) {
   const palette = lookPaletteData();
@@ -367,7 +369,7 @@ function blendOf(codes, at, mottle = 0.25) {
     },
   };
   const names = ['lookCell', 'lookCodeOf', 'addLook', 'blendLooks'];
-  const [ground, known] = vectorFunctions(LOOK_GLSL + lines, names, given).blendLooks(at, mottle, [0, 0, 0, 0], [0, 0]);
+  const [ground, known] = vectorFunctions(LOOK_GLSL + lines, names, given).blendLooks(at, mottle, [0, 0, 0, 0], [0, 0, 0]);
   return { ground, known, reads };
 }
 const groundOf = (code, mottle = 0.25) => {
@@ -379,7 +381,7 @@ test('looks: one look all round is its own mottle, and the palette is read for o
   const { SAVANNA } = LOOK;
   const { ground, known, reads } = blendOf([SAVANNA, SAVANNA, SAVANNA, SAVANNA], [0.4, 0.6]);
   near(ground, [...groundOf(SAVANNA).map((v) => v * 0.85), 0.85]);
-  near(known, [1, 0]);
+  near(known, [1, 0, 0]);
   assert.equal(reads, 2, 'its two colours');
 });
 
@@ -395,13 +397,23 @@ test('looks: the four nearest cells are blended by how near they are', () => {
 
 test('looks: ground that is not mapped has no part in it, and the desert keeps its sand', () => {
   const none = blendOf([0, 0, 0, 0], [0.4, 0.6]);
-  assert.deepEqual(none, { ground: [0, 0, 0, 0], known: [0, 0], reads: 0 });
+  assert.deepEqual(none, { ground: [0, 0, 0, 0], known: [0, 0, 0], reads: 0 });
   const { DESERT } = LOOK;
   const half = blendOf([0, DESERT, 0, DESERT], [0.5, 0.5]);
   near(half.ground, [0, 0, 0, 0]);
-  near(half.known, [0.5, 0.5]);
+  near(half.known, [0.5, 0.5, 0]);
   assert.match(lines, /if \(code != 0\) \{[^}]*uLookPalette[^}]*\}/);
   assert.equal(lines.match(/texelFetch\(uLookPalette/g).length, 2);
+});
+
+test('looks: how much of the ground has a low shore', () => {
+  const { WETLAND, MANGROVE, JUNGLE } = LOOK;
+  for (const code of [WETLAND, MANGROVE]) {
+    const { ground, known } = blendOf([code, code, code, code], [0.4, 0.6]);
+    near(known, [1, 0, 1]);
+    near(ground, [...groundOf(code).map((v) => v * 0.95), 0.95]);
+  }
+  near(blendOf([JUNGLE, MANGROVE, JUNGLE, MANGROVE], [0.5, 0.5]).known, [1, 0, 0.5]);
 });
 
 test('looks: the desert mask is the climate\'s only where no look is known', () => {
@@ -413,15 +425,16 @@ test('looks: the desert mask is the climate\'s only where no look is known', () 
 });
 
 test('looks: the topographic style keeps its own colours, and the beach and sea bed are not looked up', () => {
-  const glsl = `\nvoid blendLooks(vec2 at, float mottle, inout vec4 ground, inout vec2 known) {
+  const glsl = `\nvoid blendLooks(vec2 at, float mottle, inout vec4 ground, inout vec3 known) {
 ground = vec4(1.0);
-known = vec2(1.0, 0.0);
+known = vec3(1.0, 0.0, 0.0);
 }
 vec2 looks() {
+float lowShore = 0.0;
 ${between('vec4 lookGround =', 'float duneRipple')}
 return vec2(lookGround.a, desertMask);\n}`;
   const at = (uStyleMode, realElev) => {
-    const given = { uStyleMode, realElev, vUv: [0, 0], vWorldPos: [0, 0, 0], midNoise: 0.5, lookUv: (uv) => uv };
+    const given = { uStyleMode, realElev, vUv: [0, 0], vWorldPos: [0, 0, 0], midNoise: 0.5, lookUv: (uv) => uv, lowShoreShare };
     return vectorFunctions(glsl.replace('desertMask = ', 'float desertMask = ').replace('desertMask * (', '0.6 * ('), ['blendLooks', 'looks'], given).looks();
   };
   for (const style of [0, 1]) assert.deepEqual(at(style, 60), [1, 0]);
@@ -435,6 +448,54 @@ test('looks: laid after the climate\'s colours, before the ice and the mottling'
   assert.deepEqual([...order].sort((a, b) => a - b), order);
 });
 
+/** The ground at `m` real metres over the sea, one look all round: how much of it is not sand, its colour
+ *  by the look with that colour's share, and the desert mask, which the climate has at 0.6. */
+function lookShoreAt(code, m, uMetresPerUnit) {
+  const palette = lookPaletteData();
+  const glsl = `\nvec4 ground() {
+${between('float realElev', '// Triplanar rock')}
+float lowShore = 0.0;
+float desertMask = 0.6;
+${between('vec4 lookGround =', 'float duneRipple')}
+${between('float inland', 'albedo = mix(albedo, grassCol')}
+return vec4(inland, desertMask, lookGround);\n}`;
+  const given = {
+    elev: m / uMetresPerUnit, uMetresPerUnit, uHasClimate: 1, uStyleMode: 0, vUv: [0.4, 0.6], vWorldPos: [0, 0, 0], midNoise: 0.25,
+    lookUv: (uv) => uv, uLook: 'look', uLookPalette: 'palette', textureSize: () => [2, 2],
+    texelFetch: (texture, [x, y]) => (texture === 'look' ? [code / 255, 0, 0, 1] : [...palette.subarray((y * 16 + x) * 4, (y * 16 + x) * 4 + 4)]),
+  };
+  const names = ['lowShoreShare', 'lookCell', 'lookCodeOf', 'addLook', 'blendLooks', 'ground'];
+  const [inland, desertMask, ...look] = vectorFunctions(LOOK_GLSL + lines + glsl, names, given).ground();
+  return { inland, desertMask, look };
+}
+const SCALES = [100 / 3, 6.25, 1]; // the map, a close-up, a world drawn 1:1
+const smoothly = (a, b, x) => ((t) => t * t * (3 - 2 * t))(Math.min(1, Math.max(0, (x - a) / (b - a))));
+
+test('the shore: a marsh and a mangrove have their own ground down to the water', () => {
+  for (const code of [LOOK.WETLAND, LOOK.MANGROVE]) {
+    for (const scale of SCALES) {
+      for (let m = 0; m <= 8; m += 0.1) near(lookShoreAt(code, m, scale).inland, smoothly(0.3, 0.8, m));
+      near(lookShoreAt(code, 0.4, scale).look, [...groundOf(code).map((v) => v * 0.95), 0.95]);
+    }
+  }
+});
+
+test('the shore: every other look has its ground and its beach as before', () => {
+  for (let code = 0; code < LOOKS.length; code++) {
+    if (code === LOOK.WETLAND || code === LOOK.MANGROVE) continue;
+    const own = code && LOOKS[code].own;
+    for (const scale of SCALES) {
+      for (let m = 0.05; m <= 8; m += 0.1) {
+        const { inland, desertMask, look } = lookShoreAt(code, m, scale);
+        const known = code && m > 1; // no look was read on the beach
+        near(inland, smoothly(2, 7.5, m));
+        near(desertMask, known ? Number(code === LOOK.DESERT) : 0.6);
+        near(look, known ? [...groundOf(code).map((v) => v * own), own] : [0, 0, 0, 0]);
+      }
+    }
+  }
+});
+
 /** The colour of the shore, sand 0 and grass 1, and the share of the ground's relief, at `elev` units. */
 function shoreAt(elev, uMetresPerUnit, uHasClimate = 1) {
   const glsl = `\nvec2 shore() {
@@ -443,7 +504,7 @@ ${between('float groundMask', 'vec3 N =')}
 vec3 albedo = sandCol;
 ${between('float inland', '// Detailed stratified')}
 return vec2(albedo.x, groundMask);\n}`;
-  return vectorFunctions(glsl, ['shore'], { elev, uMetresPerUnit, uHasClimate, lake: 0, rockMask: 0, sandCol: [0, 0, 0], grassCol: [1, 1, 1] }).shore();
+  return vectorFunctions(glsl, ['shore'], { elev, uMetresPerUnit, uHasClimate, lowShore: 0, lowShoreShare, lake: 0, rockMask: 0, sandCol: [0, 0, 0], grassCol: [1, 1, 1] }).shore();
 }
 
 test('the shore: a beach is a few real metres high on the map', () => {
@@ -479,7 +540,7 @@ ${between('vec3 sandCol =', '// Beaches are ground-up')}
 ${between('float inland', 'albedo = mix(albedo, grassCol')}
 ${between('float coldRock =', 'if (coldRock')}
 return vec2(sandCol.x, coldRock);\n}`;
-  const given = { elev, uMetresPerUnit, uHasClimate, wetSand: [0, 0, 0], drySand: [1, 1, 1], bareGroundEarth: 1, summerC: 0 };
+  const given = { elev, uMetresPerUnit, uHasClimate, wetSand: [0, 0, 0], drySand: [1, 1, 1], bareGroundEarth: 1, summerC: 0, lowShore: 0, lowShoreShare };
   return vectorFunctions(glsl, ['sandAndRock'], given).sandAndRock();
 }
 

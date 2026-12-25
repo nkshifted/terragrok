@@ -7,7 +7,7 @@ import { closeupLatLon, EARTH_WORLD_SPAN } from './earthGrid.js';
 import { frameOf } from './earthFrame.js';
 import { LOOK, lookByClimate } from './climateLooks.js';
 import { lookOfRegion } from './regionLooks.js';
-import { MANGROVE_SHORE_M } from './treeRules.js';
+import { LOW_SHORE_M } from './treeRules.js';
 
 export { LOOK, lookByClimate };
 
@@ -15,7 +15,7 @@ export const LOOK_N = 256;
 
 // trees and plants are [kind, share]. keep is the chance that a try grows a tree. ground is a
 // two-colour mottle and own how far it replaces the ground's colour. grass is [base, tip]. shoreM, for
-// canGrow(), is only there where the trees have a shore of their own.
+// canGrow(), is only there where the land has no beach: what grows, and the look's ground, go down to the water.
 /** By code. */
 export const LOOKS = [
   null,
@@ -157,6 +157,7 @@ export const LOOKS = [
     dense: false,
     trees: [['broadleaf', 1]],
     keep: 0.03,
+    shoreM: LOW_SHORE_M,
     plants: [['reed', 1]],
     ground: ['#2c3520', '#434a29'],
     own: 0.95,
@@ -169,9 +170,9 @@ export const LOOKS = [
     dense: true,
     trees: [['mangrove', 1]],
     keep: 0.9,
-    shoreM: MANGROVE_SHORE_M,
+    shoreM: LOW_SHORE_M,
     plants: [], // bare mud between the roots
-    ground: ['#3d3426', '#544a35'],
+    ground: ['#2f2a1e', '#3c4227'],
     own: 0.95,
     grass: ['#2f4a22', '#5c7a35'],
     grassHeight: 0.6,
@@ -196,8 +197,9 @@ const PALETTE_ROWS = 4;
 
 /**
  * The table for the shaders: RGBA floats, a column for each of 16 codes and 4 rows: ground 1 and own;
- * ground 2 and 1 for desert, else 0; the grass's base and its height; its tip and its share. Colours
- * are the hex channels / 255, as the shaders use them: not converted to linear.
+ * ground 2 and 1 for desert, -1 for a look with a low shore (shoreM), else 0; the grass's base and its
+ * height; its tip and its share. Colours are the hex channels / 255, as the shaders use them: not
+ * converted to linear.
  */
 export function lookPaletteData() {
   const data = new Float32Array(PALETTE_CODES * PALETTE_ROWS * 4);
@@ -206,7 +208,7 @@ export function lookPaletteData() {
     if (!look) return;
     const rows = [
       [look.ground[0], look.own],
-      [look.ground[1], code === LOOK.DESERT ? 1 : 0],
+      [look.ground[1], code === LOOK.DESERT ? 1 : look.shoreM === undefined ? 0 : -1],
       [look.grass[0], look.grassHeight],
       [look.grass[1], look.grassShare],
     ];
@@ -414,5 +416,10 @@ ivec2 lookCell(vec2 uv) {
 
 int lookCodeOf(ivec2 cell) {
   return int(texelFetch(uLook, cell, 0).r * 255.0 + 0.5);
+}
+
+// How much of a look with a low shore there is at so many real metres over the sea: it has no beach
+float lowShoreShare(float metres) {
+  return smoothstep(0.3, 0.8, metres);
 }
 `;

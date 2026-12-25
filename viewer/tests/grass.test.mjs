@@ -51,7 +51,7 @@ function blade({
     ...ice,
     snowShare,
   };
-  const [valid, vigour, cold, bladeScale, look, ...colours] = vectorFunctions(LOOK_GLSL + BLADE, ['lookCell', 'lookCodeOf', 'blade'], given).blade();
+  const [valid, vigour, cold, bladeScale, look, ...colours] = vectorFunctions(LOOK_GLSL + BLADE, ['lookCell', 'lookCodeOf', 'lowShoreShare', 'blade'], given).blade();
   return { valid, vigour, cold, bladeScale, look, base: colours.slice(0, 3), tip: colours.slice(3, 6) };
 }
 
@@ -126,6 +126,17 @@ test('grass: the beach is a few real metres high, and as it was without climate'
   }
   for (const elev of [3, 5, 9]) near(blade({ climate: 0, elev }).valid, smooth(3.8, 8.2, elev));
   assert.equal(blade({ elev: -1, lake: 0.2 }).valid, 1 - smooth(0.2, 0.45, 0.2), 'dry ground below the sea');
+});
+
+test('grass: in a marsh and under mangroves it begins at the water, with every other look where it did', () => {
+  for (const metres of [EARTH_SCALE, 6.25, 1]) { // the map, a close-up, a world drawn 1:1
+    for (let m = 0; m <= 8; m += 0.1) {
+      for (let code = 0; code < LOOKS.length; code++) {
+        const low = code === LOOK.WETLAND || code === LOOK.MANGROVE;
+        near(blade({ code, hash: 0, metres, elev: m / metres }).valid, low ? smooth(0.3, 0.8, m) : smooth(3.8, 8.2, m));
+      }
+    }
+  }
 });
 
 test('grass: cliffs, rivers, lakes and lava keep it off a look too, and reeds still stand by a river', () => {

@@ -219,14 +219,17 @@ ${ICE_GLSL}${LOOK_GLSL}${SNOW_GLSL}
         // The shore goes by real metres, as the ground's does. (A world without climate has no
         // scale to go by.)
         float realElev = uHasClimate == 1 ? elevRaw * uMetresPerUnit : elevRaw;
+        // The look here (landLooks.js), 0 where none is mapped
+        int code = uHasClimate == 1 && inBounds ? lookCodeOf(lookCell(lookUv(uv, wxz))) : 0;
+        // A marsh and a mangrove have no beach
+        float shore = texelFetch(uLookPalette, ivec2(code, 1), 0).a < 0.0 ? lowShoreShare(realElev) : smoothstep(3.8, 8.2, realElev);
         // (Dry ground below sea level, marked in the lake mask, is not a beach)
-        valid *= (lake > 0.05 && lake < 0.35) ? 1.0 : smoothstep(3.8, 8.2, realElev);
+        valid *= (lake > 0.05 && lake < 0.35) ? 1.0 : shore;
         // How well grass does here, 0..1, or the look's height: sets its height. Follows the terrain
         // shader's own climate rules (terrainShader.js), so blades never stand on what it paints as
         // snow or ice.
         float vigour = 1.0;
         float cold = 0.0;
-        int code = 0; // the look here (landLooks.js), 0 where none is mapped
         vec3 lookBase = vec3(0.0);
         vec3 lookTip = vec3(0.0);
         if (uHasClimate == 1 && inBounds) {
@@ -237,7 +240,6 @@ ${ICE_GLSL}${LOOK_GLSL}${SNOW_GLSL}
           // Gone before the ground is drawn half snow
           float snowSummerC = iceSummerC(tempC, uSeasonFixed >= 0.0 ? uSeasonFixed : cl.b);
           valid *= 1.0 - smoothstep(0.2, 0.5, snowShare(snowSummerC, realElev, uSnowShiftC, macroNoise));
-          code = lookCodeOf(lookCell(lookUv(uv, wxz)));
           if (code == 0) {
             // Cold ground has short olive grass, up to 7 degrees above where the tint starts, which is
             // higher where it is wet
