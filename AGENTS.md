@@ -182,7 +182,8 @@ The natural regions (`experiments/earth_regions.py --out out/regions`) are files
 `regions/`, and no tile's JSON names them. `scripts/deploy_tiles.py --regions out/regions` sends the
 tiles' files, then `index.json`, then purges the cache; it refuses a folder whose index is not whole.
 In the browser only `viewer/src/regionFiles.js` reads them. A missing, bad or late (1.5 s) file means the
-climate's looks for that tile, never an error.
+climate's looks for that tile, never an error. A tile's file holds places in the index's list, so after
+a second upload open tabs must be reloaded: with the old index they misread the new files.
 
 Earth tiles are stored packed (`*.height.u16z`, `*.masks.u8z`, `*.climate.u8z`, `*.ice.u8z`; `packed` in
 the tile's JSON). `experiments/tile_pack.py` writes them and `viewer/src/tilePack.js` reads

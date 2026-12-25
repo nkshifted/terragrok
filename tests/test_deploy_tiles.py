@@ -471,7 +471,7 @@ def test_deploy_without_polar_files_needs_no_polar_key(tmp_path, monkeypatch, ca
 def _regions(tmp_path, tiles, files, **changes):
     folder = tmp_path / "regions"
     folder.mkdir()
-    (folder / "index.json").write_text(json.dumps({"version": 1, "n": 256, "biomes": [0, 11, 1], "tiles": tiles, **changes}))
+    (folder / "index.json").write_text(json.dumps({"version": 1, "n": 256, "biomes": [0] * 848, "tiles": tiles, **changes}))
     _touch(folder, files)
     return folder
 
@@ -529,6 +529,9 @@ def test_regions_go_up_tiles_first_then_the_index_then_the_purge(tmp_path, monke
     ("changes", "files", "says"),
     [
         ({"version": 2}, REGION_FILES, "version 1"),
+        ({"n": 128}, REGION_FILES, "256"),
+        ({"biomes": [0] * 847}, REGION_FILES, "848"),
+        ({"biomes": None}, REGION_FILES, "848"),
         ({"tiles": {}}, REGION_FILES, "no tiles"),
         ({}, REGION_FILES[:1], "earth_n_x17_y18"),
     ],

@@ -342,8 +342,8 @@ REGIONS_PREFIX = "regions/"
 
 
 def check_regions(folder: Path) -> dict[str, list[int]]:
-    """The tiles folder/index.json lists, by id. SystemExit, before any aws call, unless it is a version 1
-    index and every tile of two or more regions has its file."""
+    """The tiles folder/index.json lists, by id. SystemExit, before any aws call, unless it is an index
+    the explorer can read and every tile of two or more regions has its file."""
     path = folder / "index.json"
     try:
         index = json.loads(path.read_text())
@@ -351,6 +351,9 @@ def check_regions(folder: Path) -> dict[str, list[int]]:
         raise SystemExit(f"{path} is unreadable: {error}") from error
     if not isinstance(index, dict) or index.get("version") != 1:
         raise SystemExit(f"{path} is not a version 1 index of regions")
+    biomes = index.get("biomes")
+    if index.get("n") != 256 or not isinstance(biomes, list) or len(biomes) != 848:
+        raise SystemExit(f"{path} needs n 256 and a list of 848 biomes: the explorer reads no other")
     tiles = index.get("tiles")
     if not tiles:
         raise SystemExit(f"{path} lists no tiles: make the regions first (experiments/earth_regions.py)")

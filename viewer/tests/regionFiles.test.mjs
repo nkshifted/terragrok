@@ -203,6 +203,23 @@ test('what does not come in time is done without, and what does is used', async 
   assert.equal(await inTime(Promise.resolve('here')), 'here');
 });
 
+test('an index that hangs is given up after 10 s, and later tiles do not wait for it', async (t) => {
+  const warn = warnings(t);
+  const stall = new AbortController();
+  const timeout = t.mock.method(AbortSignal, 'timeout', () => stall.signal).mock;
+  const fetched = t.mock.method(globalThis, 'fetch', (url, { signal }) => new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason)))).mock;
+  const regions = createRegions();
+  const first = regions.forTile(merc(1, 1), 'earth_x01_y01');
+  assert.deepEqual(timeout.calls.map((c) => c.arguments), [[10_000]]);
+  stall.abort(new DOMException('timed out', 'TimeoutError'));
+  assert.equal(await first, null);
+  // Without a tick of the timer: the answer is there at once
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  assert.equal(await inTime(regions.forTile(merc(2, 1), 'earth_x02_y01')), null);
+  assert.equal(fetched.callCount(), 1);
+  assert.equal(warn.callCount(), 1);
+});
+
 test('regions change the looks the climate gives', async () => {
   const regions = served({ earth_x42_y28: [2, 3] }, { 'earth_x42_y28.u8z': regionFile((r, c) => (c < 9 ? 0 : 1)) });
   const meta = { ...merc(42, 28), climateVersion: 2 };

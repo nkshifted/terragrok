@@ -21,9 +21,12 @@ export function inTime(promise, ms = REGIONS_WAIT_MS) {
   return Promise.race([promise, late]).finally(() => clearTimeout(timer));
 }
 
+// A request that hangs has failed after this long, or every tile would wait for a stalled index
+const GIVE_UP_MS = 10_000;
+
 // no-cache: the browser keeps the file, and asks each time whether it is still the same
 async function fetchBuffer(url) {
-  const r = await fetch(url, { cache: 'no-cache' });
+  const r = await fetch(url, { cache: 'no-cache', signal: AbortSignal.timeout(GIVE_UP_MS) });
   if (!r.ok) throw new Error(`${url}: HTTP ${r.status}`);
   return r.arrayBuffer();
 }
