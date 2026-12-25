@@ -27,6 +27,7 @@ import { loadAppMode, parseAppMode, revealAllowed } from './appMode.js';
 import { installHelpScreen } from './helpScreen.js';
 import { installSuggestionBox } from './suggestionBox.js';
 import { EARTH_WORLD_ID, startWorld, worldsForMode } from './explorerMode.js';
+import { worldSubtitle, worldTitle } from './worldText.js';
 import {
   EARTH_WORLD_SPAN,
   closeupAt,
@@ -47,6 +48,7 @@ import { LAKE_SWIM_DEPTH, NOT_SEA_MASK, VEHICLES, WALK_SPEED, decayCarry, seaDep
 import { createBergField } from './icebergs.js';
 import { createBergRide } from './bergRide.js';
 import { createCalving } from './iceCalving.js';
+import { easeSight, seeOver } from './cameraSight.js';
 import { clearSight, fallCarry, fallsOffIce, stopsAtWall, wallBetween, wallDepth } from './iceFront.js';
 import {
   ATLAS_TILES,
@@ -470,6 +472,8 @@ const camRig = {
   dioramaDist: 760,
   dioramaYaw: 0.0, // North-Up so Diorama aligns 1:1 with the Stage 1 globe target square!
 };
+// What the ground adds to the following camera's pitch and takes from its distance (cameraSight.js)
+const sight = { lift: 0, cut: 0 };
 
 // ---------- Input Handling ----------
 const keys = new Set();
@@ -877,7 +881,7 @@ async function refreshCatalogData() {
   const select = document.getElementById('world-select');
   if (select) {
     const curVal = world?.meta?.id || select.value;
-    select.replaceChildren(...catalog.map((w) => new Option(w.title, w.id)));
+    select.replaceChildren(...catalog.map((w) => new Option(worldTitle(w), w.id)));
     if (curVal && catalog.some((w) => w.id === curVal)) select.value = curVal;
   }
 }
@@ -2505,12 +2509,12 @@ function updatePoleMarker(t) {
 
 /** The page's account of a world: its subtitle, the world list, the side panels. */
 function syncWorldPanels(worldId, meta, splines, lakes) {
-  subtitleBase = `${meta.subtitle} · ${lakes.length} lakes, ${splines.length} rivers`;
+  subtitleBase = `${worldSubtitle(meta)} · ${lakes.length} lakes, ${splines.length} rivers`;
   document.getElementById('world-subtitle').textContent = subtitleBase;
   const sel = document.getElementById('world-select');
   if (sel) {
     // A map the switch moved to was never in the list (Earth tiles are listed as opened)
-    if (meta.earth && ![...sel.options].some((o) => o.value === worldId)) sel.add(new Option(meta.title || worldId, worldId));
+    if (meta.earth && ![...sel.options].some((o) => o.value === worldId)) sel.add(new Option(worldTitle(meta), worldId));
     sel.value = worldId;
   }
   syncWorldCacheActions();
@@ -3082,7 +3086,7 @@ document.getElementById('btn-delete-world')?.addEventListener('click', async () 
     catalog = catalog.filter((w) => !data.deletedIds.includes(w.id));
     const select = document.getElementById('world-select');
     if (select) {
-      select.replaceChildren(...catalog.map((w) => new Option(w.title, w.id)));
+      select.replaceChildren(...catalog.map((w) => new Option(worldTitle(w), w.id)));
     }
     const nextId = catalog[0]?.id;
     if (nextId) await loadWorld(nextId);
@@ -3361,8 +3365,14 @@ function updateMovement(dt) {
       vehicles.cameraFloor,
       state.vScale
     );
-    const hDist = Math.cos(camRig.pitch) * dist;
-    const vDist = Math.sin(camRig.pitch) * dist;
+    // ...and it goes up, or nearer, where the ground would hide the explorer
+    const seenY = player.pos.y + 0.9; // their legs too, with some to spare while the camera moves
+    const over = seeOver(sampleHeight, target, seenY, { yaw: camRig.yaw, pitch: camRig.pitch, dist }, vehicles.cameraFloor);
+    easeSight(sight, { lift: over.pitch - camRig.pitch, cut: dist - over.dist }, dt);
+    const pitch = camRig.pitch + sight.lift;
+    const near = Math.min(dist, Math.max(vehicles.cameraFloor, dist - sight.cut));
+    const hDist = Math.cos(pitch) * near;
+    const vDist = Math.sin(pitch) * near;
     const camPos = new THREE.Vector3(
       target.x + Math.sin(camRig.yaw) * hDist,
       target.y + vDist,
@@ -4343,7 +4353,7 @@ async function init() {
   const startId = start.worldId;
 
   const select = document.getElementById('world-select');
-  select.replaceChildren(...catalog.map((w) => new Option(w.title, w.id)));
+  select.replaceChildren(...catalog.map((w) => new Option(worldTitle(w), w.id)));
   select.value = startId;
 
   revealAllowed(document, appMode);
