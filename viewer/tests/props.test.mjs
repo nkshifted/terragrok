@@ -161,6 +161,17 @@ test('a look decides how many trees there are, and of what kinds', () => {
   assert.ok(far > 0.54 && far <= 0.6, `far ${far}`);
 });
 
+test('mangroves stand at the water, the trees of every other look 5.5 m up', () => {
+  LOOKS.forEach((look, code) => {
+    if (!look?.trees.length) return;
+    const trees = (m) => treeCount(grown(code, tile({ landH: m * 0.03, earth: { gi: 41, gj: 33, vScale: 0.03 } })));
+    const shore = code === LOOK.MANGROVE ? 0.5 : 5.5;
+    assert.equal(trees(shore - 0.05), 0, look.name);
+    assert.ok(trees(shore + 0.05) > 0, look.name);
+    assert.equal(trees(shore + 0.05), trees(400), look.name);
+  });
+});
+
 test('cactus grows on a desert tile of the Americas', () => {
   const at = (gi) => {
     const t = tile();

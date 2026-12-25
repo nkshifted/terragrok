@@ -17,11 +17,14 @@ export const KINDS = {
   spruce: { height: 10, reach: 2, trunk: 0.27, tall: true },
   birch: { height: 8, reach: 2, trunk: 0.22, tall: true },
   giant: { height: 32, reach: 4.4, trunk: 1.35, tall: true },
+  mangrove: { height: 5, reach: 2.5, trunk: 1.25, tall: true }, // its trunk is its ring of roots
+  fir: { height: 16, reach: 2.15, trunk: 0.38, tall: true },
   cactus: { height: 4.5, reach: 1.4, trunk: 0.42, tall: true },
   scrub: { height: 1, reach: 0.7, tall: false },
   shrub: { height: 0.6, reach: 0.9, tall: false },
   fern: { height: 0.8, reach: 1.1, tall: false },
   bigLeaf: { height: 1.6, reach: 1.6, tall: false },
+  reed: { height: 1.6, reach: 0.6, tall: false },
   stone: { height: 0.5, reach: 0.8, tall: false },
 };
 
@@ -147,6 +150,9 @@ function join(kind, parts) {
 }
 
 const SPRUCE = ['#28523d', '#386a4a'];
+const FIR = ['#152c20', '#24452f'];
+const MANGROVE = ['#27431f', '#33582a', '#557a38'];
+const ROOT = '#5b4a3a';
 const GIANT = ['#2d5a38', '#47804e'];
 const whorl = (y, r, h, sides, [low, top], opts) => loft([[y + h * 0.06, 0, low], [y, r, low], [y + h, 0, top]], sides, { wobble: 0.18, ...opts });
 
@@ -237,6 +243,31 @@ const shapes = {
       whorl(26.3, 1.6, 5.7, 6, GIANT, { seed: 5 }),
     ];
   },
+  mangrove() {
+    // The trunk ends in a point over the ground, in the middle of roots that arch out and down
+    const roots = Array.from({ length: 5 }, (_, i) => {
+      const a = (i + 0.3 * noise(i)) * (TAU / 5);
+      const [c, s] = [Math.cos(a), Math.sin(a)];
+      return loft([[-0.05, 0, ROOT, c * 1.3, s * 1.3], [1.35 + 0.25 * noise(i + 5), 0.21, ROOT, c * 0.92, s * 0.92], [2.1, 0, ROOT]], 3, { seed: i });
+    });
+    return [
+      ...roots,
+      loft([[1.45, 0, ROOT], [2, 0.3, ROOT], [3.2, 0.22, '#6d5c4a']], 4),
+      dome(1.95, 1.9, 0.6, 7, MANGROVE, { x: -0.35, y: 3.05, seed: 1 }),
+      dome(1.25, 1.35, 0.5, 5, MANGROVE, { x: 1.05, y: 2.75, z: 0.5, seed: 4 }),
+    ];
+  },
+  fir() {
+    return [
+      loft([[0, 0.42, '#3b2c22'], [3, 0.3, '#3b2c22']], 4),
+      whorl(2.2, 1.85, 4.2, 6, FIR, { seed: 1 }),
+      whorl(4.6, 1.65, 4, 6, FIR, { seed: 2 }),
+      whorl(6.9, 1.4, 3.8, 6, FIR, { seed: 3 }),
+      whorl(9.1, 1.1, 3.5, 6, FIR, { seed: 4 }),
+      whorl(11.1, 0.85, 3.1, 6, FIR, { seed: 5 }),
+      whorl(12.9, 0.55, 3.1, 6, FIR, { seed: 6 }),
+    ];
+  },
   cactus() {
     const green = '#55804a';
     const pale = '#6f9a5c';
@@ -275,6 +306,17 @@ const shapes = {
       leaves(4, { y: 0, length: 1.45, width: 0.85, rise: 1.0, drop: 0.5 }, ['#1d4a20', '#3c7d34']),
       leaves(2, { y: 0, length: 0.8, width: 0.6, rise: 1.6, drop: 0.35, seed: 0.9 }, ['#255626', '#4f9440']),
     ];
+  },
+  reed() {
+    // Upright blades out of one root, green, a few of them dry
+    const tips = ['#7f9c45', '#93ab52', '#b5a662'];
+    return Array.from({ length: 13 }, (_, i) => {
+      const a = i * 2.4;
+      const out = i ? 0.18 + 0.42 * noise(i) : 0;
+      const h = i ? 0.95 + 0.55 * noise(i + 9) : 1.6;
+      const [x, z] = [Math.cos(a) * out, Math.sin(a) * out];
+      return loft([[-0.05, 0.12, '#40592a', x * 0.7, z * 0.7], [h, 0, tips[i % 3], x, z]], 3, { seed: i });
+    });
   },
   stone() {
     const grey = ['#6f6b62', '#a09b8e'];
@@ -326,6 +368,17 @@ const clumpShapes = {
     clump(4, 3.8, (x, z, size, seed) => [
       loft([[FOOT, 0.24, '#d8d3c6'], [5.6 * size, 0.14, '#e9e5da']], 3, { x, z }),
       ball(1.65 * size, 1.3, ['#7a9a3f', '#a6c25c'], { x, y: 5.8 * size, z, seed }),
+    ]),
+  mangrove: () =>
+    clump(4, 4, (x, z, size, seed) => [
+      loft([[FOOT, 1.3 * size, ROOT], [2.4 * size, 0.3, ROOT]], 3, { x, z }),
+      dome(2.4 * size, 1.9, 0.6, 5, MANGROVE, { x, y: 3.05 * size, z, seed }),
+    ]),
+  fir: () =>
+    clump(4, 3.6, (x, z, size, seed) => [
+      loft([[FOOT, 0.4, '#3b2c22'], [3.4, 0.3, '#3b2c22']], 3, { x, z }),
+      whorl(2.2, 1.9, 7.6, 5, FIR, { x, z, size, seed }),
+      whorl(8, 1.3, 8, 5, FIR, { x, z, size, seed: seed + 9 }),
     ]),
   giant: () =>
     clump(3, 6, (x, z, size, seed) => [

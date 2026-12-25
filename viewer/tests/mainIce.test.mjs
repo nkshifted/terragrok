@@ -8,7 +8,7 @@ import { cellItems } from '../src/closeTreeCells.js';
 import { iceCoverFromAlpha } from '../src/iceShading.js';
 import { LOOK, LOOKS, seasonOf } from '../src/landLooks.js';
 import { isColdRock } from '../src/snowLine.js';
-import { canGrow, PLANT_SHORE_M } from '../src/treeRules.js';
+import { canGrow, MANGROVE_SHORE_M } from '../src/treeRules.js';
 import { farTilesNow } from '../src/tileStream.js';
 import { landMetresPerUnit } from '../src/zones.js';
 
@@ -439,7 +439,7 @@ test('the close trees and plants of BedMachine\'s cold rock are its stones; tund
     const given = {
       world: { meta: { worldSpan: 4800, maxElev: 100 } }, atlas: {}, closeGroundHere: {}, state: { vScale: 1 }, THREE: { MathUtils: { radToDeg: (r) => (r * 180) / Math.PI, degToRad: (d) => (d * Math.PI) / 180 } },
       sampleMasks: () => ({ lake: 0, river: 0, moisture: 0.5 }), sampleHeight: () => 20, sampleSlopeDeg: () => 0, sampleLook: () => LOOK.TUNDRA, sampleClimate: () => clim, sampleIceCode: () => 0,
-      onYoungGround: () => false, isMountainIce: () => false, snowyAt: () => false, coldRockAt: coldRockAt(true), inAmericas: () => false, landMetresPerUnit: () => 33, canGrow, PLANT_SHORE_M, LOOKS,
+      onYoungGround: () => false, isMountainIce: () => false, snowyAt: () => false, coldRockAt: coldRockAt(true), inAmericas: () => false, landMetresPerUnit: () => 33, canGrow, MANGROVE_SHORE_M, LOOKS,
     };
     const closeGround = new Function(...Object.keys(given), `${source('closeGround')}; return closeGround;`)(...Object.values(given));
     return [0, 1, 2, 3, 4, 5].flatMap((i) => cellItems(i, 0, closeGround)).map((p) => p.kind);

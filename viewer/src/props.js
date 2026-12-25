@@ -106,14 +106,14 @@ export function buildWorldProps(worldData, vScale = 1.0, opts = {}) {
   };
   // The ground at a cell, for canGrow(); its slope and ice, which cost more, are put in later
   const ground = { metresPerUnit };
-  const readGround = (gx, gy, idx) => {
+  const readGround = (gx, gy, idx, shoreM) => {
     ground.elevUnits = heights[idx];
     ground.river = masks[idx * 4] / 255;
     ground.lake = masks[idx * 4 + 1] / 255;
     ground.young = false;
     ground.ice = false;
     ground.slopeDeg = 0;
-    if (!canGrow(ground)) return false;
+    if (!canGrow(ground, shoreM)) return false;
     ground.young = onYoungLava(gx, gy);
     return !ground.young;
   };
@@ -187,10 +187,10 @@ export function buildWorldProps(worldData, vScale = 1.0, opts = {}) {
     }
     if (chance >= here.keep || (onlyDense && !here.dense)) return;
     const idx = gy * size + gx;
-    if (!readGround(gx, gy, idx)) return;
+    if (!readGround(gx, gy, idx, here.shoreM)) return;
     ground.slopeDeg = slopeAt(idx);
     ground.ice = onGlacierIce(gx, gy);
-    if (!canGrow(ground) || nearPlains(wx, wz, 20)) return;
+    if (!canGrow(ground, here.shoreM) || nearPlains(wx, wz, 20)) return;
 
     const americas = Boolean(here.treesAmericas) && inAmericas(worldData.meta, wx);
     const kind = pickKind(americas ? here.treesAmericas : here.trees, which, americas);

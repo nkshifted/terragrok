@@ -13,7 +13,7 @@ const ruled = (of, climate, biome) => (typeof of === 'function' ? of(climate, bi
 
 const byClimate = (c) => lookByClimate(c.tempC, c.rainMm, c.season, c.absLat);
 const tropicalDry = (c) => (c.rainMm >= 1100 ? LOOK.BROADLEAF : LOOK.SAVANNA);
-const wetCoast = (c, biome) => (c.rainMm >= 1400 ? LOOK.RAIN_CONIFER : ruled(BIOME_RULES[biome], c, biome));
+const wetCoast = (c, biome) => (c.rainMm >= 1400 ? LOOK.RAIN_CONIFER : ruled(BIOME_RULES[biome] ?? byClimate, c, biome));
 
 const BIOME_RULES = [
   byClimate,
@@ -75,6 +75,7 @@ rule(LOOK.BROADLEAF, [
   364, // Piney Woods
   394, // Mid-Atlantic US coastal savannas: longleaf pine
   400, // Southeast US conifer savannas: longleaf pine
+  401, // Southeast US mixed woodlands and savannas
   237, // Jian Nan subtropical evergreen forests: 18 C runs through the middle, but it is no jungle
   441, // Araucaria moist forests: the same
 ]);
@@ -125,6 +126,7 @@ rule(LOOK.SAVANNA, [
 rule(LOOK.PRAIRIE, [
   42, // Drakensberg grasslands
   82, // Highveld grasslands
+  188, // Mitchell Grass Downs
   385, // Western Gulf coastal grasslands
   575, // Uruguayan savanna
   653, // Central Anatolian steppe and woodlands

@@ -58,6 +58,17 @@ test('plants stand nearer the shore than trees', () => {
   assert.ok(!items.some(isTree));
 });
 
+test('mangroves stand at the water, the trees of every other look 5.5 m up', () => {
+  LOOKS.forEach((look, code) => {
+    if (!look?.trees.length) return;
+    const trees = (m) => around(flat(code, { elevUnits: m / 33 })).filter(isTree).length;
+    const shore = code === LOOK.MANGROVE ? 0.5 : 5.5;
+    assert.equal(trees(shore - 0.05), 0, look.name);
+    assert.ok(trees(shore + 0.05) > 0, look.name);
+    assert.equal(trees(shore + 0.05), trees(400), look.name);
+  });
+});
+
 test('a forest is a forest and open land stays open', () => {
   const trees = (look) => around(flat(look), 100).filter(isTree).length;
   const jungle = trees(LOOK.JUNGLE);

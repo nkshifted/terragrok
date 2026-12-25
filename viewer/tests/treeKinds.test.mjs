@@ -17,11 +17,14 @@ const TABLE = {
   spruce: [10, 70, true],
   birch: [8, 70, true],
   giant: [32, 90, true],
+  mangrove: [5, 92, true],
+  fir: [16, 90, true],
   cactus: [4.5, 70, true],
   scrub: [1, 40, false],
   shrub: [0.6, 40, false],
   fern: [0.8, 40, false],
   bigLeaf: [1.6, 40, false],
+  reed: [1.6, 40, false],
   stone: [0.5, 40, false],
 };
 
@@ -44,6 +47,38 @@ test('each kind has its height, stands on the ground and keeps to its triangles'
     near(reach, KINDS[kind].reach, `${kind}, reach`);
     assert.equal(g.attributes.color.count, p.count);
   }
+});
+
+test('no tree shows a hole from underneath', () => {
+  const ray = new THREE.Raycaster();
+  const material = new THREE.MeshBasicMaterial({ side: THREE.DoubleSide });
+  const up = new THREE.Vector3(0, 1, 0);
+  for (const [kind, { reach, trunk, tall }] of Object.entries(KINDS)) {
+    if (!tall || kind === 'cactus') continue; // (a cactus is open where its arms bend)
+    const mesh = new THREE.Mesh(kindGeometry(kind), material);
+    for (let x = -reach; x <= reach; x += reach / 12) {
+      for (let z = -reach; z <= reach; z += reach / 12) {
+        if (Math.hypot(x, z) < trunk / 0.8) continue; // inside the trunk
+        ray.set(new THREE.Vector3(x + 0.013, 0, z + 0.017), up);
+        const hit = ray.intersectObject(mesh)[0];
+        assert.ok(!hit || hit.face.normal.y < 1e-6, `${kind} at ${x.toFixed(2)},${z.toFixed(2)}`);
+      }
+    }
+  }
+});
+
+test('a mangrove is as wide as it is high and stands on roots; a fir is narrower and darker than a spruce', () => {
+  const { mangrove, fir, spruce } = KINDS;
+  assert.ok(Math.abs((2 * mangrove.reach) / mangrove.height - 1) < 0.1);
+  // Nothing at its middle below a metre: the roots carry it
+  const p = kindGeometry('mangrove').attributes.position;
+  for (let i = 0; i < p.count; i++) assert.ok(p.getY(i) > 1 || Math.hypot(p.getX(i), p.getZ(i)) > 0.8);
+  assert.ok(fir.reach / fir.height < spruce.reach / spruce.height);
+  const light = (kind) => {
+    const c = kindGeometry(kind).attributes.color;
+    return c.array.reduce((sum, v) => sum + v, 0) / c.count;
+  };
+  assert.ok(light('fir') < 0.6 * light('spruce'));
 });
 
 /** How many separate trees a shape holds: its unjoined parts that go below the ground. */

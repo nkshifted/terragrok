@@ -71,12 +71,21 @@ test('tall dark firs where a cool coast is wet, else what the biome has', () => 
   }
 });
 
+test('a wet coast whose biome is not known goes by the climate where it is dry', () => {
+  for (const c of [climate(9, 1000, 0.2), climate(9, 700, 0.6)]) {
+    assert.equal(lookOfRegion(350, undefined, c), byClimate(c));
+  }
+  assert.equal(lookOfRegion(350, undefined, climate(9, 1400, 0.6)), LOOK.RAIN_CONIFER);
+});
+
 test('regions that their biome gets wrong', () => {
   for (const [name, code, biome, c, look] of [
     ['Iceland', 712, 6, climate(4, 1300, 0.31), LOOK.TUNDRA],
     ['Etosha Pan', 71, 9, climate(23, 381, 0.21), LOOK.DESERT],
     ['Southeast US conifer savannas', 400, 8, climate(18, 1376, 0.44), LOOK.BROADLEAF],
     ['Uruguayan savanna', 575, 7, climate(18, 1391, 0.28), LOOK.PRAIRIE],
+    ['Mitchell Grass Downs', 188, 7, climate(25, 400, 0.27), LOOK.PRAIRIE],
+    ['Southeast US mixed woodlands and savannas', 401, 8, climate(18, 1300, 0.4), LOOK.BROADLEAF],
     ['Highveld', 82, 10, climate(16, 642, 0.29), LOOK.PRAIRIE],
     ['Kalahari', 98, 13, climate(21, 360, 0.31), LOOK.SAVANNA],
     ['Godavari-Krishna mangroves', 317, 13, climate(28, 1256, 0.16), LOOK.MANGROVE],

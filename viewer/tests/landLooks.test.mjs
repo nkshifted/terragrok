@@ -37,6 +37,18 @@ test('shares add up to 1, and a look without trees keeps none', () => {
   }
 });
 
+test('wetland, mangrove, redwood and the other cool rainforests have what grows there', () => {
+  const [wet, mangrove, redwood, rain] = ['WETLAND', 'MANGROVE', 'REDWOOD', 'RAIN_CONIFER'].map((name) => LOOKS[LOOK[name]]);
+  assert.deepEqual([wet.trees, wet.keep, wet.plants, wet.dense], [[['broadleaf', 1]], 0.03, [['reed', 1]], false]);
+  assert.deepEqual([mangrove.trees, mangrove.keep, mangrove.dense], [[['mangrove', 1]], 0.9, true]);
+  assert.deepEqual(redwood.trees, [['giant', 0.55], ['spruce', 0.45]]);
+  assert.deepEqual([rain.trees, rain.plants], [[['fir', 0.7], ['spruce', 0.3]], [['fern', 1]]]);
+  // Only the mangrove stands at the water's edge
+  assert.deepEqual(LOOKS.filter((l) => l?.shoreM !== undefined), [mangrove]);
+  assert.equal(mangrove.shoreM, 0.5);
+  assert.equal(lookPaletteData().length, 16 * 4 * 4);
+});
+
 const TEMP = [-16, 32];
 const RAIN = [0, 1800];
 const byte = (v, [lo, hi]) => Math.round(((v - lo) / (hi - lo)) * 255);

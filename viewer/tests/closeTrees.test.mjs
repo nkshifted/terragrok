@@ -6,6 +6,7 @@ import { createCloseTrees } from '../src/closeTrees.js';
 import { CELL, RING } from '../src/closeTreeCells.js';
 import { LOOK } from '../src/landLooks.js';
 import { aimTrees, KINDS, kindGeometry, treeDepthMaterial, treeMaterial } from '../src/treeKinds.js';
+import { canGrow } from '../src/treeRules.js';
 
 const FLAT = { elevUnits: 12, look: LOOK.JUNGLE, inAmericas: false, metresPerUnit: 33, lake: 0, river: 0, young: false, ice: false, slopeDeg: 0, snowy: false, moisture: 0.7, hNorm: 0.1 };
 
@@ -343,7 +344,7 @@ function closeGround(over = {}) {
     state: { vScale: 2 },
     terrainMat: { uniforms: { uSnowShiftC: { value: 0 } } },
     LOOKS: { 1: { trees: [1], plants: [] }, 3: { trees: [1], treesAmericas: [1], plants: [] }, 5: { trees: [], plants: [] } },
-    PLANT_SHORE_M: 1,
+    MANGROVE_SHORE_M: 0.5,
     landMetresPerUnit: () => 33,
     canGrow: () => true,
     sampleMasks: () => ({ river: 0, lake: 0, moisture: 0.5 }),
@@ -393,6 +394,12 @@ test("the page's ground is null where nothing is mapped or grows, the cheap reas
   assert.equal(closeGround({ world: null }).ask(0, 0), null);
   assert.equal(closeGround().ask(2401, 0), null); // past the edge of a world of one tile
   assert.ok(closeGround({ atlas: {} }).ask(2401, 0));
+});
+
+test("the page's ground goes down to where a mangrove can stand", () => {
+  const at = (m) => closeGround({ canGrow, sampleHeight: () => (2 * m) / 33, sampleSlopeDeg: () => 0 }).ask(0, 0);
+  assert.ok(at(0.51));
+  assert.equal(at(0.49), null);
 });
 
 test('the readout and the close trees ask one place whether snow lies', () => {

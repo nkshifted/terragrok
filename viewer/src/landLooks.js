@@ -7,13 +7,15 @@ import { closeupLatLon, EARTH_WORLD_SPAN } from './earthGrid.js';
 import { frameOf } from './earthFrame.js';
 import { LOOK, lookByClimate } from './climateLooks.js';
 import { lookOfRegion } from './regionLooks.js';
+import { MANGROVE_SHORE_M } from './treeRules.js';
 
 export { LOOK, lookByClimate };
 
 export const LOOK_N = 256;
 
 // trees and plants are [kind, share]. keep is the chance that a try grows a tree. ground is a
-// two-colour mottle and own how far it replaces the ground's colour. grass is [base, tip].
+// two-colour mottle and own how far it replaces the ground's colour. grass is [base, tip]. shoreM, for
+// canGrow(), is only there where the trees have a shore of their own.
 /** By code. */
 export const LOOKS = [
   null,
@@ -117,7 +119,7 @@ export const LOOKS = [
   {
     name: 'Coastal Rainforest',
     dense: true,
-    trees: [['giant', 0.55], ['spruce', 0.45]],
+    trees: [['fir', 0.7], ['spruce', 0.3]],
     keep: 0.85,
     plants: [['fern', 1]],
     ground: ['#26421f', '#3a5a26'],
@@ -155,24 +157,25 @@ export const LOOKS = [
     dense: false,
     trees: [['broadleaf', 1]],
     keep: 0.03,
-    plants: [['fern', 0.5], ['bigLeaf', 0.5]],
-    ground: ['#3b4527', '#4d5630'],
+    plants: [['reed', 1]],
+    ground: ['#2c3520', '#434a29'],
     own: 0.95,
-    grass: ['#4f6a2c', '#a9a657'],
+    grass: ['#3f5f27', '#8faa4c'],
     grassHeight: 2.2,
     grassShare: 1,
   },
   {
     name: 'Mangrove',
     dense: true,
-    trees: [['broadleaf', 1]],
-    keep: 0.95,
-    plants: [['bigLeaf', 1]],
-    ground: ['#3a3a24', '#46492b'],
+    trees: [['mangrove', 1]],
+    keep: 0.9,
+    shoreM: MANGROVE_SHORE_M,
+    plants: [], // bare mud between the roots
+    ground: ['#3d3426', '#544a35'],
     own: 0.95,
     grass: ['#2f4a22', '#5c7a35'],
     grassHeight: 0.6,
-    grassShare: 0.15,
+    grassShare: 0.05,
   },
   {
     name: 'Redwood Forest',
