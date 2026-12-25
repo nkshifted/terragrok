@@ -58,7 +58,6 @@ rule(wetCoast, [
   171, // Nelson Coast temperate forests
   175, // Rakiura Island temperate forests
   181, // Westland temperate forests
-  180, // Tasmanian temperate rain forests
   562, // Magellanic subpolar forests
   564, // Valdivian temperate forests
 ]);
@@ -78,6 +77,8 @@ rule(LOOK.BROADLEAF, [
   401, // Southeast US mixed woodlands and savannas
   237, // Jian Nan subtropical evergreen forests: 18 C runs through the middle, but it is no jungle
   441, // Araucaria moist forests: the same
+  269, // South China-Vietnam subtropical evergreen forests: the tropic runs through it
+  644, // Yunnan Plateau subtropical evergreen forests: the same
 ]);
 
 // Dry or leafless for part of the year, though filed as moist forest
@@ -176,6 +177,10 @@ rule(LOOK.GUM_FOREST, [
   203, // Jarrah-Karri forest and shrublands
 ]);
 
+rule((c) => (c.rainMm >= 1400 ? LOOK.RAIN_CONIFER : LOOK.GUM_FOREST), [
+  180, // Tasmanian temperate rain forests
+]);
+
 rule(LOOK.GUM_WOODLAND, [
   182, // Arnhem Land tropical savanna
   183, // Brigalow tropical savanna
@@ -198,7 +203,7 @@ rule(LOOK.GUM_WOODLAND, [
 ]);
 
 // Baobabs among the thorn trees of Africa's low hot savannas; and thick on Madagascar's dry side
-rule(LOOK.BAOBAB, [
+rule((c) => (c.rainMm < 150 ? LOOK.DESERT : LOOK.BAOBAB), [
   35, // Angolan mopane woodlands
   44, // East Sudanian savanna
   49, // Limpopo lowveld
@@ -215,6 +220,7 @@ rule(LOOK.BAOBAB_MADAGASCAR, [
 
 // Longleaf pine and its kin, open to the sky over grass
 rule(LOOK.PINE_SAVANNA, [
+  326, // Bermuda subtropical conifer forests
   364, // Piney Woods
   394, // Mid-Atlantic US coastal savannas
   400, // Southeast US conifer savannas
@@ -226,6 +232,12 @@ rule(LOOK.PINE_SAVANNA, [
 
 // Mountains whose upper slopes are in cloud
 rule(cloudForest, [
+  // The tropic runs through these five: it must not show as a line
+  18, // Madagascar humid forests
+  19, // Madagascar subhumid forests
+  250, // Mizoram-Manipur-Kachin rain forests
+  257, // Northern Indochina subtropical forests
+  284, // Taiwan subtropical evergreen forests
   2, // Albertine Rift montane forests
   3, // Cameroon Highlands forests
   9, // East African montane forests
@@ -276,6 +288,7 @@ rule(cloudForest, [
 
 // Leafless in the dry months: teak, sal and bamboo
 rule(monsoon, [
+  294, // East Deccan dry-evergreen forests
   226, // Chao Phraya lowland moist deciduous forests
   229, // East Deccan moist deciduous forests
   236, // Irrawaddy moist deciduous forests

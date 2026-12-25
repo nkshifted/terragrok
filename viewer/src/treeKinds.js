@@ -215,7 +215,7 @@ const shapes = {
   olive() {
     const green = ['#59683f', '#94a072'];
     return [
-      loft([[0, 0.5, '#5f5344'], [2.2, 0.28, '#75685a', 0.2]], 5),
+      loft([[0, 0.5, '#5f5344'], [2.7, 0.26, '#75685a', 0.2]], 5),
       ball(1.75, 0.85, green, { x: -0.35, y: 3.5, seed: 1 }),
       ball(1.35, 0.85, green, { x: 1.25, y: 2.9, z: 0.5, seed: 2 }),
       ball(1.2, 0.85, green, { x: 0.2, y: 3.8, z: -1.1, seed: 3 }),
@@ -288,7 +288,7 @@ const shapes = {
       branch([0.3, 7, 0], [1.6, 11, -0.8], 0.2, 0.1, 3, GUM_BARK),
       ball(2.1, 0.85, GUM, { x: -1.4, y: 13.2, z: 0.4, seed: 1 }),
       ball(1.8, 0.8, GUM, { x: 1.8, y: 11.6, z: -0.8, seed: 4 }),
-      ball(1.3, 0.8, GUM, { x: 0.4, y: 10, z: 1.4, seed: 7 }),
+      ball(1.3, 0.8, GUM, { x: 0.8, y: 9.9, z: 0.5, seed: 7 }),
     ];
   },
   baobab() {
@@ -305,8 +305,8 @@ const shapes = {
     ];
   },
   longleaf() {
-    // Bare for more than half its height, then needles in tufts at the ends of short branches
-    const tufts = [[1.3, 8.6, 0.4, 1.3], [-1.2, 10, 0.5, 1.4], [0.5, 11.2, -1, 1.35], [0.1, 12.4, 0.2, 1.4]];
+    // Bare for more than half its height, then needles in tufts about the stem
+    const tufts = [[0.95, 8.6, 0.3, 1.3], [-1.2, 10, 0.5, 1.4], [0.5, 11.2, -1, 1.35], [0.1, 12.4, 0.2, 1.4]];
     return [
       loft([[0, 0.4, '#6b4a35'], [12.4, 0.16, '#96694a']], 5),
       ...tufts.map(([x, y, z, r], i) => dome(r, i === 3 ? 1.6 : 1.1, 0.4, 5, LONGLEAF, { x, y, z, seed: i * 2 })),

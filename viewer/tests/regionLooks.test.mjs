@@ -23,6 +23,13 @@ test('the places, by region', () => {
   assert.equal(look.Sundarbans, 'Mangrove');
 });
 
+test('the tropic shows as a line inside no region that it runs through', () => {
+  for (const code of [18, 19, 250, 257, 269, 284, 644]) {
+    const [inside, outside] = [23.4, 23.6].map((lat) => lookOfRegion(code, 1, climate(16, 1500, 0.3, lat)));
+    assert.equal(inside, outside, `${code}`);
+  }
+});
+
 test('no region, and rock and ice, go by the climate', () => {
   for (const p of places) {
     const c = climate(p.t, p.p, p.s, Math.abs(p.lat));
@@ -67,7 +74,7 @@ test('where a biome turns with the climate', () => {
 });
 
 test('tall dark firs where a cool coast is wet, else what the biome has', () => {
-  for (const [code, biome, dry] of [[350, 5, LOOK.CONIFER], [180, 4, LOOK.BROADLEAF], [564, 4, LOOK.BROADLEAF]]) {
+  for (const [code, biome, dry] of [[350, 5, LOOK.CONIFER], [180, 4, LOOK.GUM_FOREST], [564, 4, LOOK.BROADLEAF]]) {
     assert.equal(lookOfRegion(code, biome, climate(9, 1400, 0.2)), LOOK.RAIN_CONIFER);
     assert.equal(lookOfRegion(code, biome, climate(9, 1399, 0.2)), dry);
   }
@@ -99,6 +106,9 @@ test('regions that their biome gets wrong', () => {
     ['Madagascar succulent woodlands', 101, 13, climate(25, 750, 0.15), LOOK.BAOBAB_MADAGASCAR],
     ['Southeast Australia temperate forests', 177, 4, climate(12, 950, 0.25), LOOK.GUM_FOREST],
     ['Queensland tropical rain forests', 151, 1, climate(23, 1700, 0.15), LOOK.JUNGLE],
+    ['Angolan mopane, at the coast', 35, 7, climate(22, 149, 0.15), LOOK.DESERT],
+    ['Angolan mopane', 35, 7, climate(22, 150, 0.15), LOOK.BAOBAB],
+    ['Bermuda', 326, 3, climate(22, 1450, 0.25), LOOK.PINE_SAVANNA],
     ['Eastern Australia mulga', 192, 8, climate(20, 400, 0.35), LOOK.SAVANNA],
     ['Norwegian fjords', 781, 11, climate(4.3, 1743, 0.45), LOOK.CONIFER],
   ]) assert.equal(lookOfRegion(code, biome, c), look, name);

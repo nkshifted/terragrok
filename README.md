@@ -186,7 +186,7 @@ uv run python scripts/deploy_tiles.py --regions out/regions --dry-run   # withou
 **The explorer.** [`viewer/src/main.js`](viewer/src/main.js) renders with a geometry clipmap, a
 custom terrain shader, river ribbons, lake surfaces, instanced grass and props.
 
-**Land looks.** What grows where is one of 14 looks (rainforest, savanna, desert, tundra, conifer
+**Land looks.** What grows where is one of 21 looks (rainforest, savanna, desert, tundra, conifer
 forest and so on), chosen in the browser from each tile's natural regions and climate
 ([`viewer/src/landLooks.js`](viewer/src/landLooks.js)). A look sets the trees, a ring of closer trees
 and plants round the explorer, the ground's colour, the grass and the zone name shown. Snow lies

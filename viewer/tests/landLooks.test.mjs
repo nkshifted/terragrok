@@ -56,7 +56,7 @@ test('wetland, mangrove, redwood and the other cool rainforests have what grows 
   assert.equal(lookPaletteData().length, PALETTE_CODES * 4 * 4);
 });
 
-test('the regional trees: many baobabs in Madagascar and few in Africa, and each in its own land', () => {
+test('the regional trees: many baobabs in Madagascar and few in Africa, and what grows in the rest', () => {
   const share = (code, kind) => LOOKS[code].trees.find(([k]) => k === kind)?.[1] ?? 0;
   assert.ok(share(LOOK.BAOBAB_MADAGASCAR, 'baobab') > 3 * share(LOOK.BAOBAB, 'baobab') && share(LOOK.BAOBAB, 'baobab') > 0);
   assert.ok(LOOKS[LOOK.GUM_FOREST].keep > 3 * LOOKS[LOOK.GUM_WOODLAND].keep);

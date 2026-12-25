@@ -96,6 +96,42 @@ test('a baobab is all trunk; a longleaf pine and a gum are bare for half their h
   }
 });
 
+test('no part of a tree floats: each touches another, back to the trunk', () => {
+  const loose = [];
+  for (const kind of Object.keys(KINDS).filter((k) => KINDS[k].tall)) {
+    const g = kindGeometry(kind);
+    const p = g.attributes.position;
+    const at = (i) => new THREE.Vector3().fromBufferAttribute(p, i);
+    const to = Array.from({ length: p.count }, (_, i) => i);
+    const root = (i) => (to[i] === i ? i : (to[i] = root(to[i])));
+    const faces = Array.from({ length: g.index.count / 3 }, (_, f) => [0, 1, 2].map((k) => g.index.getX(f * 3 + k)));
+    for (const [a, b, c] of faces) {
+      to[root(a)] = root(b);
+      to[root(b)] = root(c);
+    }
+    // Two parts touch where an edge of one goes through a face of the other, or ends on it
+    const ray = new THREE.Ray();
+    const [hit, near] = [new THREE.Vector3(), new THREE.Vector3()];
+    for (const face of faces) {
+      const tri = new THREE.Triangle(...face.map(at));
+      for (const other of faces) {
+        for (let k = 0; k < 3; k++) {
+          const [i, j] = [other[k], other[(k + 1) % 3]];
+          if (root(i) === root(face[0])) continue;
+          const [from, end] = [at(i), at(j)];
+          const long = from.distanceTo(end);
+          ray.set(from, end.sub(from).normalize());
+          const through = ray.intersectTriangle(tri.a, tri.b, tri.c, false, hit) && hit.distanceTo(from) <= long;
+          if (through || tri.closestPointToPoint(from, near).distanceTo(from) < 0.05) to[root(i)] = root(face[0]);
+        }
+      }
+    }
+    const parts = new Set(to.map((_, i) => root(i))).size;
+    if (parts > 1) loose.push(`${kind}: ${parts} parts`);
+  }
+  assert.deepEqual(loose, []);
+});
+
 /** How many separate trees a shape holds: its unjoined parts that go below the ground. */
 function stems(g) {
   const to = Array.from({ length: g.attributes.position.count }, (_, i) => i);
