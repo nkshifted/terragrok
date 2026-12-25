@@ -85,20 +85,21 @@ def frame_of(earth: dict) -> TileFrame:
     return PolarFrame(earth["polar"], earth["pi"], earth["pj"]) if "polar" in earth else MercatorFrame(earth["gi"], earth["gj"])
 
 
-def _inside(ring: np.ndarray, side: int) -> np.ndarray:
-    """Points (lon, lat) inside a closed ring: those of a side x side grid over its box that are in it, or its
-    first vertex where none is."""
-    (west, south), (east, north) = ring.min(axis=0), ring.max(axis=0)
+def _inside(rings: list[np.ndarray], side: int) -> np.ndarray:
+    """Points (lon, lat) in a lake's water, given its closed rings, the shore first and then the islands: those
+    of a side x side grid over its box, or the shore's first vertex where there is none."""
+    (west, south), (east, north) = rings[0].min(axis=0), rings[0].max(axis=0)
     at = (np.arange(side) + 0.5) / side
     x, y = (v.ravel() for v in np.meshgrid(west + at * (east - west), south + at * (north - south)))
-    (x0, y0), (x1, y1) = ring[:-1].T, ring[1:].T
+    x0, y0 = np.concatenate([r[:-1] for r in rings]).T
+    x1, y1 = np.concatenate([r[1:] for r in rings]).T
     odd = np.zeros(len(x), dtype=bool)
     for p in np.array_split(np.arange(len(x)), max(1, len(x) * len(x0) // 2_000_000)):
         crosses = (y0 > y[p, None]) != (y1 > y[p, None])
         with np.errstate(divide="ignore", invalid="ignore"):
             east_of = x[p, None] < x0 + (y[p, None] - y0) * (x1 - x0) / (y1 - y0)
         odd[p] = (crosses & east_of).sum(axis=1) % 2 == 1
-    return np.stack([x[odd], y[odd]], axis=1) if odd.any() else ring[:1]
+    return np.stack([x[odd], y[odd]], axis=1) if odd.any() else rings[0][:1]
 
 
 def _land_at(lonlat: np.ndarray) -> np.ndarray:
@@ -111,7 +112,7 @@ def _land_at(lonlat: np.ndarray) -> np.ndarray:
 
 
 IN_SEA_SHARE = 0.5  # a lake with this much of it in our sea is left out
-_IN_SEA_RULES = np.array([1.0, IN_SEA_SHARE])  # the first number: raise it when the ground or the rule changes
+_IN_SEA_RULES = np.array([2.0, IN_SEA_SHARE])  # the first number: raise it when the ground or the rule changes
 
 
 def lakes_in_sea(cache: Path | None = None) -> np.ndarray:
@@ -129,16 +130,20 @@ def lakes_in_sea(cache: Path | None = None) -> np.ndarray:
     corner = np.floor(lakes["bbox"][shore][:, :2])
     todo = np.lexsort((corner[:, 0], corner[:, 1]))  # by square degree, as the ground is stored
     share = np.zeros(len(shore))
-    # A few points of every lake, then more of those that have any in the sea
+    after = np.append(shore[1:], len(lakes["ring_lake"]))
+    water = lambda lake: [lakes["xy"][lakes["off"][r] : lakes["off"][r + 1]].astype(np.float64) for r in range(shore[lake], after[lake])]  # noqa: E731
+    few = np.zeros(len(shore), dtype=bool)
+    # A few points of every lake, then more of those that have any in the sea, or too few to tell
     for side in (5, 16):
         for some in np.array_split(todo, max(1, len(todo) // 1000)):
             if not len(some):
                 continue
-            points = [_inside(lakes["xy"][lakes["off"][r] : lakes["off"][r + 1]].astype(np.float64), side) for r in shore[some]]
+            points = [_inside(water(lake), side) for lake in some]
             counts = np.array([len(p) for p in points])
             sea = ~_land_at(np.concatenate(points))
             share[some] = np.add.reduceat(sea, np.cumsum(counts) - counts, dtype=np.int64) / counts
-        todo = todo[share[todo] > 0.0]
+            few[some] = counts < 5
+        todo = todo[(share[todo] > 0.0) | few[todo]]
     in_sea = share >= IN_SEA_SHARE
     cache.parent.mkdir(parents=True, exist_ok=True)
     tmp = cache.with_name(f"{cache.stem}.{os.getpid()}.npz")

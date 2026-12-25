@@ -2,18 +2,19 @@
 
 const STEP = 2; // units between the places looked at along the line of sight
 const CLEAR = 0.4; // units that the line stays above the ground
-// How steeply the camera may be raised to look over the ground, in radians. Where that is not enough, as
-// before a cliff at one's back, it comes nearer instead
-const STEEPEST = 0.95;
-const TOP = 1.25; // as steep as one can turn it by hand: for a cliff that is nearer still
+/** As steep as the camera is ever turned, in radians. */
+export const TOP = 1.25;
 // How quickly it gives way and comes back, a second: soon out from behind a crest, slowly down after it
 const GIVE_WAY = 15;
 const COME_BACK = 2.2;
-const SWING = 3; // radians a second that it goes up at most: on a cliff it would lurch
+// ...but no faster than this, in radians and in units a second: by a cliff it would lurch
+const SWING = 3;
+const DRAW_IN = 25;
 
 /**
  * Where the camera can see the explorer from: { pitch, dist }, the pitch no lower and the distance no
- * longer than asked.
+ * longer than asked. Of a higher camera and a nearer one it takes what moves it least: over a crest it
+ * goes up, and from a cliff at the explorer's back it comes nearer.
  * @param {(x: number, z: number) => number} height  the ground's
  * @param {{x: number, y: number, z: number}} target  what the camera turns about
  * @param {number} seenY  the height of what is to be seen, straight below the target
@@ -23,23 +24,41 @@ const SWING = 3; // radians a second that it goes up at most: on a cliff it woul
 export function seeOver(height, target, seenY, { yaw, pitch, dist }, floor) {
   const [sx, sz] = [Math.sin(yaw), Math.cos(yaw)];
   const drop = target.y - seenY;
-  // The pitch from which a camera d away looks along a line rising by `slope` from what is to be seen
-  const pitchFor = (slope, d) => Math.atan(slope) - Math.asin(Math.min(1, drop / (d * Math.hypot(1, slope))));
-  const far = Math.cos(pitch) * dist;
+  // How steeply a line from what is to be seen must rise to clear the ground at each place. Only a place
+  // steeper than all before it counts: the camera is either short of it or over it
+  const steps = [];
+  const far = Math.cos(Math.max(pitch, 0)) * dist;
   const points = Math.max(1, Math.ceil(far / STEP));
-  let slope = -Infinity;
+  let steepest = -Infinity;
   for (let i = 1; i <= points; i++) {
     const d = (far * i) / points;
-    const next = Math.max(slope, (height(target.x + sx * d, target.z + sz * d) + CLEAR - seenY) / d);
-    if (next > slope && pitchFor(next, dist) > Math.max(pitch, STEEPEST)) {
-      // Too steep to look over from here on: stop short of it
-      const nearer = Math.max(floor, (far * (i - 1)) / points / Math.cos(pitch));
-      if (nearer <= floor) slope = next;
-      return { pitch: Math.max(pitch, Math.min(TOP, pitchFor(slope, nearer))), dist: Math.min(dist, nearer) };
-    }
-    slope = next;
+    const slope = (height(target.x + sx * d, target.z + sz * d) + CLEAR - seenY) / d;
+    if (slope <= steepest) continue;
+    steepest = slope;
+    steps.push({ slope, before: (far * (i - 1)) / points });
   }
-  return { pitch: Math.max(pitch, Math.min(TOP, pitchFor(slope, dist))), dist };
+  /** The least pitch from which a camera d away sees them. */
+  const pitchAt = (d) => {
+    let least = pitch;
+    for (const { slope, before } of steps) {
+      const over = Math.atan(slope) - Math.asin(Math.min(1, drop / (d * Math.hypot(1, slope))));
+      const short = Math.acos(Math.min(1, before / d));
+      least = Math.max(least, Math.min(over, short));
+    }
+    return least;
+  };
+  // What a place costs: how far it is turned up and brought in, and more where it is steeper than allowed
+  const top = Math.max(TOP, pitch);
+  const place = (d) => {
+    const least = pitchAt(d);
+    return { pitch: Math.min(least, top), dist: d, cost: Math.min(least, top) - pitch + (dist - d) / dist + (least > top ? 9 : 0) };
+  };
+  let best = place(dist);
+  for (let d = dist - STEP; best.cost > 0 && d > floor - STEP; d -= STEP) {
+    const nearer = place(Math.min(dist, Math.max(d, floor)));
+    if (nearer.cost < best.cost) best = nearer;
+  }
+  return { pitch: best.pitch, dist: best.dist };
 }
 
 /** Moves `now`, { lift, cut } (what the ground adds to the pitch and takes from the distance), towards
@@ -48,7 +67,7 @@ export function easeSight(now, want, dt) {
   for (const key of ['lift', 'cut']) {
     const rate = want[key] > now[key] ? GIVE_WAY : COME_BACK;
     const step = (want[key] - now[key]) * (1 - Math.exp(-rate * dt));
-    now[key] += key === 'lift' ? Math.min(step, SWING * dt) : step;
+    now[key] += Math.min(step, (key === 'lift' ? SWING : DRAW_IN) * dt);
   }
   return now;
 }

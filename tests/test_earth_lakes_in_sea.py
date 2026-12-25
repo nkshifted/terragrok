@@ -57,12 +57,21 @@ def test_a_lake_lies_in_the_sea_when_half_of_it_does(coast, monkeypatch, tmp_pat
     assert not eb.lakes_in_sea(cache).any(), "other rules: worked out again"
 
 
+def test_islands_are_not_the_lakes_water(coast, monkeypatch, tmp_path):
+    """A lake half on land by its outline, whose land is an island: its water lies in the sea."""
+    lakes = _lakes((60, 60, 200, 200), island=(62, 62, 128, 198))
+    monkeypatch.setattr(eb, "load_lakes", lambda: lakes)
+    assert eb.lakes_in_sea(tmp_path / "in_sea.npz").tolist() == [True]
+
+
 def test_points_inside_an_outline():
     square = np.array([(0.0, 0.0), (4.0, 0.0), (4.0, 4.0), (2.0, 4.0), (2.0, 2.0), (0.0, 2.0), (0.0, 0.0)])  # an L
-    got = eb._inside(square, 4)
+    got = eb._inside([square], 4)
     assert len(got) == 12 and not ((got[:, 0] < 2) & (got[:, 1] > 2)).any()
+    island = np.array([(2.0, 0.0), (4.0, 0.0), (4.0, 2.0), (2.0, 2.0), (2.0, 0.0)])
+    assert len(eb._inside([square, island], 4)) == 8
     line = np.array([(0.0, 0.0), (1.0, 0.0), (0.0, 0.0)])  # nothing is inside
-    assert eb._inside(line, 5).tolist() == [[0.0, 0.0]]
+    assert eb._inside([line], 5).tolist() == [[0.0, 0.0]]
 
 
 def test_a_lake_in_the_sea_leaves_the_sea_as_it_was(coast):

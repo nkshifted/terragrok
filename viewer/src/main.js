@@ -48,7 +48,7 @@ import { LAKE_SWIM_DEPTH, NOT_SEA_MASK, VEHICLES, WALK_SPEED, decayCarry, seaDep
 import { createBergField } from './icebergs.js';
 import { createBergRide } from './bergRide.js';
 import { createCalving } from './iceCalving.js';
-import { easeSight, seeOver } from './cameraSight.js';
+import { easeSight, seeOver, TOP } from './cameraSight.js';
 import { clearSight, fallCarry, fallsOffIce, stopsAtWall, wallBetween, wallDepth } from './iceFront.js';
 import {
   ATLAS_TILES,
@@ -3369,7 +3369,7 @@ function updateMovement(dt) {
     const seenY = player.pos.y + 0.9; // their legs too, with some to spare while the camera moves
     const over = seeOver(sampleHeight, target, seenY, { yaw: camRig.yaw, pitch: camRig.pitch, dist }, vehicles.cameraFloor);
     easeSight(sight, { lift: over.pitch - camRig.pitch, cut: dist - over.dist }, dt);
-    const pitch = camRig.pitch + sight.lift;
+    const pitch = Math.min(TOP, camRig.pitch + sight.lift); // turned up by hand meanwhile, it would go over the top
     const near = Math.min(dist, Math.max(vehicles.cameraFloor, dist - sight.cut));
     const hDist = Math.cos(pitch) * near;
     const vDist = Math.sin(pitch) * near;
