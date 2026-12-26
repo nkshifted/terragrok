@@ -106,5 +106,11 @@ test('the CC BY credits link the licence and say what was changed', () => {
 
 test('the credits line, shown while the credits are folded, names every source', () => {
   const { creditsSummary } = helpContent(mode('earth'), 'explorer');
-  for (const want of [/Copernicus/, /GEBCO/, /HydroSHEDS © WWF/, /CHELSA/, /RESOLVE Ecoregions/, /BedMachine/, /Randolph Glacier Inventory/]) assert.match(creditsSummary, want);
+  for (const want of [/Copernicus/, /GEBCO/, /HydroSHEDS © WWF/, /CHELSA/, /RESOLVE Ecoregions/, /BedMachine/, /Randolph Glacier Inventory/, /NOAA\/NSIDC/]) assert.match(creditsSummary, want);
+});
+
+test('the sea ice credit cites the record as NSIDC asks, and says what was changed', () => {
+  const { text: given, url } = helpContent(mode('earth'), 'explorer').credits.find((c) => c.what === 'Sea ice');
+  for (const want of ['Meier, W. N.', 'G02202, Version 6', 'doi:10.7265/b18j-z797', 'Changed here: ']) assert.ok(given.includes(want), want);
+  assert.equal(url, 'https://nsidc.org/data/g02202/versions/6');
 });

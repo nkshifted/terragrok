@@ -218,6 +218,15 @@ const CREDITS = [
     url: 'https://nsidc.org/data/nsidc-0770/versions/7',
   },
   {
+    what: 'Sea ice',
+    text:
+      'Meier, W. N., Fetterer, F., Windnagel, A. K., Stewart, J. S. & Stafford, T. (2026), NOAA/NSIDC Climate Data ' +
+      'Record of Passive Microwave Sea Ice Concentration (G02202, Version 6), Boulder, Colorado USA, National Snow and ' +
+      'Ice Data Center, doi:10.7265/b18j-z797. Changed here: averaged over September (north) and February (south) of ' +
+      '2017-2026, and floes drawn from it by our own pattern.',
+    url: 'https://nsidc.org/data/g02202/versions/6',
+  },
+  {
     what: 'Place names',
     text:
       'Countries, states and provinces, cities, seas, lakes and rivers: made with Natural Earth, free vector and raster map data (public domain). ' +
@@ -236,7 +245,7 @@ const CREDITS = [
 const CREDITS_SUMMARY =
   'Elevation: Copernicus DEM (DLR, Airbus, EU/ESA); sea floor: GEBCO; rivers and lakes: HydroSHEDS © WWF; ' +
   'climate: CHELSA; natural regions: RESOLVE Ecoregions 2017; ice: BedMachine (NASA NSIDC), ' +
-  'Randolph Glacier Inventory; names: Natural Earth. ' +
+  'Randolph Glacier Inventory; sea ice: NOAA/NSIDC; names: Natural Earth. ' +
   'Open for the full credits.';
 
 const MODE_NAMES = {
