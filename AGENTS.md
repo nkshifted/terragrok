@@ -176,7 +176,9 @@ The polar bake writes to its own folder, whose manifest has the `polar` key and 
 tiles. Deploy through a stage: `scripts/stage_worlds.py MERCATOR_DIR POLAR_DIR STAGE_DIR` links
 both bakes' files into a new folder with one merged manifest, then `scripts/deploy_tiles.py
 --worlds STAGE_DIR`. `deploy_tiles.py` refuses a manifest with no Mercator tiles, and polar files
-whose pole the manifest does not list.
+whose pole the manifest does not list. It also refuses public close-ups (`infra/public_closeups.txt`)
+whose files differ from `origin/main`: push a re-baked close-up to main before uploading. After the
+sync it compares checksums with the bucket and sends again what the sync passed over.
 
 The three overviews are not part of that upload. `scripts/deploy_tiles.py --sea-ice out/sea_ice` alone
 sends them, painted with the sea ice by `experiments/earth_sea_ice.py --overviews`, beside the ice file.

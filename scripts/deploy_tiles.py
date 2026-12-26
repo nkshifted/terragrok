@@ -7,7 +7,13 @@ The Mercator and polar bakes live in separate folders: stage them into one first
 `scripts/stage_worlds.py MERCATOR_DIR POLAR_DIR STAGE_DIR`, then `--worlds STAGE_DIR`. The upload
 refuses, before any aws call, a manifest that lists no Mercator tiles, and polar files whose pole the
 manifest's "polar" key does not list. Order: the tiles' data, then the tiles' JSON, so a tile's JSON never
-names a file that is not there yet; the close-up list and the manifest go last.
+names a file that is not there yet; the close-up list and the manifest go last. aws s3 sync passes over a
+changed file of the same size with an older date, so after it the bucket's checksums are compared with the
+folder's, and the files that differ are sent again.
+
+The public close-ups are kept in git, and a folder with old ones would put them back on the live site: the
+upload fetches origin/main and refuses, before any aws call, close-up files that differ from it. Push a
+re-baked close-up to main first. --dry-run compares with origin/main as last fetched.
 
 The three overviews (the pictures the globe and the flat map show) are not part of this: only --sea-ice
 sends them, painted. After baking one again, paint them again (experiments/earth_sea_ice.py --overviews)
@@ -45,6 +51,7 @@ from __future__ import annotations
 
 import argparse
 import gzip
+import hashlib
 import json
 import os
 import shlex
@@ -112,6 +119,78 @@ def check_manifest(worlds: Path, selected: list[str]) -> dict:
     if missing:
         raise SystemExit(f"{path} has no polar tiles for {', '.join(missing)} but its files are here: stage with scripts/stage_worlds.py, or bake --polar into the manifest")
     return manifest
+
+
+WORLDS_IN_GIT = "viewer/public/worlds"
+KEPT_REF = "origin/main"
+
+
+def git(*args: str) -> bytes:
+    result = subprocess.run(["git", *args], cwd=ROOT, capture_output=True)
+    if result.returncode != 0:
+        raise SystemExit(f"git {args[0]} failed, so the close-ups cannot be compared with {KEPT_REF}:\n{result.stderr.decode(errors='replace').strip()}")
+    return result.stdout
+
+
+def git_blob_id(path: Path) -> str:
+    data = path.read_bytes()
+    return hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()
+
+
+def check_closeups(worlds: Path, ids: list[str], fetch: bool) -> None:
+    """SystemExit unless the files of the public close-ups in `worlds`, and their entries in
+    earth_closeups.json, are those of origin/main. `fetch` brings origin/main up to date first."""
+    if not ids:
+        return
+    if fetch:
+        git("fetch", "--quiet", "origin", "main")
+    prefixes = tuple(f"earth_closeup_{i}." for i in ids)
+    kept = {}
+    for line in git("ls-tree", "-z", KEPT_REF, f"{WORLDS_IN_GIT}/").decode().split("\0"):
+        if line:
+            info, path = line.split("\t", 1)
+            name = path.rsplit("/", 1)[-1]
+            if name.startswith(prefixes):
+                kept[name] = info.split()[2]
+    here = {p.name: git_blob_id(p) for p in worlds.iterdir() if p.name.startswith(prefixes) and p.is_file()}
+    differ = sorted(n for n in kept.keys() | here.keys() if kept.get(n) != here.get(n))
+    kept_list = json.loads(git("show", f"{KEPT_REF}:{WORLDS_IN_GIT}/earth_closeups.json"))
+    if public_closeups(json.loads((worlds / "earth_closeups.json").read_text()), ids) != public_closeups(kept_list, ids):
+        differ.append("earth_closeups.json")
+    if differ:
+        raise SystemExit(f"{worlds}: {len(differ)} close-up files differ from {KEPT_REF}: {', '.join(differ)}. Take them from there, or push the new ones to main first")
+
+
+MULTIPART = 8 * 1024 * 1024  # the aws CLI's default threshold and part size
+
+
+def file_etag(path: Path) -> str:
+    """The ETag the bucket gives this file when the aws CLI uploads it: its MD5, or for a file sent in
+    parts the MD5 of the parts' MD5s and their count."""
+    if path.stat().st_size < MULTIPART:
+        return hashlib.md5(path.read_bytes()).hexdigest()
+    with path.open("rb") as file:
+        parts = [hashlib.md5(part).digest() for part in iter(lambda: file.read(MULTIPART), b"")]
+    return f"{hashlib.md5(b''.join(parts)).hexdigest()}-{len(parts)}"
+
+
+def bucket_etags(bucket: str, endpoint: str, env: dict[str, str]) -> dict[str, str]:
+    """{key: ETag} of the bucket's earth_ files."""
+    command = ["aws", "s3api", "list-objects-v2", "--bucket", bucket, "--prefix", "earth_", "--endpoint-url", endpoint,
+               "--query", "Contents[].{Key: Key, ETag: ETag}", "--output", "json"]  # fmt: skip
+    listed = json.loads(subprocess.run(command, env=env, check=True, stdout=subprocess.PIPE, text=True).stdout) or []
+    return {o["Key"]: o["ETag"].strip('"') for o in listed}
+
+
+def resend_commands(bucket: str, endpoint: str, worlds: Path, selected: list[str], live: dict[str, str]) -> list[list[str]]:
+    """One aws s3 cp per file whose bucket copy is not the folder's, data before JSON. Not the manifest,
+    which upload_commands always sends."""
+    stale = [n for n in selected if n != "earth_manifest.json" and live.get(n) != file_etag(worlds / n)]
+    return [
+        ["aws", "s3", "cp", str(worlds / n), f"s3://{bucket}/{n}", "--endpoint-url", endpoint, "--only-show-errors",
+         "--cache-control", CACHE, "--content-type", "application/json" if n.endswith(".json") else "application/octet-stream"]
+        for n in sorted(stale, key=lambda n: (n.endswith(".json"), n))
+    ]  # fmt: skip
 
 
 def upload_commands(bucket: str, endpoint: str, worlds: Path, ids: list[str], staged: Path) -> list[list[str]]:
@@ -536,6 +615,7 @@ def main() -> None:
     names = sorted(p.name for p in worlds.iterdir() if p.is_file())
     manifest = check_manifest(worlds, names)
     selected = select_files(names, ids)
+    check_closeups(worlds, ids, fetch=not args.dry_run)
     entries = public_closeups(json.loads((worlds / "earth_closeups.json").read_text()), ids)
 
     with tempfile.TemporaryDirectory() as tmp:
@@ -552,7 +632,11 @@ def main() -> None:
             print(f"manifest: 1 ({len(manifest['tiles'])} Mercator tiles; polar tiles {polar_tiles or 'none'})")
             print(f"close-up files: {len(closeup_files)} ({len(ids)} close-ups)")
             print(f"earth_closeups.json: {len(entries)} entries: {', '.join(e['id'] for e in entries)}")
-            for command in upload_commands("<bucket>", "<r2_endpoint>", worlds, ids, staged):
+            *syncs, closeup_list, manifest_cp = upload_commands("<bucket>", "<r2_endpoint>", worlds, ids, staged)
+            for command in syncs:
+                print(shlex.join(command))
+            print("then: compare the bucket's checksums with the folder's and send the files that differ")
+            for command in (closeup_list, manifest_cp):
                 print(shlex.join(command))
             print("then: purge the zone cache (purge_everything)")
             return
@@ -560,7 +644,12 @@ def main() -> None:
         bucket = tofu_output("bucket_name")
         endpoint = tofu_output("r2_endpoint")
         env = child_env(os.environ, tofu_output("r2_access_key_id"), tofu_output("r2_secret_access_key"))
-        for command in upload_commands(bucket, endpoint, worlds, ids, staged):
+        *syncs, closeup_list, manifest_cp = upload_commands(bucket, endpoint, worlds, ids, staged)
+        for command in syncs:
+            subprocess.run(command, env=env, check=True)
+        resend = resend_commands(bucket, endpoint, worlds, selected, bucket_etags(bucket, endpoint, env))
+        print(f"the sync passed over {len(resend)} files that differ from the bucket's; sending them")
+        for command in (*resend, closeup_list, manifest_cp):
             subprocess.run(command, env=env, check=True)
 
     purge_cache(tofu_output("zone_id"), tofu_output("deploy_token"))

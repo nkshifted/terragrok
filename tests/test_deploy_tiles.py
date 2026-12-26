@@ -662,3 +662,184 @@ def test_the_uploads_painted_mark_is_the_painters(tmp_path):
     path = tmp_path / "a.jpg"
     Image.new("RGB", (8, 8)).save(path, quality=86, comment=earth_sea_ice.PAINTED)
     assert deploy_tiles.is_painted(path)
+
+
+def _git(repo, *args):
+    import subprocess
+
+    subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *args], cwd=repo, check=True, capture_output=True)
+
+
+CLOSEUP_FILES = {
+    "earth_closeup_fuji.json": '{"riverCount": 47}',
+    "earth_closeup_fuji.height.u16z": "new heights",
+    "earth_closeups.json": '[{"id": "earth_closeup_fuji"}]',
+}
+
+
+@pytest.fixture
+def kept(tmp_path, monkeypatch):
+    """A clone whose origin/main holds fuji's files, and a separate worlds folder with equal ones."""
+    import deploy_tiles
+
+    origin, clone = tmp_path / "origin", tmp_path / "clone"
+    worlds = origin / "viewer/public/worlds"
+    worlds.mkdir(parents=True)
+    for name, text in CLOSEUP_FILES.items():
+        (worlds / name).write_text(text)
+    _git(origin, "init", "-b", "main")
+    _git(origin, "add", ".")
+    _git(origin, "commit", "-m", "close-ups")
+    _git(tmp_path, "clone", str(origin), str(clone))
+    monkeypatch.setattr(deploy_tiles, "ROOT", clone)
+    folder = _worlds(tmp_path, MERC)
+    for name, text in CLOSEUP_FILES.items():
+        (folder / name).write_text(text)
+    return folder
+
+
+def test_close_ups_equal_to_origin_main_are_accepted_through_links(kept, tmp_path):
+    from deploy_tiles import check_closeups
+
+    stage = tmp_path / "stage"
+    stage.mkdir()
+    for path in kept.iterdir():
+        (stage / path.name).symlink_to(path)
+    check_closeups(stage, ["fuji"], fetch=False)
+
+
+def test_close_ups_not_on_the_public_list_are_not_compared(kept):
+    from deploy_tiles import check_closeups
+
+    (kept / "earth_closeup_fiji.json").write_text("not in git")
+    check_closeups(kept, ["fuji"], fetch=False)
+
+
+def test_an_old_entry_in_the_close_up_list_is_refused_but_one_of_an_unlisted_close_up_is_not(kept):
+    from deploy_tiles import check_closeups
+
+    entries = [{"id": "earth_closeup_fuji"}, {"id": "earth_closeup_fiji"}]
+    (kept / "earth_closeups.json").write_text(json.dumps(entries))
+    check_closeups(kept, ["fuji"], fetch=False)
+    entries[0]["name"] = "an old name"
+    (kept / "earth_closeups.json").write_text(json.dumps(entries))
+    with pytest.raises(SystemExit, match="earth_closeups.json"):
+        check_closeups(kept, ["fuji"], fetch=False)
+
+
+@pytest.mark.parametrize("name", ["earth_closeup_fuji.json", "earth_closeup_fuji.height.u16z"])
+def test_a_close_up_file_that_differs_from_origin_main_is_refused(kept, name):
+    from deploy_tiles import check_closeups
+
+    (kept / name).write_text("old")
+    with pytest.raises(SystemExit, match=name):
+        check_closeups(kept, ["fuji"], fetch=False)
+
+
+def test_a_close_up_file_missing_from_the_folder_is_refused(kept):
+    from deploy_tiles import check_closeups
+
+    (kept / "earth_closeup_fuji.height.u16z").unlink()
+    with pytest.raises(SystemExit, match="earth_closeup_fuji.height.u16z"):
+        check_closeups(kept, ["fuji"], fetch=False)
+
+
+def test_a_close_up_file_git_does_not_have_is_refused(kept):
+    from deploy_tiles import check_closeups
+
+    (kept / "earth_closeup_fuji.rivers.json").write_text("{}")
+    with pytest.raises(SystemExit, match="earth_closeup_fuji.rivers.json"):
+        check_closeups(kept, ["fuji"], fetch=False)
+
+
+def test_a_real_upload_fetches_first_so_an_old_checkout_is_caught(kept, tmp_path):
+    from deploy_tiles import check_closeups
+
+    (tmp_path / "origin/viewer/public/worlds/earth_closeup_fuji.json").write_text('{"riverCount": 59}')
+    _git(tmp_path / "origin", "commit", "-am", "re-bake")
+    check_closeups(kept, ["fuji"], fetch=False)  # a dry run uses no network
+    with pytest.raises(SystemExit, match="earth_closeup_fuji.json"):
+        check_closeups(kept, ["fuji"], fetch=True)
+
+
+def test_a_failed_fetch_is_refused(kept, tmp_path):
+    from deploy_tiles import check_closeups
+
+    (tmp_path / "origin").rename(tmp_path / "gone")
+    with pytest.raises(SystemExit, match="fetch"):
+        check_closeups(kept, ["fuji"], fetch=True)
+
+
+@pytest.mark.parametrize("dry_run", [True, False])
+def test_deploy_refuses_old_close_ups_before_any_aws_call(kept, tmp_path, monkeypatch, dry_run):
+    import deploy_tiles
+
+    (kept / "earth_closeup_fuji.json").write_text("old")
+    ids = tmp_path / "ids.txt"
+    ids.write_text("fuji\n")
+    monkeypatch.setattr(deploy_tiles, "CLOSEUP_LIST", ids)
+
+    def no_tofu(name):
+        raise AssertionError("tofu was called")
+
+    monkeypatch.setattr(deploy_tiles, "tofu_output", no_tofu)
+    monkeypatch.setattr(sys, "argv", ["deploy_tiles.py", "--worlds", str(kept), *(["--dry-run"] if dry_run else [])])
+    with pytest.raises(SystemExit, match="earth_closeup_fuji.json"):
+        deploy_tiles.main()
+
+
+def test_file_etag_is_the_md5_and_for_a_big_file_the_md5_of_its_parts(tmp_path):
+    import hashlib
+
+    from deploy_tiles import file_etag
+
+    part = 8 * 1024 * 1024
+    f = tmp_path / "f"
+    f.write_bytes(b"abc")
+    assert file_etag(f) == hashlib.md5(b"abc").hexdigest()
+    f.write_bytes(b"x" * part + b"yz")
+    parts = hashlib.md5(b"x" * part).digest() + hashlib.md5(b"yz").digest()
+    assert file_etag(f) == hashlib.md5(parts).hexdigest() + "-2"
+    f.write_bytes(b"x" * part)  # aws uploads a file of exactly the threshold in (one) part
+    assert file_etag(f) == hashlib.md5(hashlib.md5(b"x" * part).digest()).hexdigest() + "-1"
+
+
+def test_what_the_sync_passed_over_is_sent_data_first_then_json(tmp_path, monkeypatch, capsys):
+    import hashlib
+    import subprocess
+
+    import deploy_tiles
+
+    folder = _worlds(tmp_path, MERC, ["earth_x40_y30.height.u16z", "earth_x41_y30.height.u16z", "earth_x41_y30.json"])
+    same = hashlib.md5(b"{}").hexdigest()
+    live = [
+        {"Key": "earth_x40_y30.json", "ETag": '"stale"'},
+        {"Key": "earth_x40_y30.height.u16z", "ETag": '"stale"'},
+        {"Key": "earth_x41_y30.height.u16z", "ETag": f'"{same}"'},
+        # earth_x41_y30.json is not in the bucket at all
+    ]
+    calls = []
+
+    def run(command, **kwargs):
+        calls.append(command)
+        return subprocess.CompletedProcess(command, 0, stdout=json.dumps(live), stderr="")
+
+    ids = tmp_path / "ids.txt"
+    ids.write_text("# none\n")
+    monkeypatch.setattr(deploy_tiles, "CLOSEUP_LIST", ids)
+    monkeypatch.setattr(deploy_tiles, "tofu_output", lambda name: name)
+    monkeypatch.setattr(deploy_tiles, "purge_cache", lambda *a: calls.append(["purge"]))
+    monkeypatch.setattr(deploy_tiles.subprocess, "run", run)
+    monkeypatch.setattr(sys, "argv", ["deploy_tiles.py", "--worlds", str(folder)])
+    deploy_tiles.main()
+
+    assert [c[2] if c[0] == "aws" else c[0] for c in calls] == ["sync", "sync", "list-objects-v2", "cp", "cp", "cp", "cp", "cp", "purge"]
+    sent = [(c[4].rsplit("/", 1)[-1], c[c.index("--content-type") + 1], c[c.index("--cache-control") + 1]) for c in calls if c[2:3] == ["cp"]]
+    assert sent == [
+        ("earth_x40_y30.height.u16z", "application/octet-stream", CACHE),
+        ("earth_x40_y30.json", "application/json", CACHE),
+        ("earth_x41_y30.json", "application/json", CACHE),
+        ("earth_closeups.json", "application/json", "no-cache"),
+        ("earth_manifest.json", "application/json", "no-cache"),
+    ]
+    assert "3 files" in capsys.readouterr().out
