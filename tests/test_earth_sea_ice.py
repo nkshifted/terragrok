@@ -1,0 +1,123 @@
+"""The sea ice file: the average cover of the sea on a polar grid (experiments/earth_sea_ice.py)."""
+
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "experiments"))
+
+import earth_polar  # noqa: E402
+import earth_sea_ice as si  # noqa: E402
+from paths import OUT_DIR  # noqa: E402
+from tile_pack import unpack_planes  # noqa: E402
+
+ICE_FILE = OUT_DIR / "sea_ice" / "earth_sea_ice.u8z"
+# Each hemisphere's record grid: (x of the west edge, y of the north edge, rows, cols), 25 km cells
+RECORD = {"n": (3411, -3850000, 5850000, 448, 304), "s": (3412, -3950000, 4350000, 332, 316)}
+
+
+def record_grid(pole: str):
+    epsg, west, north, rows, cols = RECORD[pole]
+    return epsg, west + 25000 * (np.arange(cols) + 0.5), north - 25000 * (np.arange(rows) + 0.5)
+
+
+def write_month(path: Path, values: list, mask: list) -> Path:
+    h5py = pytest.importorskip("h5py")
+    with h5py.File(path, "w") as h:
+        h["cdr_seaice_conc_monthly"] = np.array([values], dtype=np.uint8)
+        h["cdr_supplementary/surface_type_mask"] = np.array([mask], dtype=np.uint8)
+    return path
+
+
+def test_mean_skips_no_data(tmp_path):
+    mask = [[50, 100, 250, 200, 75]]
+    a = write_month(tmp_path / "a.nc", [[50, 255, 255, 255, 255]], mask)
+    b = write_month(tmp_path / "b.nc", [[255, 80, 255, 255, 255]], mask)
+    cover, sea = si.mean_cover([a, b])
+    assert np.allclose(cover[0], [0.5, 0.8, 0.0, 0.0, 0.0])
+    assert sea.dtype == bool  # ~sea finds the land
+    assert sea[0].tolist() == [True, True, False, False, False]
+
+
+def test_small_patches_go_and_the_pack_stays():
+    cover = np.zeros((30, 30))
+    sea = np.ones((30, 30), dtype=bool)
+    cover[2, 2:5] = 0.6
+    cover[10:20, 10:20] = 0.9
+    out = si.drop_strays(cover, sea, least_cells=10)
+    assert not out[2, 2:5].any()
+    assert np.array_equal(out[10:20, 10:20], cover[10:20, 10:20])
+
+
+def test_thin_cover_stays_only_beside_ice_that_stays():
+    cover = np.zeros((30, 30))
+    sea = np.ones((30, 30), dtype=bool)
+    cover[2, 2:5] = 0.6
+    cover[2, 5] = 0.1  # the rim of a patch that goes
+    cover[10:20, 10:20] = 0.9
+    cover[15, 20:22] = 0.1  # the pack's own rim
+    out = si.drop_strays(cover, sea, least_cells=10)
+    assert out[2, 5] == 0
+    assert out[15, 20:22].tolist() == [0.1, 0.1]
+
+
+def test_land_takes_the_nearest_seas_cover():
+    cover = np.array([[0.9, 0.0, 0.0, 0.0, 0.0, 0.2]])
+    sea = np.array([[True, False, False, False, False, True]])
+    assert si.carry_under_land(cover, sea)[0].tolist() == [0.9, 0.9, 0.9, 0.2, 0.2, 0.2]
+
+
+@pytest.mark.parametrize("pole", ["n", "s"])
+def test_the_pole_is_the_middle_cell(pole):
+    epsg, x, y = record_grid(pole)
+    cover = (np.hypot(*np.meshgrid(x, y)) < 200_000).astype(float)
+    out = si.to_polar_grid(cover, x, y, epsg, pole)
+    assert out.shape == (si.GRID_N, si.GRID_N)
+    assert out[224, 224] == pytest.approx(1.0)
+    assert out[224, 300] == 0.0
+
+
+@pytest.mark.parametrize(("pole", "lon", "lat"), [("n", -150.0, 80.0), ("s", -50.0, -75.0)])
+def test_longitude_is_kept(pole, lon, lat):
+    transform = pytest.importorskip("rasterio.warp").transform
+    epsg, x, y = record_grid(pole)
+    (px,), (py,) = transform("EPSG:4326", f"EPSG:{epsg}", [lon], [lat])
+    xx, yy = np.meshgrid(x, y)
+    out = si.to_polar_grid((np.hypot(xx - px, yy - py) < 100_000).astype(float), x, y, epsg, pole)
+    wx, wz = earth_polar.lonlat_to_xz(pole, lon, lat)
+    r, c = np.nonzero(out > 0.5)
+    assert c.mean() == pytest.approx(wx / si.CELL_UNITS + 224, abs=1.0)
+    assert r.mean() == pytest.approx(wz / si.CELL_UNITS + 224, abs=1.0)
+
+
+def test_cover_at_reads_each_hemisphere_and_nothing_off_the_grid():
+    grids = np.zeros((si.GRID_N, si.GRID_N, 2), dtype=np.uint8)
+    grids[..., 0] = 255
+    assert si.cover_at(grids, [0.0, 0.0, 0.0], [85.0, -85.0, 30.0]).tolist() == pytest.approx([1.0, 0.0, 0.0])
+
+
+def test_the_months_it_lacks_are_named(tmp_path):
+    (tmp_path / "sic_psn25_201709_F17_v06r00.nc").touch()
+    with pytest.raises(SystemExit) as e:
+        si.month_files(tmp_path, "n")
+    assert "201809" in str(e.value) and "202609" in str(e.value) and "201709" not in str(e.value)
+
+
+@pytest.mark.skipif(not ICE_FILE.exists(), reason="the ice file is not made")
+def test_known_places():
+    grids = unpack_planes(ICE_FILE.read_bytes(), si.GRID_N, 2)
+
+    def cover(lon, lat):
+        return float(si.cover_at(grids, lon, lat))
+
+    assert cover(0, 90) > 0.95
+    for lon in range(-180, 180, 45):
+        assert cover(lon, 86) > 0.9, lon
+    for lon, lat in ((-65, 72), (40, 75), (73, 72), (82, 72), (0, -60)):
+        assert cover(lon, lat) == 0, (lon, lat)
+    assert cover(-50, -72) > 0.6
+    assert ICE_FILE.stat().st_size < 100_000
