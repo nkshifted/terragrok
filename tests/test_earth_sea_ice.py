@@ -205,11 +205,14 @@ def test_a_lacking_picture_is_named(tmp_path):
         si.paint_overviews(worlds, worlds, tmp_path / "out", flat_cover(1.0), sea_at=all_sea)
 
 
-def half_cover() -> np.ndarray:
-    """Ice on one side only: east of Greenwich in the north (lon 90), and the 180 side in the south."""
+def half_cover(axis: str) -> np.ndarray:
+    """Ice on the half of both polar maps where x, or z, is over 0. Each half is its own mirror image one
+    way, so one of them alone would not show every wrong turn."""
     grids = np.zeros((si.GRID_N, si.GRID_N, 2), dtype=np.uint8)
-    grids[:, si.MIDDLE + 1 :, 0] = 255
-    grids[si.MIDDLE + 1 :, :, 1] = 255
+    if axis == "x":
+        grids[:, si.MIDDLE + 1 :] = 255
+    else:
+        grids[si.MIDDLE + 1 :] = 255
     return grids
 
 
@@ -225,31 +228,63 @@ def pixel_of(name: str, lon: float, lat: float, size: int) -> tuple[int, int]:
     return int(u * size), int(v * size)
 
 
-# (lon, lat, iced by half_cover)
-MERCATOR_PLACES = [
-    (45, 75, True), (135, 75, True), (-45, 75, False), (-135, 75, False),
-    (135, -75, True), (-135, -75, True), (45, -75, False), (-45, -75, False), (90, 0, False),
-]  # fmt: skip
-PLACES = {
-    "earth_overview.jpg": MERCATOR_PLACES,
-    "earth_overview_n.jpg": [(45, 86, True), (135, 86, True), (-45, 86, False), (-135, 86, False)],
-    "earth_overview_s.jpg": [(135, -86, True), (-135, -86, True), (45, -86, False), (-45, -86, False)],
+# By half_cover's axis, the quarters of longitude (by their middles) that have its ice. Written out, not
+# worked out: on both polar maps x is over 0 east of Greenwich, and z is over 0 round Greenwich in the
+# north and round 180 in the south
+ICED = {
+    "x": {"n": (45, 135), "s": (45, 135)},
+    "z": {"n": (-45, 45), "s": (-135, 135)},
+}
+QUARTERS = (-135, -45, 45, 135)
+LATITUDES = {"earth_overview.jpg": (75, -75), "earth_overview_n.jpg": (86,), "earth_overview_s.jpg": (-86,)}
+WRONG_TURNS = {
+    "mirror": lambda im: im[:, ::-1],
+    "flip": lambda im: im[::-1],
+    "transpose": lambda im: im.transpose(1, 0, 2),
+    "half turn": lambda im: im[::-1, ::-1],
 }
 
 
-def test_each_picture_is_painted_where_its_places_are(tmp_path):
+@pytest.fixture(scope="module")
+def half_painted(tmp_path_factory) -> dict:
+    """The three pictures painted with each half_cover: {(axis, name): pixels}."""
     from PIL import Image
 
-    size = 64
-    (tmp_path / "in").mkdir()
+    folder, size = tmp_path_factory.mktemp("halves"), 64
+    (folder / "in").mkdir()
     for name in si.OVERVIEWS:
-        Image.new("RGB", (size, size), SEA_BLUE).save(tmp_path / "in" / name, quality=86)
-    si.paint_overviews(tmp_path / "in", tmp_path / "in", tmp_path / "out", half_cover(), sea_at=all_sea)
-    for name, places in PLACES.items():
-        with Image.open(tmp_path / "out" / name) as im:
-            for lon, lat, iced in places:
-                got = im.getpixel(pixel_of(name, lon, lat, size))
-                assert np.abs(np.subtract(got, si.ICE_RGB if iced else SEA_BLUE)).max() <= 12, (name, lon, lat, got)
+        Image.new("RGB", (size, size), SEA_BLUE).save(folder / "in" / name, quality=86)
+    pictures = {}
+    for axis in ICED:
+        si.paint_overviews(folder / "in", folder / "in", folder / axis, half_cover(axis), sea_at=all_sea)
+        for name in si.OVERVIEWS:
+            with Image.open(folder / axis / name) as im:
+                pictures[axis, name] = np.asarray(im).astype(int)
+    return pictures
+
+
+def misplaced(picture: np.ndarray, name: str, axis: str) -> list:
+    """The places of a picture that have ice and should not, or the reverse."""
+    wrong = []
+    for lat in LATITUDES[name]:
+        for lon in QUARTERS:
+            col, row = pixel_of(name, lon, lat, len(picture))
+            want = si.ICE_RGB if lon in ICED[axis]["n" if lat > 0 else "s"] else SEA_BLUE
+            if np.abs(picture[row, col] - want).max() > 12:
+                wrong.append((lon, lat))
+    return wrong
+
+
+@pytest.mark.parametrize("name", si.OVERVIEWS)
+def test_each_picture_is_painted_where_its_places_are(half_painted, name):
+    for axis in ICED:
+        assert misplaced(half_painted[axis, name], name, axis) == [], axis
+
+
+@pytest.mark.parametrize("turn", WRONG_TURNS)
+@pytest.mark.parametrize("name", si.OVERVIEWS)
+def test_a_picture_painted_the_wrong_way_round_would_be_seen(half_painted, name, turn):
+    assert any(misplaced(WRONG_TURNS[turn](half_painted[axis, name]), name, axis) for axis in ICED)
 
 
 def test_a_link_in_out_is_replaced_and_not_written_through(tmp_path):

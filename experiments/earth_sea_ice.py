@@ -5,11 +5,21 @@ north and February in the south, when there is least ice. Patches of ice that ar
 are dropped as coast the satellites misread, and cover is carried in under the land so that ice
 reaches the shore.
 
+The 20 monthly files (sic_psn25_YYYY09_*.nc and sic_pss25_YYYY02_*.nc, 2017 to 2026) are not in the
+repo and nothing here downloads them. They are NSIDC's dataset G02202 version 6
+(https://nsidc.org/data/g02202/versions/6), on its server noaadata.apps.nsidc.org under
+/NOAA/G02202_V6/north/monthly/ and /south/monthly/. Put them in out/earth_cache/seaice, or name
+their folder with --months.
+
 Written to the --out folder, earth_sea_ice.u8z (tile_pack.pack_planes, two planes): north then
 south, 255 = all ice. Cell (r, c) of each sits at x = (c - 224) * CELL_UNITS,
 z = (r - 224) * CELL_UNITS world units from the pole on earth_polar's map of that hemisphere.
 
     python experiments/earth_sea_ice.py --out out/sea_ice
+
+The explorer reads it beside the tiles: for local development put a copy or a link in
+viewer/public/worlds. Without it the local seas are open, with one warning in the
+console for each world opened near the ice.
 
 With --overviews, the ice of that file is painted on the sea of the three pictures the globe and the
 flat map show (earth_bake.write_overview and write_polar_overview), and the copies go to --out.

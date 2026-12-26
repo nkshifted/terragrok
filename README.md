@@ -183,6 +183,13 @@ uv run python experiments/earth_sea_ice.py --overviews --worlds viewer/public/wo
 uv run python scripts/deploy_tiles.py --sea-ice out/sea_ice --dry-run         # without --dry-run: send them
 ```
 
+The ice file is made from 20 monthly files that you download yourself: NOAA/NSIDC's sea ice record,
+[G02202 version 6](https://nsidc.org/data/g02202/versions/6), September in the north (`sic_psn25_YYYY09_*.nc`)
+and February in the south (`sic_pss25_YYYY02_*.nc`), 2017 to 2026. They are on
+`noaadata.apps.nsidc.org` under `/NOAA/G02202_V6/north/monthly/` and `/south/monthly/`; put them in `out/earth_cache/seaice/`.
+For local development, copy or link `out/sea_ice/earth_sea_ice.u8z` into `viewer/public/worlds/`. Without
+it the local seas are open, with one warning in the console for each world opened near the ice.
+
 **Natural regions.** Which region of RESOLVE Ecoregions 2017 each part of a tile is in, in small files
 of their own ([`experiments/earth_regions.py`](experiments/earth_regions.py)) that the explorer fetches
 beside the tile's ([`viewer/src/regionFiles.js`](viewer/src/regionFiles.js)). They go up on their own,
