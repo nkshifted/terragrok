@@ -24,7 +24,7 @@ test('the places, by region', () => {
 });
 
 test('the tropic shows as a line inside no region that it runs through', () => {
-  const cool = { [LOOK.CLOUD_FOREST]: [18, 19, 250, 257, 284, 501], [LOOK.BROADLEAF]: [269, 644] };
+  const cool = { [LOOK.CLOUD_FOREST]: [18, 19, 227, 250, 257, 284, 501, 505], [LOOK.BROADLEAF]: [269, 644] };
   for (const [look, codes] of Object.entries(cool)) {
     for (const code of codes) {
       for (const lat of [23.4, 23.6]) assert.equal(lookOfRegion(code, 1, climate(16, 1500, 0.3, lat)), +look, `${code} at ${lat}`);
@@ -105,6 +105,7 @@ test('regions that their biome gets wrong', () => {
     ['East Deccan', 229, 1, climate(26, 1468, 0.25), LOOK.MONSOON],
     ['East Deccan, dry-evergreen', 294, 2, climate(28, 1100, 0.17), LOOK.MONSOON],
     ['Hainan, low', 269, 1, climate(24, 1611, 0.2, 18.5), LOOK.JUNGLE],
+    ['South China-Vietnam, the scrap by Karachi', 269, 1, climate(26, 167, 0.2, 24.7), LOOK.DESERT],
     ['South China', 269, 1, climate(23.9, 1611, 0.2, 23), LOOK.BROADLEAF],
     ['Eastern Cordillera Real, high', 461, 1, climate(17.9, 1800, 0.02), LOOK.CLOUD_FOREST],
     ['Eastern Cordillera Real, low', 461, 1, climate(18, 1800, 0.02), LOOK.JUNGLE],

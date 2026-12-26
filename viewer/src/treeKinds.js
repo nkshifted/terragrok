@@ -324,7 +324,7 @@ const shapes = {
   treeFern() {
     return [
       loft([[0, 0.3, '#3f3226'], [3.9, 0.17, '#54432f', 0.2]], 4),
-      leaves(8, { x: 0.2, y: 3.75, length: 2.2, width: 0.8, rise: 0.9, drop: 1.1, seed: 0.2 }, ['#3d6f2c', '#79a848']),
+      leaves(8, { x: 0.2, y: 3.8, length: 2.2, width: 0.8, rise: 0.9, drop: 1.1, seed: 0.2 }, ['#3d6f2c', '#79a848']),
     ];
   },
   teak() {

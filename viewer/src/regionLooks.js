@@ -80,8 +80,9 @@ rule(LOOK.BROADLEAF, [
   644, // Yunnan Plateau subtropical evergreen forests: the tropic runs through it
 ]);
 
-// The tropic runs through this one too, but it is jungle where it is hot: Hainan's lowlands
-rule((c) => (c.tempC >= 24 ? LOOK.JUNGLE : LOOK.BROADLEAF), [
+// The tropic runs through this one too, but it is jungle where it is hot: Hainan's lowlands.
+// (A scrap of it lies in the desert by Karachi)
+rule((c) => (c.rainMm < 800 ? byClimate(c) : c.tempC >= 24 ? LOOK.JUNGLE : LOOK.BROADLEAF), [
   269, // South China-Vietnam subtropical evergreen forests
 ]);
 
@@ -236,7 +237,7 @@ rule(LOOK.PINE_SAVANNA, [
 
 // Mountains whose upper slopes are in cloud
 rule(cloudForest, [
-  // The tropic runs through these six: it must not show as a line
+  // The tropic runs through these six, and through 227 and 505 below: it must not show as a line
   18, // Madagascar humid forests
   19, // Madagascar subhumid forests
   250, // Mizoram-Manipur-Kachin rain forests
