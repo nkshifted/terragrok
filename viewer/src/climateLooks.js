@@ -29,10 +29,15 @@ export const LOOK = {
   MONSOON: 22,
 };
 
+// Above the tree line, land with mild winters is alpine nearer the equator than this, else tundra. No land
+// shows it as a line: the Andes end just short of it, and in the north it meets the sea and the regions
+// that are tundra on both sides of it (regionLooks.js)
+const ALPINE_TO = 56;
+
 /** The look of a climate: yearly mean, yearly rain, season strength 0..1, latitude's size. */
 export function lookByClimate(tempC, rainMm, season, absLat) {
   const warmest = iceSummerC(tempC, season);
-  if (warmest < 10) return season < 0.3 && absLat < 50 ? LOOK.MOUNTAIN : LOOK.TUNDRA;
+  if (warmest < 10) return season < 0.3 && absLat < ALPINE_TO ? LOOK.MOUNTAIN : LOOK.TUNDRA;
   const need = 20 * tempC + (season > 0.55 ? 280 : 140);
   if (rainMm < need / 2) return tempC < 12.5 && season > 0.3 ? LOOK.COLD_DESERT : LOOK.DESERT;
   if (tempC >= 18 && season < 0.4) return rainMm >= 1630 ? LOOK.JUNGLE : LOOK.SAVANNA;

@@ -43,10 +43,24 @@ test('no region, and rock and ice, go by the climate', () => {
 test('the tree line beats the region', () => {
   // The warmest month is 9.9
   for (const [c, look] of [[climate(5.7, 1800, 0.2), LOOK.MOUNTAIN], [climate(-0.6, 1800, 0.5), LOOK.TUNDRA]]) {
-    for (const p of places) assert.equal(lookOfRegion(p.region, p.biome, c), look, p.place);
-    for (let biome = 1; biome <= 14; biome++) assert.equal(lookOfRegion(PLAIN, biome, c), look);
+    const want = (region, biome) => (region > 1 && biome === 11 ? LOOK.TUNDRA : look);
+    for (const p of places) assert.equal(lookOfRegion(p.region, p.biome, c), want(p.region, p.biome), p.place);
+    for (let biome = 1; biome <= 14; biome++) assert.equal(lookOfRegion(PLAIN, biome, c), want(PLAIN, biome));
   }
   assert.equal(lookOfRegion(PLAIN, 6, climate(-0.4, 800, 0.5)), LOOK.CONIFER); // 10.1
+});
+
+test('above the tree line no land turns from alpine to tundra along a parallel', () => {
+  const at = (code, biome, lat) => lookOfRegion(code, biome, climate(4, 900, 0.2, lat));
+  // The southern Andes, to their end at 55.9 S, and the northern Kuriles
+  for (const [code, biome] of [[562, 4], [579, 8], [1, 11], [714, 6]]) {
+    for (const lat of [49.9, 50.1, 55.9]) assert.equal(at(code, biome, lat), LOOK.MOUNTAIN, `${code} at ${lat}`);
+  }
+  // Kerguelen, the Aleutians and the Alaska Peninsula
+  for (const [code, biome] of [[134, 11], [407, 11], [370, 6]]) {
+    for (const lat of [49.4, 55.9, 56.1]) assert.equal(at(code, biome, lat), LOOK.TUNDRA, `${code} at ${lat}`);
+  }
+  assert.equal(at(712, 6, 64), LOOK.TUNDRA); // Iceland
 });
 
 test('each biome has its look', () => {

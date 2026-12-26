@@ -35,7 +35,7 @@ Regional trees (eucalyptus, baobab) come later: the data will be there, with no 
   The tiles' heights and JSON are not touched, and there is no new bake number. A new script makes them; cells
   are read by position, so neighbours agree.
 - **Climate still has a say.** Above the tree line (warmest month under 10 °C) forest gives way to alpine or
-  tundra, as now. Snow, ice, beaches, cliffs and water keep their rules. Where the map has no region, or
+  tundra, as now; but a region filed as tundra is tundra there too, and so is the Alaska Peninsula. Snow, ice, beaches, cliffs and water keep their rules. Where the map has no region, or
   only "rock and ice", or a file does not load, the climate chooses as today. So do generated planets.
 - **Close-ups** read the regions of the map tile they lie in.
 

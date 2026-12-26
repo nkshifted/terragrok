@@ -65,7 +65,7 @@ T is the yearly mean (°C), P the yearly rain (mm, the tiles stop at 1800), s th
 to 1, the climate raster's blue), S = T + 21 s the warmest month (as `iceSummerC`), lat the latitude's size.
 In this order:
 
-1. S < 10: tundra; high mountain if s < 0.3 and lat < 50.
+1. S < 10: tundra; high mountain if s < 0.3 and lat < 56 (at first 50, which drew a line across Patagonia).
 2. need = 20 T + 140, or + 280 if s > 0.55. P < need / 2: cold desert if T < 12.5 and s > 0.3, else desert.
 3. T >= 18 and s < 0.4: jungle if P >= 1630, else savanna.
 4. (S < 12 and s < 0.6) or (T < 14 and s < 0.18 and lat < 30): high mountain.

@@ -89,8 +89,8 @@ test('a tile reads its own latitude', () => {
   assert.deepEqual(codesOf(tileLook(metaOf({ earth: { gi: 10, gj: 20 } }), climate)), [LOOK.TUNDRA]); // about 66 N
 });
 
-test('a tile that spans 50 N holds both', () => {
-  const look = tileLook(metaOf({ earth: { gi: 10, gj: 27 } }), climateOf(0, 800, 0.2));
+test('a tile that spans 56 N holds both', () => {
+  const look = tileLook(metaOf({ earth: { gi: 10, gj: 24 } }), climateOf(0, 800, 0.2));
   assert.deepEqual(codesOf(look), [LOOK.TUNDRA, LOOK.MOUNTAIN]);
   assert.equal(lookCodeAt(look, 0.5, 0), LOOK.TUNDRA);
   assert.equal(lookCodeAt(look, 0.5, 1), LOOK.MOUNTAIN);
@@ -140,9 +140,9 @@ const mixedClimate = (size) => {
 
 test('without regions a tile is what it was before there were any', () => {
   const climate = mixedClimate(64);
-  const meta = metaOf({ size: 64, earth: { gi: 10, gj: 27 } });
+  const meta = metaOf({ size: 64, earth: { gi: 10, gj: 30 } });
   const look = tileLook(meta, climate);
-  assert.equal(createHash('sha1').update(look.data).digest('hex'), '30ed213468c77c6835c2c7ac2931d2993c3fa701');
+  assert.equal(createHash('sha1').update(look.data).digest('hex'), '076e5292b2151a2e36686858ccb4db89b02567a0');
   assert.deepEqual(tileLook(meta, climate, null), look);
   assert.deepEqual(tileLook(meta, null, { codes: 389, biomes: [] }), oneCellLook(0));
 });
