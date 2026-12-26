@@ -77,7 +77,8 @@ in under the coast, so that ice reaches the shore. If the file fails to load, th
 
 - One function of position says where the ice is and how high. It is worked out once for the
   ground round the player; the drawing, the feet and the boats all read that one result.
-- **Size:** 100 to 400 units across at 83N (1 to 5 km), with ragged outlines.
+- **Size:** 60 to 800 units across at 83N (about 1 to 10 km): a few great plates, many middling floes, and small
+  pieces along the cracks. (First 100 to 400; seen from above, floes of one size looked like paving.)
 - **Cover:** none below 15 %, scattered floes from there, cracks everywhere up to about 85 %. Above
   that the cracks close, by position and not all at once, leaving frozen seams, ridges and a few
   closed pools of dark water.
@@ -88,7 +89,8 @@ in under the coast, so that ice reaches the shore. If the file fails to load, th
 - **Height:** about one unit over the water, flat, with low ridges.
 - **Looks:** snow, blue-grey melt pools, a pale rim under water; close to the ice shader's snow so
   that ice sheets and sea ice belong together. In the distance the cover alone colours the sea.
-- **By ice fronts:** no floes within the 500 units where icebergs stand and calve.
+- **By ice fronts:** no floes within the 500 units where icebergs stand and calve. Floes are whole, so the open
+  strip comes to 1100 to 1400 units.
 
 ### Play
 
