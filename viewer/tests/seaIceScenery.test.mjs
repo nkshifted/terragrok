@@ -167,16 +167,16 @@ const iceGrid = (meta, centerX = 0) =>
   createIceGrid({ cover: { n: 448, north: allIce, south: allIce }, meta, centerX, centerZ: 0, span: 36000, n: 385 });
 
 /** The ice at (x, z) of a grid as the shaders have it, their numbers kept as `round` keeps them. */
-function snowOn(grid, round = (v) => v) {
+function snowOn(grid, round = (v) => v, sun = [0, 1, 0]) {
   const each = (f) => (a, b) => {
     const wide = Array.isArray(a) ? a : b;
     return Array.isArray(wide) ? wide.map((_, i) => round(f(Array.isArray(a) ? a[i] : a, Array.isArray(b) ? b[i] : b))) : round(f(a, b));
   };
   const { ice, mesh } = shownScenery();
   ice.setGrid(grid);
-  const gl = vectorFunctions(mesh().material.fragmentShader, ['iceGridNode', 'iceCoverIn', 'iceGridAt', 'snowSlope', 'iceNoise', 'iceTop'], {
+  const gl = vectorFunctions(mesh().material.fragmentShader, ['iceGridNode', 'iceCoverIn', 'iceGridAt', 'snowSlope', 'gentle', 'iceNoise', 'nearerBlock', 'iceBlock', 'iceTop', 'iceLit'], {
     '+': each((a, b) => a + b), '-': each((a, b) => a - b), '*': each((a, b) => a * b), '/': each((a, b) => a / b),
-    mod, iceHash,
+    mod, iceHash, pow: Math.pow, uStyleMode: 0, uSunDir: sun,
     uIceGrid: 'grid',
     uIceGridAt: ice.uniforms.uIceGridAt.value.toArray(),
     uIceHome: ice.uniforms.uIceHome.value.toArray(),
@@ -185,7 +185,9 @@ function snowOn(grid, round = (v) => v) {
   return (x, z, px, inside) => {
     const [place, along, down] = gl.iceGridAt([round(x), round(z)], [0, 0, 0], [0, 0], [0, 0]);
     const [color, snow] = gl.iceTop(place.slice(0, 2), inside, px, [1, 1, 1], [0, 0, 0]);
-    return { color, high: snow[0], slope: gl.snowSlope(snow, along, down), cover: place[2] };
+    const slope = gl.snowSlope(snow, along, down);
+    const [east, south] = gl.gentle(slope);
+    return { color, high: snow[0], slope, lit: () => gl.iceLit(color, gl.normalize([-east, 1, -south]), [0, 1, 0]) };
   };
 }
 
@@ -265,6 +267,9 @@ test("the snow's noise repeats with its lap, and with nothing less", () => {
   const cells = [...source.matchAll(/iceNoise\([^;]*?, \w+(?: \* 3\.0)?, ([\d.]+)\)/g)].map(([, cell]) => Number(cell));
   assert.ok(cells.length > 5);
   assert.equal(cells.length, source.match(/iceNoise\(/g).length - 1, 'all but its own definition');
+  const blocks = [...source.matchAll(/ = iceBlock\([^;]*?, home, ([\d.]+), px\)/g)].map(([, cell]) => Number(cell));
+  assert.equal(blocks.length, 2);
+  cells.push(...blocks);
   for (const cell of cells) assert.equal(4800 % cell, 0, `${cell}: a square of floes must be whole cells`);
   assert.ok(ICE_LAP >= 10 * 4800 && (80 * 4800) % ICE_LAP === 0, 'it joins up at 180 degrees');
 });
@@ -325,6 +330,37 @@ test('the slope is that of the noise', () => {
     }
   }
   assert.doesNotMatch(sheet().fragmentShader.replace(/\/\/.*/g, '').replace(/dFd[xy]\(fromEye\.xz\)/g, ''), /dFd[xy]|fwidth/, 'only the pixel is measured on the screen');
+});
+
+test('the noise has no creases round its squares: its slope runs on without a kink', () => {
+  const gl = vectorFunctions(sheet().fragmentShader, ['iceNoise'], { mod, iceHash });
+  const bendAt = (x, z) => (gl.iceNoise([x + 0.001, z], [3, 15], 6)[1] - gl.iceNoise([x, z], [3, 15], 6)[1]) / 0.001;
+  for (let k = 0; k < 30; k++) assert.ok(Math.abs(bendAt(k * 6 - 0.001, 2.2) - bendAt(k * 6, 2.2)) < 0.001, `${k}`);
+});
+
+test('a frozen seam is never dark, however low the sun stands to it', () => {
+  const luminance = ([r, g, b]) => 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  const up = (26 * Math.PI) / 180;
+  for (const meta of [mercTile(82.99, 170), mercTile(75, -90)]) {
+    for (let way = 0; way < 4; way++) {
+      const sun = [Math.cos(up) * Math.sin(way * 1.6), Math.sin(up), Math.cos(up) * Math.cos(way * 1.6)];
+      const snowAt = snowOn(iceGrid(meta), undefined, sun);
+      for (const px of [0.01, 0.4, 0.9]) {
+        let [plain, darkest, uneven, count] = [0, Infinity, 0, 0];
+        for (let i = 0; i < 700; i++) {
+          const [x, z] = [((i * 137.3) % 4400) - 2200, ((i * 71.9) % 4300) - 2150];
+          const floe = snowAt(x, z, px, 2);
+          plain += luminance(floe.lit());
+          const seam = snowAt(x, z, px, -9);
+          darkest = Math.min(darkest, luminance(seam.lit()));
+          if (Math.abs(seam.high - floe.high) > 0.05 || Math.hypot(...seam.slope) > 0.15) uneven++;
+          count++;
+        }
+        assert.ok(uneven > 10, `there is broken ice among them: ${uneven}`);
+        assert.ok(darkest > (0.6 * plain) / count, `${px}: ${darkest} by ${plain / count}`);
+      }
+    }
+  }
 });
 
 test("the sheet's sea is the page's", () => {

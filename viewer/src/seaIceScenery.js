@@ -18,6 +18,11 @@ vec3 withSky(vec3 col, float facing) {
 }
 `;
 
+// The square a place is in, and the eight round it
+const BLOCKS_ROUND = [-1, 0, 1]
+  .flatMap((z) => [-1, 0, 1].map((x) => `  nearerBlock(p, low + vec2(${float(x)}, ${float(z)}), homeSquares, lap, nearest);`))
+  .join('\n');
+
 /**
  * How the ice looks, for the sheet below and for the sea (terrainShader.js), which paints the ice
  * that is far off. To come after SEA_ICE_GLSL and the uniforms uSunDir, uFogColor and uStyleMode.
@@ -34,7 +39,7 @@ float iceHash(vec2 knot) {
 }
 
 // Value noise on squares "cell" wide that comes round after a lap, and how it rises to the east and
-// south. The place is "at" and "home" squares of floes more, which are whole cells: they go in as such,
+// south. Its fade is one whose slope has no kinks: in a low sun they show, as creases round the squares. The place is "at" and "home" squares of floes more, which are whole cells: they go in as such,
 // as tens of thousands of units would leave a 32 bit float too coarse for the snow at one's feet
 vec3 iceNoise(vec2 at, vec2 home, float cell) {
   vec2 p = at / cell;
@@ -43,13 +48,39 @@ vec3 iceNoise(vec2 at, vec2 home, float cell) {
   vec2 i = mod(low + home * (FLOE_SPAN / cell), lap);
   vec2 j = mod(i + 1.0, lap);
   vec2 f = p - low;
-  vec2 u = f * f * (3.0 - 2.0 * f);
-  vec2 du = 6.0 * f * (1.0 - f) / cell;
+  vec2 u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
+  vec2 du = 30.0 * f * f * (1.0 - f) * (1.0 - f) / cell;
   float a = iceHash(i);
   float b = iceHash(vec2(j.x, i.y));
   float c = iceHash(vec2(i.x, j.y));
   float d = iceHash(j);
   return vec3(mix(mix(a, b, u.x), mix(c, d, u.x), u.y), mix(b - a, d - c, u.y) * du.x, mix(c - a, d - b, u.x) * du.y);
+}
+
+// Broken ice: each place belongs to the nearest of some points, one to a square, unevenly placed.
+// For one of the squares: nearest has the distances to the nearest point and the next, squared, in
+// squares, and the nearest one's square
+void nearerBlock(vec2 p, vec2 square, vec2 homeSquares, vec2 lap, inout vec4 nearest) {
+  vec2 knot = mod(square + homeSquares, lap);
+  vec2 way = square + 0.1 + 0.8 * vec2(iceHash(knot), iceHash(knot + vec2(100000.0, 0.0))) - p;
+  float d = dot(way, way);
+  if (d < nearest.x) nearest = vec4(d, nearest.x, knot);
+  else if (d < nearest.y) nearest = vec4(nearest.x, d, nearest.zw);
+}
+
+// The block at a place, some "cell" units across: which way its top leans, how pale it is, 0 to 1, and
+// in w how much of a pixel is its top, 0 in the joints between blocks
+vec4 iceBlock(vec2 at, vec2 home, float cell, float px) {
+  vec2 p = at / cell;
+  vec2 low = floor(p);
+  vec2 lap = vec2(${float(ICE_LAP)} / cell);
+  vec2 homeSquares = home * (FLOE_SPAN / cell);
+  vec4 nearest = vec4(9.0, 9.0, 0.0, 0.0);
+${BLOCKS_ROUND}
+  float joint = sqrt(nearest.y) - sqrt(nearest.x);
+  vec2 knot = nearest.zw;
+  vec2 lean = vec2(iceHash(knot + vec2(200000.0, 0.0)), iceHash(knot + vec2(300000.0, 0.0))) * 2.0 - 1.0;
+  return vec4(lean, iceHash(knot + vec2(400000.0, 0.0)), smoothstep(0.0, 0.3 + px / cell, joint));
 }
 
 // The place among the floes, less uIceHome's squares, and in z the cover; and what a step of the grid
@@ -72,6 +103,11 @@ void iceGridAt(vec2 xz, inout vec3 grid, inout vec2 along, inout vec2 down) {
 // How the snow of iceTop rises to the world's east and south
 vec2 snowSlope(vec3 snow, vec2 along, vec2 down) {
   return vec2(dot(snow.yz, along), dot(snow.yz, down)) / uIceGridAt.z;
+}
+
+// No snow is so steep that a low sun leaves it dark
+vec2 gentle(vec2 slope) {
+  return slope * 0.25 / max(length(slope), 0.25);
 }
 
 // The share of the sea that is white where floes are too small to be drawn
@@ -123,11 +159,22 @@ void iceTop(vec2 place, float inside, float px, inout vec3 col, inout vec3 snow)
   float drift = iceNoise(at + 1900.0, home, 600.0).x * 0.65 + iceNoise(at + 5100.0, home, 120.0).x * 0.35;
   float bare = mix(0.04, 1.0, smoothstep(0.60, 0.70, drift)) * midFade;
   float band = 1.0 - smoothstep(-3.0, 0.5, inside);
-  vec3 blocks = iceNoise(at, home, 2.5) * 0.6 + iceNoise(at + 90.0, home, 6.0) * 0.4;
   float ridge = (1.0 - smoothstep(-7.0, -2.5, inside)) * bare;
-  col = mix(col, vec3(0.60, 0.74, 0.84), band * bare * 0.55);
-  col = mix(col, vec3(0.93, 0.96, 1.0), ridge * smoothstep(0.35, 0.65, blocks.x) * 0.8);
-  snow += blocks * ridge * 3.0;
+  col = mix(col, vec3(0.60, 0.74, 0.84), band * bare * 0.5);
+  if (ridge > 0.0) {
+    // Broken ice in its middle: large blocks, and small ones among them. Up close snow has drifted over
+    // half of it and they hardly lean; from further off it is their glitter that shows
+    vec4 large = iceBlock(at, home, 4.0, px);
+    vec4 small = iceBlock(at + 90.0, home, 1.5, px);
+    float further = smoothstep(0.2, 0.6, px);
+    vec3 over = iceNoise(at + 50.0, home, 7.5) * 0.6 + iceNoise(at + 20.0, home, 3.0) * 0.4;
+    float bared = ridge * mix(1.0 - smoothstep(0.38, 0.62, over.x), 1.0, further);
+    float pale = smoothstep(0.25, 0.70, mix(large.z, small.z, 0.4)) * (0.5 + 0.5 * large.w);
+    col = mix(col, vec3(0.93, 0.96, 1.0), ridge * mix(0.75, pale * 0.9, bared));
+    snow += over * ridge * (1.0 - further) * 0.35;
+    vec2 lean = (large.xy * large.w * 0.7 + small.xy * small.w * 0.3) * mix(0.16, 0.5, further) * bared;
+    snow += vec3(0.0, lean);
+  }
 
   // Pools of melt on the floes, away from their edges
   float wet = smoothstep(0.50, 0.75, iceNoise(at + 2500.0, home, 400.0).x) * smoothstep(4.0, 11.0, inside) * midFade;
@@ -228,8 +275,7 @@ void main() {
     vec3 col = vec3(1.0);
     vec3 snow = vec3(0.0);
     iceTop(grid.xy, ice.y, px, col, snow);
-    vec2 slope = snowSlope(snow, along, down);
-    slope *= 0.8 / max(length(slope), 0.8);
+    vec2 slope = gentle(snowSlope(snow, along, down));
     vec3 lit = iceLit(col, normalize(vec3(-slope.x, 1.0, -slope.y)), toEye);
     // A soft edge, half a pixel in, but where the crack beside it may be closed; and the plain mix of
     // ice and water far off
