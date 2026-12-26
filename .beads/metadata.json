@@ -1,0 +1,7 @@
+{
+  "database": "dolt",
+  "backend": "dolt",
+  "dolt_mode": "embedded",
+  "dolt_database": "terragrok",
+  "project_id": "cd4f10d5-285c-4b00-972f-43fb80769923"
+}
