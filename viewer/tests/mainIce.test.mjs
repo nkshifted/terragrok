@@ -653,3 +653,19 @@ test('the vertical scale stands the vehicle on its ground too, not only the expl
 test('a world opened near the ice has its shader compiled while it loads', () => {
   assert.match(source('installWorld'), /tileStream\.start\([^\n]*\);[^]*?askForSeaIce\(meta, 0, 0\);/);
 });
+
+test('when tiles come the explorer is put where their feet are already: no jump for a swimmer or a wader', () => {
+  const floors = [];
+  const player = { grounded: true, pos: { x: 5, y: -0.4, z: 7 } };
+  const settle = new Function('player', 'footFloor', 'groundTerrain', 'vehicles', 'refreshVolcanoFx', `${source('settleOnGround')}; return settleOnGround;`)(
+    player, (...args) => floors.push(args) && -0.4, 'terrain', { reground() {} }, () => {});
+  settle();
+  assert.deepEqual([player.pos.y, floors], [-0.4, [['terrain', 5, 7]]]);
+  // In the air they are left to fall
+  Object.assign(player, { grounded: false });
+  player.pos.y = 9;
+  settle();
+  assert.equal(player.pos.y, 9);
+  // The same floor as they fall to
+  assert.match(source('updateOnFoot'), /\bfloorY = footFloor\(groundTerrain, player\.pos\.x, player\.pos\.z\);/);
+});

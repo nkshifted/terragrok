@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { VEHICLES, WALK_SPEED, createVehicleState, isWater, pushBoat, regroundVehicle, seaDepthMetres, seaSwell, shoveBoat, stepVehicle, summonSpot } from '../src/vehiclePhysics.js';
+import { VEHICLES, WALK_SPEED, createVehicleState, footFloor, isWater, pushBoat, regroundVehicle, seaDepthMetres, seaSwell, shoveBoat, stepVehicle, summonSpot } from '../src/vehiclePhysics.js';
 
 /** Terrain from a height function; nothing blocks movement unless `wallX` is set. */
 function world(height, { lake = () => 0, river = () => 0, wallX = Infinity } = {}) {
@@ -840,4 +840,21 @@ test('a boat where no sea ice comes or goes is left alone, though the terrain ca
   const before = { ...s };
   for (const ridden of [true, false]) regroundVehicle(s, sea, ridden);
   assert.deepEqual(s, before);
+});
+
+test('feet rest on dry ground and on the bed where one wades; a swimmer floats just under the surface', () => {
+  const at = (bed, more = {}) => footFloor({ ...world(() => bed), seaMetresPerUnit: () => 20, ...more }, 0, 0);
+  assert.equal(at(3), 3);
+  assert.equal(at(0.05), 0.05); // low shore: not up at the 0.2 where a pin stands
+  assert.equal(at(-0.05), -0.05); // 1 m of water at most, waded
+  assert.equal(at(-0.2), -0.2); // 4 m deep, but drawn shallower than a swimmer floats: on the bed
+  assert.equal(at(-0.5), -0.4); // 10 m
+  assert.equal(at(-30), -0.4);
+  // A lake has its own surface; one whose level is not known has only its bed
+  const lake = (level) => ({ lake: () => 1, lakeLevel: () => level });
+  assert.equal(at(100, lake(105)), 104.6);
+  assert.equal(at(100, lake(101)), 100);
+  assert.equal(at(100, lake(null)), 100);
+  // Dry ground below the sea
+  assert.equal(at(-30, { lake: () => 0.1 }), -30);
 });

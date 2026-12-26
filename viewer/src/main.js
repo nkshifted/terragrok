@@ -48,7 +48,7 @@ import { createVehicles } from './vehicles.js';
 import { ISO_DIST, globeUrl, isoFrom } from './globeTrip.js';
 import { headingOf, loadHeading, saveHeading, yawFor } from './heading.js';
 import { SURF_CELLS, surfRaster } from './surf.js';
-import { LAKE_SWIM_DEPTH, NOT_SEA_MASK, VEHICLES, WALK_SPEED, decayCarry, seaDepthMetres, seaSwell, underSea } from './vehiclePhysics.js';
+import { LAKE_SWIM_DEPTH, NOT_SEA_MASK, VEHICLES, WALK_SPEED, decayCarry, footFloor, seaDepthMetres, seaSwell, underSea } from './vehiclePhysics.js';
 import { createBergField } from './icebergs.js';
 import { createBergRide } from './bergRide.js';
 import { createCalving } from './iceCalving.js';
@@ -1569,7 +1569,8 @@ function showNewDecor() {
 
 /** Tiles or the sea ice came or changed: stand the explorer and vehicle on them, and light their volcanoes. */
 function settleOnGround() {
-  if (player.grounded) player.pos.y = standHeight(player.pos.x, player.pos.z);
+  // (not standHeight, which is over the sea: a swimmer would jump each time that far tiles come)
+  if (player.grounded) player.pos.y = footFloor(groundTerrain, player.pos.x, player.pos.z);
   vehicles.reground();
   refreshVolcanoFx();
 }
@@ -3611,7 +3612,7 @@ function updateOnFoot(dt, forwardInput, rightInput, sprint) {
   // Out of their depth the explorer is held just under the surface; wading, their feet are on the
   // bed. Depth is real metres in the sea (seaDepthMetres); dry ground below sea level is just ground
   const seaDeep = seaDepthMetres(groundTerrain, player.pos.x, player.pos.z) > LAKE_SWIM_DEPTH;
-  const floorY = Math.max(bedY, lakeDepth > LAKE_SWIM_DEPTH ? lakeTop - 0.4 : seaDeep ? -0.4 : -Infinity);
+  const floorY = footFloor(groundTerrain, player.pos.x, player.pos.z);
   if (keys.has(' ') && player.grounded && !player.sitting) {
     player.velY = 22;
     player.grounded = false;

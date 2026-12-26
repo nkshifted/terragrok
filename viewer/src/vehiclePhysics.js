@@ -135,6 +135,18 @@ export function lakeDepth(terrain, x, z) {
 
 // A lake deeper than this floats the explorer on foot (main.js swims there)
 export const LAKE_SWIM_DEPTH = 1.1;
+const FLOAT_DEPTH = 0.4; // units under the surface that a swimmer is held
+
+/**
+ * Where the explorer's feet rest at (x, z): on the ground, or the bed of water they wade in; out of their
+ * depth, just under the surface (the sea's is 0, a lake's its own). A lake of unknown level has only its bed.
+ */
+export function footFloor(terrain, x, z) {
+  const bed = terrain.height(x, z);
+  const inLake = lakeDepth(terrain, x, z);
+  if (inLake > LAKE_SWIM_DEPTH && inLake < Infinity) return Math.max(bed, terrain.lakeLevel(x, z) - FLOAT_DEPTH);
+  return seaDepthMetres(terrain, x, z) > LAKE_SWIM_DEPTH ? Math.max(bed, -FLOAT_DEPTH) : bed;
+}
 
 /**
  * Out of its depth: a land vehicle in a lake deeper than it wades, or than the explorer could
