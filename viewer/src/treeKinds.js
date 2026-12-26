@@ -18,6 +18,8 @@ export const KINDS = {
   birch: { height: 8, reach: 2, trunk: 0.22, tall: true },
   giant: { height: 32, reach: 4.4, trunk: 1.35, tall: true },
   mangrove: { height: 5, reach: 2.5, trunk: 1.25, tall: true }, // its trunk is its ring of roots
+  mangroveTall: { height: 8.5, reach: 2.9, trunk: 0.64, tall: true }, // inland: no stilts, a flared foot
+  nipa: { height: 3.4, reach: 2.8, trunk: 0.38, tall: true }, // a palm with no trunk: its fronds' stump
   fir: { height: 16, reach: 2.15, trunk: 0.38, tall: true },
   eucalyptus: { height: 15, reach: 4, trunk: 0.42, tall: true },
   baobab: { height: 14, reach: 5.4, trunk: 2.2, tall: true },
@@ -31,6 +33,7 @@ export const KINDS = {
   fern: { height: 0.8, reach: 1.1, tall: false },
   bigLeaf: { height: 1.6, reach: 1.6, tall: false },
   reed: { height: 1.6, reach: 0.6, tall: false },
+  rootPegs: { height: 0.55, reach: 0.8, tall: false }, // what mangroves breathe by
   bamboo: { height: 2.6, reach: 1.3, tall: false },
   stone: { height: 0.5, reach: 0.8, tall: false },
 };
@@ -160,6 +163,8 @@ const SPRUCE = ['#28523d', '#386a4a'];
 const FIR = ['#152c20', '#24452f'];
 const MANGROVE = ['#27431f', '#33582a', '#557a38'];
 const ROOT = '#5b4a3a';
+const TALL_MANGROVE = ['#2b4a28', '#6d8a45'];
+const NIPA = ['#355c27', '#6c9040'];
 const GUM = ['#64775a', '#a2ae86']; // below, above
 const GUM_BARK = '#cdc3b0';
 const LONGLEAF = ['#3f6a35', '#4d7d3c', '#6f9a4c'];
@@ -268,6 +273,22 @@ const shapes = {
       loft([[1.45, 0, ROOT], [2, 0.3, ROOT], [3.2, 0.22, '#6d5c4a']], 4),
       dome(1.95, 1.9, 0.6, 7, MANGROVE, { x: -0.35, y: 3.05, seed: 1 }),
       dome(1.25, 1.35, 0.5, 5, MANGROVE, { x: 1.05, y: 2.75, z: 0.5, seed: 4 }),
+    ];
+  },
+  mangroveTall() {
+    const bark = '#77685a';
+    return [
+      loft([[0, 0.76, ROOT], [1.2, 0.34, bark], [6, 0.2, bark, 0.15]], 6, { rib: 0.45 }),
+      ball(2.3, 0.85, TALL_MANGROVE, { x: 0.1, y: 6.6, seed: 1 }),
+      ball(1.6, 0.85, TALL_MANGROVE, { x: -1.2, y: 5.2, z: 0.7, seed: 4 }),
+      ball(1.4, 0.85, TALL_MANGROVE, { x: 1.3, y: 5.5, z: -0.7, seed: 6 }),
+    ];
+  },
+  nipa() {
+    return [
+      loft([[0, 0.45, '#5a4a30'], [0.6, 0, '#6d5c3a']], 5),
+      leaves(5, { length: 2.7, width: 0.75, rise: 2.5, drop: 0.9, seed: 0.3 }, NIPA),
+      leaves(4, { length: 1.5, width: 0.9, rise: 3.3, drop: 0.5, seed: 0.9 }, NIPA),
     ];
   },
   fir() {
@@ -395,6 +416,13 @@ const shapes = {
       return loft([[-0.05, 0.12, '#40592a', x * 0.7, z * 0.7], [h, 0, tips[i % 3], x, z]], 3, { seed: i });
     });
   },
+  rootPegs() {
+    return Array.from({ length: 11 }, (_, i) => {
+      const a = i * 2.4;
+      const out = 0.12 + 0.65 * noise(i + 2);
+      return loft([[-0.05, 0.05, '#4a3d30'], [0.24 + 0.26 * (i ? noise(i + 9) : 1), 0, '#8a7a66']], 3, { x: Math.cos(a) * out, z: Math.sin(a) * out, seed: i });
+    });
+  },
   stone() {
     const grey = ['#6f6b62', '#a09b8e'];
     return [
@@ -450,6 +478,16 @@ const clumpShapes = {
     clump(4, 4, (x, z, size, seed) => [
       loft([[FOOT, 1.3 * size, ROOT], [2.7 * size, 0.3, ROOT]], 3, { x, z }),
       dome(2.4 * size, 1.9, 0.6, 5, MANGROVE, { x, y: 3.05 * size, z, seed }),
+    ]),
+  mangroveTall: () =>
+    clump(4, 4.4, (x, z, size, seed) => [
+      loft([[FOOT, 0.6, ROOT], [6 * size, 0.22, '#77685a']], 3, { x, z }),
+      ball(2.6 * size, 0.9, TALL_MANGROVE, { x, y: 6.3 * size, z, seed }),
+    ]),
+  nipa: () =>
+    clump(3, 3.4, (x, z, size, seed) => [
+      loft([[FOOT, 0.4, '#5a4a30'], [0.6 * size, 0.1, '#6d5c3a']], 3, { x, z }),
+      leaves(6, { x, y: 0.1, z, length: 2.5 * size, width: 0.9, rise: 2.9 * size, drop: 0.8, seed, under: false }, NIPA),
     ]),
   eucalyptus: () =>
     clump(4, 6, (x, z, size, seed) => [

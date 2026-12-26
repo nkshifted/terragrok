@@ -16,6 +16,8 @@ export const LOOK_N = 256;
 // trees and plants are [kind, share]. keep is the chance that a try grows a tree. ground is a
 // two-colour mottle and own how far it replaces the ground's colour. grass is [base, tip]. shoreM, for
 // canGrow(), is only there where the land has no beach: what grows, and the look's ground, go down to the water.
+// tide, only there where trees stand in the water too, has them by place (tideKind): on the bank, near it in the
+// water and further off; trees are then those inland.
 /** By code. */
 export const LOOKS = [
   null,
@@ -168,10 +170,15 @@ export const LOOKS = [
   {
     name: 'Mangrove',
     dense: true,
-    trees: [['mangrove', 1]],
+    trees: [['mangroveTall', 1]],
+    tide: {
+      bank: [['mangroveTall', 0.35], ['mangrove', 0.35], ['nipa', 0.3]],
+      near: [['mangrove', 0.7], ['nipa', 0.3]],
+      off: [['mangrove', 1]],
+    },
     keep: 0.9,
     shoreM: LOW_SHORE_M,
-    plants: [], // bare mud between the roots
+    plants: [['rootPegs', 1]], // in bare mud
     ground: ['#2f2a1e', '#3c4227'],
     own: 0.95,
     grass: ['#2f4a22', '#5c7a35'],

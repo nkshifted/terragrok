@@ -3,7 +3,7 @@ import { mergeVertices } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { iceCodeAt, isMountainIce } from './iceLayer.js';
 import { LOOKS, lookReader } from './landLooks.js';
 import { clumpGeometry, CROWN, kindGeometry, KINDS, treeDepthMaterial, treeMaterial } from './treeKinds.js';
-import { canGrow, inAmericas, isYoung, pickKind } from './treeRules.js';
+import { canGrow, inAmericas, inNipaRange, inShallows, isWet, isYoung, pickKind, tideKind } from './treeRules.js';
 import { landMetresPerUnit } from './zones.js';
 
 /**
@@ -117,6 +117,16 @@ export function buildWorldProps(worldData, vScale = 1.0, opts = {}) {
     ground.young = onYoungLava(gx, gy);
     return !ground.young;
   };
+  // Is there water at a place of the tile? For the trees that stand by it and in it
+  const near = { metresPerUnit };
+  const cellAt = (w) => Math.max(0, Math.min(size - 1, Math.round((w / worldSpan + 0.5) * (size - 1))));
+  const wetAt = (wx, wz) => {
+    const idx = cellAt(wz) * size + cellAt(wx);
+    near.elevUnits = heights[idx];
+    near.river = masks[idx * 4] / 255;
+    near.lake = masks[idx * 4 + 1] / 255;
+    return isWet(near);
+  };
   const treeAt = (wx, wz, elev, scale, moisture, hNorm, rotY, dense) => {
     const x = wx + originX;
     const z = wz + originZ;
@@ -187,21 +197,24 @@ export function buildWorldProps(worldData, vScale = 1.0, opts = {}) {
     }
     if (chance >= here.keep || (onlyDense && !here.dense)) return;
     const idx = gy * size + gx;
-    if (!readGround(gx, gy, idx, here.shoreM)) return;
+    if (!readGround(gx, gy, idx, here.shoreM) && !(here.tide && inShallows(ground))) return;
     ground.slopeDeg = slopeAt(idx);
     ground.ice = onGlacierIce(gx, gy);
-    if (!canGrow(ground, here.shoreM) || nearPlains(wx, wz, 20)) return;
+    if ((!here.tide && !canGrow(ground, here.shoreM)) || nearPlains(wx, wz, 20)) return;
 
     const americas = Boolean(here.treesAmericas) && inAmericas(worldData.meta, wx);
-    const kind = pickKind(americas ? here.treesAmericas : here.trees, which, americas);
+    const kind = here.tide
+      ? tideKind(here, ground, { chance, which, x: wx, z: wz, wetAt, nipa: inNipaRange(worldData.meta, wx, wz) })
+      : pickKind(americas ? here.treesAmericas : here.trees, which, americas);
     if (!kind) return;
     const elev = heights[idx];
     const hNorm = elev / Math.max(maxElev, 1);
     const tree = treeAt(wx, wz, elev, grown * (1.0 - hNorm * 0.38), masks[idx * 4 + 3] / 255, hNorm, rotY, here.dense);
     // By a low shore the ground where the tree stands, a little off the cell's middle, may be under the sea
     if (here.shoreM !== undefined) {
+      const inWater = here.tide && inShallows(ground);
       ground.elevUnits = tree.baseElev;
-      if (!canGrow(ground, here.shoreM)) tree.drowned = true; // left out once the tints are drawn
+      if (!canGrow(ground, here.shoreM) && !(inWater && inShallows(ground))) tree.drowned = true; // left out once the tints are drawn
     }
     trees[kind].push(tree);
   };

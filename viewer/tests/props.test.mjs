@@ -189,6 +189,24 @@ test('a tree of a low shore is not left standing below it; the others stand wher
   assert.deepEqual(trees(grown(LOOK.MANGROVE, low, { surfaceAt: () => -1 })), trees(grown(LOOK.MANGROVE, low)));
 });
 
+test('on a mangrove coast the stilts stand at the water and in it, the tall kind on land; both views agree on land', () => {
+  // 1024 cells of 4.7 units: land to the west, water 0.4 deep to the east
+  const n = 1024;
+  const heights = new Float32Array(n * n);
+  const masks = new Uint8Array(n * n * 4);
+  for (let i = 0; i < n * n; i++) heights[i] = i % n < 512 ? 0.15 : -0.4;
+  const t = tile({ earth: { gi: 59, gj: 35, vScale: 0.03 } });
+  const build = (h, opts) => buildWorldProps({ ...t, meta: { ...t.meta, size: n, climateSize: 64 }, heights: h, masks, look: oneCellLook(LOOK.MANGROVE) }, 1, opts).userData.trees;
+  const got = build(heights);
+  const edge = 0; // about the middle of the tile
+  assert.ok(got.mangrove.length > 5 && got.mangrove.every((p) => Math.abs(p.wx - edge) < 15));
+  assert.ok(got.mangrove.some((p) => p.baseElev < 0));
+  assert.ok(got.mangroveTall.length > 5000 && got.mangroveTall.every((p) => p.baseElev > 0));
+  // Too deep
+  assert.ok(!build(heights.map((h) => (h < 0 ? -2 : h))).mangrove?.some((p) => p.baseElev < 0));
+  assert.ok(!build(heights, { surfaceAt: (x) => (x < 0 ? 0.15 : -2) }).mangrove?.some((p) => p.baseElev < 0));
+});
+
 test('a tree refused for the ground drawn under it changes no other tree\'s colour', () => {
   const n = 256;
   const at = (x) => 0.03 * (x > 600 && x < 900 ? 0.3 : 6);
@@ -212,7 +230,7 @@ test('a tree refused for the ground drawn under it changes no other tree\'s colo
     for (const [tree, colour] of fewer.colours) assert.deepEqual(colour, all.colours.get(tree), tree);
     assert.deepEqual(fewer.rocks, all.rocks);
     assert.deepEqual(fewer.kinds, fewer.meshes);
-    if (east === LOOK.MANGROVE) assert.ok(all.kinds.includes('mangrove') && !fewer.kinds.includes('mangrove'));
+    if (east === LOOK.MANGROVE) assert.ok(all.kinds.includes('mangroveTall') && !fewer.kinds.includes('mangroveTall'));
   }
 });
 

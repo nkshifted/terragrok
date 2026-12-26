@@ -2,7 +2,7 @@
 // place alone, so walking away and back finds the same ones. closeTrees.js draws them. Pure: no
 // three.js, no DOM.
 import { LOOKS } from './landLooks.js';
-import { canGrow, pickKind, PLANT_SHORE_M } from './treeRules.js';
+import { canGrow, pickKind, PLANT_SHORE_M, tideKind } from './treeRules.js';
 
 /** A cell's side, and how far from the explorer the furthest trees stand. */
 export const CELL = 10;
@@ -39,7 +39,8 @@ export function cellRandom(ci, cj, salt = 0) {
 
 /**
  * The trees, then the plants, of cell (ci, cj), which begins at x = ci * CELL, z = cj * CELL.
- * `ground(x, z)` gives what canGrow() reads, and { look, inAmericas, snowy, coldRock }, or null where nothing grows;
+ * `ground(x, z, isTree)` gives what canGrow() reads, and { look, inAmericas, snowy, coldRock }, or null where
+ * nothing grows; in a look with a tide also { wetAt, nipa }, for tideKind();
  * moisture and hNorm, for the tints, are passed on. y is the ground's, before the vertical scale. An item
  * is gone at `fadeAt` units from the explorer: 250 to 480 for a tree, 80 to 120 for a plant.
  */
@@ -56,14 +57,17 @@ export function cellItems(ci, cj, ground) {
     const rotY = rand() * Math.PI * 2;
     const far = rand();
 
-    const here = ground(x, z);
+    const here = ground(x, z, isTree);
     const look = here && LOOKS[here.look];
     if (!look || here.snowy) return;
+    const tidal = isTree && look.tide && here.wetAt;
     if (isTree) {
-      if (chance >= look.keep * (look.dense ? 1 : 0.5) || !canGrow(here, look.shoreM)) return;
+      if (chance >= look.keep * (look.dense ? 1 : 0.5) || (!tidal && !canGrow(here, look.shoreM))) return;
     } else if (!(first || look.dense || !look.trees.length) || !canGrow(here, look.shoreM ?? PLANT_SHORE_M)) return;
     const trees = here.inAmericas && look.treesAmericas ? look.treesAmericas : look.trees;
-    const kind = pickKind(isTree ? trees : look.plants, which, here.inAmericas);
+    const kind = tidal
+      ? tideKind(look, here, { chance, which, x, z, wetAt: here.wetAt, nipa: here.nipa })
+      : pickKind(isTree ? trees : look.plants, which, here.inAmericas);
     // Cold rock keeps its stones
     if (!kind || (here.coldRock && kind !== 'stone')) return;
     const fadeAt = isTree ? RING_WHOLE + far * (RING - RING_WHOLE) : PLANT_RING_WHOLE + far * (PLANT_RING - PLANT_RING_WHOLE);

@@ -124,3 +124,22 @@ test('cold rock grows stones only, and the same ones: no tree, and no other plan
   }
   assert.ok(around(flat(LOOK.TUNDRA, { coldRock: true }), 60).length > 10);
 });
+
+test('mangroves: stilts in the shallows and on the bank, tall ones inland, nipa palms where they are native', () => {
+  // A channel 40 units wide between two banks
+  const wetAt = (x) => x > 0 && x < 40;
+  const shore = (nipa, look = LOOK.MANGROVE) => (x) => ({ ...flat(look)(), elevUnits: wetAt(x) ? -0.4 : 0.15, wetAt, nipa });
+  for (const nipa of [true, false]) {
+    const trees = around(shore(nipa), 300).filter(isTree);
+    const [water, land] = [trees.filter((p) => wetAt(p.x)), trees.filter((p) => !wetAt(p.x))];
+    assert.ok(water.length > 40 && water.every((p) => (p.x <= 7 || p.x >= 33) && p.kind !== 'mangroveTall'));
+    const inland = land.filter((p) => p.x < -6 || p.x > 46);
+    assert.ok(inland.length > 1000 && inland.every((p) => p.kind === 'mangroveTall'));
+    const bank = new Set(land.filter((p) => p.x > -4 && p.x < 44).map((p) => p.kind));
+    assert.deepEqual([...bank].sort(), nipa ? ['mangrove', 'mangroveTall', 'nipa'] : ['mangrove', 'mangroveTall']);
+    assert.equal(water.some((p) => p.kind === 'nipa'), nipa);
+  }
+  // Nothing else grows in the water, trees or plants
+  assert.ok(!around(shore(true), 100).some((p) => !isTree(p) && wetAt(p.x)));
+  assert.ok(!around(shore(true, LOOK.WETLAND), 100).some((p) => wetAt(p.x)));
+});

@@ -18,6 +18,8 @@ const TABLE = {
   birch: [8, 70, true],
   giant: [32, 90, true],
   mangrove: [5, 92, true],
+  mangroveTall: [8.5, 100, true],
+  nipa: [3.4, 70, true],
   fir: [16, 90, true],
   eucalyptus: [15, 92, true],
   baobab: [14, 150, true],
@@ -31,6 +33,7 @@ const TABLE = {
   fern: [0.8, 40, false],
   bigLeaf: [1.6, 40, false],
   reed: [1.6, 40, false],
+  rootPegs: [0.55, 40, false],
   bamboo: [2.6, 40, false],
   stone: [0.5, 40, false],
 };
@@ -86,6 +89,13 @@ test('a mangrove is as wide as it is high and stands on roots; a fir is narrower
     return c.array.reduce((sum, v) => sum + v, 0) / c.count;
   };
   assert.ok(light('fir') < 0.6 * light('spruce'));
+});
+
+test('the mangrove of the land stands on one trunk, taller than the one on stilts; a nipa palm has none', () => {
+  assert.ok(KINDS.mangroveTall.height > 1.5 * KINDS.mangrove.height);
+  const p = kindGeometry('mangroveTall').attributes.position;
+  for (let i = 0; i < p.count; i++) if (p.getY(i) < 3) assert.ok(Math.hypot(p.getX(i), p.getZ(i)) < 0.9);
+  assert.ok(KINDS.nipa.height < KINDS.mangrove.height && KINDS.nipa.reach > 0.6 * KINDS.nipa.height);
 });
 
 test('a baobab is all trunk; a longleaf pine and a gum are bare for half their height', () => {
@@ -150,7 +160,7 @@ function stems(g) {
 }
 
 test('each tree of a dense look has a clump of three to five; the others have none', () => {
-  const dense = new Set(LOOKS.filter((l) => l?.dense).flatMap((l) => l.trees.map(([kind]) => kind)));
+  const dense = new Set(LOOKS.filter((l) => l?.dense).flatMap((l) => [...l.trees, ...Object.values(l.tide ?? {}).flat()].map(([kind]) => kind)));
   for (const kind of Object.keys(KINDS)) {
     const g = clumpGeometry(kind);
     if (!dense.has(kind)) {
@@ -171,7 +181,7 @@ test('shapes and material are made once', () => {
 
 test('every kind that a look names has a shape', () => {
   for (const look of LOOKS.filter(Boolean)) {
-    for (const [kind] of [...look.trees, ...(look.treesAmericas ?? []), ...look.plants]) assert.ok(KINDS[kind], kind);
+    for (const [kind] of [...look.trees, ...(look.treesAmericas ?? []), ...Object.values(look.tide ?? {}).flat(), ...look.plants]) assert.ok(KINDS[kind], kind);
   }
 });
 

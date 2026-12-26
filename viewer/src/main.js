@@ -7,7 +7,7 @@ import { buildWorldProps, updatePropsTransform, trunksNear } from './props.js';
 import { TRUNK_REACH, walkPast } from './trunks.js';
 import { aimTrees, openWindow } from './treeKinds.js';
 import { createCloseTrees } from './closeTrees.js';
-import { canGrow, inAmericas, isYoung, LOW_SHORE_M } from './treeRules.js';
+import { canGrow, inAmericas, inNipaRange, inShallows, isWet, isYoung, LOW_SHORE_M } from './treeRules.js';
 import { createVolcanoFx } from './volcanoFx.js';
 import { buildTerrainClipmapGeometry } from './clipmap.js';
 import { createTileStreamController, farTilesNow } from './tileStream.js';
@@ -2216,11 +2216,23 @@ function coldRockAt(clim) {
   return isColdRock({ tempC: clim.tempC, season: clim.rasterSeason, iceCover: isEarthIce() ? iceCoverFromAlpha(clim.alpha) : null });
 }
 
+const wetHere = {}; // one object too
+
+/** Is there water at world XZ, for the trees that stand by it and in it? */
+function treeWetAt(x, z) {
+  const masks = sampleMasks(x, z);
+  wetHere.elevUnits = sampleBed(x, z) / state.vScale;
+  wetHere.metresPerUnit = landMetresPerUnit(world.meta);
+  wetHere.lake = masks.lake;
+  wetHere.river = masks.river;
+  return isWet(wetHere);
+}
+
 // What closeGround gives: one object, written again at each call, for it is asked thousands of times
 const closeGroundHere = {};
 
 /** The ground at world XZ for the close trees (cellItems), unscaled; null where nothing grows. */
-function closeGround(x, z) {
+function closeGround(x, z, isTree) {
   if (!world) return null;
   const { meta } = world;
   if (!atlas && Math.max(Math.abs(x), Math.abs(z)) > meta.worldSpan / 2) return null;
@@ -2234,9 +2246,11 @@ function closeGround(x, z) {
   here.ice = false;
   here.slopeDeg = 0;
   // Water first; the rest costs more. cellItems() has each look's own shore
-  if (!canGrow(here, LOW_SHORE_M)) return null;
+  const wet = !canGrow(here, LOW_SHORE_M);
+  if (wet && !(isTree && inShallows(here))) return null;
   here.look = sampleLook(x, z);
   const look = LOOKS[here.look];
+  if (wet && !look?.tide) return null;
   if (!look || !(look.trees.length || look.plants.length)) return null;
   if (onYoungGround(x, z)) return null;
   const clim = sampleClimate(x, z);
@@ -2245,6 +2259,8 @@ function closeGround(x, z) {
   here.snowy = snowyAt(x, z, here.elevUnits, here.slopeDeg, clim);
   here.coldRock = coldRockAt(clim);
   here.inAmericas = Boolean(look.treesAmericas) && inAmericas(meta, x);
+  here.wetAt = look.tide ? treeWetAt : null;
+  here.nipa = Boolean(look.tide) && inNipaRange(meta, x, z);
   here.moisture = masks.moisture;
   here.hNorm = here.elevUnits / Math.max(meta.maxElev, 1);
   return here;
