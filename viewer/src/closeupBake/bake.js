@@ -178,7 +178,7 @@ const json = (value, indent) => new TextEncoder().encode(JSON.stringify(value, n
  *   a ground or depth chunk, ...); at most 16 calls are in flight
  * @param {(step: string, fraction: number) => void} [deps.onProgress]
  * @param {AbortSignal} [deps.signal]
- * @param {{tilePx?: number}} [opts] tilePx under 2048 is for tests
+ * @param {{tilePx?: number, solve?: typeof solveHydrologyMultires}} [opts] tilePx under 2048, and another solver, are for tests
  * @returns {Promise<{id: string, meta: object, files: Record<string, Uint8Array>}>}
  */
 export async function bakeCloseup(req, deps, opts = {}) {
@@ -296,7 +296,7 @@ export async function bakeCloseup(req, deps, opts = {}) {
   const streams = qm < RIVER_MIN_CMS ? sources.streams : null;
   const { arriving, dam } = arrivals(elev, uIn, vIn, realMPerUnit, realMPerPx, qm, sources.rivers, streams, Math.min(n, HYDRO_N));
   const starts = realStarts(elev, uIn, vIn, realMPerPx, qm, sources.rivers, streams);
-  const solved = solveHydrologyMultires({
+  const solved = (opts.solve ?? solveHydrologyMultires)({
     elev, worldSpanM: WORLD_SPAN_M, hydroProf, minLakeDepthM: 0.55, lakeSeed, inflowPoints: arriving, hydroN: HYDRO_N, inland,
     startPoints: starts, dam,
   });

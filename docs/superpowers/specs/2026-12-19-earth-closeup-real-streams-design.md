@@ -162,12 +162,13 @@ A river is fed in 48 px inside the window. Where its way on has to rise over a b
 back to the edge, all its water ran out again by the edge it came in by: the Colorado at the Grand Canyon,
 the Snake at Hells Canyon. So the solver's edge is closed (`arrivals`, `edge_dam`) about where a river of
 either set crosses it and about where it is fed in, which for a slanting river is far along the edge: 192 px
-either way, and at least 4.2 km. It stays open where a river that carries at least half as much goes out as
-near or nearer. The routing alone sees the dam; the ground is not changed, the sea is never dammed, and a
+either way, and at least 4.2 km. It stays open where a river goes out as near or nearer; but one that goes
+out within 192 px counts only if it carries at least half as much, so that a brook does not let a river out
+(farther off it does count, or the brook's own water would be shut in and stand high over the ground). The routing alone sees the dam; the ground is not changed, the sea is never dammed, and a
 dam that would leave the water no way out is left off.
 
 Limits. On 107 rivers of 5 m3/s or more, in 22.5 km windows cut from eight places, 46 turned back without
-the dam and 1 does with it (the Colorado at 36.201, -112.1, where a higher bar stands further on); at 45 km
-none of 17 does. In very deep gorges the water can stand high over the ground (terragrok-p6i), more so now
+the dam and 1 does with it (the Colorado at 36.201, -112.1, where a higher bar stands further on); 7 more
+leave somewhere else than the map says, 4 of them the Colorado. At 45 km all 17 leave where the map says. In very deep gorges the water can stand high over the ground (terragrok-p6i), more so now
 that the river goes through. A closed lake whose lowest rim is the valley its river comes in by would spill
 over its next rim; no real case is known.

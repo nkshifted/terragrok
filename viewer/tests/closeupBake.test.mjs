@@ -272,6 +272,26 @@ test('a big river that meets a bar soon after it comes in goes on through the wi
   assert.ok(main.some((r) => r.points.at(-1)[0] < -2300), JSON.stringify(main.map((r) => [r.source, r.points[0], r.points.at(-1)])));
 });
 
+test('the solver is given the dam about the rivers and the streams that come in, as long as the ground asks', async () => {
+  const line = (a, b, q) => [Array.from({ length: 121 }, (_, i) => [a[0] + ((b[0] - a[0]) * i) / 120, a[1] + ((b[1] - a[1]) * i) / 120]), q, -1];
+  const rivers = riversPiece([line([LON - 0.6, LAT], [LON + 0.6, LAT], 500.0)]); // through the middle, west to east
+  const streams = riversPiece([line([LON, LAT + 0.6], [LON, LAT], 1.0)]); // in from the north
+  const plain = groundServer({ rivers, landM: 500, lakes: false });
+  const server = withIndex(async (path) => (path.endsWith('.streams.binz') ? gz(streams) : plain(path)), (index) => {
+    for (const id of piecesFor(LAT, LON, KM).climate) index.tiles[id].pieces.push('streams');
+    return index;
+  });
+  let given = null;
+  const solve = (asked) => { given = asked; throw new Error('solved'); };
+  await assert.rejects(bakeCloseup({ name: 'Dam', lat: LAT, lon: LON, km: KM }, { getPiece: server }, { tilePx: 1024, solve }), /solved/);
+  assert.equal(given.inflowPoints.length, 2);
+  const west = given.dam.filter(([, c]) => c === 0).map(([r]) => r), north = given.dam.filter(([r]) => r === 0).map(([, c]) => c);
+  // 4.2 km is 215 px here: from the crossing (row 511.5) or the feed, up to 28 px off it
+  assert.ok(west[0] >= 511 - 28 - 215 && west[0] <= 511 - 28 - 192, String(west[0]));
+  assert.ok(Math.abs(north.at(-1) - north[0] - 2 * 215) <= 60, String([north[0], north.at(-1)]));
+  assert.deepEqual(given.dam.filter(([, c]) => c === 1023), []); // the way out stays open
+});
+
 test('open sea: no rivers, no lakes, a flat sea', async () => {
   const out = await bakeCloseup({ name: 'Open Sea', lat: LAT, lon: LON, km: KM }, { getPiece: groundServer({ sea: true, hydro: false }) }, OPTS);
   assert.equal(out.meta.riverCount, 0);

@@ -347,8 +347,9 @@ def edge_dam(come: list, go: list, n: int, hydro_n: int, reach: float) -> list[t
     A river is fed in a little inside the window, and on its way down it may have to rise over a bar, a
     rapid or the elevation data's noise, higher than the ground between it and the edge it came in by: it
     would run straight back out (the Colorado did, and left the Grand Canyon dry). So the edge is closed
-    within `reach` pixels of each (x, y, cms) of `come`, but not where one of `go` that carries at least
-    half as much is as near or nearer (a brook's way out must not let a river out).
+    within `reach` pixels of each (x, y, cms) of `come`, but not where one of `go` is as near or nearer.
+    A way out within DAM_PX of the way in counts only if it carries at least half as much: a brook's must
+    not let the river out. Farther off it does count, or the brook's own water could not leave.
 
     A cell's place in window pixels is (col, row) * (n - 1) / (hydro_n - 1); distances are compared squared."""
     if not come:
@@ -362,13 +363,14 @@ def edge_dam(come: list, go: list, n: int, hydro_n: int, reach: float) -> list[t
         dx, dy = xy[:, 0] - p[0], xy[:, 1] - p[1]
         return dx * dx + dy * dy
 
-    out = [(away(p), p[2]) for p in go]
+    out = [(away(p), p) for p in go]
     closed = np.zeros(len(rc), dtype=bool)
     for p in come:
         d = away(p)
         shut = d <= reach * reach
-        for d_out, cms in out:
-            if 2.0 * cms >= p[2]:
+        for d_out, o in out:
+            dx, dy = o[0] - p[0], o[1] - p[1]
+            if 2.0 * o[2] >= p[2] or dx * dx + dy * dy > DAM_PX * DAM_PX:
                 shut &= d < d_out
         closed |= shut
     return [(int(r), int(c)) for r, c in rc[closed]]

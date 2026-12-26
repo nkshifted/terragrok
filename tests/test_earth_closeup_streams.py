@@ -284,6 +284,9 @@ def test_edge_dam_is_near_the_way_in_but_not_nearer_a_way_out():
     assert dam([(0.0, 20.0, 9.0)], [(0.0, 24.0, 4.5)]) == [(r, 0) for r in range(14, 22)]
     # A brook's way out does not let a river out
     assert dam([(0.0, 20.0, 9.0)], [(0.0, 24.0, 4.4)]) == [(r, 0) for r in range(14, 27)]
+    # but over DAM_PX (192 px) off it stays open, for the brook's own water
+    far = [max(r for r, c in ec.edge_dam([(0.0, 100.0, 9.0)], [(0.0, y, 1.0)], 1024, 1024, 400) if c == 0) for y in (292.0, 293.0)]
+    assert far == [500, 196]
     # On a grid of half the size the cells lie twice as far apart
     assert dam([(0.0, 20.0, 9.0)], [], 32) == [(r, 0) for r in range(7, 13)]
 
@@ -370,6 +373,23 @@ def test_a_river_fed_in_before_a_bar_goes_on_through_the_window():
     dam = ec.edge_dam([(127.0, 64.0, 9.0)], [(0.0, 64.0, 9.0)], 128, 128, 192)
     (through,) = _solve_canyon(dam)
     assert through["dest"] == "edge" and through["points"][-1][0] == -300.0
+
+
+def test_the_multires_solve_passes_the_dam_on():
+    from closeup_fixtures import _multires_at
+
+    big = np.kron(_canyon(), np.ones((2, 2), np.float32))
+    profile = {"runoff_map": np.full(big.shape, 0.01, np.float32), "max_lakes": 0, "max_spring_rivers": 0, "min_lake_cells": 4, "min_lake_runoff": 0.0}
+    ends = []
+    # Solved at half the size, as a bake is, and at the full size
+    for hydro_n, dammed in ((128, False), (128, True), (256, False), (256, True)):
+        dam = ec.edge_dam([(255.0, 128.0, 9.0)], [(0.0, 128.0, 9.0)], 256, hydro_n, 192) if dammed else None
+        rivers = _multires_at(hydro_n)(
+            elev=big, world_span_m=600.0, hydro_prof=profile, min_lake_depth_m=0.55, start_points=[], dam=dam,
+            lake_seed=(np.zeros(big.shape, bool), np.zeros(big.shape, np.float32)), inflow_points=[{"r": 64 / 127, "c": 117 / 127, "q": 5e6}],
+        )[4]  # fmt: skip
+        ends.append(rivers[0]["points"][-1][0])
+    assert ends == [300.0, -300.0] * 2
 
 
 def _solve_slope(height, dam):

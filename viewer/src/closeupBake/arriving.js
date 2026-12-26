@@ -163,8 +163,8 @@ export function edgeCrossings(n, u, v, rivers, minCms) {
 
 /**
  * earth_closeup.edge_dam: the cells [row, col] of the solver's hydroN grid's border that the water may
- * not leave by: those within `reach` pixels of a way in, but not where a way out that carries at least half
- * as much is as near or nearer. Without it a river fed in near the edge runs straight back out where its way
+ * not leave by: those within `reach` pixels of a way in, but not where a way out is as near or nearer. A way
+ * out within DAM_PX of the way in counts only if it carries at least half as much. Without it a river fed in near the edge runs straight back out where its way
  * on has to rise a little (the Colorado did, and left the Grand Canyon dry).
  * @param {Array<[number, number, number]>} come (x, y, cms)
  * @param {Array<[number, number, number]>} go
@@ -176,14 +176,15 @@ export function edgeCrossings(n, u, v, rivers, minCms) {
 export function edgeDam(come, go, n, hydroN, reach) {
   const step = (n - 1) / (hydroN - 1);
   const away = ([px, py], x, y) => (x - px) * (x - px) + (y - py) * (y - py);
+  const ways = come.map((p) => [p, go.filter((o) => 2.0 * o[2] >= p[2] || away(p, o[0], o[1]) > DAM_PX * DAM_PX)]);
   const out = [];
   for (let row = 0; row < hydroN; row++) {
     const across = row === 0 || row === hydroN - 1 ? 1 : hydroN - 1; // the whole row, or its two ends
     for (let col = 0; col < hydroN; col += across) {
       const x = col * step, y = row * step;
-      const shut = come.some((p) => {
+      const shut = ways.some(([p, open]) => {
         const d = away(p, x, y);
-        return d <= reach * reach && !go.some((o) => 2.0 * o[2] >= p[2] && away(o, x, y) <= d);
+        return d <= reach * reach && !open.some((o) => away(o, x, y) <= d);
       });
       if (shut) out.push([row, col]);
     }

@@ -142,6 +142,9 @@ test('edgeCrossings and edgeDam match Python: where rivers cross the edge, and w
   // A cell as near to the way out as to the way in stays open; a brook's way out opens nothing
   const rows = (cms) => edgeDam([[0, 20, 9]], [[0, 24, cms]], 64, 64, 6).map(([r]) => r);
   assert.deepEqual([rows(4.5)[0], rows(4.5).at(-1), rows(4.4).at(-1)], [14, 21, 26]);
+  // Over 192 px off, a brook's way out stays open
+  const far = (y) => edgeDam([[0, 100, 9]], [[0, y, 1]], 1024, 1024, 400).filter(([, c]) => c === 0).map(([r]) => r).at(-1);
+  assert.deepEqual([far(292), far(293)], [500, 196]);
 });
 
 test('arrivals matches Python: what is fed in, and the dam about the crossings and the feeds, of rivers and streams', async () => {
