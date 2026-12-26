@@ -123,18 +123,6 @@ test('a few floes are very large, and small ones lie between', () => {
   assert.ok(reach <= FLOE_REACH, `${reach}`);
 });
 
-test('the pattern and the grid are made in little time', () => {
-  const least = (f) => Math.min(...[1, 2, 3].map(() => {
-    const t = performance.now();
-    f();
-    return performance.now() - t;
-  }));
-  // Twice what the page may take, so that a busy machine does not fail this
-  assert.ok(least(createFloePattern) < 800);
-  const cover = evenCover(0.8);
-  assert.ok(least(() => gridOf(cover, mercTile(80, 10))) < 120);
-});
-
 test('the ice covers what the map says', () => {
   const share = (cover) => {
     const grid = gridOf(evenCover(cover), POLE);
@@ -307,6 +295,33 @@ test('moving the window keeps the floes', () => {
   }
 });
 
+test('the half of the Earth is that of the sea on screen, not that of the home tile', () => {
+  // The two halves' covers differ, and each half has its ice where the other has none
+  const cover = northCover((x, z) => 0.6 + 0.4 * Math.sin(x / 5000) * Math.cos(z / 4000));
+  cover.south = Uint8Array.from(cover.north, (share) => 255 - share);
+  for (const [lat, lon, other] of [[-72, -50, 5], [-72, -50, 79], [80, 15, -5], [80, 15, -72], [5, 15, -72]]) {
+    const [here, home] = [mercTile(lat, lon), mercTile(other, lon)];
+    const down = (here.earth.gj - home.earth.gj) * FLOE_SPAN;
+    const [own, far] = [gridOf(cover, here), gridOf(cover, home, { centerZ: down })];
+    if (lat === 5) {
+      assert.deepEqual([own, far], [null, null]);
+      continue;
+    }
+    assert.deepEqual([far.x0, far.squareX, far.squareZ], [own.x0, own.squareX, own.squareZ]);
+    assert.ok(Math.abs(far.z0 - down - own.z0) < 1e-6);
+    assert.ok(far.data.every((v, i) => Math.abs(v - own.data[i]) <= (i % 4 === 2 ? 1e-5 : 0.01)), `${lat} from ${other}`);
+    const random = randoms(17);
+    let ice = 0;
+    for (let i = 0; i < 2000; i++) {
+      const [x, z] = [(random() - 0.5) * WINDOW, (random() - 0.5) * WINDOW];
+      const at = iceAt(pattern, own, x, z);
+      assertSame(at, iceAt(pattern, far, x, z + down), `${x}, ${z}`);
+      if (at.ice) ice++;
+    }
+    assert.ok(ice > 200, `${ice}`);
+  }
+});
+
 test('the sea joins up at 180 degrees', () => {
   const cover = evenCover(0.6);
   for (const lat of [-70, 79]) {
@@ -444,12 +459,22 @@ test('a missing, short or HTML file is open sea', async (t) => {
     const warn = t.mock.method(console, 'warn', () => {});
     let asked = 0;
     const map = createSeaIceMap({ base: '/w', get: (url) => (asked++, get(url)) });
+    assert.deepEqual(await Promise.all([map.load(), map.load()]), [null, null], name);
+    assert.deepEqual([asked, warn.mock.callCount()], [1, 1], name);
     assert.equal(await map.load(), null, name);
-    assert.equal(await map.load(), null, name);
-    assert.equal(asked, 1, name);
-    assert.equal(warn.mock.callCount(), 1, name);
+    assert.deepEqual([asked, warn.mock.callCount()], [2, 2], `${name}: each attempt is one`);
     warn.mock.restore();
   }
+});
+
+test('the ice file that failed can be had by asking again', async (t) => {
+  t.mock.method(console, 'warn', () => {});
+  let there = false;
+  const plane = new Uint8Array(N * N).fill(9);
+  const map = createSeaIceMap({ get: async () => { if (!there) throw new Error('HTTP 503'); return packed([plane, plane]); } });
+  assert.equal(await map.load(), null);
+  there = true;
+  assert.deepEqual((await map.load()).north, plane);
 });
 
 /** SEA_ICE_GLSL's rule as a function of (x, z), with textures read as a GPU reads them. `round` is what

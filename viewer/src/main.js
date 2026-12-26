@@ -112,12 +112,13 @@ const volcanoFx = createVolcanoFx(scene);
 const closeTrees = createCloseTrees(scene, closeGround);
 // The walls at the ice fronts (iceFront.js), when the atlas has any
 const iceScenery = createIceScenery(scene);
-// The ice on the polar seas (seaIce.js). The pattern and the cover are read once a page, the grid is
+// The ice on the polar seas (seaIce.js). The pattern and the cover are kept for the page, the grid is
 // that of the sea on screen; null where there is no ice. See refreshSeaIce
 const seaIceScenery = createSeaIceScenery(scene);
 const seaIceMap = createSeaIceMap();
 const seaIce = { pattern: null, cover: null, grid: null };
-let seaIceAsked = false;
+/** The ice file: 'none' asked for yet, 'asked' for (and perhaps here), or 'failed'. */
+let seaIceFile = 'none';
 // The same ice as ground: what one stands on is sampleHeight, what lies under it sampleBed
 const seaIceGround = createSeaIceGround({ ice: seaIce, bed: sampleBed, lake: (x, z) => sampleMasks(x, z).lake, vScale: () => state.vScale });
 const seaIceUnder = seaIceGround.under;
@@ -1618,10 +1619,7 @@ function refreshSeaIce() {
     const { meta } = world;
     const { centerX, centerZ, atlasSpan } = atlas.meta;
     const span = seaSpan();
-    if (reachesSeaIce(meta, centerX, centerZ, span)) {
-      seaIceScenery.warmUp(renderer, camera);
-      if (!seaIceAsked) loadSeaIce();
-    }
+    askForSeaIce(meta, centerX, centerZ);
     if (seaIce.cover) {
       const fronts = atlas.front?.lines ?? [];
       seaIce.grid = createIceGrid({ cover: seaIce.cover, meta, centerX, centerZ, span, n: SEA_ICE_NODES, fronts });
@@ -1633,11 +1631,21 @@ function refreshSeaIce() {
   settleOnGround();
 }
 
-/** Ask for the ice file, once a page. Without it the sea stays open. */
+/** Have the ice's shader and file under way, if the sea round (centerX, centerZ) comes near the ice. */
+function askForSeaIce(meta, centerX, centerZ) {
+  if (!reachesSeaIce(meta, centerX, centerZ, seaSpan())) return;
+  seaIceScenery.warmUp(renderer, camera);
+  if (seaIceFile === 'none') loadSeaIce();
+}
+
+/** Ask for the ice file. Without it the sea stays open, and the next world opened asks again. */
 async function loadSeaIce() {
-  seaIceAsked = true;
+  seaIceFile = 'asked';
   const cover = await seaIceMap.load();
-  if (!cover) return;
+  if (!cover) {
+    seaIceFile = 'failed';
+    return;
+  }
   seaIce.pattern = createFloePattern(); // a third of a second, but once
   seaIceScenery.setPattern(seaIce.pattern);
   seaIce.cover = cover;
@@ -2543,7 +2551,8 @@ function installWorld(worldId, data) {
   }
   homeMeanClimate = meanClimateOf(climate);
   tileStream.start(meta, { heights, masks, climate, rock, ice, look, rivers: splines, lakes });
-  if (reachesSeaIce(meta, 0, 0, seaSpan())) seaIceScenery.warmUp(renderer, camera); // while the world still loads
+  if (seaIceFile === 'failed') seaIceFile = 'none';
+  askForSeaIce(meta, 0, 0); // while the world still loads
   syncPoleMarker(meta);
 }
 

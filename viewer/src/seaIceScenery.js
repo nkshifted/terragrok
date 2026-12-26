@@ -39,8 +39,9 @@ float iceHash(vec2 knot) {
 }
 
 // Value noise on squares "cell" wide that comes round after a lap, and how it rises to the east and
-// south. Its fade is one whose slope has no kinks: in a low sun they show, as creases round the squares. The place is "at" and "home" squares of floes more, which are whole cells: they go in as such,
-// as tens of thousands of units would leave a 32 bit float too coarse for the snow at one's feet
+// south. Its fade has no kinks in its slope: a low sun shows them as creases.
+// The place is "at" plus "home" squares of floes. Those are whole cells and go in as such: added up in
+// units, a 32 bit float would be too coarse for the snow at one's feet
 vec3 iceNoise(vec2 at, vec2 home, float cell) {
   vec2 p = at / cell;
   vec2 lap = vec2(${float(ICE_LAP)} / cell);

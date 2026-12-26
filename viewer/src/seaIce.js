@@ -471,8 +471,8 @@ export function createFloePattern() {
 // --- The map of the ice
 
 /**
- * The page's one reader of the ice file. load() asks for it once a page, and never rejects: a file
- * that is missing or bad gives null, and the sea is open.
+ * The page's one reader of the ice file. load() never rejects: a file that is missing or bad gives
+ * null, and the sea is open. What it has read it keeps; after a failure the next load() tries again.
  * @param {{get?: (url: string) => Promise<ArrayBuffer>, base?: string}} [from]  `get` rejects when the
  *        file is missing; `base` is the worlds folder
  * @returns {{load: () => Promise<Cover | null>}}
@@ -495,6 +495,7 @@ export function createSeaIceMap({ get = fetchBuffer, base = WORLDS_BASE } = {}) 
     load: () =>
       (cover ??= read().catch((err) => {
         console.warn('[sea-ice] none, so the sea is open:', err?.message ?? err);
+        cover = null;
         return null;
       })),
   };
@@ -653,7 +654,8 @@ export function createIceGrid({ cover, meta, centerX, centerZ, span, n, fronts =
   const { data } = grid;
 
   const polar = frame.kind === 'n';
-  const pole = polar || earth.gj < EARTH_GRID / 2 ? 'n' : 's';
+  // By the window, not the home tile: that stays the same however far one goes
+  const pole = polar || earth.gj + 0.5 + centerZ / EARTH_WORLD_SPAN < EARTH_GRID / 2 ? 'n' : 's';
   const plane = pole === 'n' ? cover.north : cover.south;
   const merc = polar ? null : mercatorPlaces(earth, pole, n, x0, z0, step);
   const home = polar ? frame.toXZ(90, 0) : null; // the pole, from the home tile
@@ -662,18 +664,21 @@ export function createIceGrid({ cover, meta, centerX, centerZ, span, n, fronts =
   const squares = (v) => Math.floor(v / FLOE_SPAN) * FLOE_SPAN;
   const northX = (r, c) => (polar ? x0 + c * step - home.x : merc.dirX[c] * merc.out[r]);
   const northZ = (r, c) => (polar ? z0 + r * step - home.z : merc.dirZ[c] * merc.out[r]);
-  const lessX = pole === 'n' ? squares(northX(middle, middle)) : 0;
-  const lessZ = pole === 'n' ? squares(northZ(middle, middle)) : 0;
-  grid.squareX = pole === 'n' ? lessX / FLOE_SPAN : earth.gi;
-  grid.squareZ = pole === 'n' ? lessZ / FLOE_SPAN : earth.gj;
+  // In the south the pattern's squares are the tiles
+  const southX = (c) => x0 + c * step + FLOE_SPAN / 2;
+  const southZ = (r) => z0 + r * step + FLOE_SPAN / 2;
+  const lessX = squares(pole === 'n' ? northX(middle, middle) : southX(middle));
+  const lessZ = squares(pole === 'n' ? northZ(middle, middle) : southZ(middle));
+  grid.squareX = lessX / FLOE_SPAN + (pole === 'n' ? 0 : earth.gi);
+  grid.squareZ = lessZ / FLOE_SPAN + (pole === 'n' ? 0 : earth.gj);
   const number = numberIn(grid.squareX, grid.squareZ);
   for (let r = 0, o = 0; r < n; r++) {
     for (let c = 0; c < n; c++, o += 4) {
       const x = northX(r, c);
       const z = northZ(r, c);
       const share = coverAtXZ(plane, cover.n, x, z);
-      data[o] = pole === 'n' ? x - lessX : x0 + c * step + FLOE_SPAN / 2;
-      data[o + 1] = pole === 'n' ? z - lessZ : z0 + r * step + FLOE_SPAN / 2;
+      data[o] = (pole === 'n' ? x : southX(c)) - lessX;
+      data[o + 1] = (pole === 'n' ? z : southZ(r)) - lessZ;
       data[o + 2] = share < LEAST_COVER ? share : unevenCover(share, data[o] / FLOE_SPAN + grid.squareX, data[o + 1] / FLOE_SPAN + grid.squareZ);
       data[o + 3] = number;
       if (share > most) most = share;

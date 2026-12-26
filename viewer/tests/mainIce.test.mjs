@@ -462,13 +462,13 @@ function seaIceOfMain(cover) {
   const calls = { load: 0, pattern: 0, grids: [], given: [], after: [], warm: [] };
   const make = new Function('calls', 'cover', `
     const seaIce = { pattern: null, cover: null, grid: null };
-    let seaIceAsked = false;
+    let seaIceFile = 'none';
     const world = { meta: { earth: {}, worldSpan: 10 } }, heightFloatTex = 'h', maskTex = 'm', SEA_ICE_NODES = 9;
     let atlas = { meta: { centerX: 1, centerZ: 2, atlasSpan: 3 }, front: { lines: ['line'] } };
     const tileStream = { farRing: 3 };
     const canHaveFronts = (meta) => Boolean(meta?.earth && !meta.closeup);
     const reachesSeaIce = () => calls.near;
-    const seaIceMap = { load: async () => { calls.load++; return cover; } };
+    const seaIceMap = { load: async () => { calls.load++; return calls.cover ?? cover; } };
     const createFloePattern = () => { calls.pattern++; return 'pattern'; };
     const createIceGrid = (o) => { calls.grids.push(o); return 'grid'; };
     const syncPoleMarker = (meta) => calls.after.push(meta === world.meta && 'flag', seaIce.grid);
@@ -476,9 +476,13 @@ function seaIceOfMain(cover) {
     const renderer = 'renderer', camera = 'camera';
     const seaIceScenery = { warmUp: (...given) => calls.warm.push(...given, calls.load), setPattern: (p) => calls.given.push(p), setGround() {}, setGrid: (g) => calls.given.push(g) };
     ${source('seaSpan')}
+    ${source('askForSeaIce')}
     ${source('loadSeaIce')}
     ${source('refreshSeaIce')}
-    return { refreshSeaIce, seaIce, leave: () => { atlas = null; } };`);
+    const chart = atlas;
+    /** What installWorld does for the ice, and then its first atlas. */
+    const open = () => { atlas = null; const { meta } = world; ${source('installWorld').split('\n').filter((l) => /seaIceFile|askForSeaIce/.test(l)).join('\n')} };
+    return { refreshSeaIce, seaIce, open, enter: () => { atlas = chart; refreshSeaIce(); }, leave: () => { atlas = null; } };`);
   return { calls, ...make(calls, cover) };
 }
 const settled = () => new Promise((resolve) => setImmediate(resolve));
@@ -515,6 +519,40 @@ test('without the file no pattern is made, and a world left meanwhile gets no ic
   left.leave();
   await settled();
   assert.equal(left.seaIce.grid, null);
+});
+
+test('the ice file is asked for as a world opens near the ice, not only at its first atlas', async () => {
+  const m = seaIceOfMain('cover');
+  m.open();
+  assert.equal(m.calls.load, 0, 'not in the tropics');
+  m.calls.near = true;
+  m.open();
+  assert.deepEqual([m.calls.load, m.calls.warm.length], [1, 3]);
+  await settled();
+  assert.deepEqual([m.calls.pattern, m.seaIce.cover, m.seaIce.grid], [1, 'cover', null], 'all is ready but the ground');
+  m.enter();
+  m.open();
+  m.enter();
+  assert.deepEqual([m.calls.load, m.calls.pattern, m.seaIce.grid], [1, 1, 'grid']);
+});
+
+test('after a failure the next world opened asks again, and not the next atlas', async () => {
+  const m = seaIceOfMain(null);
+  m.calls.near = true;
+  m.open();
+  m.open(); // while the first answer is still to come
+  assert.equal(m.calls.load, 1);
+  await settled();
+  for (let i = 0; i < 3; i++) m.enter();
+  await settled();
+  assert.equal(m.calls.load, 1);
+  m.calls.cover = 'cover';
+  m.open();
+  assert.equal(m.calls.load, 2);
+  m.enter(); // its atlas is there before the file
+  assert.equal(m.seaIce.grid, null);
+  await settled();
+  assert.equal(m.seaIce.grid, 'grid');
 });
 
 test('the sea ice has the light, fog, style and height of the sea', () => {
@@ -613,5 +651,5 @@ test('the vertical scale stands the vehicle on its ground too, not only the expl
 });
 
 test('a world opened near the ice has its shader compiled while it loads', () => {
-  assert.match(source('installWorld'), /tileStream\.start\([^\n]*\);\s*if \(reachesSeaIce\(meta, 0, 0, seaSpan\(\)\)\) seaIceScenery\.warmUp\(renderer, camera\);/);
+  assert.match(source('installWorld'), /tileStream\.start\([^\n]*\);[^]*?askForSeaIce\(meta, 0, 0\);/);
 });

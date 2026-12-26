@@ -288,6 +288,9 @@ test('the file is asked for poleward of 55 degrees', () => {
   // A journey north from the equator
   const { z } = frameOf(tile(0)).toXZ(60, 15);
   assert.equal(reaches(tile(0), z), true);
+  // And over it, to the other half
+  assert.equal(reaches(tile(5), frameOf(tile(5)).toXZ(-72, 15).z), true);
+  assert.equal(reaches(tile(-72), frameOf(tile(-72)).toXZ(5, 15).z), false);
 });
 
 test('the snow at one\'s feet has no grain, in 32 bits and as far round the lap as can be', () => {
@@ -338,7 +341,7 @@ test('the noise has no creases round its squares: its slope runs on without a ki
   for (let k = 0; k < 30; k++) assert.ok(Math.abs(bendAt(k * 6 - 0.001, 2.2) - bendAt(k * 6, 2.2)) < 0.001, `${k}`);
 });
 
-test('a frozen seam is never dark, however low the sun stands to it', () => {
+test('a frozen seam is never dark with the sun 26 degrees up, from any side', () => {
   const luminance = ([r, g, b]) => 0.2126 * r + 0.7152 * g + 0.0722 * b;
   const up = (26 * Math.PI) / 180;
   for (const meta of [mercTile(82.99, 170), mercTile(75, -90)]) {
