@@ -324,7 +324,7 @@ const shapes = {
   treeFern() {
     return [
       loft([[0, 0.3, '#3f3226'], [3.9, 0.17, '#54432f', 0.2]], 4),
-      leaves(8, { x: 0.2, y: 3.85, length: 2.2, width: 0.8, rise: 0.9, drop: 1.1, seed: 0.2 }, ['#3d6f2c', '#79a848']),
+      leaves(8, { x: 0.2, y: 3.75, length: 2.2, width: 0.8, rise: 0.9, drop: 1.1, seed: 0.2 }, ['#3d6f2c', '#79a848']),
     ];
   },
   teak() {
@@ -448,7 +448,7 @@ const clumpShapes = {
     ]),
   mangrove: () =>
     clump(4, 4, (x, z, size, seed) => [
-      loft([[FOOT, 1.3 * size, ROOT], [2.4 * size, 0.3, ROOT]], 3, { x, z }),
+      loft([[FOOT, 1.3 * size, ROOT], [2.7 * size, 0.3, ROOT]], 3, { x, z }),
       dome(2.4 * size, 1.9, 0.6, 5, MANGROVE, { x, y: 3.05 * size, z, seed }),
     ]),
   eucalyptus: () =>

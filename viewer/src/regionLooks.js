@@ -77,8 +77,12 @@ rule(LOOK.BROADLEAF, [
   401, // Southeast US mixed woodlands and savannas
   237, // Jian Nan subtropical evergreen forests: 18 C runs through the middle, but it is no jungle
   441, // Araucaria moist forests: the same
-  269, // South China-Vietnam subtropical evergreen forests: the tropic runs through it
-  644, // Yunnan Plateau subtropical evergreen forests: the same
+  644, // Yunnan Plateau subtropical evergreen forests: the tropic runs through it
+]);
+
+// The tropic runs through this one too, but it is jungle where it is hot: Hainan's lowlands
+rule((c) => (c.tempC >= 24 ? LOOK.JUNGLE : LOOK.BROADLEAF), [
+  269, // South China-Vietnam subtropical evergreen forests
 ]);
 
 // Dry or leafless for part of the year, though filed as moist forest
@@ -232,12 +236,13 @@ rule(LOOK.PINE_SAVANNA, [
 
 // Mountains whose upper slopes are in cloud
 rule(cloudForest, [
-  // The tropic runs through these five: it must not show as a line
+  // The tropic runs through these six: it must not show as a line
   18, // Madagascar humid forests
   19, // Madagascar subhumid forests
   250, // Mizoram-Manipur-Kachin rain forests
   257, // Northern Indochina subtropical forests
   284, // Taiwan subtropical evergreen forests
+  501, // Serra do Mar coastal forests
   2, // Albertine Rift montane forests
   3, // Cameroon Highlands forests
   9, // East African montane forests

@@ -24,9 +24,11 @@ test('the places, by region', () => {
 });
 
 test('the tropic shows as a line inside no region that it runs through', () => {
-  for (const code of [18, 19, 250, 257, 269, 284, 644]) {
-    const [inside, outside] = [23.4, 23.6].map((lat) => lookOfRegion(code, 1, climate(16, 1500, 0.3, lat)));
-    assert.equal(inside, outside, `${code}`);
+  const cool = { [LOOK.CLOUD_FOREST]: [18, 19, 250, 257, 284, 501], [LOOK.BROADLEAF]: [269, 644] };
+  for (const [look, codes] of Object.entries(cool)) {
+    for (const code of codes) {
+      for (const lat of [23.4, 23.6]) assert.equal(lookOfRegion(code, 1, climate(16, 1500, 0.3, lat)), +look, `${code} at ${lat}`);
+    }
   }
 });
 
@@ -101,6 +103,9 @@ test('regions that their biome gets wrong', () => {
     ['Upper Gangetic Plains', 288, 1, climate(25, 800, 0.41), LOOK.MONSOON],
     ['Upper Gangetic Plains, dry', 288, 1, climate(25, 799, 0.41), LOOK.SAVANNA],
     ['East Deccan', 229, 1, climate(26, 1468, 0.25), LOOK.MONSOON],
+    ['East Deccan, dry-evergreen', 294, 2, climate(28, 1100, 0.17), LOOK.MONSOON],
+    ['Hainan, low', 269, 1, climate(24, 1611, 0.2, 18.5), LOOK.JUNGLE],
+    ['South China', 269, 1, climate(23.9, 1611, 0.2, 23), LOOK.BROADLEAF],
     ['Eastern Cordillera Real, high', 461, 1, climate(17.9, 1800, 0.02), LOOK.CLOUD_FOREST],
     ['Eastern Cordillera Real, low', 461, 1, climate(18, 1800, 0.02), LOOK.JUNGLE],
     ['Madagascar succulent woodlands', 101, 13, climate(25, 750, 0.15), LOOK.BAOBAB_MADAGASCAR],
@@ -108,6 +113,7 @@ test('regions that their biome gets wrong', () => {
     ['Queensland tropical rain forests', 151, 1, climate(23, 1700, 0.15), LOOK.JUNGLE],
     ['Angolan mopane, at the coast', 35, 7, climate(22, 149, 0.15), LOOK.DESERT],
     ['Angolan mopane', 35, 7, climate(22, 150, 0.15), LOOK.BAOBAB],
+    ['Zambezian-Limpopo woodlands', 67, 7, climate(22, 550, 0.2), LOOK.BAOBAB],
     ['Bermuda', 326, 3, climate(22, 1450, 0.25), LOOK.PINE_SAVANNA],
     ['Eastern Australia mulga', 192, 8, climate(20, 400, 0.35), LOOK.SAVANNA],
     ['Norwegian fjords', 781, 11, climate(4.3, 1743, 0.45), LOOK.CONIFER],
