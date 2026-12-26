@@ -8,7 +8,12 @@ import { iceSummerC } from './iceShading.js';
 const ROCK_AND_ICE = 1;
 const TREE_LINE_C = 10; // the warmest month
 const TUNDRA_BIOME = 11;
-const ALASKA_PENINSULA = 370; // its montane taiga: tundra above the trees, as all round it
+// Tundra above the trees, though filed as taiga: as all round them, or their winters are on the edge between
+// alpine and tundra, which would mix the two cell by cell
+const TUNDRA_ABOVE_TREES = [
+  370, // Alaska Peninsula montane taiga
+  714, // Kamchatka-Kurile meadows and sparse forests
+];
 const TROPIC = 23.5; // degrees: a cool moist forest nearer the equator is on a mountain, in cloud
 
 // A rule is a look, or a function (climate, biome) that gives one
@@ -327,7 +332,7 @@ rule(monsoon, [
 export function lookOfRegion(code, biome, climate) {
   if (code <= ROCK_AND_ICE) return byClimate(climate); // (though its biome is filed as tundra)
   if (iceSummerC(climate.tempC, climate.season) < TREE_LINE_C) {
-    return biome === TUNDRA_BIOME || code === ALASKA_PENINSULA ? LOOK.TUNDRA : byClimate(climate);
+    return biome === TUNDRA_BIOME || TUNDRA_ABOVE_TREES.includes(code) ? LOOK.TUNDRA : byClimate(climate);
   }
   return ruled(REGION_RULES[code] ?? BIOME_RULES[biome] ?? byClimate, climate, biome);
 }

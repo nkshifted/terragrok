@@ -52,12 +52,12 @@ test('the tree line beats the region', () => {
 
 test('above the tree line no land turns from alpine to tundra along a parallel', () => {
   const at = (code, biome, lat) => lookOfRegion(code, biome, climate(4, 900, 0.2, lat));
-  // The southern Andes, to their end at 55.9 S, and the northern Kuriles
-  for (const [code, biome] of [[562, 4], [579, 8], [1, 11], [714, 6]]) {
+  // The southern Andes, to their end at 55.9 S
+  for (const [code, biome] of [[562, 4], [579, 8], [1, 11]]) {
     for (const lat of [49.9, 50.1, 55.9]) assert.equal(at(code, biome, lat), LOOK.MOUNTAIN, `${code} at ${lat}`);
   }
-  // Kerguelen, the Aleutians and the Alaska Peninsula
-  for (const [code, biome] of [[134, 11], [407, 11], [370, 6]]) {
+  // Kerguelen, the Aleutians, the Alaska Peninsula, and the Kuriles with the Commander Islands
+  for (const [code, biome] of [[134, 11], [407, 11], [370, 6], [714, 6]]) {
     for (const lat of [49.4, 55.9, 56.1]) assert.equal(at(code, biome, lat), LOOK.TUNDRA, `${code} at ${lat}`);
   }
   assert.equal(at(712, 6, 64), LOOK.TUNDRA); // Iceland

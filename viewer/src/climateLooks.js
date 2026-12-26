@@ -30,7 +30,7 @@ export const LOOK = {
 };
 
 // Above the tree line, land with mild winters is alpine nearer the equator than this, else tundra. No land
-// shows it as a line: the Andes end just short of it, and in the north it meets the sea and the regions
+// on the map shows it as a line: the Andes end just short of it, and in the north it meets the sea and the regions
 // that are tundra on both sides of it (regionLooks.js)
 const ALPINE_TO = 56;
 
