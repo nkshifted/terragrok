@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { gzipSync } from 'node:zlib';
 
-import { edgeCrossings, edgeDam, enteringRivers, Q0_CMS, qMinCms, realStarts, RIVER_MIN_CMS, riverStarts, STREAM_SNAP_M, streamStarts } from '../src/closeupBake/arriving.js';
+import { arrivals, edgeCrossings, edgeDam, enteringRivers, Q0_CMS, qMinCms, realStarts, RIVER_MIN_CMS, riverStarts, STREAM_SNAP_M, streamStarts } from '../src/closeupBake/arriving.js';
 import { mercLat } from '../src/closeupBake/detMath.js';
 import { readClimate } from '../src/closeupBake/climate.js';
 import { fillPolygon, realLakes } from '../src/closeupBake/lakes.js';
@@ -135,10 +135,31 @@ test('edgeCrossings and edgeDam match Python: where rivers cross the edge, and w
   const { come, go } = edgeCrossings(n, fx.u, fx.v, sources.rivers, RIVER_MIN_CMS);
   assert.equal(come.length, 2);
   assert.deepEqual({ come, go }, { come: fx.crossings.come, go: fx.crossings.go });
-  const dam = edgeDam(come.slice(0, 1), [...go, [-0.5, 100]], n, 64);
+  const dam = edgeDam(come.slice(0, 1), [...go, [-0.5, 100, 9]], n, 64, 50);
   assert.deepEqual(dam, fx.crossings.dam);
-  assert.ok(dam.length > 50 && dam.length < 252);
-  assert.deepEqual(edgeDam([], [[0, 5]], n, 64), []);
+  assert.ok(dam.length > 5 && dam.length < 252);
+  assert.deepEqual(edgeDam([], [[0, 5, 9]], n, 64, 50), []);
+  // A cell as near to the way out as to the way in stays open; a brook's way out opens nothing
+  const rows = (cms) => edgeDam([[0, 20, 9]], [[0, 24, cms]], 64, 64, 6).map(([r]) => r);
+  assert.deepEqual([rows(4.5)[0], rows(4.5).at(-1), rows(4.4).at(-1)], [14, 21, 26]);
+});
+
+test('arrivals matches Python: what is fed in, and the dam about the crossings and the feeds, of rivers and streams', async () => {
+  const a = fx.arrivals, N2 = a.n;
+  const one = async (path) => {
+    const p = { 't.rivers.binz': fx.pieces.rivers2, 't.streams.binz': fx.pieces.streams2 }[path];
+    if (!p) return null;
+    const z = gzipSync(p);
+    return z.buffer.slice(z.byteOffset, z.byteOffset + z.length);
+  };
+  const nets = await loadPieces({ climate: ['t'], hydro: ['t'] }, one, null, { streams: true });
+  const elev = { data: Float32Array.from({ length: N2 * N2 }, (_, k) => ((k % N2) * 7 + Math.floor(k / N2) * 13) % 50), ny: N2, nx: N2 };
+  const sizes = a.cases.map((c, i) => {
+    const got = arrivals(elev, a.u, a.v, fx.realMPerUnit, c.realMPerPx, a.qMin, nets.rivers, c.streams ? nets.streams : null, a.hydroN);
+    assert.deepEqual(got, { arriving: c.arriving, dam: c.dam }, `case ${i}`);
+    return got.dam.length;
+  });
+  assert.ok(sizes[1] > sizes[0] && sizes[0] > sizes[2], String(sizes)); // finer pixels, a longer dam; no streams, a shorter one
 });
 
 test('enteringRivers stops at a reach that is not loaded', () => {

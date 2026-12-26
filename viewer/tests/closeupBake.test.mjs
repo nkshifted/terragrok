@@ -51,7 +51,7 @@ const hills = (lon, lat) => 750 + 550 * Math.sin(lon * 40) * Math.cos(lat * 50);
  */
 function groundServer({
   sea = false, basin = false, west = false, landM = null, depth = -200, bytesPerChunk = 1000, ice = false, hydro = true, km = KM,
-  rivers = fx.pieces.rivers,
+  rivers = fx.pieces.rivers, height = null, lakes = true,
 } = {}) {
   const ids = piecesFor(LAT, LON, km);
   const served = new Map();
@@ -59,9 +59,9 @@ function groundServer({
   const tiles = Object.fromEntries(ids.climate.map((id) => [id, { pieces: ['climate'], ice }]));
   if (hydro) {
     for (const id of ids.hydro) {
-      served.set(`${id}.lakes.binz`, gz(fx.pieces.lakes));
+      if (lakes) served.set(`${id}.lakes.binz`, gz(fx.pieces.lakes));
       served.set(`${id}.rivers.binz`, gz(rivers));
-      tiles[id] = { pieces: [...(tiles[id]?.pieces ?? []), 'lakes', 'rivers'], ice: tiles[id]?.ice ?? false };
+      tiles[id] = { pieces: [...(tiles[id]?.pieces ?? []), ...(lakes ? ['lakes'] : []), 'rivers'], ice: tiles[id]?.ice ?? false };
     }
   }
   const index = {
@@ -74,7 +74,7 @@ function groundServer({
   served.set('depth/index.json', new TextEncoder().encode(JSON.stringify(depthIndex)).buffer);
 
   const isLand = (lon) => !sea && (!west || lon < LON);
-  const heightAt = (lon, lat) => (basin ? -200 : landM ?? hills(lon, lat));
+  const heightAt = (lon, lat) => (height ? height(lon, lat) : basin ? -200 : landM ?? hills(lon, lat));
   const perRow = Math.ceil(TILE_SIDE / SET.chunk);
   const geometry = (name) => {
     const m = /_([NS])(\d+)_00_([EW])(\d+)_00_/.exec(name);
@@ -258,6 +258,18 @@ test('from 180 km (q_min 8, no streams) a drawn river that begins in the window 
   const traced = JSON.parse(new TextDecoder().decode(out.files['rivers.json']));
   assert.deepEqual(asked.filter((p) => p.includes('streams')), []); // q_min is 8: the streams are not needed
   assert.equal(traced.filter((r) => r.source === 'spring').length, 1);
+});
+
+test('a big river that meets a bar soon after it comes in goes on through the window', async () => {
+  // A canyon along LAT from the east edge to the west one, falling west, with a bar across it past where the river is fed in
+  const halfLon = (KM / 2) / (111.32 * Math.cos((LAT * Math.PI) / 180));
+  const bar = LON + halfLon * (1 - 2 * (90 / 128)); // the river is fed in up to 48 + 28 px in
+  const height = (lon, lat) => 500 + 200 * (lon - LON) + 60000 * Math.max(0, Math.abs(lat - LAT) - 0.004) + (Math.abs(lon - bar) < 0.004 ? 90 : 0);
+  const rivers = riversPiece([[Array.from({ length: 121 }, (_, i) => [LON + 0.6 - i * 0.01, LAT]), 500.0, -1]]);
+  const out = await bakeCloseup({ name: 'Bar', lat: LAT, lon: LON, km: KM }, { getPiece: groundServer({ rivers, height, lakes: false }) }, OPTS);
+  const main = JSON.parse(new TextDecoder().decode(out.files['rivers.json'])).filter((r) => r.source === 'inflow' || r.points[0][0] > 0);
+  assert.ok(main.length >= 1);
+  assert.ok(main.some((r) => r.points.at(-1)[0] < -2300), JSON.stringify(main.map((r) => [r.source, r.points[0], r.points.at(-1)])));
 });
 
 test('open sea: no rivers, no lakes, a flat sea', async () => {

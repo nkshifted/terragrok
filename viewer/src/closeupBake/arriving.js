@@ -13,7 +13,8 @@ export const Q0_CMS = 0.5;
 export const STREAM_SNAP_M = 250; // a stream's start is moved to the lowest ground this near
 const ENTRY_DEPTH_PX = 48; // how far inside the window an arriving river is fed in
 const ENTRY_SNAP_PX = 28; // the river lines are about 500 m coarse: look this far for the valley floor
-export const DAM_PX = 192; // the window's edge is closed this far around where a river comes in (edgeDam)
+const DAM_PX = 192; // the window's edge is closed at least this far around where a river comes in (edgeDam),
+const DAM_M = 4200; // and at least this far on the ground
 const SECONDS_PER_YEAR = 3.156e7;
 const MAX_STEPS = 400;
 
@@ -137,7 +138,7 @@ export function enteringRivers(elev, u, v, realMPerUnit, rivers, minCms = RIVER_
  * @param {ArrayLike<number>} v Mercator row positions
  * @param {object} rivers the merged rivers (or streams) of pieces.js loadPieces
  * @param {number} minCms
- * @returns {{come: Array<[number, number]>, go: Array<[number, number]>}} (x, y) points
+ * @returns {{come: Array<[number, number, number]>, go: Array<[number, number, number]>}} (x, y, cms)
  */
 export function edgeCrossings(n, u, v, rivers, minCms) {
   const { bounds, px } = windowOf(u, v, rivers);
@@ -154,7 +155,7 @@ export function edgeCrossings(n, u, v, rivers, minCms) {
       const sides = [[x[a], x[b]], [n - 1 - x[a], n - 1 - x[b]], [y[a], y[b]], [n - 1 - y[a], n - 1 - y[b]]];
       let t = Infinity;
       for (const [sa, sb] of sides) if (sb < 0) t = Math.min(t, sa / (sa - sb));
-      (enters ? come : go).push([x[a] + (x[b] - x[a]) * t, y[a] + (y[b] - y[a]) * t]);
+      (enters ? come : go).push([x[a] + (x[b] - x[a]) * t, y[a] + (y[b] - y[a]) * t, rivers.q[r]]);
     }
   }
   return { come, go };
@@ -162,28 +163,64 @@ export function edgeCrossings(n, u, v, rivers, minCms) {
 
 /**
  * earth_closeup.edge_dam: the cells [row, col] of the solver's hydroN grid's border that the water may
- * not leave by: those within DAM_PX of where a river comes in, but not where one that goes out is as near
- * or nearer. Without it a river fed in near the edge runs straight back out where its way on has to rise a
- * little (the Colorado did, and left the Grand Canyon dry).
- * @param {Array<[number, number]>} come
- * @param {Array<[number, number]>} go
+ * not leave by: those within `reach` pixels of a way in, but not where a way out that carries at least half
+ * as much is as near or nearer. Without it a river fed in near the edge runs straight back out where its way
+ * on has to rise a little (the Colorado did, and left the Grand Canyon dry).
+ * @param {Array<[number, number, number]>} come (x, y, cms)
+ * @param {Array<[number, number, number]>} go
  * @param {number} n the window's pixels across
  * @param {number} hydroN
+ * @param {number} reach
  * @returns {Array<[number, number]>}
  */
-export function edgeDam(come, go, n, hydroN) {
+export function edgeDam(come, go, n, hydroN, reach) {
   const step = (n - 1) / (hydroN - 1);
-  const nearest = (points, x, y) => points.reduce((best, [px, py]) => Math.min(best, (x - px) * (x - px) + (y - py) * (y - py)), Infinity);
+  const away = ([px, py], x, y) => (x - px) * (x - px) + (y - py) * (y - py);
   const out = [];
   for (let row = 0; row < hydroN; row++) {
     const across = row === 0 || row === hydroN - 1 ? 1 : hydroN - 1; // the whole row, or its two ends
     for (let col = 0; col < hydroN; col += across) {
       const x = col * step, y = row * step;
-      const d = nearest(come, x, y);
-      if (d <= DAM_PX * DAM_PX && d < nearest(go, x, y)) out.push([row, col]);
+      const shut = come.some((p) => {
+        const d = away(p, x, y);
+        return d <= reach * reach && !go.some((o) => 2.0 * o[2] >= p[2] && away(o, x, y) <= d);
+      });
+      if (shut) out.push([row, col]);
     }
   }
   return out;
+}
+
+/**
+ * earth_closeup.arrivals: what the solver is told of the rivers from outside: where each is fed in, the
+ * map's rivers first and then `streams` (null from 180 km), and the edgeDam that keeps them in, laid about
+ * where they cross the edge and about where they are fed in.
+ * @param {Grid} elev
+ * @param {ArrayLike<number>} u
+ * @param {ArrayLike<number>} v
+ * @param {number} realMPerUnit
+ * @param {number} realMPerPx
+ * @param {number} qm the least discharge drawn (qMinCms)
+ * @param {object} rivers the merged rivers of pieces.js loadPieces
+ * @param {object | null} streams
+ * @param {number} hydroN
+ * @returns {{arriving: Array<{r: number, c: number, q: number, cms: number}>, dam: Array<[number, number]>}}
+ */
+export function arrivals(elev, u, v, realMPerUnit, realMPerPx, qm, rivers, streams, hydroN) {
+  // The drawn rivers set also holds reaches under RIVER_MIN_CMS (lake-outlet chains, heads run on to a
+  // lake): those arrive at qm too, or a drawn river they feed is neither fed in nor started
+  const least = Math.min(qm, RIVER_MIN_CMS);
+  const n = elev.ny;
+  const arriving = enteringRivers(elev, u, v, realMPerUnit, rivers, least);
+  const { come, go } = edgeCrossings(n, u, v, rivers, least);
+  if (streams) {
+    arriving.push(...enteringRivers(elev, u, v, realMPerUnit, streams, qm, true));
+    const small = edgeCrossings(n, u, v, streams, qm);
+    come.push(...small.come);
+    go.push(...small.go);
+  }
+  for (const f of arriving) come.push([f.c * (n - 1), f.r * (n - 1), f.cms]);
+  return { arriving, dam: edgeDam(come, go, n, hydroN, Math.max(DAM_PX, DAM_M / realMPerPx)) };
 }
 
 /**

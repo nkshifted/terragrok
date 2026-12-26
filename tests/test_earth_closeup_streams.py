@@ -263,18 +263,87 @@ def test_edge_crossings_in_and_out():
         ]
     )
     come, go = ec.edge_crossings(N, U, V, 0.5, net)
-    np.testing.assert_allclose(come, [(0.0, 20.0)], atol=1e-3)
-    np.testing.assert_allclose(go, [(63.0, 25.0)], atol=1e-3)
+    np.testing.assert_allclose(come, [(0.0, 20.0, 5.0)], atol=1e-3)
+    np.testing.assert_allclose(go, [(63.0, 25.0, 5.0)], atol=1e-3)
 
 
-def test_edge_dam_is_near_the_way_in_but_not_nearer_a_way_out(monkeypatch):
-    monkeypatch.setattr(ec, "DAM_PX", 6)
-    assert ec.edge_dam([], [(63.0, 25.0)], N, N) == []
-    assert ec.edge_dam([(0.0, 20.0)], [], N, N) == [(r, 0) for r in range(14, 27)]
+def test_edge_crossing_at_a_corner_is_where_the_window_is_entered():
+    # Outside both the west and the north edge: the line meets y = 0 first, off the window, then x = 0
+    come, go = ec.edge_crossings(N, U, V, 0.5, _net([([(-20, -5), (20, 15)], 5.0, -1)]))
+    np.testing.assert_allclose(come, [(0.0, 5.0, 5.0)], atol=1e-3)
+    assert go == []
+
+
+def test_edge_dam_is_near_the_way_in_but_not_nearer_a_way_out():
+    def dam(come, go, hydro_n=N):
+        return ec.edge_dam(come, go, N, hydro_n, 6)
+
+    assert dam([], [(63.0, 25.0, 9.0)]) == []
+    assert dam([(0.0, 20.0, 9.0)], []) == [(r, 0) for r in range(14, 27)]
     # A river leaves 4 px below: the cell half way between stays open
-    assert ec.edge_dam([(0.0, 20.0)], [(0.0, 24.0)], N, N) == [(r, 0) for r in range(14, 22)]
+    assert dam([(0.0, 20.0, 9.0)], [(0.0, 24.0, 4.5)]) == [(r, 0) for r in range(14, 22)]
+    # A brook's way out does not let a river out
+    assert dam([(0.0, 20.0, 9.0)], [(0.0, 24.0, 4.4)]) == [(r, 0) for r in range(14, 27)]
     # On a grid of half the size the cells lie twice as far apart
-    assert ec.edge_dam([(0.0, 20.0)], [], N, 32) == [(r, 0) for r in range(7, 13)]
+    assert dam([(0.0, 20.0, 9.0)], [], 32) == [(r, 0) for r in range(7, 13)]
+
+
+N3 = 1024
+U3, V3 = U0 + np.arange(N3) * DU, V0 + np.arange(N3) * DU
+
+
+def test_arrivals_dams_about_the_crossing_and_the_feed(monkeypatch):
+    # In from the west at a slant: over the edge at y 500, and 48 px in, where it is fed in, at y 740
+    monkeypatch.setattr(ec, "load_rivers", lambda: _net([([(-20, 400), (80, 900)], 100.0, -1)]))
+    flat = np.zeros((N3, N3), np.float32)
+
+    def west(px, streams=None):
+        fed, dam = ec.arrivals(flat, U3, V3, 10.0, px, 0.5, streams, N3)
+        rows = [r for r, c in dam if c == 0]
+        return len(fed), min(rows), max(rows)
+
+    fed, top, foot = west(22.0)
+    assert fed == 1
+    assert abs(top - (500 - 192)) <= 1  # 192 px about the crossing
+    assert foot > 740 + 150  # and about the feed
+    assert abs(west(10.5)[1] - (500 - 400)) <= 1  # 4.2 km, where that is more
+    # A stream comes in above and closes its own stretch; from 180 km there are none
+    # It comes in at a slant too: over the edge at y 240, fed in no higher than 268
+    fed, top, _ = west(22.0, _net([([(-20, 200), (80, 400)], 0.6, -1)]))
+    assert fed == 2 and abs(top - (240 - 192)) <= 1
+
+
+def test_the_bake_gives_the_solver_the_dam(monkeypatch, tmp_path):
+    import types
+
+    class Solved(Exception):
+        pass
+
+    def solve(**kw):
+        raise Solved(kw)
+
+    keep = lambda elev, *a, **k: elev  # noqa: E731
+    fake = types.ModuleType("stage2_server")
+    fake.HYDRO_N, fake._apply_biome_surface_refinement, fake._relax_angle_of_repose, fake.solve_hydrology_multires = 64, keep, keep, solve
+    monkeypatch.setitem(sys.modules, "stage2_server", fake)
+    monkeypatch.setattr(ec, "TILE_PX", 256)
+    ground = lambda u, v, px: (np.full((len(v), len(u)), 500.0, np.float32), np.ones((len(v), len(u)), bool))  # noqa: E731
+    monkeypatch.setattr(ec, "read_ground", ground)
+    monkeypatch.setattr(ec, "ice_at", lambda u, v, det: None)
+    monkeypatch.setattr(ec, "read_climate", lambda u, v: {k: np.full((len(v), len(u)), x, np.float32) for k, x in (("temp", 10), ("precip", 800), ("season", 5))})
+    monkeypatch.setattr(ec, "real_lakes", lambda elev, u, v, k: (elev, np.zeros(elev.shape, bool), np.zeros(elev.shape, np.float32)))
+    lon, lat = 8.0, 46.0
+    river = build_network([np.array([(lon + d, lat) for d in np.linspace(-1, 1, 81)])], [500.0], [1], [0])  # west to east through the middle
+    brook = build_network([np.array([(lon, lat + d) for d in np.linspace(1, 0, 41)])], [1.0], [1], [0])  # in from the north
+    monkeypatch.setattr(ec, "load_rivers", lambda: river)
+    monkeypatch.setattr(ec, "load_streams", lambda: brook)
+    try:
+        ec.bake_closeup("x", lat, lon, 45.0, worlds_dir=tmp_path)
+    except Solved as e:
+        kw = e.args[0]
+    dam = kw["dam"]
+    assert len(kw["inflow_points"]) == 2
+    assert (32, 0) in dam and (0, 32) in dam and (32, 63) not in dam  # the ways in, and not the way out
 
 
 def _canyon() -> np.ndarray:
@@ -298,19 +367,32 @@ def _solve_canyon(dam: list[tuple[int, int]] | None) -> list[dict]:
 def test_a_river_fed_in_before_a_bar_goes_on_through_the_window():
     (back,) = _solve_canyon(None)
     assert back["points"][-1][0] == 300.0  # out of the east edge, where it came in
-    dam = ec.edge_dam([(127.0, 64.0)], [(0.0, 64.0)], 128, 128)
+    dam = ec.edge_dam([(127.0, 64.0, 9.0)], [(0.0, 64.0, 9.0)], 128, 128, 192)
     (through,) = _solve_canyon(dam)
     assert through["dest"] == "edge" and through["points"][-1][0] == -300.0
 
 
-def test_the_sea_is_not_dammed():
+def _solve_slope(height, dam):
     from export_viewer_worlds import solve_physical_hydrology
 
     n = 128
-    _, xx = np.mgrid[0:n, 0:n]
-    coast = np.where(xx > 119, -4.0, 0.2 * (120 - xx)).astype(np.float32)  # the sea along the east edge
-    rivers = solve_physical_hydrology(
-        coast, 600.0, max_spring_rivers=0, max_lakes=0, runoff_map=np.full((n, n), 0.01, np.float32), inflows=[(64, 90, 5e6)],
-        lake_seed=(np.zeros((n, n), bool), np.zeros((n, n), np.float32)), starts=[], dam=[(r, n - 1) for r in range(n)],
+    elev = np.broadcast_to(height(np.arange(n)), (n, n)).astype(np.float32)
+    return solve_physical_hydrology(
+        elev, 600.0, max_spring_rivers=0, max_lakes=0, runoff_map=np.full((n, n), 0.01, np.float32), inflows=[(64, 90, 5e6)],
+        lake_seed=(np.zeros((n, n), bool), np.zeros((n, n), np.float32)), starts=[], dam=dam,
     )[4]  # fmt: skip
+
+
+def test_the_sea_is_not_dammed():
+    # The sea is the last column alone, and all of it is in the dam
+    rivers = _solve_slope(lambda x: np.where(x == 127, -4.0, 0.2 * (128 - x)), [(r, 127) for r in range(128)])
     assert [r["dest"] for r in rivers] == ["sea"]
+    assert abs(rivers[0]["points"][-1][1]) < 20.0  # straight on, not along the shore to a corner
+
+
+def test_a_dam_that_leaves_no_way_out_is_left_off():
+    def slope(x):
+        return 5 + 0.2 * (128 - x)
+
+    every = [(r, c) for r in range(128) for c in range(128) if r in (0, 127) or c in (0, 127)]
+    assert _solve_slope(slope, every) == _solve_slope(slope, None)

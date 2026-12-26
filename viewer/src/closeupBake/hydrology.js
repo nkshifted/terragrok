@@ -58,7 +58,8 @@ export function zoom0(g, factor) {
  *   invents springs from the terrain; given (even empty), nothing is invented: each start, in order,
  *   becomes a 'spring' river, skipped in a lake, in the sea or on an already traced river
  * @param {Array<[number, number]> | null} [opts.dam] (row, col) cells of the grid's edge that no water
- *   leaves by: the routing sees them higher than all other ground. The sea is not dammed
+ *   leaves by: the routing sees them higher than all other ground. The sea is not dammed;
+ *   a dam that would leave the water no way out at all is ignored
  * @returns {{carved: Grid, riverU8: Grid, lakeU8: Grid, lakes: object[], rivers: object[]}}
  */
 export function solvePhysicalHydrology(elev, worldSpanM, {
@@ -99,7 +100,10 @@ export function solvePhysicalHydrology(elev, worldSpanM, {
     if (zIn[i] < zMin) zMin = zIn[i];
     if (zIn[i] > zMax) zMax = zIn[i];
   }
-  for (const [r, c] of dam ?? []) if (!isOcean[r * nx + c]) zIn[r * nx + c] = zMax + 1.0;
+  // Water needs a way out: with no sea and all the edge closed, the dam is left off
+  if (dam && (dam.length < 2 * (ny + nx) - 4 || isOcean.includes(1))) {
+    for (const [r, c] of dam) if (!isOcean[r * nx + c]) zIn[r * nx + c] = zMax + 1.0;
+  }
   const zShift = Math.max(0.0, -zMin) + 1.0;
   const zRouter = new Float64Array(N);
   for (let i = 0; i < N; i++) zRouter[i] = zIn[i] + zShift;

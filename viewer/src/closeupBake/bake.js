@@ -6,7 +6,7 @@ import { limitConcurrency, loadPieces, piecesFor } from './pieces.js';
 import { applyIce, iceAt, iceChunksFor, loadIceChunks } from './ice.js';
 import { readClimate } from './climate.js';
 import { realLakes } from './lakes.js';
-import { edgeCrossings, edgeDam, enteringRivers, qMinCms, realStarts, RIVER_MIN_CMS } from './arriving.js';
+import { arrivals, qMinCms, realStarts, RIVER_MIN_CMS } from './arriving.js';
 import { relaxAngleOfRepose, biomeSurfaceRefinement, biomeHydrologyProfile } from './surface.js';
 import { solveHydrologyMultires } from './hydrology.js';
 import { dryLandlockedBasins, curvatureAo, packClimate, findLandmarks, packHeights, packPlanes } from './finish.js';
@@ -293,21 +293,12 @@ export async function bakeCloseup(req, deps, opts = {}) {
   // that begins in the window is drawn from its head. No springs are invented: when qm is 8 the
   // streams are not loaded and the starts are the drawn rivers' heads alone
   const uIn = u.subarray(margin, margin + n), vIn = v.subarray(margin, margin + n);
-  // The drawn rivers set also holds reaches under RIVER_MIN_CMS (lake-outlet chains, heads run on to a
-  // lake): those arrive at qm too, or a drawn river they feed is neither fed in nor started
-  const arriving = enteringRivers(elev, uIn, vIn, realMPerUnit, sources.rivers, Math.min(qm, RIVER_MIN_CMS));
-  if (qm < RIVER_MIN_CMS) arriving.push(...enteringRivers(elev, uIn, vIn, realMPerUnit, sources.streams, qm, true));
-  // They come in by the edge and must not turn back out of it
-  const { come, go } = edgeCrossings(n, uIn, vIn, sources.rivers, Math.min(qm, RIVER_MIN_CMS));
-  if (qm < RIVER_MIN_CMS) {
-    const small = edgeCrossings(n, uIn, vIn, sources.streams, qm);
-    come.push(...small.come);
-    go.push(...small.go);
-  }
-  const starts = realStarts(elev, uIn, vIn, realMPerPx, qm, sources.rivers, qm < RIVER_MIN_CMS ? sources.streams : null);
+  const streams = qm < RIVER_MIN_CMS ? sources.streams : null;
+  const { arriving, dam } = arrivals(elev, uIn, vIn, realMPerUnit, realMPerPx, qm, sources.rivers, streams, Math.min(n, HYDRO_N));
+  const starts = realStarts(elev, uIn, vIn, realMPerPx, qm, sources.rivers, streams);
   const solved = solveHydrologyMultires({
     elev, worldSpanM: WORLD_SPAN_M, hydroProf, minLakeDepthM: 0.55, lakeSeed, inflowPoints: arriving, hydroN: HYDRO_N, inland,
-    startPoints: starts, dam: edgeDam(come, go, n, Math.min(n, HYDRO_N)),
+    startPoints: starts, dam,
   });
   const { riverU8, lakes: lakesData, rivers: riversData } = solved;
   // Tells the explorer the sea is not here (INLAND_MASK in earth_bake.py)

@@ -198,7 +198,8 @@ def real_lakes(elev: np.ndarray, u: np.ndarray, v: np.ndarray, units_per_m: floa
 
 ENTRY_DEPTH_PX = 48  # how far inside the window an arriving river is fed in
 ENTRY_SNAP_PX = 28  # the river lines are about 500 m coarse: look this far for the valley floor
-DAM_PX = 192  # the window's edge is closed this far around where a river comes in (edge_dam)
+DAM_PX = 192  # the window's edge is closed at least this far around where a river comes in (edge_dam),
+DAM_M = 4200  # and at least this far on the ground: a small window's pixels are finer, the bars in a river's way are not
 STREAM_SNAP_M = 250  # a stream's start is moved to the lowest ground this near (in pixels: ceil(STREAM_SNAP_M / m per px))
 SECONDS_PER_YEAR = 3.156e7
 
@@ -315,7 +316,7 @@ def entering_rivers(
 
 def edge_crossings(n: int, u: np.ndarray, v: np.ndarray, min_cms: float, net: dict) -> tuple[list, list]:
     """Where the rivers of `net` that carry min_cms cross the edge of the n-pixel window: (in, out), each a
-    list of (x, y) window pixels.
+    list of (x, y, cms): window pixels and the reach's discharge.
 
     In full, for porting: reaches whose bbox meets the window, in ascending index order; each pair of
     neighbouring vertices of which one is inside (depth >= 0, as _depth) and the other outside is a
@@ -324,8 +325,8 @@ def edge_crossings(n: int, u: np.ndarray, v: np.ndarray, min_cms: float, net: di
     the distance inside that edge: x, n - 1 - x, y or n - 1 - y."""
     west, north = _lonlat(u[0], v[0])
     east, south = _lonlat(u[-1], v[-1])
-    come: list[tuple[float, float]] = []
-    go: list[tuple[float, float]] = []
+    come: list[tuple[float, float, float]] = []
+    go: list[tuple[float, float, float]] = []
     for r in _hits(net["bbox"], (west, south, east, north)):
         if net["q"][r] < min_cms:
             continue
@@ -336,17 +337,18 @@ def edge_crossings(n: int, u: np.ndarray, v: np.ndarray, min_cms: float, net: di
             a, b = (p[i + 1], p[i]) if enters else (p[i], p[i + 1])
             sides = ((a[0], b[0]), (n - 1 - a[0], n - 1 - b[0]), (a[1], b[1]), (n - 1 - a[1], n - 1 - b[1]))
             t = min(sa / (sa - sb) for sa, sb in sides if sb < 0.0)
-            (come if enters else go).append((float(a[0] + (b[0] - a[0]) * t), float(a[1] + (b[1] - a[1]) * t)))
+            (come if enters else go).append((float(a[0] + (b[0] - a[0]) * t), float(a[1] + (b[1] - a[1]) * t), float(net["q"][r])))
     return come, go
 
 
-def edge_dam(come: list, go: list, n: int, hydro_n: int) -> list[tuple[int, int]]:
+def edge_dam(come: list, go: list, n: int, hydro_n: int, reach: float) -> list[tuple[int, int]]:
     """The cells (row, col) of the solver's hydro_n grid's border that the water may not leave by.
 
     A river is fed in a little inside the window, and on its way down it may have to rise over a bar, a
     rapid or the elevation data's noise, higher than the ground between it and the edge it came in by: it
     would run straight back out (the Colorado did, and left the Grand Canyon dry). So the edge is closed
-    within DAM_PX of where a river comes in, but not where one that leaves is as near or nearer.
+    within `reach` pixels of each (x, y, cms) of `come`, but not where one of `go` that carries at least
+    half as much is as near or nearer (a brook's way out must not let a river out).
 
     A cell's place in window pixels is (col, row) * (n - 1) / (hydro_n - 1); distances are compared squared."""
     if not come:
@@ -356,15 +358,41 @@ def edge_dam(come: list, go: list, n: int, hydro_n: int) -> list[tuple[int, int]
     rc = np.unique(np.concatenate([np.stack(s, axis=1) for s in ((lo, k), (hi, k), (k, lo), (k, hi))]), axis=0)
     xy = rc[:, ::-1] * ((n - 1) / (hydro_n - 1))
 
-    def nearest(points: list) -> np.ndarray:
-        best = np.full(len(xy), np.inf)
-        for x, y in points:
-            dx, dy = xy[:, 0] - x, xy[:, 1] - y
-            best = np.minimum(best, dx * dx + dy * dy)
-        return best
+    def away(p: tuple) -> np.ndarray:
+        dx, dy = xy[:, 0] - p[0], xy[:, 1] - p[1]
+        return dx * dx + dy * dy
 
-    d_in = nearest(come)
-    return [(int(r), int(c)) for r, c in rc[(d_in <= DAM_PX * DAM_PX) & (d_in < nearest(go))]]
+    out = [(away(p), p[2]) for p in go]
+    closed = np.zeros(len(rc), dtype=bool)
+    for p in come:
+        d = away(p)
+        shut = d <= reach * reach
+        for d_out, cms in out:
+            if 2.0 * cms >= p[2]:
+                shut &= d < d_out
+        closed |= shut
+    return [(int(r), int(c)) for r, c in rc[closed]]
+
+
+def arrivals(
+    elev: np.ndarray, u: np.ndarray, v: np.ndarray, real_m_per_unit: float, real_m_per_px: float, qm: float, streams: dict | None, hydro_n: int
+) -> tuple[list[dict], list[tuple[int, int]]]:
+    """What the solver is told of the rivers from outside: where each is fed in (entering_rivers), the
+    map's rivers first and then `streams` (None from 180 km), and the edge_dam that keeps them in. The
+    dam is laid about where they cross the edge and about where they are fed in, which for a river that
+    comes in at a slant is far along the edge."""
+    # The drawn rivers set also holds reaches under RIVER_MIN_CMS (lake-outlet chains, heads run on to
+    # a lake): those arrive at q_min too, or a drawn river they feed is neither fed in nor started.
+    least = min(qm, RIVER_MIN_CMS)
+    n = elev.shape[0]
+    arriving = entering_rivers(elev, u, v, real_m_per_unit, min_cms=least)
+    come, go = edge_crossings(n, u, v, least, load_rivers())
+    if streams is not None:
+        arriving += entering_rivers(elev, u, v, real_m_per_unit, min_cms=qm, net=streams)
+        small_in, small_out = edge_crossings(n, u, v, qm, streams)
+        come, go = come + small_in, go + small_out
+    come += [(f["c"] * (n - 1), f["r"] * (n - 1), f["cms"]) for f in arriving]
+    return arriving, edge_dam(come, go, n, hydro_n, max(float(DAM_PX), DAM_M / real_m_per_px))
 
 
 def stream_starts(elev: np.ndarray, u: np.ndarray, v: np.ndarray, real_m_per_px: float, min_cms: float, net: dict) -> list[dict]:
@@ -517,16 +545,8 @@ def bake_closeup(
     # that begins in the window is drawn from its head. Earth invents no streams: when q_min is 8 the
     # streams are not loaded and the starts are the drawn rivers' heads alone.
     qm = q_min_cms(km)
-    # The drawn rivers set also holds reaches under RIVER_MIN_CMS (lake-outlet chains, heads run on to
-    # a lake): those arrive at q_min too, or a drawn river they feed is neither fed in nor started.
-    arriving = entering_rivers(elev, u[crop], v[crop], real_m_per_unit, min_cms=min(qm, RIVER_MIN_CMS))
-    come, go = edge_crossings(n, u[crop], v[crop], min(qm, RIVER_MIN_CMS), load_rivers())
-    streams = None
-    if qm < RIVER_MIN_CMS:
-        streams = load_streams()
-        small_in, small_out = edge_crossings(n, u[crop], v[crop], qm, streams)
-        come, go = come + small_in, go + small_out
-        arriving += entering_rivers(elev, u[crop], v[crop], real_m_per_unit, min_cms=qm, net=streams)
+    streams = load_streams() if qm < RIVER_MIN_CMS else None
+    arriving, dam = arrivals(elev, u[crop], v[crop], real_m_per_unit, real_m_per_px, qm, streams, min(n, HYDRO_N))
     starts = real_starts(elev, u[crop], v[crop], real_m_per_px, qm, load_rivers(), streams)
     carved, riv_u8, lak_u8, lakes_data, rivers_data, lake_grid = solve_hydrology_multires(
         elev=elev,
@@ -535,7 +555,7 @@ def bake_closeup(
         min_lake_depth_m=0.55,
         lake_seed=(lake_mask, lake_level),
         inflow_points=arriving,
-        dam=edge_dam(come, go, n, min(n, HYDRO_N)),
+        dam=dam,
         inland=inland,
         start_points=starts,
     )

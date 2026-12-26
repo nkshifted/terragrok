@@ -236,7 +236,37 @@ def write_sources():
     elev_out, mask, level = earth_closeup.real_lakes(elev_in, u, v, units_per_m)
     arriving = earth_closeup.entering_rivers(elev_in, u, v, real_m_per_unit)
     come, go = earth_closeup.edge_crossings(n, u, v, earth_closeup.RIVER_MIN_CMS, earth_closeup.load_rivers())
-    crossings = {"come": come, "go": go, "dam": earth_closeup.edge_dam(come[:1], go + [(-0.5, 100.0)], n, 64)}
+    crossings = {"come": come, "go": go, "dam": earth_closeup.edge_dam(come[:1], go + [(-0.5, 100.0, 9.0)], n, 64, 50.0)}
+
+    # arrivals on a 1024 px window of the same ground: a big river that comes in at a slant (fed in far
+    # along the edge from where it crosses), a brook and a big river that leave near it, one that cuts the
+    # corner, two that come and go side by side, and small streams
+    n2 = 1024
+    wide = lambda pts: lonlat(np.asarray(pts, np.float64) * (n - 1) / (n2 - 1))
+    u2 = u[0] + np.arange(n2) * (du * (n - 1) / (n2 - 1))
+    v2 = v[0] + np.arange(n2) * (du * (n - 1) / (n2 - 1))
+    yy2, xx2 = np.mgrid[0:n2, 0:n2]
+    elev2 = ((xx2 * 7 + yy2 * 13) % 50).astype(np.float32)
+
+    def net_of(rs):
+        o, x, b = _pack([wide(p) for p, _ in rs])
+        return {"off": o, "xy": x, "bbox": b, "q": np.array([q for _, q in rs], np.float32), "down": np.full(len(rs), -1, np.int64)}
+
+    rivers2 = net_of([
+        ([(-60, 300), (60, 700), (500, 720)], 100.0), ([(60, 560), (-40, 560)], 3.0), ([(200, 800), (-40, 860)], 80.0),
+        ([(-40, -10), (30, 40), (200, 200)], 40.0), ([(300, 1100), (320, 900)], 50.0), ([(400, 900), (420, 1100)], 24.0),
+        ([(700, 1100), (690, 900)], 50.0), ([(760, 900), (770, 1100)], 26.0),
+    ])
+    streams2 = net_of([([(800, -30), (810, 100)], 0.5), ([(860, 90), (850, -20)], 0.3), ([(1100, 500), (900, 510)], 0.4), ([(1100, 700), (900, 700)], 0.05)])
+    pieces["rivers2"] = cp.pack_rivers(rivers2, np.arange(8))
+    pieces["streams2"] = cp.pack_rivers(streams2, np.arange(4))
+    drawn, earth_closeup.load_rivers = earth_closeup.load_rivers, lambda: rivers2
+    arrive = {"n": n2, "u": enc(u2), "v": enc(v2), "hydroN": 256, "qMin": 0.1, "cases": []}
+    for px, small in ((22.0, streams2), (16.0, streams2), (22.0, None)):
+        fed, dam = earth_closeup.arrivals(elev2, u2, v2, real_m_per_unit, px, 0.1, small, 256)
+        print(f"  arrivals at {px:.0f} m a pixel, {'with' if small else 'no'} streams: {len(fed)} fed in, {len(dam)} cells dammed")
+        arrive["cases"].append({"realMPerPx": px, "streams": small is not None, "arriving": fed, "dam": dam})
+    earth_closeup.load_rivers = drawn
 
     # ImageDraw.polygon itself, on a 96 px canvas: stars, and dense noisy circles like real shores,
     # one of them with its vertices snapped to half pixels
@@ -268,6 +298,7 @@ def write_sources():
         "lakeElev": enc(elev_out), "lakeMask": enc(mask.astype(np.uint8)), "lakeLevel": enc(level),
         "arriving": arriving,
         "crossings": crossings,
+        "arrivals": arrive,
         "polygons": [{"pts": enc(p), "mask": enc(m.astype(np.uint8))} for p, m in zip(polys, masks)],
     })
 
@@ -708,7 +739,16 @@ def write_hydrology():
             )
         print(f"  canyon {name}: ({[(r['source'] + '>' + r['dest'], r['points'][-1][:2]) for r in rivers]})")
         runs[name] = {"dam": None if dam is None else [list(p) for p in dam], "carved": enc(carved), "riverU8": enc(riv), "rivers": rivers}
-    write_json("hydrology_dam", {"canyon": enc(canyon), "runs": runs})
+    # And as a bake solves it: 256 px in, 128 px solve
+    with contextlib.redirect_stdout(io.StringIO()):
+        carved, riv, _lak, _lakes, rivers, _n = multires(
+            elev=grow(canyon), world_span_m=span, min_lake_depth_m=0.55, start_points=[], dam=cells["dammed"],
+            hydro_prof=dict(prof, runoff_map=np.full((2 * n, 2 * n), 0.01, np.float32), max_lakes=0, max_spring_rivers=0),
+            lake_seed=(np.zeros((2 * n, 2 * n), bool), np.zeros((2 * n, 2 * n), np.float32)), inflow_points=[{"r": 64 / 127, "c": 117 / 127, "q": 5e6}],
+        )
+    print(f"  canyon multires, dammed: {[(r['source'] + '>' + r['dest'], r['points'][-1][:2]) for r in rivers]}")
+    multi = {"carved": enc(carved), "riverU8": enc(riv), "rivers": rivers}
+    write_json("hydrology_dam", {"canyon": enc(canyon), "runs": runs, "multires": multi, "profile": prof})
 
 
 ICE_PLACES = (  # (name, lat, lon, km): the Greenland ice edge, the Antarctic Peninsula, Nares Strait (cover < 1)

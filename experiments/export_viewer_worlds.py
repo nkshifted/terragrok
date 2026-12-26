@@ -173,6 +173,7 @@ def solve_physical_hydrology(
 
     `dam` are (row, col) cells of the grid's edge that no water leaves by: the routing sees them higher
     than all other ground. The sea is not dammed. The ground itself is not changed.
+    A dam that would leave the water no way out at all is ignored.
 
     Returns:
       carved_elev   : float32 (ny, nx) with smooth carved river channels & banks
@@ -213,7 +214,10 @@ def solve_physical_hydrology(
     z_in = np.where(is_ocean, 0.0, elev.astype(np.float64))
     if dam:
         rows, cols = np.array(dam, dtype=np.int64).T
-        z_in[rows, cols] = np.where(is_ocean[rows, cols], 0.0, z_in.max() + 1.0)
+        dry = ~is_ocean[rows, cols]
+        # Water needs a way out: with no sea and all the edge closed, the dam is left off
+        if is_ocean.any() or len(dam) < 2 * (ny + nx) - 4:
+            z_in[rows[dry], cols[dry]] = z_in.max() + 1.0
     z_shift = max(0.0, -float(z_in.min())) + 1.0
     mg.add_field("topographic__elevation", (z_in + z_shift).ravel(), at="node")
     inflow_cells: list[tuple[int, int]] = []

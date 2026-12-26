@@ -237,6 +237,34 @@ test('a river fed in before a bar turns back, and goes on through where the edge
     assert.deepEqual(Array.from(got.riverU8.data), Array.from(run.riverU8), name);
     assert.equal(got.rivers[0].points.at(-1)[0], x, name);
   }
+  // As a bake solves it: 256 px in, 128 px solve
+  const big = { ny: 2 * n, nx: 2 * n };
+  const got = solveHydrologyMultires({
+    elev: zoom1(grid(d.canyon), 2.0, 'nearest'), worldSpanM: fx.worldSpanM, minLakeDepthM: 0.55, startPoints: [], hydroN: 128, dam: d.runs.dammed.dam,
+    hydroProf: { ...d.profile, runoff_map: { data: new Float32Array(4 * n * n).fill(0.01), ...big }, max_lakes: 0, max_spring_rivers: 0 },
+    lakeSeed: { mask: { data: new Uint8Array(4 * n * n), ...big }, level: { data: new Float32Array(4 * n * n), ...big } },
+    inflowPoints: [{ r: 64 / 127, c: 117 / 127, q: 5e6 }],
+  });
+  assert.deepEqual(got.rivers, d.multires.rivers);
+  assert.deepEqual(Array.from(got.carved.data), Array.from(d.multires.carved));
+  assert.equal(got.rivers[0].points.at(-1)[0], -300);
+});
+
+test('the dam spares the sea, and is left off where it would leave the water no way out', () => {
+  const flat = { data: new Float32Array(n * n).fill(0.01), ny: n, nx: n };
+  const none = { mask: { data: new Uint8Array(n * n), ny: n, nx: n }, level: { data: new Float32Array(n * n), ny: n, nx: n } };
+  const run = (height, dam) => solvePhysicalHydrology({ data: Float32Array.from({ length: n * n }, (_, k) => height(k % n)), ny: n, nx: n }, fx.worldSpanM, {
+    maxSpringRivers: 0, maxLakes: 0, runoffMap: flat, inflows: [[64, 90, 5e6]], lakeSeed: none, starts: [], dam,
+  }).rivers;
+  const east = Array.from({ length: n }, (_, r) => [r, n - 1]);
+  // The sea is the last column alone, and all of it is in the dam
+  const [toSea, ...others] = run((x) => (x === n - 1 ? -4 : 0.2 * (n - x)), east);
+  assert.deepEqual([toSea.dest, others], ['sea', []]);
+  assert.ok(Math.abs(toSea.points.at(-1)[1]) < 20); // straight on, not along the shore to a corner
+  const all = [];
+  for (let r = 0; r < n; r++) for (let c = 0; c < n; c++) if (r === 0 || c === 0 || r === n - 1 || c === n - 1) all.push([r, c]);
+  const slope = (x) => 5 + 0.2 * (n - x);
+  assert.deepEqual(run(slope, all), run(slope, null));
 });
 
 test('solveHydrologyMultires with startPoints matches Python', () => {
