@@ -18,8 +18,9 @@
  *        whole squares of the pattern that its places are less by
  */
 import { frameOf, polarLonLatToXZ } from './earthFrame.js';
-import { EARTH_GRID, EARTH_WORLD_SPAN, lonLatToMerc } from './earthGrid.js';
+import { EARTH_GRID, EARTH_WORLD_SPAN } from './earthGrid.js';
 import { hash } from './iceWallShape.js';
+import { fetchBuffer } from './regionFiles.js';
 import { decodePlanes, gunzip } from './tilePack.js';
 import { WORLDS_BASE, worldsUrl } from './worldsUrl.js';
 
@@ -33,20 +34,25 @@ export const LEAST_COVER = 0.15;
 /** With more than this the cracks close, */
 export const CLOSING = 0.85;
 const CLOSED_OVER = 0.1; // and are all closed when it is this much more
-const WIDEST_HALF = 60; // half a crack's width at LEAST_COVER,
+const WIDEST_HALF = 32; // half a crack's width at LEAST_COVER,
 const LEAST_HALF = 12.5; // and from CLOSING on
 // The share of the floes that are there grows fast from none, then evenly to all of them
-const FEW_COVER = 0.24;
-const FEW_KEPT = 0.85;
-const ALL_COVER = 0.72;
+const FEW_COVER = 0.22;
+const FEW_KEPT = 0.47;
+const ALL_COVER = 0.83;
 // What a floe's number goes up by from one square of the pattern to the next, so that not the same
 // ones are missing in each. 80 squares round the Earth come to a whole number of 256s, and so join up
 const NUMBER_X = 112;
 const NUMBER_Z = 57;
 
+// The cover goes up and down by about this much from place to place, by a noise that does not repeat with
+// the pattern: else its squares would look alike from above
+const UNEVEN_COVER = 0.09;
+const UNEVEN_LAP = 80; // squares: once round the Earth
+
 const TEXEL = FLOE_SPAN / FLOE_N;
 const EDGE_STEP = 0.5; // units
-const WAY_STEP = 4; // units
+const WAY_STEP = 6; // units: 127 of them must take in the largest floe
 // A floe's middle is on a multiple of this, so that each of its texels gives the very same one
 const MIDDLE_STEP = 16;
 
@@ -56,11 +62,11 @@ const FILE_CELL = 1200;
 const FILE_NAME = 'earth_sea_ice.u8z';
 
 const FRONT_CLEAR = 500; // units from an ice front, which are the icebergs'
-const FLOE_REACH = 340; // no floe comes further than this from its middle
+const FLOE_REACH = 600; // no texel of a floe is further than this from its middle
 const FRONT_FADE = 300; // units over which the cover comes back
 const FRONT_POINT = 16; // units between the points of a front that are looked at
 // The grid goes on this far past what it is asked for, for the middles of the floes at its sides
-const GRID_MARGIN = 480;
+const GRID_MARGIN = 750;
 
 const clamp01 = (v) => Math.min(1, Math.max(0, v));
 const smooth = (t) => t * t * (3 - 2 * t);
@@ -68,17 +74,27 @@ const wrapSpan = (d) => (d > FLOE_SPAN / 2 ? d - FLOE_SPAN : d < -FLOE_SPAN / 2 
 
 // --- The pattern
 
-const SITES = 20; // pieces to a side, some of which are then joined in twos
-const JITTER = 1; // of a cell
-const UNEVEN = 0.5; // how much further some pieces reach than others, in squares of a cell
-const JOINED = 0.4; // of the pieces look for another to join,
-const MOST_AREA = 110_000; // unless the two are larger than this, some 370 units across,
-const MOST_APART = 280; // or lie further apart, so that no floe is very long
-// How far the lines are bent, as [waves to a side, units]: less than a wave is long, or bits come off
-const BENDS = [[13, 60], [48, 17], [130, 6]];
-const WIDER = 10; // units that some cracks are wider by, to each side
-const WIDER_WAVES = [[14, 1], [37, 0.8]];
-const ROUNDED = 8; // texels over which the corners of the floes are rounded
+const SITES = 6; // the largest pieces, to a side; they are then broken up by straight cracks
+const JITTER = 0.9; // of a cell
+const UNEVEN = 0.25; // how much further some of them reach than others, in squares of a cell
+// A piece this wide or wider is left whole this often, by width; none is over the first
+const LEFT_WHOLE = [[860, 0], [600, 0.78], [440, 0.7], [360, 0.95], [0, 1]];
+const BROKEN_SMALL = 9; // the level of the cracks between small pieces
+const LONGEST = 2.3; // times its breadth: a longer piece breaks across,
+const MOST_LONG = 1050; // and so does one longer than this
+const RUBBLE_BY = 330; // a piece wider than this may have small ones along a side
+const RUBBLE = 0.4; // how often it does
+const RUBBLE_WIDE = [40, 210]; // units, at the middle of the side; they lie in a wedge
+const RUBBLE_TURN = 0.5; // radians, at most, between its sides
+const RUBBLE_SIZE = [90, 210];
+// How far the cracks are bent, as [waves to a side, units]
+const BENDS = [[11, 34], [40, 11], [130, 5]];
+// Units that cracks may be wider by, to each side: between the largest pieces, first and second across one
+const WIDER = [32, 14, 4];
+const WIDER_WAVES = [[7, 1], [19, 0.7]];
+const WIDER_SHARE = 0.07; // of the floe's width, at most
+const BLOCK = 5; // 32 texels to a block
+const ROUNDED = 5; // texels over which the corners of the floes are rounded
 const FREEZE_WAVES = [[5, 0.6], [16, 0.4]];
 
 /** Adds value noise, -1..1 times `size`, to an n x n field; it repeats at the sides. */
@@ -102,7 +118,7 @@ function addNoise(field, n, waves, size, salt) {
   return field;
 }
 
-/** The middles the pieces grow from, one to a cell, unevenly placed; `lead` favours some. */
+/** The middles of the largest pieces, one to a cell, unevenly placed; `lead` favours some. */
 function floeSites() {
   const cell = FLOE_SPAN / SITES;
   const count = SITES * SITES;
@@ -115,96 +131,193 @@ function floeSites() {
     z[i] = (r + 0.5 + (hash(c, r, 2) - 0.5) * JITTER) * cell;
     lead[i] = hash(c, r, 3) * UNEVEN * cell * cell;
   }
-  return { x, z, lead, count, cell };
+  return { x, z, lead, count };
 }
 
-/** Which piece each texel is of, and `score`, which is least for that piece. */
-function growPieces(sites, bentX, bentZ) {
-  const n = FLOE_N;
-  const { x, z, lead, cell } = sites;
-  const owner = new Uint16Array(n * n);
-  const score = (i, s) => {
-    const dx = wrapSpan(((i % n) + 0.5) * TEXEL + bentX[i] - x[s]);
-    const dz = wrapSpan((Math.floor(i / n) + 0.5) * TEXEL + bentZ[i] - z[s]);
-    return dx * dx + dz * dz - lead[s];
-  };
-  // The 25 sites round each cell, moved to its side of the square
-  const nearX = new Float32Array(25);
-  const nearZ = new Float32Array(25);
-  const nearLead = new Float32Array(25);
-  const nearSite = new Uint16Array(25);
-  const texelsOf = Array.from({ length: SITES * SITES }, () => []);
-  for (let r = 0, i = 0; r < n; r++) {
-    for (let c = 0; c < n; c++, i++) {
-      const cx = (Math.floor(((c + 0.5) * TEXEL + bentX[i]) / cell) + SITES) % SITES;
-      const cz = (Math.floor(((r + 0.5) * TEXEL + bentZ[i]) / cell) + SITES) % SITES;
-      texelsOf[cz * SITES + cx].push(i);
+/** The sites that a texel may be nearest to, for each block of texels: it saves trying them all. */
+function nearSites({ x, z, lead, count }) {
+  const side = FLOE_N >> BLOCK;
+  const wide = TEXEL * (1 << BLOCK);
+  // From a block's middle to its corner, and as far as a texel may be bent
+  const reach = wide * 0.71 + Math.SQRT2 * BENDS.reduce((sum, [, size]) => sum + size, 0);
+  return Array.from({ length: side * side }, (_, i) => {
+    const from = Array.from({ length: count }, (_, k) => {
+      const dx = wrapSpan(((i % side) + 0.5) * wide - x[k]);
+      const dz = wrapSpan((Math.floor(i / side) + 0.5) * wide - z[k]);
+      return { k, dx, dz, d: dx * dx + dz * dz - lead[k] };
+    });
+    const best = from.reduce((a, b) => (b.d < a.d ? b : a));
+    return from.filter((o) => o.d - best.d <= 2 * reach * Math.hypot(o.dx - best.dx, o.dz - best.dz)).map((o) => o.k);
+  });
+}
+
+// A piece is a convex outline, [x, z] points from its site. A crack is {nx, nz, d, under, over}: the
+// line nx * x + nz * z = d, and what lies on its two sides, another crack or the number of a floe.
+
+/** The part of an outline where nx * x + nz * z < d. */
+function clipped(points, nx, nz, d) {
+  const out = [];
+  for (let k = 0; k < points.length; k++) {
+    const [a, b] = [points[k], points[(k + 1) % points.length]];
+    const [va, vb] = [nx * a[0] + nz * a[1] - d, nx * b[0] + nz * b[1] - d];
+    if (va < 0) out.push(a);
+    if (va < 0 !== vb < 0) out.push([a[0] + ((b[0] - a[0]) * va) / (va - vb), a[1] + ((b[1] - a[1]) * va) / (va - vb)]);
+  }
+  return out;
+}
+
+/** An outline's width if it were round, its middle, how much longer than broad it is, and which way it lies. */
+function shapeOf(points) {
+  let [area, x, z] = [0, 0, 0];
+  for (let k = 0; k < points.length; k++) {
+    const [a, b] = [points[k], points[(k + 1) % points.length]];
+    const w = (a[0] * b[1] - b[0] * a[1]) / 2;
+    area += w;
+    x += ((a[0] + b[0]) * w) / 3;
+    z += ((a[1] + b[1]) * w) / 3;
+  }
+  [x, z] = [x / area, z / area];
+  let [longest, along] = [0, 0];
+  for (const [px, pz] of points) {
+    for (const [qx, qz] of points) {
+      const d = Math.hypot(px - qx, pz - qz);
+      if (d > longest) [longest, along] = [d, Math.atan2(pz - qz, px - qx)];
     }
   }
-  for (let q = 0; q < texelsOf.length; q++) {
-    const [qc, qr] = [q % SITES, Math.floor(q / SITES)];
-    const [ox, oz] = [(qc + 0.5) * cell, (qr + 0.5) * cell];
-    for (let k = 0; k < 25; k++) {
-      const s = ((qr + Math.floor(k / 5) - 2 + SITES) % SITES) * SITES + ((qc + (k % 5) - 2 + SITES) % SITES);
-      nearSite[k] = s;
-      nearX[k] = wrapSpan(x[s] - ox);
-      nearZ[k] = wrapSpan(z[s] - oz);
-      nearLead[k] = lead[s];
+  const width = Math.sqrt((Math.abs(area) * 4) / Math.PI);
+  return { width, x, z, along, longest, longer: (longest / width) ** 2 };
+}
+
+/** Breaks a site's piece up into floes: {top: a crack or a floe's number}. New floes are added to `widths`. */
+function breakUp(outline, site, widths) {
+  let drawn = 0;
+  const random = () => hash(site, drawn++, 7);
+  const from = ([least, most]) => least + (most - least) * random();
+  const floe = (points) => widths.push(shapeOf(points).width) - 1;
+  const crack = (points, way, x, z, level, under, over) => {
+    const [nx, nz] = [Math.cos(way), Math.sin(way)];
+    const d = nx * x + nz * z;
+    const [a, b] = [clipped(points, nx, nz, d), clipped(points, -nx, -nz, -d)];
+    if (a.length < 3) return over(b);
+    if (b.length < 3) return under(a);
+    return { nx, nz, d, level, under: under(a), over: over(b) };
+  };
+
+  const across = ({ width, x, z, along }, uneven) => {
+    const off = (random() - 0.5) * uneven * width;
+    return [along + (random() - 0.5) * 1.1, x + Math.cos(along) * off, z + Math.sin(along) * off];
+  };
+
+  /** Small pieces, of one size and another. */
+  const rubble = (points) => {
+    const shape = shapeOf(points);
+    if (shape.width < from(RUBBLE_SIZE)) return floe(points);
+    return crack(points, ...across(shape, 0.5), BROKEN_SMALL, rubble, rubble);
+  };
+
+  /** A piece left whole, but perhaps for small ones along one of its sides. */
+  const whole = (points, level) => {
+    const { width } = shapeOf(points);
+    if (width < RUBBLE_BY || random() > RUBBLE) return floe(points);
+    const sides = points.map((a, k) => [a, points[(k + 1) % points.length]]).sort((s, t) => Math.hypot(t[0][0] - t[1][0], t[0][1] - t[1][1]) - Math.hypot(s[0][0] - s[1][0], s[0][1] - s[1][1]));
+    const [a, b] = sides[Math.floor(random() * 2)];
+    const side = Math.atan2(b[1] - a[1], b[0] - a[0]);
+    const wide = from(RUBBLE_WIDE);
+    // The outline runs so that its inside is on this hand
+    const out = side - Math.PI / 2;
+    const [x, z] = [(a[0] + b[0]) / 2 - Math.cos(out) * wide, (a[1] + b[1]) / 2 - Math.sin(out) * wide];
+    return crack(points, out + (random() - 0.5) * 2 * RUBBLE_TURN, x, z, level, floe, rubble);
+  };
+
+  const broken = (points, level) => {
+    const shape = shapeOf(points);
+    const [, often] = LEFT_WHOLE.find(([least]) => shape.width >= least);
+    if (random() < often && shape.longest < MOST_LONG && (shape.longer < LONGEST || shape.width < 260)) return whole(points, level);
+    const next = (part) => broken(part, level + 1);
+    return crack(points, ...across(shape, 0.45), level, next, next);
+  };
+  return broken(outline, 1);
+}
+
+/**
+ * The floe of each texel; `between`, for two texels side by side that are not of one floe, tells how far
+ * from the first to the second the crack is, and its level: 0 between two of the largest pieces, 1 for the
+ * first crack across one, and so on.
+ */
+function growFloes(bentX, bentZ) {
+  const n = FLOE_N;
+  const sites = floeSites();
+  const { x, z, lead, count } = sites;
+  const widths = [];
+  const tops = [];
+  for (let s = 0; s < count; s++) {
+    const most = FLOE_SPAN / 2;
+    let outline = [[-most, -most], [most, -most], [most, most], [-most, most]];
+    for (let o = 0; o < count; o++) {
+      if (o === s) continue;
+      const [qx, qz] = [wrapSpan(x[o] - x[s]), wrapSpan(z[o] - z[s])];
+      outline = clipped(outline, 2 * qx, 2 * qz, qx * qx + qz * qz + lead[s] - lead[o]);
     }
-    for (const i of texelsOf[q]) {
-      const px = wrapSpan(((i % n) + 0.5) * TEXEL + bentX[i] - ox);
-      const pz = wrapSpan((Math.floor(i / n) + 0.5) * TEXEL + bentZ[i] - oz);
+    tops.push(breakUp(outline, s, widths));
+  }
+
+  const siteOf = new Uint8Array(n * n);
+  const owner = new Uint16Array(n * n);
+  const at = (v) => (v + 0.5) * TEXEL;
+  const near = nearSites(sites);
+  for (let r = 0, i = 0; r < n; r++) {
+    for (let c = 0; c < n; c++, i++) {
+      const px = at(c) + bentX[i];
+      const pz = at(r) + bentZ[i];
       let least = Infinity;
-      for (let k = 0; k < 25; k++) {
-        const dx = px - nearX[k];
-        const dz = pz - nearZ[k];
-        const d = dx * dx + dz * dz - nearLead[k];
+      let [s, hx, hz] = [0, 0, 0];
+      for (const k of near[(r >> BLOCK) * (n >> BLOCK) + (c >> BLOCK)]) {
+        const dx = wrapSpan(px - x[k]);
+        const dz = wrapSpan(pz - z[k]);
+        const d = dx * dx + dz * dz - lead[k];
         if (d < least) {
           least = d;
-          owner[i] = nearSite[k];
+          s = k;
+          hx = dx;
+          hz = dz;
         }
       }
+      let part = tops[s];
+      while (typeof part === 'object') part = part.nx * hx + part.nz * hz < part.d ? part.under : part.over;
+      siteOf[i] = s;
+      owner[i] = part;
     }
   }
-  return { owner, score };
-}
 
-/** Which floe each piece is of: some join the one they share most of their line with, so that floes
- *  are of many sizes and not all of one kind of shape. */
-function joinPieces(owner, { x, z, count }) {
-  const n = FLOE_N;
-  const area = new Float64Array(count);
-  const shared = Array.from({ length: count }, () => new Map());
-  const meet = (a, b) => {
-    if (a === b) return;
-    shared[a].set(b, (shared[a].get(b) ?? 0) + 1);
-    shared[b].set(a, (shared[b].get(a) ?? 0) + 1);
+  const fromSite = (i, s) => [wrapSpan(at(i % n) + bentX[i] - x[s]), wrapSpan(at(Math.floor(i / n)) + bentZ[i] - z[s])];
+  const score = (i, s) => {
+    const [dx, dz] = fromSite(i, s);
+    return dx * dx + dz * dz - lead[s];
   };
-  for (let r = 0, i = 0; r < n; r++) {
-    for (let c = 0; c < n; c++, i++) {
-      area[owner[i]] += TEXEL * TEXEL;
-      meet(owner[i], owner[c === n - 1 ? i - c : i + 1]);
-      meet(owner[i], owner[r === n - 1 ? c : i + n]);
+  const between = (i, j) => {
+    const [a, b] = [siteOf[i], siteOf[j]];
+    if (a !== b) {
+      const here = score(i, b) - score(i, a);
+      const there = score(j, a) - score(j, b);
+      return { part: here + there > 0 ? here / (here + there) : 0.5, level: 0 };
     }
-  }
-  const floeOf = Uint16Array.from({ length: count }, (_, s) => s);
-  const alone = new Uint8Array(count).fill(1);
-  for (let s = 0; s < count; s++) {
-    if (!alone[s] || hash(s, 3, 5) > JOINED) continue;
-    const fits = ([o]) => alone[o] && area[o] + area[s] < MOST_AREA && Math.hypot(wrapSpan(x[o] - x[s]), wrapSpan(z[o] - z[s])) < MOST_APART;
-    const [other] = [...shared[s]].filter(fits).sort((a, b) => b[1] - a[1])[0] ?? [];
-    if (other === undefined) continue;
-    alone[s] = alone[other] = 0;
-    floeOf[other] = s;
-  }
-  return floeOf;
+    const [p, q] = [fromSite(i, a), fromSite(j, a)];
+    for (let crack = tops[a]; ; ) {
+      const here = crack.nx * p[0] + crack.nz * p[1] - crack.d;
+      const there = crack.nx * q[0] + crack.nz * q[1] - crack.d;
+      if (here < 0 !== there < 0) return { part: here / (here - there), level: crack.level };
+      crack = here < 0 ? crack.under : crack.over;
+    }
+  };
+  return { owner, widths, between };
 }
 
-/** Points on the lines between floes, and for each texel the nearest of them. */
-function floeBorders({ owner, score }, floeOf) {
+/** Points on the cracks between floes, each with its crack's level, and for each texel the nearest of them. */
+function floeBorders({ owner, between }) {
   const n = FLOE_N;
   const px = [];
   const pz = [];
+  const level = [];
   const nearest = new Int32Array(n * n).fill(-1);
   const least = new Float32Array(n * n).fill(Infinity);
   const offer = (i, x, z, p) => {
@@ -217,21 +330,19 @@ function floeBorders({ owner, score }, floeOf) {
     }
   };
   const middle = (at) => (at + 0.5) * TEXEL;
-  const between = (i, j, c, r, across) => {
-    const [a, b] = [owner[i], owner[j]];
-    if (floeOf[a] === floeOf[b]) return;
-    const here = score(i, b) - score(i, a);
-    const there = score(j, a) - score(j, b);
-    const t = here + there > 0 ? here / (here + there) : 0.5;
-    px.push(middle(across ? c + t : c));
-    pz.push(middle(across ? r : r + t));
+  const meet = (i, j, c, r, across) => {
+    if (owner[i] === owner[j]) return;
+    const crack = between(i, j);
+    px.push(middle(across ? c + crack.part : c));
+    pz.push(middle(across ? r : r + crack.part));
+    level.push(crack.level);
     offer(i, middle(c), middle(r), px.length - 1);
     offer(j, middle(across ? c + 1 : c), middle(across ? r : r + 1), px.length - 1);
   };
   for (let r = 0, i = 0; r < n; r++) {
     for (let c = 0; c < n; c++, i++) {
-      between(i, c === n - 1 ? i - c : i + 1, c, r, true);
-      between(i, r === n - 1 ? c : i + n, c, r, false);
+      meet(i, c === n - 1 ? i - c : i + 1, c, r, true);
+      meet(i, r === n - 1 ? c : i + n, c, r, false);
     }
   }
   // Handed on from texel to texel, down and up; the second round takes it over the joins
@@ -259,30 +370,36 @@ function floeBorders({ owner, score }, floeOf) {
       }
     }
   }
-  return { px, pz, nearest, least };
+  return { px, pz, level, nearest, least };
 }
 
-/** The middle of each floe's area, on a multiple of MIDDLE_STEP. */
-function floeMiddles(owner, floeOf, sites) {
+/** The middle of each floe's area, on a multiple of MIDDLE_STEP, and its texels. */
+function floeMiddles(owner, count) {
   const n = FLOE_N;
-  const sum = new Float64Array(sites.count * 3);
+  const first = new Int32Array(count).fill(-1);
+  const sum = new Float64Array(count * 2);
+  const texels = new Int32Array(count);
+  const at = (v) => (v + 0.5) * TEXEL;
   for (let i = 0; i < owner.length; i++) {
-    const s = floeOf[owner[i]];
-    sum[s * 3] += wrapSpan(((i % n) + 0.5) * TEXEL - sites.x[s]);
-    sum[s * 3 + 1] += wrapSpan((Math.floor(i / n) + 0.5) * TEXEL - sites.z[s]);
-    sum[s * 3 + 2]++;
+    const s = owner[i];
+    if (first[s] < 0) first[s] = i;
+    sum[s * 2] += wrapSpan(at(i % n) - at(first[s] % n));
+    sum[s * 2 + 1] += wrapSpan(at(Math.floor(i / n)) - at(Math.floor(first[s] / n)));
+    texels[s]++;
   }
-  const middle = (from, k) => from.map((v, s) => Math.round((v + sum[s * 3 + k] / (sum[s * 3 + 2] || 1)) / MIDDLE_STEP) * MIDDLE_STEP);
-  return { x: middle(sites.x, 0), z: middle(sites.z, 1) };
+  const middle = (from, k) => Float32Array.from(first, (i, s) => Math.round((at(from(i)) + sum[s * 2 + k] / (texels[s] || 1)) / MIDDLE_STEP) * MIDDLE_STEP);
+  return { x: middle((i) => i % n, 0), z: middle((i) => Math.floor(i / n), 1), texels };
 }
 
-/** The floes' random numbers, 0..255: evenly spread, so that a share of the numbers is that share of floes. */
-function floeNumbers(floeOf) {
-  const floes = [...new Set(floeOf)].sort((a, b) => hash(a, 7, 4) - hash(b, 7, 4));
-  const out = new Uint8Array(floeOf.length);
-  floes.forEach((s, rank) => {
-    out[s] = Math.floor((rank * 256) / floes.length);
-  });
+/** The floes' random numbers, 0..255, evenly spread by area, so that a share of the numbers is that share of the ice. */
+function floeNumbers(texels) {
+  const order = Array.from(texels, (_, s) => s).sort((a, b) => hash(a, 7, 4) - hash(b, 7, 4));
+  const out = new Uint8Array(texels.length);
+  let before = 0;
+  for (const s of order) {
+    out[s] = Math.min(255, Math.floor(((before + texels[s] / 2) * 256) / (FLOE_N * FLOE_N)));
+    before += texels[s];
+  }
   return out;
 }
 
@@ -316,7 +433,7 @@ function blurred(field, n, reach) {
  * The square of floes, FLOE_SPAN units and FLOE_N texels across, which repeats. To be made once.
  *  - edge: how far a texel's middle is from the nearest line between two floes, in half units; less
  *    where the crack is one of the wide ones, and in the corners of a floe, which are round.
- *  - floe: four bytes a texel: the way to its floe's middle (x and z, 4 units a step round 128),
+ *  - floe: four bytes a texel: the way to its floe's middle (x and z, 6 units a step round 128),
  *    the floe's random number, and when a crack here closes: the low ones first. That last is the
  *    same from one side of a crack to the other, so that none is closed along half its width.
  * @returns {FloePattern}
@@ -324,12 +441,11 @@ function blurred(field, n, reach) {
 export function createFloePattern() {
   const n = FLOE_N;
   const noise = (waves, salt) => waves.reduce((field, [count, size], k) => addNoise(field, n, count, size, salt + k), new Float32Array(n * n));
-  const sites = floeSites();
-  const pieces = growPieces(sites, noise(BENDS, 10), noise(BENDS, 20));
-  const floeOf = joinPieces(pieces.owner, sites);
-  const { px, pz, nearest, least } = floeBorders(pieces, floeOf);
-  const middles = floeMiddles(pieces.owner, floeOf, sites);
-  const numbers = floeNumbers(floeOf);
+  const floes = growFloes(noise(BENDS, 10), noise(BENDS, 20));
+  const { owner, widths } = floes;
+  const { px, pz, level, nearest, least } = floeBorders(floes);
+  const middles = floeMiddles(owner, widths.length);
+  const numbers = floeNumbers(middles.texels);
   const freeze = noise(FREEZE_WAVES, 30);
   const wider = noise(WIDER_WAVES, 40);
 
@@ -338,9 +454,9 @@ export function createFloePattern() {
   const texelAt = (v) => Math.floor(v / TEXEL) % n;
   const way = (d) => 128 + Math.round(wrapSpan(d) / WAY_STEP);
   for (let i = 0; i < n * n; i++) {
-    const s = floeOf[pieces.owner[i]];
+    const s = owner[i];
     const line = texelAt(pz[nearest[i]]) * n + texelAt(px[nearest[i]]);
-    off[i] = Math.max(0, Math.sqrt(least[i]) - WIDER * Math.max(0, wider[line]));
+    off[i] = Math.max(0, Math.sqrt(least[i]) - Math.min(WIDER_SHARE * widths[s], (WIDER[level[nearest[i]]] ?? 0) * Math.max(0, wider[line])));
     floe[i * 4] = way(middles.x[s] - ((i % n) + 0.5) * TEXEL);
     floe[i * 4 + 1] = way(middles.z[s] - (Math.floor(i / n) + 0.5) * TEXEL);
     floe[i * 4 + 2] = numbers[s];
@@ -353,16 +469,6 @@ export function createFloePattern() {
 }
 
 // --- The map of the ice
-
-// A request that hangs has failed after this long
-const GIVE_UP_MS = 10_000;
-
-// no-cache: the browser keeps the file, and asks each time whether it is still the same
-async function fetchBuffer(url) {
-  const r = await fetch(url, { cache: 'no-cache', signal: AbortSignal.timeout(GIVE_UP_MS) });
-  if (!r.ok) throw new Error(`${url}: HTTP ${r.status}`);
-  return r.arrayBuffer();
-}
 
 /**
  * The page's one reader of the ice file. load() asks for it once a page, and never rejects: a file
@@ -388,7 +494,7 @@ export function createSeaIceMap({ get = fetchBuffer, base = WORLDS_BASE } = {}) 
   return {
     load: () =>
       (cover ??= read().catch((err) => {
-        console.warn('[sea-ice] none, so the sea is open:', err.message);
+        console.warn('[sea-ice] none, so the sea is open:', err?.message ?? err);
         return null;
       })),
   };
@@ -484,6 +590,36 @@ function clearFronts({ n, x0, z0, step, data }, fronts) {
   }
 }
 
+/** Noise, -1..1, at a place in squares of the pattern; it repeats after UNEVEN_LAP of them. */
+function unevenAt(x, z) {
+  const value = (cells, salt) => {
+    const lap = UNEVEN_LAP * cells;
+    const [c, r] = [Math.floor(x * cells), Math.floor(z * cells)];
+    const [u, v] = [smooth(x * cells - c), smooth(z * cells - r)];
+    const [c0, c1, r0, r1] = [c, c + 1, r, r + 1].map((i) => ((i % lap) + lap) % lap);
+    const top = hash(c0, r0, salt) * (1 - u) + hash(c1, r0, salt) * u;
+    const low = hash(c0, r1, salt) * (1 - u) + hash(c1, r1, salt) * u;
+    return top * (1 - v) + low * v;
+  };
+  return 2 * (0.65 * value(2, 50) + 0.35 * value(5, 51)) - 1;
+}
+
+/** The cover, a little more here and less there, so that the squares of the pattern do not look alike. What
+ *  is open stays open, what has cracks everywhere keeps them, and what is closed stays closed. */
+function unevenCover(share, x, z) {
+  // Little at CLOSING, where it could only go down
+  const most = UNEVEN_COVER * clamp01((share - LEAST_COVER) / 0.15) * clamp01((0.97 - share) / 0.05) * (0.4 + 0.6 * clamp01(Math.abs(share - CLOSING) / 0.05));
+  if (most === 0) return share;
+  // Over CLOSING it may go only as the share itself comes to be over it
+  return Math.min(1, share + most * 1.4 * unevenAt(x, z), CLOSING + 4 * Math.max(0, share - CLOSING));
+}
+
+/** Has any node enough cover for a floe? */
+function hasIce({ data }) {
+  for (let o = 2; o < data.length; o += 4) if (data[o] >= LEAST_COVER) return true;
+  return false;
+}
+
 /** What the floes' numbers go up by in a square of the pattern, 0..255. */
 const numberIn = (squareX, squareZ) => (((squareX * NUMBER_X + squareZ * NUMBER_Z) % 256) + 256) % 256;
 
@@ -538,14 +674,15 @@ export function createIceGrid({ cover, meta, centerX, centerZ, span, n, fronts =
       const share = coverAtXZ(plane, cover.n, x, z);
       data[o] = pole === 'n' ? x - lessX : x0 + c * step + FLOE_SPAN / 2;
       data[o + 1] = pole === 'n' ? z - lessZ : z0 + r * step + FLOE_SPAN / 2;
-      data[o + 2] = share;
+      data[o + 2] = share < LEAST_COVER ? share : unevenCover(share, data[o] / FLOE_SPAN + grid.squareX, data[o + 1] / FLOE_SPAN + grid.squareZ);
       data[o + 3] = number;
       if (share > most) most = share;
     }
   }
   if (most < LEAST_COVER) return null;
-  if (fronts.length) clearFronts(grid, fronts);
-  return grid;
+  if (!fronts.length) return grid;
+  clearFronts(grid, fronts);
+  return hasIce(grid) ? grid : null;
 }
 
 // --- The rule
@@ -629,8 +766,8 @@ function blend(bytes, stride, at, x, z) {
 
 /**
  * Is a place ice or water? SEA_ICE_GLSL's seaIceAt is the same.
- *  - inside: world units from the floe's edge. In water it is negative, and no ice is nearer than
- *    that, but for cracks that have closed. In a closed crack too it is negative, least along its middle.
+ *  - inside: world units from the floe's edge. In water it is negative, and ice is not nearer than
+ *    that, but for a few units where a wide crack meets another, and for cracks that have closed. In a closed crack too it is negative, least along its middle.
  *  - seam: 1 where the ice is a crack that has frozen shut, else 0.
  * @returns {{ice: boolean, inside: number, seam: number}}
  */

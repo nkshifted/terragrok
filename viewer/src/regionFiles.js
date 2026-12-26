@@ -25,7 +25,7 @@ export function inTime(promise, ms = REGIONS_WAIT_MS) {
 const GIVE_UP_MS = 10_000;
 
 // no-cache: the browser keeps the file, and asks each time whether it is still the same
-async function fetchBuffer(url) {
+export async function fetchBuffer(url) {
   const r = await fetch(url, { cache: 'no-cache', signal: AbortSignal.timeout(GIVE_UP_MS) });
   if (!r.ok) throw new Error(`${url}: HTTP ${r.status}`);
   return r.arrayBuffer();

@@ -13,6 +13,8 @@ import { vectorFunctions } from './glslToJs.mjs';
 const N = 448; // the ice file's
 const CELL = 1200;
 const WINDOW = 3 * EARTH_WORLD_SPAN;
+const WAY_STEP = 6; // units: what the pattern gives the way to a floe's middle in
+const FLOE_REACH = 600; // no floe reaches further from its middle
 const pattern = createFloePattern();
 
 const byteOf = (share) => Math.round(share * 255);
@@ -80,7 +82,7 @@ function boatCrosses(grid, across, step) {
 /** Which floe a texel of the pattern is of, by its random number and the middle it points to. */
 function floeOf(i) {
   const texel = FLOE_SPAN / FLOE_N;
-  const middle = (at, step) => ((Math.round(((at + 0.5) * texel + (step - 128) * 4) / 16) * 16 + FLOE_SPAN) % FLOE_SPAN);
+  const middle = (at, step) => ((Math.round(((at + 0.5) * texel + (step - 128) * WAY_STEP) / 16) * 16 + FLOE_SPAN) % FLOE_SPAN);
   return `${middle(i % FLOE_N, pattern.floe[i * 4])},${middle(Math.floor(i / FLOE_N), pattern.floe[i * 4 + 1])}`;
 }
 
@@ -100,12 +102,25 @@ test('the pattern repeats', () => {
   assert.ok(joined((n - 1) * n, (i) => i) > 0.9 * n);
 });
 
-test('floes are 100 to 400 units across', () => {
+test('a few floes are very large, and small ones lie between', () => {
   const area = new Map();
-  for (let i = 0; i < FLOE_N * FLOE_N; i++) area.set(floeOf(i), (area.get(floeOf(i)) ?? 0) + (FLOE_SPAN / FLOE_N) ** 2);
-  const across = [...area.values()].map((a) => Math.sqrt((a * 4) / Math.PI));
-  const good = across.filter((d) => d >= 100 && d <= 400).length;
-  assert.ok(good >= 0.9 * across.length, `${good} of ${across.length}`);
+  let reach = 0;
+  for (let i = 0; i < FLOE_N * FLOE_N; i++) {
+    area.set(floeOf(i), (area.get(floeOf(i)) ?? 0) + (FLOE_SPAN / FLOE_N) ** 2);
+    reach = Math.max(reach, Math.hypot(pattern.floe[i * 4] - 128, pattern.floe[i * 4 + 1] - 128) * WAY_STEP);
+  }
+  const floes = [...area.values()].map((a) => ({ a, across: Math.sqrt((a * 4) / Math.PI) }));
+  /** How many there are of a size, and their share of the area. */
+  const of = (least, most) => {
+    const some = floes.filter((f) => f.across >= least && f.across < most);
+    return [some.length, some.reduce((sum, f) => sum + f.a, 0) / FLOE_SPAN ** 2];
+  };
+  const [[large, largeShare], [middling, middlingShare], [small, smallShare]] = [of(600, 900), of(150, 600), of(60, 150)];
+  assert.ok(large >= 10 && large <= 40 && largeShare > 0.2 && largeShare < 0.5, `${large}, ${largeShare}`);
+  assert.ok(middling > 100 && middlingShare > 0.4, `${middling}, ${middlingShare}`);
+  assert.ok(small > 150 && smallShare < 0.15, `${small}, ${smallShare}`);
+  assert.ok(large + middling + small > 0.95 * floes.length && of(900, Infinity)[0] === 0);
+  assert.ok(reach <= FLOE_REACH, `${reach}`);
 });
 
 test('the pattern and the grid are made in little time', () => {
@@ -126,10 +141,10 @@ test('the ice covers what the map says', () => {
     if (!grid) return 0;
     const random = randoms();
     let ice = 0;
-    for (let i = 0; i < 20000; i++) if (iceAt(pattern, grid, (random() - 0.5) * FLOE_SPAN, (random() - 0.5) * FLOE_SPAN).ice) ice++;
+    for (let i = 0; i < 20000; i++) if (iceAt(pattern, grid, (random() - 0.5) * WINDOW, (random() - 0.5) * WINDOW).ice) ice++;
     return ice / 20000;
   };
-  for (const cover of [0.3, 0.5, 0.7, 0.85]) assert.ok(Math.abs(share(cover) - cover) < 0.08, `${share(cover)} at ${cover}`);
+  for (const cover of [0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.85, 0.9]) assert.ok(Math.abs(share(cover) - cover) < 0.08, `${share(cover)} at ${cover}`);
   assert.equal(share(0.14), 0);
   assert.ok(share(0.96) > 0.97);
 });
@@ -139,7 +154,7 @@ test('sea with too little ice for a floe has none, beside sea that has', () => {
   const random = randoms();
   for (let i = 0; i < 4000; i++) {
     // A floe over the line at LEAST_COVER may reach this far beyond it
-    const x = -7200 + random() * (LEAST_COVER * 14400 - 300);
+    const x = -7200 + random() * (LEAST_COVER * 14400 - FLOE_REACH);
     assert.equal(iceAt(pattern, grid, x, (random() - 0.5) * WINDOW).ice, false);
   }
 });
@@ -148,6 +163,7 @@ test('an open crack is 25 units wide', () => {
   const grid = gridOf(evenCover(0.8), POLE);
   const random = randoms(3);
   let cracks = 0;
+  let nearer = 0;
   for (let i = 0; i < 40000; i++) {
     const x = (random() - 0.5) * FLOE_SPAN;
     const z = (random() - 0.5) * FLOE_SPAN;
@@ -160,13 +176,12 @@ test('an open crack is 25 units wide', () => {
       clear = [3, 6, 9, 12].every((d) => !iceAt(pattern, grid, x + dx * d, z + dz * d).ice && !iceAt(pattern, grid, x - dx * d, z - dz * d).ice);
     }
     assert.ok(clear, `${x}, ${z}`);
-    // And no ice is nearer than `inside` says
-    for (let a = 0; a < 8; a++) {
-      const d = -inside - 1.5;
-      assert.equal(iceAt(pattern, grid, x + Math.cos(a) * d, z + Math.sin(a) * d).ice, false, `${x}, ${z}`);
-    }
+    // No ice is nearer than `inside` says, but for a few units where a wide crack meets another
+    const iceWithin = (d) => Array.from({ length: 8 }, (_, a) => iceAt(pattern, grid, x + Math.cos(a) * d, z + Math.sin(a) * d).ice).some(Boolean);
+    if (iceWithin(-inside - 1.5)) nearer++;
+    assert.equal(iceWithin(-inside - 7), false, `${x}, ${z}`);
   }
-  assert.ok(cracks > 300, `${cracks}`);
+  assert.ok(cracks > 300 && nearer < 0.01 * cracks, `${nearer} of ${cracks}`);
 });
 
 test('cracks join up to 0.85', () => {
@@ -226,9 +241,9 @@ test('a floe is whole', () => {
       const wrap = (v) => ((v % FLOE_SPAN) + FLOE_SPAN) % FLOE_SPAN;
       const [c, r] = [wrap(p.x), wrap(p.z)].map((v) => Math.floor((v / FLOE_SPAN) * FLOE_N));
       const texel = r * FLOE_N + c;
-      if (pattern.edge[texel] < 2 * 62) continue; // it may be a crack here
+      if (pattern.edge[texel] < 2 * 34) continue; // it may be a crack here
       // The square of the pattern that the floe's middle is in tells it from its repeats
-      const middleAt = (v, i) => Math.round((Math.floor((v * FLOE_N) / FLOE_SPAN) + 0.5) * (FLOE_SPAN / FLOE_N) / 16 + (pattern.floe[texel * 4 + i] - 128) / 4) * 16;
+      const middleAt = (v, i) => Math.round((Math.floor((v * FLOE_N) / FLOE_SPAN) + 0.5) * (FLOE_SPAN / FLOE_N) / 16 + ((pattern.floe[texel * 4 + i] - 128) * WAY_STEP) / 16) * 16;
       const square = [middleAt(p.x, 0), middleAt(p.z, 1)].map((v) => Math.floor(v / FLOE_SPAN));
       const key = `${floeOf(texel)} ${square}`;
       const { ice } = iceAt(pattern, grid, x, z);
@@ -308,11 +323,17 @@ test('the sea joins up at 180 degrees', () => {
 });
 
 test('the pole lies among floes like any other place', () => {
-  const grid = gridOf(evenCover(0.85), POLE);
-  // A tile over, the pattern is the same one; with this much ice no floe is missing
+  const cover = evenCover(0.7);
+  const [grid, next] = [gridOf(cover, POLE), gridOf(cover, polarTile(18, 17))];
+  let ice = 0;
   for (let x = -600; x <= 600; x += 7) {
-    for (let z = -600; z <= 600; z += 31) assertSame(iceAt(pattern, grid, x, z), iceAt(pattern, grid, x + FLOE_SPAN, z), `${x}, ${z}`);
+    for (let z = -600; z <= 600; z += 31) {
+      const here = iceAt(pattern, grid, x, z);
+      assertSame(here, iceAt(pattern, next, x - FLOE_SPAN, z), `${x}, ${z}`);
+      if (here.ice) ice++;
+    }
   }
+  assert.ok(ice > 1000, `${ice}`);
 });
 
 test('a Mercator window that reaches past the end of the map goes on', () => {
@@ -335,10 +356,18 @@ test('no floes by an ice front', () => {
       const off = Math.hypot(Math.max(-1000 - x, 0, x - 996), z - 300);
       const { ice } = iceAt(pattern, grid, x, z);
       if (off < 500) assert.equal(ice, false, `${off} units off`);
-      else if (off > 1400) far += ice ? 0 : 1;
+      else if (off > 1400 + FLOE_REACH) far += ice ? 0 : 1;
     }
     assert.equal(far, 0, 'and all of it closed further off');
   }
+});
+
+test('sea with ice by a front only has no grid', () => {
+  const cover = northCover((x, z) => (Math.hypot(x, z) < 500 ? 1 : 0));
+  assert.ok(gridOf(cover, POLE));
+  const line = { x: Float32Array.from({ length: 1000 }, (_, i) => i * 4 - 2000), z: new Float32Array(1000) };
+  const lines = [-1000, 0, 1000].map((z) => ({ ...line, z: line.z.map(() => z) }));
+  assert.equal(gridOf(cover, POLE, { fronts: lines }), null);
 });
 
 test('sea without ice costs nothing', () => {
@@ -366,14 +395,25 @@ test('cover is read smoothly by latitude and longitude', () => {
   assert.ok(Math.abs(coverAt(one, next.lat, next.lon) - 1 / 9) < 1e-6);
   assert.equal(coverAt(one, -n.lat, n.lon), 0);
   assert.equal(coverAt(evenCover(1), 10, 0), 0, 'the file ends near 60 degrees');
-  // As the grid has it
-  const cover = northCover((x, z) => 0.5 + 0.5 * Math.sin(x / 5000) * Math.cos(z / 4000));
+  // The grid has it a little up here and down there, but not where the sea is open or all closed
+  const cover = northCover((x, z) => 0.5 + 0.6 * Math.sin(x / 5000) * Math.cos(z / 4000));
   const meta = mercTile(80, 33);
   const grid = gridOf(cover, meta);
-  for (const i of [0, 5000, 30000, grid.n * grid.n - 1]) {
+  const seen = { same: 0, uneven: 0, sum: 0 };
+  for (let i = 0; i < grid.n * grid.n; i += 7) {
     const { lat, lon } = frameOf(meta).toLatLon(grid.x0 + (i % grid.n) * grid.step, grid.z0 + Math.floor(i / grid.n) * grid.step);
-    assert.ok(Math.abs(coverAt(cover, lat, lon) - grid.data[i * 4 + 2]) < 1e-6);
+    const share = coverAt(cover, lat, lon);
+    const off = grid.data[i * 4 + 2] - share;
+    if (share < LEAST_COVER || share > 0.97) {
+      assert.ok(Math.abs(off) < 1e-6);
+      seen.same++;
+    } else {
+      assert.ok(Math.abs(off) < 0.13 && (share > CLOSING || grid.data[i * 4 + 2] < CLOSING + 1e-6));
+      seen.uneven++;
+      seen.sum += off;
+    }
   }
+  assert.ok(seen.same > 100 && Math.abs(seen.sum / seen.uneven) < 0.03, JSON.stringify(seen));
 });
 
 /** As experiments/tile_pack.py's pack_planes. */
@@ -397,6 +437,7 @@ test('a missing, short or HTML file is open sea', async (t) => {
   const bad = {
     missing: async () => { throw new Error('HTTP 404'); },
     short: async () => packed([new Uint8Array(N * N)]),
+    unexplained: () => Promise.reject(undefined),
     html: async () => new TextEncoder().encode('<!doctype html><title>No such page</title>').buffer,
   };
   for (const [name, get] of Object.entries(bad)) {
@@ -442,6 +483,22 @@ function shaderIceAt(grid, round) {
   });
   return (x, z) => gl.seaIceAt([x, z]);
 }
+
+test('the shader finds the middle of a floe as the page does', () => {
+  // A cover that changes from node to node, on a map where the way to a middle bends: a middle that is
+  // two units out is another cover, and so here and there another answer
+  const grid = gridOf(evenCover(0.5), mercTile(82.9, 10));
+  const random = randoms(19);
+  for (let o = 2; o < grid.data.length; o += 4) grid.data[o] = 0.16 + 0.6 * random();
+  const shader = shaderIceAt(grid, (v) => v);
+  for (let i = 0; i < 6000; i++) {
+    const x = (random() - 0.5) * WINDOW;
+    const z = (random() - 0.5) * WINDOW;
+    const page = iceAt(pattern, grid, x, z);
+    const [ice, inside] = shader(x, z);
+    assert.ok(ice === (page.ice ? 1 : 0) && Math.abs(inside - page.inside) < 1e-6, `${x}, ${z}`);
+  }
+});
 
 test("the shader's rule is the page's", () => {
   const cover = northCover((x, z) => 0.72 + 0.28 * Math.sin(x / 3000) * Math.cos(z / 2500));
