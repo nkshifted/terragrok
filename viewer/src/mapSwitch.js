@@ -69,8 +69,9 @@ function nearestBaked(gi, gj, baked) {
   return best;
 }
 
-/** Poleward of this, open water can be opened from the globe or by "Go to", not only land. */
-export const SEA_START_LAT_DEG = 80;
+/** Poleward of these, open water can be opened from the globe or by "Go to", not only land: as far
+ *  from each pole as there is ice on the sea (seaIce.js). */
+export const SEA_START_LAT_DEG = { north: 70, south: 63 };
 
 /**
  * The id of the baked tile to open the explorer on for a place (`&at=` then names the place, which
@@ -86,7 +87,7 @@ export function startTileFor(lat, lon, { mercBaked, polar }) {
     return list.some(([i, j]) => i === t.i && j === t.j) ? t.id : polarTileId(t.kind, POLE_TILE, POLE_TILE);
   }
   if (mercBaked.has(`${t.i},${t.j}`)) return t.id;
-  if (Math.abs(lat) < SEA_START_LAT_DEG || mercBaked.size === 0) return null;
+  if (Math.abs(lat) < SEA_START_LAT_DEG[lat > 0 ? 'north' : 'south'] || mercBaked.size === 0) return null;
   const { gi, gj } = nearestBaked(t.i, t.j, mercBaked);
   return earthTileId(gi, gj);
 }

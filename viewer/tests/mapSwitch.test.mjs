@@ -249,8 +249,16 @@ test('startTileFor: open water from 80 to 83 degrees opens from the nearest bake
   assert.equal(startTileFor(82.5, 179, startManifest), earthTileId(3, 4)); // across the date line
 });
 
+test('startTileFor: the seas with ice on them open, as far from the poles as the ice reaches', () => {
+  // The lowest latitudes with drawn ice in earth_sea_ice.u8z: 70 north, 63.5 south
+  for (const [lat, lon] of [[70, -150], [79, 0], [-72.2, -55], [-63.5, -56]]) {
+    assert.match(startTileFor(lat, lon, startManifest) ?? 'none', /^earth_x/, `${lat} ${lon}`);
+  }
+});
+
 test('startTileFor: open sea elsewhere, or a map the manifest does not list, has no start', () => {
   assert.equal(startTileFor(30, -40, startManifest), null);
-  assert.equal(startTileFor(79, 0, startManifest), null);
+  assert.equal(startTileFor(69, 0, startManifest), null);
+  assert.equal(startTileFor(-62, -130, startManifest), null);
   assert.equal(startTileFor(88, 0, switchManifestOf({ tiles: [[3, 4]] })), null);
 });

@@ -2701,7 +2701,22 @@ let mapSwitchRetryAt = 0;
  *  switch down from a polar map needs a baked home, and the polar maps there are to switch to.
  *  Null until it has loaded; no switch runs before then. */
 let switchManifest = null;
-let switchManifestLoading = false;
+let switchManifestLoading = null; // the promise of it, while it loads
+
+/** switchManifest, loaded if it is not here yet. Rejects if it cannot be; a later call tries again. */
+function loadSwitchManifest() {
+  if (switchManifest) return Promise.resolve(switchManifest);
+  switchManifestLoading ??= fetch(worldsUrl('earth_manifest.json'), { cache: 'no-store' })
+    .then((r) => {
+      if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      return r.json();
+    })
+    .then((m) => (switchManifest = switchManifestOf(m)))
+    .finally(() => {
+      switchManifestLoading = null;
+    });
+  return switchManifestLoading;
+}
 
 /** What the switch follows: the explorer, or in the isometric view the middle of the view. */
 function switchFocus() {
@@ -2713,23 +2728,11 @@ function checkMapSwitch() {
   if (mapSwitchBusy || !world?.meta?.earth || !atlas || performance.now() < mapSwitchRetryAt) return;
   if (!switchManifest) {
     if (switchManifestLoading) return;
-    switchManifestLoading = true;
-    fetch(worldsUrl('earth_manifest.json'), { cache: 'no-store' })
-      .then((r) => {
-        if (!r.ok) throw new Error(`HTTP ${r.status}`);
-        return r.json();
-      })
-      .then((m) => {
-        switchManifest = switchManifestOf(m);
-      })
-      .catch((err) => {
-        // Offline, or a 404 page: try again in a while, not every frame
-        console.warn('[map-switch] no manifest, trying again shortly:', err.message);
-        mapSwitchRetryAt = performance.now() + 5000;
-      })
-      .finally(() => {
-        switchManifestLoading = false;
-      });
+    loadSwitchManifest().catch((err) => {
+      // Offline, or a 404 page: try again in a while, not every frame
+      console.warn('[map-switch] no manifest, trying again shortly:', err.message);
+      mapSwitchRetryAt = performance.now() + 5000;
+    });
     return;
   }
   const f = switchFocus();
@@ -4573,7 +4576,16 @@ async function goToLatLon(lat, lon) {
   const baked = await fetch(worldsUrl(`${tile.id}.json`), { method: 'HEAD', cache: 'no-store' })
     .then((r) => r.ok && (r.headers.get('content-type') || '').includes('json'))
     .catch(() => false);
-  const id = baked ? tile.id : switchManifest && startTileFor(lat, lon, switchManifest);
+  let id = baked ? tile.id : null;
+  if (!id) {
+    // Loaded here if need be: inside a close-up nothing else asks for it
+    const manifest = await loadSwitchManifest().catch(() => null);
+    if (!manifest) {
+      status.textContent = 'The map of Earth could not be loaded. Try again in a moment.';
+      return;
+    }
+    id = startTileFor(lat, lon, manifest);
+  }
   if (!id) {
     status.textContent = 'That is open sea: there is no ground to stand on.';
     return;
