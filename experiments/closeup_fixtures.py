@@ -235,6 +235,8 @@ def write_sources():
     elev_in = (150.0 + 0.15 * xx + 25.0 * np.sin(xx / 9.0) * np.cos(yy / 11.0) - 30.0 * np.exp(-((xx - 62) ** 2 + (yy - 80) ** 2) / 200.0)).astype(np.float32)
     elev_out, mask, level = earth_closeup.real_lakes(elev_in, u, v, units_per_m)
     arriving = earth_closeup.entering_rivers(elev_in, u, v, real_m_per_unit)
+    come, go = earth_closeup.edge_crossings(n, u, v, earth_closeup.RIVER_MIN_CMS, earth_closeup.load_rivers())
+    crossings = {"come": come, "go": go, "dam": earth_closeup.edge_dam(come[:1], go + [(-0.5, 100.0)], n, 64)}
 
     # ImageDraw.polygon itself, on a 96 px canvas: stars, and dense noisy circles like real shores,
     # one of them with its vertices snapped to half pixels
@@ -265,6 +267,7 @@ def write_sources():
         "climateJoin": join,
         "lakeElev": enc(elev_out), "lakeMask": enc(mask.astype(np.uint8)), "lakeLevel": enc(level),
         "arriving": arriving,
+        "crossings": crossings,
         "polygons": [{"pts": enc(p), "mask": enc(m.astype(np.uint8))} for p, m in zip(polys, masks)],
     })
 
@@ -513,7 +516,7 @@ def write_surface():
 
 
 def _multires_at(hydro_n):
-    """stage2_server.solve_hydrology_multires with its 1024 px solve size replaced by `hydro_n`, so a
+    """stage2_server.solve_hydrology_multires with its solve size (HYDRO_N) replaced by `hydro_n`, so a
     small fixture exercises the down-solve-and-delta path. The source is read from the file, not
     imported: importing stage2_server loads torch and Terrain Diffusion."""
     import ast
@@ -525,11 +528,8 @@ def _multires_at(hydro_n):
     text = path.read_text()
     node = next(n for n in ast.parse(text).body if isinstance(n, ast.FunctionDef) and n.name == "solve_hydrology_multires")
     src = ast.get_source_segment(text, node)
-    body_1024 = src.count("1024")
-    src = src.replace("min(out_n, 1024)", f"min(out_n, {hydro_n})").replace("out_n <= 1024", f"out_n <= {hydro_n}")
-    src = src.replace("hydro_n = 1024", f"hydro_n = {hydro_n}")
-    assert src.count("1024") == body_1024 - 3, "solve_hydrology_multires changed: update the patch"
-    ns = {"np": np, "zoom": zoom, "solve_physical_hydrology": ev.solve_physical_hydrology}
+    assert "min(out_n, HYDRO_N)" in src, "solve_hydrology_multires changed: update the patch"
+    ns = {"np": np, "HYDRO_N": hydro_n, "zoom": zoom, "solve_physical_hydrology": ev.solve_physical_hydrology}
     exec(compile("from __future__ import annotations\n" + src, str(path), "exec"), ns)
     return ns["solve_hydrology_multires"]
 
@@ -547,7 +547,8 @@ def write_hydrology():
     The router's own fields (filled surface, receivers, discharge) are recorded from the run through
     a PriorityFloodFlowRouter subclass. Multires runs on the landscapes grown to 256 px (zoom x2,
     order 1, mode 'nearest'; JS grows them the same way) with a 128 px internal solve.
-    Writes hydrology.json (the 128 px runs), hydrology_multires.json and hydrology_starts.json (a valley
+    Writes hydrology.json (the 128 px runs), hydrology_multires.json, hydrology_dam.json (a river that turns
+    back, and the same with the edge dammed) and hydrology_starts.json (a valley
     run and a multires run given real stream starts in place of invented springs)."""
     import contextlib
     import io
@@ -694,12 +695,34 @@ def write_hydrology():
     }
     write_json("hydrology_starts", {"single": single, "multires": multi})
 
+    # A river fed in near the edge it comes in by, with a bar across its way on: it turns back out, unless
+    # the edge is dammed there
+    canyon = canyon_with_a_bar(n)
+    cells = {"free": None, "dammed": [(r, n - 1) for r in range(52, 77)]}
+    runs = {}
+    for name, dam in cells.items():
+        with contextlib.redirect_stdout(io.StringIO()):
+            carved, riv, lak, lakes, rivers = ev.solve_physical_hydrology(
+                canyon, span, max_spring_rivers=0, runoff_map=np.full((n, n), 0.01, np.float32), max_lakes=0,
+                inflows=[(64, 117, 5e6)], lake_seed=(np.zeros((n, n), bool), np.zeros((n, n), np.float32)), starts=[], dam=dam,
+            )
+        print(f"  canyon {name}: ({[(r['source'] + '>' + r['dest'], r['points'][-1][:2]) for r in rivers]})")
+        runs[name] = {"dam": None if dam is None else [list(p) for p in dam], "carved": enc(carved), "riverU8": enc(riv), "rivers": rivers}
+    write_json("hydrology_dam", {"canyon": enc(canyon), "runs": runs})
+
 
 ICE_PLACES = (  # (name, lat, lon, km): the Greenland ice edge, the Antarctic Peninsula, Nares Strait (cover < 1)
     ("greenland", 67.0, -50.0, 45.0),
     ("antarctica", -64.8, -63.5, 45.0),
     ("nares", 79.6, -71.0, 45.0),
 )
+
+
+def canyon_with_a_bar(n):
+    """A canyon from the east edge to the west one, falling west, with a bar 1.8 high across it 24 cells in."""
+    yy, xx = np.mgrid[0:n, 0:n].astype(np.float64)
+    floor = 60.0 + 0.02 * xx + np.where(np.abs(xx - (n - 25)) < 2, 1.8, 0.0)
+    return (floor + 6.0 * np.maximum(np.abs(yy - n // 2) - 3.0, 0.0)).astype(np.float32)
 
 
 @section

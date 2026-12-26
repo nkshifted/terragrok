@@ -223,6 +223,22 @@ test('solvePhysicalHydrology with starts matches Python', () => {
   assert.ok(Math.abs(toPx(springs[0].points[0][1], n, fx.worldSpanM) - sr) < 0.01, 'spring starts at its row');
 });
 
+test('a river fed in before a bar turns back, and goes on through where the edge is dammed, as in Python', () => {
+  const d = loadFixture('hydrology_dam');
+  const flat = { data: new Float32Array(n * n).fill(0.01), ny: n, nx: n };
+  const none = { mask: { data: new Uint8Array(n * n), ny: n, nx: n }, level: { data: new Float32Array(n * n), ny: n, nx: n } };
+  for (const [name, x] of [['free', 300], ['dammed', -300]]) {
+    const run = d.runs[name];
+    const got = solvePhysicalHydrology(grid(d.canyon), fx.worldSpanM, {
+      maxSpringRivers: 0, maxLakes: 0, runoffMap: flat, inflows: [[64, 117, 5e6]], lakeSeed: none, starts: [], dam: run.dam,
+    });
+    assert.deepEqual(got.rivers, run.rivers, name);
+    assert.deepEqual(Array.from(got.carved.data), Array.from(run.carved), name);
+    assert.deepEqual(Array.from(got.riverU8.data), Array.from(run.riverU8), name);
+    assert.equal(got.rivers[0].points.at(-1)[0], x, name);
+  }
+});
+
 test('solveHydrologyMultires with startPoints matches Python', () => {
   const c = sfx.multires;
   const got = solveHydrologyMultires({

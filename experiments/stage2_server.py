@@ -164,6 +164,9 @@ def _apply_biome_surface_refinement(
     return out.astype(np.float32)
 
 
+HYDRO_N = 1024  # the grid the rivers are solved on, at most
+
+
 def solve_hydrology_multires(
     elev: np.ndarray,
     world_span_m: float,
@@ -174,8 +177,12 @@ def solve_hydrology_multires(
     inflow_points: list[dict] | None = None,
     inland: np.ndarray | None = None,
     start_points: list[dict] | None = None,
+    dam: list[tuple[int, int]] | None = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, list, list, int]:
     """
+    `dam`: cells (row, col) of the solve's own grid (HYDRO_N, or `elev`'s if smaller) that no water
+    leaves by; see solve_physical_hydrology.
+
     `start_points`: where real streams begin, as {r, c: 0..1 down and across the tile} (other
     keys ignored), largest first. None invents springs from the terrain; given, even empty, only
     these run (see `starts` in solve_physical_hydrology).
@@ -201,7 +208,7 @@ def solve_hydrology_multires(
     Returns: (carved, riv_u8, lak_u8, lakes_data, rivers_data, lake_grid_size)
     """
     out_n = elev.shape[0]
-    hn = min(out_n, 1024)
+    hn = min(out_n, HYDRO_N)
     cells = []
     for f in inflows or []:
         k = int(np.clip(round(float(f["t"]) * (hn - 1)), 1, hn - 2))
@@ -212,7 +219,7 @@ def solve_hydrology_multires(
     starts = None
     if start_points is not None:
         starts = [(round(float(p["r"]) * (hn - 1)), round(float(p["c"]) * (hn - 1))) for p in start_points]
-    if out_n <= 1024:
+    if out_n <= HYDRO_N:
         carved, riv_u8, lak_u8, lakes_data, rivers_data = solve_physical_hydrology(
             elev=elev,
             world_span_m=world_span_m,
@@ -226,11 +233,12 @@ def solve_hydrology_multires(
             lake_seed=lake_seed,
             inland=inland,
             starts=starts,
+            dam=dam,
         )
         return carved, riv_u8, lak_u8, lakes_data, rivers_data, out_n
 
     # Decoupled 1024 solve -> high-res delta carve (<0.6s upsample!)
-    hydro_n = 1024
+    hydro_n = HYDRO_N
     down = hydro_n / float(out_n)
     elev_1k = zoom(elev, down, order=1).astype(np.float32)
     runoff_1k = zoom(hydro_prof["runoff_map"], down, order=1).astype(np.float32)
@@ -254,6 +262,7 @@ def solve_hydrology_multires(
         ),
         inland=None if inland is None else zoom(np.asarray(inland, dtype=np.uint8), down, order=0) > 0,
         starts=starts,
+        dam=dam,
     )
 
     if len(lakes_data) == 0 and len(rivers_data) == 0:

@@ -251,3 +251,66 @@ def test_small_drawn_reach_arrives_at_q_min(monkeypatch):
     shallow = _net([([(-10, 64), (20, 64)], 2.0, -1)])
     monkeypatch.setattr(ec, "load_rivers", lambda: shallow)
     assert ec.entering_rivers(BOWL2, U2, V2, 10.0, min_cms=qm) == []
+
+
+def test_edge_crossings_in_and_out():
+    net = _net(
+        [
+            ([(-10, 20), (10, 20), (30, 25)], 5.0, 1),  # comes in from the west
+            ([(30, 25), (73, 25)], 5.0, -1),  # goes out to the east: the edge is at 63
+            ([(20, -4), (20, 4)], 0.05, -1),  # too small
+            ([(5, 5), (9, 9)], 5.0, -1),  # never at the edge
+        ]
+    )
+    come, go = ec.edge_crossings(N, U, V, 0.5, net)
+    np.testing.assert_allclose(come, [(0.0, 20.0)], atol=1e-3)
+    np.testing.assert_allclose(go, [(63.0, 25.0)], atol=1e-3)
+
+
+def test_edge_dam_is_near_the_way_in_but_not_nearer_a_way_out(monkeypatch):
+    monkeypatch.setattr(ec, "DAM_PX", 6)
+    assert ec.edge_dam([], [(63.0, 25.0)], N, N) == []
+    assert ec.edge_dam([(0.0, 20.0)], [], N, N) == [(r, 0) for r in range(14, 27)]
+    # A river leaves 4 px below: the cell half way between stays open
+    assert ec.edge_dam([(0.0, 20.0)], [(0.0, 24.0)], N, N) == [(r, 0) for r in range(14, 22)]
+    # On a grid of half the size the cells lie twice as far apart
+    assert ec.edge_dam([(0.0, 20.0)], [], N, 32) == [(r, 0) for r in range(7, 13)]
+
+
+def _canyon() -> np.ndarray:
+    """A canyon 128 px across from the east edge to the west one, falling west, a bar across it 24 px in."""
+    yy, xx = np.mgrid[0:128, 0:128].astype(np.float64)
+    floor = 60.0 + 0.02 * xx + np.where(np.abs(xx - 103) < 2, 1.8, 0.0)
+    return (floor + 6.0 * np.maximum(np.abs(yy - 64) - 3.0, 0.0)).astype(np.float32)
+
+
+def _solve_canyon(dam: list[tuple[int, int]] | None) -> list[dict]:
+    from export_viewer_worlds import solve_physical_hydrology
+
+    n = 128
+    no_lakes = (np.zeros((n, n), bool), np.zeros((n, n), np.float32))
+    return solve_physical_hydrology(
+        _canyon(), 600.0, max_spring_rivers=0, max_lakes=0, runoff_map=np.full((n, n), 0.01, np.float32),
+        inflows=[(64, 117, 5e6)], lake_seed=no_lakes, starts=[], dam=dam,
+    )[4]  # fmt: skip
+
+
+def test_a_river_fed_in_before_a_bar_goes_on_through_the_window():
+    (back,) = _solve_canyon(None)
+    assert back["points"][-1][0] == 300.0  # out of the east edge, where it came in
+    dam = ec.edge_dam([(127.0, 64.0)], [(0.0, 64.0)], 128, 128)
+    (through,) = _solve_canyon(dam)
+    assert through["dest"] == "edge" and through["points"][-1][0] == -300.0
+
+
+def test_the_sea_is_not_dammed():
+    from export_viewer_worlds import solve_physical_hydrology
+
+    n = 128
+    _, xx = np.mgrid[0:n, 0:n]
+    coast = np.where(xx > 119, -4.0, 0.2 * (120 - xx)).astype(np.float32)  # the sea along the east edge
+    rivers = solve_physical_hydrology(
+        coast, 600.0, max_spring_rivers=0, max_lakes=0, runoff_map=np.full((n, n), 0.01, np.float32), inflows=[(64, 90, 5e6)],
+        lake_seed=(np.zeros((n, n), bool), np.zeros((n, n), np.float32)), starts=[], dam=[(r, n - 1) for r in range(n)],
+    )[4]  # fmt: skip
+    assert [r["dest"] for r in rivers] == ["sea"]

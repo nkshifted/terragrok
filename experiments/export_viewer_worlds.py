@@ -148,6 +148,7 @@ def solve_physical_hydrology(
     lake_seed: tuple[np.ndarray, np.ndarray] | None = None,
     inland: np.ndarray | None = None,
     starts: list[tuple[int, int]] | None = None,
+    dam: list[tuple[int, int]] | None = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, list[dict], list[dict]]:
     """
     Solve exact Barnes Priority-Flood lake hierarchy & pit-free D8 drainage tree.
@@ -169,6 +170,9 @@ def solve_physical_hydrology(
     springs from the terrain, as for a generated planet. Given (even empty), nothing is invented:
     each start, in the order given, becomes a "spring" river traced downstream, after arriving
     rivers and lake outlets; a start in a lake, in the sea or on an already traced river is skipped.
+
+    `dam` are (row, col) cells of the grid's edge that no water leaves by: the routing sees them higher
+    than all other ground. The sea is not dammed. The ground itself is not changed.
 
     Returns:
       carved_elev   : float32 (ny, nx) with smooth carved river channels & banks
@@ -207,6 +211,9 @@ def solve_physical_hydrology(
     # Keep true signed depth inside landlocked below-sea-level basins via constant positive shift.
     mg = RasterModelGrid((ny, nx), xy_spacing=cell_m)
     z_in = np.where(is_ocean, 0.0, elev.astype(np.float64))
+    if dam:
+        rows, cols = np.array(dam, dtype=np.int64).T
+        z_in[rows, cols] = np.where(is_ocean[rows, cols], 0.0, z_in.max() + 1.0)
     z_shift = max(0.0, -float(z_in.min())) + 1.0
     mg.add_field("topographic__elevation", (z_in + z_shift).ravel(), at="node")
     inflow_cells: list[tuple[int, int]] = []

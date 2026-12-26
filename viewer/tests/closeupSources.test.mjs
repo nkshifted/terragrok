@@ -2,9 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { gzipSync } from 'node:zlib';
 
-import {
-  enteringRivers, qMinCms, Q0_CMS, realStarts, RIVER_MIN_CMS, riverStarts, STREAM_SNAP_M, streamStarts,
-} from '../src/closeupBake/arriving.js';
+import { edgeCrossings, edgeDam, enteringRivers, Q0_CMS, qMinCms, realStarts, RIVER_MIN_CMS, riverStarts, STREAM_SNAP_M, streamStarts } from '../src/closeupBake/arriving.js';
 import { mercLat } from '../src/closeupBake/detMath.js';
 import { readClimate } from '../src/closeupBake/climate.js';
 import { fillPolygon, realLakes } from '../src/closeupBake/lakes.js';
@@ -131,6 +129,16 @@ test('enteringRivers finds the one river that arrives, as earth_closeup.entering
   assert.ok(Math.abs(a.q - b.q) <= 1e-6 * b.q);
   assert.equal(a.cms, 25);
   assert.equal(b.cms, 25);
+});
+
+test('edgeCrossings and edgeDam match Python: where rivers cross the edge, and what is closed about them', () => {
+  const { come, go } = edgeCrossings(n, fx.u, fx.v, sources.rivers, RIVER_MIN_CMS);
+  assert.equal(come.length, 2);
+  assert.deepEqual({ come, go }, { come: fx.crossings.come, go: fx.crossings.go });
+  const dam = edgeDam(come.slice(0, 1), [...go, [-0.5, 100]], n, 64);
+  assert.deepEqual(dam, fx.crossings.dam);
+  assert.ok(dam.length > 50 && dam.length < 252);
+  assert.deepEqual(edgeDam([], [[0, 5]], n, 64), []);
 });
 
 test('enteringRivers stops at a reach that is not loaded', () => {

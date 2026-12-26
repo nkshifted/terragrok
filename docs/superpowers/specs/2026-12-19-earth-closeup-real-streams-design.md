@@ -155,3 +155,11 @@ The user picked 1.
 - Q0, the snap radius, the cache file name, and whether starts carry their real discharge into
   the carve's widths (the solver's own accumulation sets widths today).
 - The order of work and the tests.
+
+## Later: rivers that turned back (terragrok-4tv, 2026-12-25)
+
+A river is fed in 48 px inside the window. Where its way on has to rise over a bar higher than the ground
+back to the edge, all its water ran out again by the edge it came in by: the Colorado at the Grand Canyon,
+the Snake at Hells Canyon. So the solver's edge is closed (`edge_dam`, DAM_PX = 192 px either way) where a
+river of either set comes in, but not where one that goes out is as near or nearer. The routing alone sees
+the dam; the ground is not changed, and the sea is never dammed.

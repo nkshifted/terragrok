@@ -1,4 +1,4 @@
-// earth_closeup.entering_rivers, stream_starts, river_starts and real_starts: the real rivers and
+// earth_closeup.entering_rivers, edge_dam, stream_starts, river_starts and real_starts: the real rivers and
 // streams that flow into a close-up's window from outside, as the points the solver feeds their
 // discharge in at, and where the real streams and drawn rivers begin inside it. No three.js or DOM here: this runs under node for the tests.
 
@@ -13,6 +13,7 @@ export const Q0_CMS = 0.5;
 export const STREAM_SNAP_M = 250; // a stream's start is moved to the lowest ground this near
 const ENTRY_DEPTH_PX = 48; // how far inside the window an arriving river is fed in
 const ENTRY_SNAP_PX = 28; // the river lines are about 500 m coarse: look this far for the valley floor
+export const DAM_PX = 192; // the window's edge is closed this far around where a river comes in (edgeDam)
 const SECONDS_PER_YEAR = 3.156e7;
 const MAX_STEPS = 400;
 
@@ -47,6 +48,9 @@ function snapLow(elev, x, y, reach) {
   return [rr, cc];
 }
 
+/** earth_closeup._depth: how many pixels inside an n-pixel window each vertex is; negative outside. */
+const depthsIn = (n, x, y) => Float64Array.from(x, (xi, k) => Math.min(xi, n - 1 - xi, y[k], n - 1 - y[k]));
+
 /** The window's bounds, and reach r's vertices as window pixels (x along u, y along v). */
 function windowOf(u, v, net) {
   const [west, north] = mercToLonLat(u[0], v[0]);
@@ -79,7 +83,7 @@ export function enteringRivers(elev, u, v, realMPerUnit, rivers, minCms = RIVER_
   const n = elev.ny;
   const { bounds, px } = windowOf(u, v, rivers);
   const min32 = Math.fround(minCms);
-  const depths = ({ x, y }) => Float64Array.from(x, (xi, k) => Math.min(xi, n - 1 - xi, y[k], n - 1 - y[k])); // negative outside
+  const depths = ({ x, y }) => depthsIn(n, x, y);
 
   const found = new Map(); // by reach, in the order found
   const keep = (reach, x, y) => { if (!found.has(reach)) found.set(reach, { x, y, cms: rivers.q[reach] }); };
@@ -119,6 +123,65 @@ export function enteringRivers(elev, u, v, realMPerUnit, rivers, minCms = RIVER_
       q: (f.cms * SECONDS_PER_YEAR) / realMPerUnit ** 2,
       cms: f.cms,
     });
+  }
+  return out;
+}
+
+/**
+ * earth_closeup.edge_crossings: where the rivers that carry `minCms` cross the window's edge, coming in
+ * and going out, as window pixels. Each pair of neighbouring vertices of which one is inside (depth >= 0)
+ * and the other outside is a crossing. With a the inside one, the point is a + (b - a) * t, t the least of
+ * sa / (sa - sb) over the edges that b is beyond, where s is the distance inside that edge.
+ * @param {number} n the window's pixels across
+ * @param {ArrayLike<number>} u Mercator column positions of the window
+ * @param {ArrayLike<number>} v Mercator row positions
+ * @param {object} rivers the merged rivers (or streams) of pieces.js loadPieces
+ * @param {number} minCms
+ * @returns {{come: Array<[number, number]>, go: Array<[number, number]>}} (x, y) points
+ */
+export function edgeCrossings(n, u, v, rivers, minCms) {
+  const { bounds, px } = windowOf(u, v, rivers);
+  const min32 = Math.fround(minCms);
+  const come = [], go = [];
+  for (const r of hits(rivers.bbox, bounds)) {
+    if (rivers.q[r] < min32) continue;
+    const { x, y } = px(r);
+    const d = depthsIn(n, x, y);
+    for (let i = 0; i + 1 < d.length; i++) {
+      if (d[i] >= 0 === d[i + 1] >= 0) continue;
+      const enters = d[i + 1] >= 0;
+      const [a, b] = enters ? [i + 1, i] : [i, i + 1];
+      const sides = [[x[a], x[b]], [n - 1 - x[a], n - 1 - x[b]], [y[a], y[b]], [n - 1 - y[a], n - 1 - y[b]]];
+      let t = Infinity;
+      for (const [sa, sb] of sides) if (sb < 0) t = Math.min(t, sa / (sa - sb));
+      (enters ? come : go).push([x[a] + (x[b] - x[a]) * t, y[a] + (y[b] - y[a]) * t]);
+    }
+  }
+  return { come, go };
+}
+
+/**
+ * earth_closeup.edge_dam: the cells [row, col] of the solver's hydroN grid's border that the water may
+ * not leave by: those within DAM_PX of where a river comes in, but not where one that goes out is as near
+ * or nearer. Without it a river fed in near the edge runs straight back out where its way on has to rise a
+ * little (the Colorado did, and left the Grand Canyon dry).
+ * @param {Array<[number, number]>} come
+ * @param {Array<[number, number]>} go
+ * @param {number} n the window's pixels across
+ * @param {number} hydroN
+ * @returns {Array<[number, number]>}
+ */
+export function edgeDam(come, go, n, hydroN) {
+  const step = (n - 1) / (hydroN - 1);
+  const nearest = (points, x, y) => points.reduce((best, [px, py]) => Math.min(best, (x - px) * (x - px) + (y - py) * (y - py)), Infinity);
+  const out = [];
+  for (let row = 0; row < hydroN; row++) {
+    const across = row === 0 || row === hydroN - 1 ? 1 : hydroN - 1; // the whole row, or its two ends
+    for (let col = 0; col < hydroN; col += across) {
+      const x = col * step, y = row * step;
+      const d = nearest(come, x, y);
+      if (d <= DAM_PX * DAM_PX && d < nearest(go, x, y)) out.push([row, col]);
+    }
   }
   return out;
 }
