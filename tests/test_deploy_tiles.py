@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import gzip
 import json
+import shlex
 import sys
 from pathlib import Path
 
@@ -555,3 +557,74 @@ def test_regions_goes_alone(tmp_path, monkeypatch):
     for more in (["--closeup-pieces", "x"], ["--only", "depth/"], ["--remove", "copernicus/"]):
         with pytest.raises(SystemExit):
             _run_regions(monkeypatch, folder, *more, "--dry-run")
+
+
+def _sea_ice(tmp_path, ice=None):
+    folder = tmp_path / "sea_ice"
+    folder.mkdir()
+    _touch(folder, ["earth_overview.jpg", "earth_overview_n.jpg", "earth_overview_s.jpg", "notes.txt"])
+    (folder / "earth_sea_ice.u8z").write_bytes(gzip.compress(bytes(448 * 448 * 2)) if ice is None else ice)
+    return folder
+
+
+def _run_sea_ice(monkeypatch, folder, *more, run=None):
+    """main() with --sea-ice; as _run_regions."""
+    import deploy_tiles
+
+    def boom(*a, **k):
+        raise AssertionError("aws or tofu was called")
+
+    monkeypatch.setattr(deploy_tiles.subprocess, "run", run or boom)
+    monkeypatch.setattr(sys, "argv", ["deploy_tiles.py", "--sea-ice", str(folder), *more])
+    deploy_tiles.main()
+
+
+SEA_ICE_FILES = {
+    "earth_sea_ice.u8z": "application/octet-stream",
+    "earth_overview.jpg": "image/jpeg",
+    "earth_overview_n.jpg": "image/jpeg",
+    "earth_overview_s.jpg": "image/jpeg",
+}
+
+
+def test_sea_ice_sends_four_files_and_nothing_else(tmp_path, monkeypatch, capsys):
+    folder = _sea_ice(tmp_path)
+    _run_sea_ice(monkeypatch, folder, "--dry-run")
+    lines = capsys.readouterr().out.splitlines()
+    commands = [shlex.split(line) for line in lines if line.startswith("aws ")]
+    assert [c[3:5] for c in commands] == [[str(folder / n), f"s3://<bucket>/{n}"] for n in SEA_ICE_FILES]
+    assert [c[c.index("--content-type") + 1] for c in commands] == list(SEA_ICE_FILES.values())
+    assert all(c[:3] == ["aws", "s3", "cp"] and c[c.index("--cache-control") + 1] == "public, max-age=3600" for c in commands)
+    assert lines[-1].endswith("purge the zone cache (purge_everything)")
+
+
+def test_sea_ice_is_uploaded_and_then_the_cache_is_purged(tmp_path, monkeypatch, capsys):
+    import deploy_tiles
+
+    done = []
+    monkeypatch.setattr(deploy_tiles, "tofu_output", lambda name: f"secret-{name}")
+    monkeypatch.setattr(deploy_tiles, "purge_cache", lambda zone, token: done.append(["purge", zone, token]))
+    _run_sea_ice(monkeypatch, _sea_ice(tmp_path), run=lambda command, env, check: done.append(command))
+    assert len(done) == 5 and done[-1] == ["purge", "secret-zone_id", "secret-deploy_token"]
+    assert not any(name in capsys.readouterr().out for name in ("secret-r2", "secret-zone", "secret-deploy"))
+
+
+@pytest.mark.parametrize("ice", [b"<!doctype html>", gzip.compress(bytes(448 * 448)), gzip.compress(bytes(448 * 448 * 2))[:-9], b""])
+def test_a_bad_ice_file_is_refused(tmp_path, monkeypatch, ice):
+    with pytest.raises(SystemExit, match="earth_sea_ice.u8z"):
+        _run_sea_ice(monkeypatch, _sea_ice(tmp_path, ice))
+
+
+@pytest.mark.parametrize("name", list(SEA_ICE_FILES))
+def test_sea_ice_refuses_a_folder_that_lacks_a_file(tmp_path, monkeypatch, name):
+    folder = _sea_ice(tmp_path)
+    (folder / name).unlink()
+    with pytest.raises(SystemExit, match=name):
+        _run_sea_ice(monkeypatch, folder)
+
+
+def test_sea_ice_goes_alone(tmp_path, monkeypatch):
+    folder = _sea_ice(tmp_path)
+    for more in (["--regions", "x"], ["--closeup-pieces", "x"], ["--only", "depth/"], ["--remove", "copernicus/"]):
+        with pytest.raises(SystemExit):
+            _run_sea_ice(monkeypatch, folder, *more, "--dry-run")

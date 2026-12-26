@@ -25,6 +25,11 @@ nothing else is sent), then the entries, then each set's index.json, then index7
 --regions DIR sends the natural regions (out/regions, made by experiments/earth_regions.py) under regions/:
 the tiles' files, then index.json, then the cache is purged. It refuses a folder whose index is not whole.
 
+--sea-ice DIR sends the sea ice (out/sea_ice, made by experiments/earth_sea_ice.py) to the bucket's root:
+earth_sea_ice.u8z and the three overviews painted with it, and nothing else, then the cache is purged.
+It refuses a folder that lacks one of the four, or an ice file of the wrong size. A later tile deploy
+sends the overviews of --worlds, so those must be the painted ones by then.
+
 --remove PREFIX (repeatable, with --closeup-pieces) deletes closeup_pieces/<PREFIX> from the bucket
 (aws s3 rm --recursive for a folder prefix ending in /, aws s3 rm for a single file such as dry.binz),
 then purges the cache. It refuses, before any aws call, an empty prefix, index7.json, depth/, ice/, a
@@ -35,6 +40,7 @@ redacted. --dry-run prints them and calls nothing.
 from __future__ import annotations
 
 import argparse
+import gzip
 import json
 import os
 import shlex
@@ -43,6 +49,7 @@ import sys
 import tempfile
 import urllib.error
 import urllib.request
+import zlib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -394,6 +401,53 @@ def deploy_regions(folder: Path, dry_run: bool) -> None:
     print(f"uploaded the regions to {bucket}/{REGIONS_PREFIX} and purged the cache")
 
 
+SEA_ICE_FILE = "earth_sea_ice.u8z"
+SEA_ICE_BYTES = 448 * 448 * 2  # unpacked: experiments/earth_sea_ice.py's two planes
+
+
+def check_sea_ice(folder: Path) -> list[Path]:
+    """The four files to send. SystemExit, before any aws call, unless all are there and the ice file
+    is whole: the explorer would show open sea for a bad one."""
+    files = [folder / name for name in (SEA_ICE_FILE, "earth_overview.jpg", *POLAR_OVERVIEWS)]
+    missing = [p.name for p in files if not p.is_file()]
+    if missing:
+        raise SystemExit(f"{folder} lacks {', '.join(missing)}: make them with experiments/earth_sea_ice.py")
+    try:
+        size = len(gzip.decompress(files[0].read_bytes()))
+    except (OSError, EOFError, zlib.error) as error:
+        raise SystemExit(f"{files[0]} does not unpack: {error}") from error
+    if size != SEA_ICE_BYTES:
+        raise SystemExit(f"{files[0]} unpacks to {size} bytes, not 448 x 448 x 2")
+    return files
+
+
+def sea_ice_commands(bucket: str, endpoint: str, files: list[Path]) -> list[list[str]]:
+    """The aws calls. By cp: sync can pass over a changed file of the same size."""
+    common = ["--endpoint-url", endpoint, "--only-show-errors"]
+    return [
+        ["aws", "s3", "cp", str(path), f"s3://{bucket}/{path.name}", *common,
+         "--cache-control", CACHE, "--content-type", "image/jpeg" if path.suffix == ".jpg" else "application/octet-stream"]
+        for path in files
+    ]  # fmt: skip
+
+
+def deploy_sea_ice(folder: Path, dry_run: bool) -> None:
+    files = check_sea_ice(folder)
+    print(f"sea ice: {len(files)} files, {sum(p.stat().st_size for p in files)} bytes")
+    if dry_run:
+        for command in sea_ice_commands("<bucket>", "<r2_endpoint>", files):
+            print(shlex.join(command))
+        print("then: purge the zone cache (purge_everything)")
+        return
+    bucket = tofu_output("bucket_name")
+    endpoint = tofu_output("r2_endpoint")
+    env = child_env(os.environ, tofu_output("r2_access_key_id"), tofu_output("r2_secret_access_key"))
+    for command in sea_ice_commands(bucket, endpoint, files):
+        subprocess.run(command, env=env, check=True)
+    purge_cache(tofu_output("zone_id"), tofu_output("deploy_token"))
+    print(f"uploaded the sea ice to {bucket} and purged the cache")
+
+
 def child_env(base: dict[str, str], access_key_id: str, secret_access_key: str) -> dict[str, str]:
     """The upload's environment: R2 keys set, stray AWS settings that could break R2 auth dropped."""
     env = {k: v for k, v in base.items() if k not in ("AWS_PROFILE", "AWS_SESSION_TOKEN", "AWS_DEFAULT_PROFILE")}
@@ -438,7 +492,13 @@ def main() -> None:
     parser.add_argument("--only", action="append", metavar="PREFIX", help="with --closeup-pieces: upload only the files under this prefix (ground90/, depth/, ground30/, index7.json); repeatable")
     parser.add_argument("--remove", action="append", metavar="PREFIX", help="with --closeup-pieces: delete closeup_pieces/PREFIX from the bucket (a folder ending in /, or one file), then purge the cache; repeatable")
     parser.add_argument("--regions", type=Path, metavar="DIR", help="upload this folder (out/regions) under regions/ instead of the tiles, then purge the cache")
+    parser.add_argument("--sea-ice", type=Path, metavar="DIR", help="upload the sea ice file and the painted overviews of this folder (out/sea_ice), then purge the cache")
     args = parser.parse_args()
+    if args.sea_ice and (args.regions or args.closeup_pieces or args.only or args.remove):
+        parser.error("--sea-ice goes alone")
+    if args.sea_ice:
+        deploy_sea_ice(args.sea_ice, args.dry_run)
+        return
     if args.regions and (args.closeup_pieces or args.only or args.remove):
         parser.error("--regions goes alone")
     if args.regions:

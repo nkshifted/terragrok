@@ -129,3 +129,76 @@ def test_known_places():
     assert cover(-50, -72) > 0.6
     assert cover(-3, -70) > 0.15  # Dronning Maud Land's coast
     assert ICE_FILE.stat().st_size < 100_000
+
+
+def flat_cover(value: float) -> np.ndarray:
+    """A file's two planes with one cover everywhere."""
+    return np.full((si.GRID_N, si.GRID_N, 2), round(value * 255), dtype=np.uint8)
+
+
+SEA_BLUE = (34, 84, 138)
+
+
+def test_land_is_not_painted():
+    rgb = np.full((4, 6, 3), SEA_BLUE, dtype=np.uint8)
+    lon, lat = np.linspace(-3.0, 3.0, 6)[None, :], np.full((4, 1), 86.0)
+    sea = np.zeros((4, 6), dtype=bool)
+    sea[:, 3:] = True
+    out = si.paint_overview(rgb, lon, lat, flat_cover(1.0), sea)
+    assert out.dtype == np.uint8 and np.array_equal(out[~sea], rgb[~sea])
+    assert (out[sea] == si.ICE_RGB).all()
+
+
+def test_the_edge_at_015_is_where_the_pages_is():
+    page = (Path(__file__).resolve().parents[1] / "viewer" / "src" / "seaIce.js").read_text()
+    assert f"LEAST_COVER = {si.ICE_FROM};" in page
+    rgb = np.full((1, 1, 3), SEA_BLUE, dtype=np.uint8)
+    painted = lambda cover: si.paint_overview(rgb, np.array([[0.0]]), np.array([[80.0]]), flat_cover(cover), np.array([[True]]))[0, 0].astype(int)
+    assert np.array_equal(painted(0.145), SEA_BLUE)
+    # soft: a little over the edge is a little ice, and more cover is more
+    reds = [painted(c)[0] for c in (0.165, 0.25, 0.5, 0.9)]
+    assert 0 < reds[0] - SEA_BLUE[0] < 10 and reds == sorted(reds)
+    assert reds[-1] - SEA_BLUE[0] > 0.85 * (si.ICE_RGB[0] - SEA_BLUE[0])
+
+
+def write_overviews(folder: Path) -> Path:
+    from PIL import Image
+
+    folder.mkdir()
+    for name in si.OVERVIEWS:
+        Image.new("RGB", (16, 16), SEA_BLUE).save(folder / name, quality=86)
+    return folder
+
+
+def all_sea(lon, lat, footprint):
+    return np.ones(lon.shape, dtype=bool)
+
+
+def test_overviews_are_painted_and_marked(tmp_path):
+    from PIL import Image
+
+    worlds = write_overviews(tmp_path / "in")
+    si.paint_overviews(worlds, worlds, tmp_path / "out", flat_cover(1.0), sea_at=all_sea)
+    for name in si.OVERVIEWS:
+        with Image.open(tmp_path / "out" / name) as im:
+            assert im.size == (16, 16) and im.info["comment"] == si.PAINTED
+    # the middle of the north cap is the pole
+    with Image.open(tmp_path / "out" / "earth_overview_n.jpg") as im:
+        assert np.abs(np.subtract(im.getpixel((8, 8)), si.ICE_RGB)).max() <= 3
+
+
+def test_a_painted_picture_is_refused(tmp_path):
+    worlds = write_overviews(tmp_path / "in")
+    si.paint_overviews(worlds, worlds, tmp_path / "once", flat_cover(1.0), sea_at=all_sea)
+    with pytest.raises(SystemExit, match="already painted"):
+        si.paint_overviews(worlds, tmp_path / "once", tmp_path / "twice", flat_cover(1.0), sea_at=all_sea)
+    assert not (tmp_path / "twice").exists()
+    with pytest.raises(SystemExit, match="original"):
+        si.paint_overviews(worlds, worlds, worlds, flat_cover(1.0), sea_at=all_sea)
+
+
+def test_a_lacking_picture_is_named(tmp_path):
+    worlds = write_overviews(tmp_path / "in")
+    (worlds / "earth_overview_s.jpg").unlink()
+    with pytest.raises(SystemExit, match="earth_overview_s.jpg"):
+        si.paint_overviews(worlds, worlds, tmp_path / "out", flat_cover(1.0), sea_at=all_sea)
