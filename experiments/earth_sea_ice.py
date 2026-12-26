@@ -29,15 +29,15 @@ from tile_pack import pack_planes  # noqa: E402
 MONTHS_DIR = OUT_DIR / "earth_cache" / "seaice"
 FILE_NAME = "earth_sea_ice.u8z"
 YEARS = range(2017, 2027)
-# By pole: the record's file prefix, its month of least ice, and its grid's projection
-HEMISPHERES = {"n": ("sic_psn25", 9, 3411), "s": ("sic_pss25", 2, 3412)}
+# By pole: the record's file prefix, its month of least ice, its grid's projection, and the fewest
+# record cells a patch of ice may have (fewer is a misread coast). North, the Gulf of Ob's false ice
+# is 32 cells and the next patch is the pack; south, the coasts' own ice lies in small patches.
+HEMISPHERES = {"n": ("sic_psn25", 9, 3411, 33), "s": ("sic_pss25", 2, 3412, 4)}
 
 GRID_N = 448
 CELL_UNITS = 1200.0
 MIDDLE = GRID_N // 2  # the pole's row and column
 ICE_FROM = 0.15  # less cover than this is open sea
-# A patch of fewer record cells is a misread coast: the Gulf of Ob's is 32 (the next is the pack)
-LEAST_CELLS = 33
 RIM_CELLS = 2  # how far a cubic read reaches
 SEA_TYPES = (50, 100)  # surface_type_mask: ocean, and the hole the satellites leave at the pole
 NO_DATA = 255
@@ -45,7 +45,7 @@ NO_DATA = 255
 
 def month_files(months: Path, pole: str) -> list[Path]:
     """The ten years' files of one hemisphere; exits naming the months that are not there."""
-    prefix, month, _ = HEMISPHERES[pole]
+    prefix, month, _, _ = HEMISPHERES[pole]
     files, lacking = [], []
     for year in YEARS:
         found = sorted(months.glob(f"{prefix}_{year}{month:02d}_*.nc"))
@@ -129,15 +129,16 @@ def cover_at(grids: np.ndarray, lon, lat) -> np.ndarray:
     return out
 
 
-def hemisphere(files: list[Path], pole: str, least_cells: int = LEAST_CELLS) -> np.ndarray:
+def hemisphere(files: list[Path], pole: str) -> np.ndarray:
     """One hemisphere's (GRID_N, GRID_N) cover from its months."""
     import h5py
 
+    _, _, epsg, least_cells = HEMISPHERES[pole]
     cover, sea = mean_cover(files)
     cover = carry_under_land(drop_strays(cover, sea, least_cells), sea)
     with h5py.File(files[0], "r") as h:
         x, y = h["x"][:], h["y"][:]
-    return to_polar_grid(cover, x, y, HEMISPHERES[pole][2], pole)
+    return to_polar_grid(cover, x, y, epsg, pole)
 
 
 def main() -> None:

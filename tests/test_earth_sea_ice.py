@@ -94,10 +94,17 @@ def test_longitude_is_kept(pole, lon, lat):
     assert r.mean() == pytest.approx(wz / si.CELL_UNITS + 224, abs=1.0)
 
 
-def test_cover_at_reads_each_hemisphere_and_nothing_off_the_grid():
+@pytest.mark.parametrize(("pole", "plane", "lon", "lat"), [("n", 0, 30.0, 80.0), ("s", 1, 60.0, -72.0)])
+def test_cover_at_reads_the_place_and_no_other(pole, plane, lon, lat):
     grids = np.zeros((si.GRID_N, si.GRID_N, 2), dtype=np.uint8)
-    grids[..., 0] = 255
-    assert si.cover_at(grids, [0.0, 0.0, 0.0], [85.0, -85.0, 30.0]).tolist() == pytest.approx([1.0, 0.0, 0.0])
+    x, z = earth_polar.lonlat_to_xz(pole, lon, lat)
+    r, c = round(z / si.CELL_UNITS) + 224, round(x / si.CELL_UNITS) + 224
+    grids[r - 3 : r + 4, c - 3 : c + 4, plane] = 255
+    assert abs(r - c) > 7  # or the block would cover its own mirror image
+    assert float(si.cover_at(grids, lon, lat)) == pytest.approx(1.0)
+    assert float(si.cover_at(grids, lon, -lat)) == 0.0
+    assert float(si.cover_at(grids, -lon, lat)) == 0.0
+    assert float(si.cover_at(grids, lon, lat / 3)) == 0.0  # off the grid
 
 
 def test_the_months_it_lacks_are_named(tmp_path):
@@ -120,4 +127,5 @@ def test_known_places():
     for lon, lat in ((-65, 72), (40, 75), (73, 72), (82, 72), (0, -60)):
         assert cover(lon, lat) == 0, (lon, lat)
     assert cover(-50, -72) > 0.6
+    assert cover(-3, -70) > 0.15  # Dronning Maud Land's coast
     assert ICE_FILE.stat().st_size < 100_000
