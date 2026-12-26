@@ -9,7 +9,7 @@
  "biome": "Temperate Highlands",
  "worldSpan": 4800.0,
  "minElev": -3.19,
- "maxElev": 225.92,
+ "maxElev": 225.89,
  "seaLevel": 0.0,
  "hasClimate": true,
  "climateVersion": 2,
@@ -26,7 +26,7 @@
   0.0,
   1800.0
  ],
- "riverCount": 59,
+ "riverCount": 60,
  "lakeCount": 21,
  "closeup": {
   "name": "Mt. Ranier",
@@ -51,11 +51,11 @@
    0.6961
   ],
   "river": [
-   0.1085,
-   0.1739
+   0.1114,
+   0.1754
   ],
   "coast": [
-   0.0156,
+   0.0161,
    0.062
   ]
  }

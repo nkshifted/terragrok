@@ -9,7 +9,7 @@
  "biome": "Temperate Highlands",
  "worldSpan": 4800.0,
  "minElev": 15.2,
- "maxElev": 421.02,
+ "maxElev": 421.1,
  "seaLevel": 0.0,
  "hasClimate": true,
  "climateVersion": 2,
@@ -26,7 +26,7 @@
   0.0,
   1800.0
  ],
- "riverCount": 39,
+ "riverCount": 41,
  "lakeCount": 8,
  "closeup": {
   "name": "Lake Como",
@@ -51,8 +51,8 @@
    0.4494
   ],
   "river": [
-   0.7689,
-   0.5051
+   0.7699,
+   0.5061
   ],
   "coast": [
    0.5716,
