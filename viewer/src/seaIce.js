@@ -13,8 +13,9 @@
  *
  * @typedef {{n: number, north: Uint8Array, south: Uint8Array}} Cover  255 = all ice
  * @typedef {{n: number, edge: Uint8Array, floe: Uint8Array}} FloePattern
- * @typedef {{n: number, x0: number, z0: number, step: number, data: Float32Array}} IceGrid
- *        node (r, c) is at x0 + c * step, z0 + r * step in world units
+ * @typedef {{n: number, x0: number, z0: number, step: number, data: Float32Array, squareX: number, squareZ: number}} IceGrid
+ *        node (r, c) is at x0 + c * step, z0 + r * step in world units; squareX and squareZ are the
+ *        whole squares of the pattern that its places are less by
  */
 import { frameOf, polarLonLatToXZ } from './earthFrame.js';
 import { EARTH_GRID, EARTH_WORLD_SPAN, lonLatToMerc } from './earthGrid.js';
@@ -512,7 +513,7 @@ export function createIceGrid({ cover, meta, centerX, centerZ, span, n, fronts =
   const step = FLOE_SPAN / Math.floor((FLOE_SPAN * (n - 2)) / (span + 2 * GRID_MARGIN));
   const first = (middle) => Math.floor((middle - span / 2 - GRID_MARGIN) / step) * step;
   const [x0, z0] = [first(centerX), first(centerZ)];
-  const grid = { n, x0, z0, step, data: new Float32Array(n * n * 4) };
+  const grid = { n, x0, z0, step, data: new Float32Array(n * n * 4), squareX: 0, squareZ: 0 };
   const { data } = grid;
 
   const polar = frame.kind === 'n';
@@ -527,7 +528,9 @@ export function createIceGrid({ cover, meta, centerX, centerZ, span, n, fronts =
   const northZ = (r, c) => (polar ? z0 + r * step - home.z : merc.dirZ[c] * merc.out[r]);
   const lessX = pole === 'n' ? squares(northX(middle, middle)) : 0;
   const lessZ = pole === 'n' ? squares(northZ(middle, middle)) : 0;
-  const number = pole === 'n' ? numberIn(lessX / FLOE_SPAN, lessZ / FLOE_SPAN) : numberIn(earth.gi, earth.gj);
+  grid.squareX = pole === 'n' ? lessX / FLOE_SPAN : earth.gi;
+  grid.squareZ = pole === 'n' ? lessZ / FLOE_SPAN : earth.gj;
+  const number = numberIn(grid.squareX, grid.squareZ);
   for (let r = 0, o = 0; r < n; r++) {
     for (let c = 0; c < n; c++, o += 4) {
       const x = northX(r, c);

@@ -3,6 +3,9 @@ import { RIVER_CHANNEL } from './surf.js';
 import { ICE_GLSL } from './iceShading.js';
 import { LOOK_GLSL, lookPaletteData, PALETTE_CODES } from './landLooks.js';
 import { SNOW_GLSL } from './snowLine.js';
+import { SEA_ICE_GLSL } from './seaIce.js';
+import { SEA_ICE_LOOK_GLSL } from './seaIceScenery.js';
+import { SEA_DEPTH } from './vehiclePhysics.js';
 
 let blankRock = null;
 /** A 1×1 rock map of plain sediment, for worlds that have no rock raster. */
@@ -952,12 +955,15 @@ float swell(vec2 p, float t) {
 /**
  * Animated Ocean Water Plane with exact Float32 depth-based turquoise shallows,
  * moving wave ripples, Fresnel sky reflection, and shoreline foam.
+ * @param {object | null} [seaIce]  the uniforms of createSeaIceScenery, for a sea that can have ice
  */
-export function createWaterMaterial(heightFloatTex, maskTex, worldSpan, gridSize = 1024) {
+export function createWaterMaterial(heightFloatTex, maskTex, worldSpan, gridSize = 1024, seaIce = null) {
   return new THREE.ShaderMaterial({
     transparent: true,
     depthWrite: false,
+    defines: seaIce ? { SEA_ICE: 1 } : {},
     uniforms: {
+      ...seaIce,
       uHeightTex: { value: heightFloatTex },
       uMasks: { value: maskTex },
       // Where waves break (surf.js), over the same square
@@ -1010,6 +1016,11 @@ export function createWaterMaterial(heightFloatTex, maskTex, worldSpan, gridSize
 #ifdef ICE_FRONT
       uniform sampler2D uEdge;
       uniform int uHasEdge;
+#endif
+#ifdef SEA_ICE
+      uniform int uHasSeaIce;
+${SEA_ICE_GLSL}
+${SEA_ICE_LOOK_GLSL}
 #endif
 
       varying vec3 vWorldPos;
@@ -1077,6 +1088,9 @@ export function createWaterMaterial(heightFloatTex, maskTex, worldSpan, gridSize
       }
 
       void main() {
+#ifdef SEA_ICE
+        float icePx = max(length(dFdx(vWorldPos.xz)), length(dFdy(vWorldPos.xz)));
+#endif
         vec2 uv = (vWorldPos.xz - uTexOrigin) / uWorldSpan + 0.5;
         uv.y = 1.0 - uv.y;
         bool inMap = (uv.x >= 0.0 && uv.x <= 1.0 && uv.y >= 0.0 && uv.y <= 1.0);
@@ -1145,6 +1159,32 @@ export function createWaterMaterial(heightFloatTex, maskTex, worldSpan, gridSize
         float foam = smoothstep(0.42, 0.72, shoreMask + foamRipple * shoreMask * 0.5);
         baseCol = mix(baseCol, vec3(0.92, 0.97, 1.0), foam * 0.85);
 
+#ifdef SEA_ICE
+        // Sea ice. In the window its sheet (seaIceScenery.js) hides this. What is left to the water is
+        // the ice past the window, the mix of ice and water far off, the foot of a floe's side, and
+        // the pale rim under water. Where the cover is 0 nothing is looked up.
+        float iceHere = 0.0;
+        vec3 iceColor = vec3(0.0);
+        if (uHasSeaIce == 1 && (!inMap || terrainH < ${SEA_DEPTH.toFixed(6)})) {
+          vec3 grid = iceGridAt(vWorldPos.xz);
+          if (grid.z > 0.0) {
+            float farIce = iceFar(icePx);
+            vec3 ice = vec3(0.0, -1000.0, 0.0);
+            if (farIce < 1.0) ice = seaIceAt(vWorldPos.xz);
+            iceHere = ice.z > 0.5 ? 1.0 : clamp(0.5 + ice.y / max(icePx, 0.0001), 0.0, 1.0);
+            iceHere = mix(iceHere, iceShare(grid.z), farIce);
+            if (iceHere > 0.0) {
+              vec3 eye = cameraPosition - vWorldPos;
+              float eyeDist = length(eye);
+              iceColor = iceLit(iceTop(grid.xy, ice.y, icePx).rgb, vec3(0.0, 1.0, 0.0), eye / eyeDist);
+              if (inMap) iceColor = mix(iceSide(0.15, eye / eyeDist), iceColor, smoothstep(350.0, 700.0, eyeDist));
+            }
+            float rim = (1.0 - smoothstep(0.0, 6.0, -ice.y)) * (1.0 - smoothstep(1.0, 4.0, icePx));
+            baseCol = mix(baseCol, vec3(0.42, 0.76, 0.82), rim * 0.6);
+          }
+        }
+#endif
+
         // Fresnel sky reflection + crisp sun sparkle
         vec3 V = normalize(cameraPosition - vWorldPos);
         float fresnel = pow(1.0 - max(dot(N, V), 0.0), 3.4);
@@ -1154,6 +1194,10 @@ export function createWaterMaterial(heightFloatTex, maskTex, worldSpan, gridSize
         float spec = pow(max(dot(N, H), 0.0), 96.0);
         baseCol += vec3(1.0, 0.96, 0.86) * spec * 0.95;
 
+#ifdef SEA_ICE
+        baseCol = mix(baseCol, iceColor, iceHere);
+#endif
+
         float dist = length(cameraPosition - vWorldPos);
         float density = (uStyleMode == 0) ? uFogDensity : uFogDensity * 0.35;
         float fogFactor = 1.0 - exp(-pow(dist * density, 1.5));
@@ -1162,6 +1206,9 @@ export function createWaterMaterial(heightFloatTex, maskTex, worldSpan, gridSize
         float alpha = mix(0.65, 0.95, smoothstep(0.0, 4.0, depthM));
         // With no bed below, the sky behind it would show through
         if (offWall) alpha = max(alpha, cutGround);
+#ifdef SEA_ICE
+        alpha = max(alpha, iceHere);
+#endif
         gl_FragColor = vec4(baseCol, alpha * seaKeep);
       }
     `,

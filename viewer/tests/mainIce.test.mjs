@@ -447,3 +447,74 @@ test('the close trees and plants of BedMachine\'s cold rock are its stones; tund
   assert.deepEqual([...new Set(itemsAt(dryValleys))], ['stone']);
   assert.ok(itemsAt(kangerlussuaq).includes('shrub') || itemsAt(kangerlussuaq).includes('heath'), `${new Set(itemsAt(kangerlussuaq))}`);
 });
+
+test('each window of ground gets its sea ice, and leaving a world drops it', () => {
+  const chart = source('rebuildChart');
+  assert.match(chart, /\brefreshSeaIce\(\);/);
+  assert.ok(chart.indexOf('atlas = stitched;') < chart.indexOf('refreshSeaIce();'));
+  assert.ok(chart.indexOf('refreshSeaIce();') < chart.indexOf('settleOnGround();'), 'the ice is there before anyone is stood on it');
+  assert.match(source('disposeWorldScene'), /\bseaIce\.grid = null;\s*seaIceScenery\.dispose\(\);/);
+  assert.match(source('installWorld'), /createWaterMaterial\([^;]*canHaveFronts\(meta\) \? seaIceScenery\.uniforms : null\);/);
+});
+
+/** main.js's own refreshSeaIce, with stand-ins for what it calls. */
+function seaIceOfMain(cover) {
+  const calls = { load: 0, pattern: 0, grids: [], given: [] };
+  const make = new Function('calls', 'cover', `
+    const seaIce = { pattern: null, cover: null, grid: null };
+    let seaIceAsked = false;
+    const world = { meta: { earth: {}, worldSpan: 10 } }, heightFloatTex = 'h', maskTex = 'm', SEA_ICE_NODES = 9;
+    let atlas = { meta: { centerX: 1, centerZ: 2, atlasSpan: 3 }, front: { lines: ['line'] } };
+    const tileStream = { farRing: 3 };
+    const canHaveFronts = (meta) => Boolean(meta?.earth && !meta.closeup);
+    const reachesSeaIce = () => calls.near;
+    const seaIceMap = { load: async () => { calls.load++; return cover; } };
+    const createFloePattern = () => { calls.pattern++; return 'pattern'; };
+    const createIceGrid = (o) => { calls.grids.push(o); return 'grid'; };
+    const seaIceScenery = { setPattern: (p) => calls.given.push(p), setGround() {}, setGrid: (g) => calls.given.push(g) };
+    ${source('seaSpan')}
+    ${source('loadSeaIce')}
+    ${source('refreshSeaIce')}
+    return { refreshSeaIce, seaIce, leave: () => { atlas = null; } };`);
+  return { calls, ...make(calls, cover) };
+}
+const settled = () => new Promise((resolve) => setImmediate(resolve));
+
+test('the ice file is asked for once a page, the first time the sea on screen is near the ice', async () => {
+  const m = seaIceOfMain('cover');
+  m.refreshSeaIce();
+  assert.equal(m.calls.load, 0, 'not in the tropics');
+  m.calls.near = true;
+  m.refreshSeaIce();
+  m.refreshSeaIce();
+  assert.deepEqual([m.calls.load, m.seaIce.grid], [1, null]);
+  await settled();
+  assert.deepEqual(m.seaIce, { pattern: 'pattern', cover: 'cover', grid: 'grid' });
+  assert.deepEqual(m.calls.given.slice(-2), ['pattern', 'grid']);
+  m.refreshSeaIce();
+  assert.deepEqual([m.calls.load, m.calls.pattern], [1, 1]);
+  const { fronts, span, centerX, centerZ } = m.calls.grids.at(-1);
+  assert.deepEqual([fronts, span, centerX, centerZ], [['line'], 75, 1, 2]);
+});
+
+test('without the file no pattern is made, and a world left meanwhile gets no ice', async () => {
+  const none = seaIceOfMain(null);
+  none.calls.near = true;
+  none.refreshSeaIce();
+  await settled();
+  none.refreshSeaIce();
+  assert.deepEqual([none.calls.load, none.calls.pattern, none.seaIce.grid], [1, 0, null]);
+  const left = seaIceOfMain('cover');
+  left.calls.near = true;
+  left.refreshSeaIce();
+  left.leave();
+  await settled();
+  assert.equal(left.seaIce.grid, null);
+});
+
+test('the sea ice has the light, fog, style and height of the sea', () => {
+  assert.match(source('updateSun'), /seaIceScenery\.setLook\(\{ sun: dir, fogColor: fogCol \}\);/);
+  assert.match(source('setFogDensity'), /seaIceScenery\.setLook\(\{ fogDensity: fogVal \}\);/);
+  assert.match(source('setStyleMode'), /seaIceScenery\.setLook\(\{ style: styleIdx \}\);/);
+  assert.match(main, /waterMat\.uniforms\.uVScale\.value = state\.vScale;\s*seaIceScenery\.setLook\(\{ vScale: state\.vScale \}\);\s*iceScenery\.setLook/);
+});

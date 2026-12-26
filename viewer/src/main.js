@@ -21,6 +21,8 @@ import { loadTileRasters } from './tilePack.js';
 import { isColdRock } from './snowLine.js';
 import { createIceFrontClient, createWorkerRecord } from './iceFrontClient.js';
 import { createIceScenery } from './iceScenery.js';
+import { createFloePattern, createIceGrid, createSeaIceMap } from './seaIce.js';
+import { createSeaIceScenery, reachesSeaIce } from './seaIceScenery.js';
 import { worldsUrl } from './worldsUrl.js';
 import { LAKE_ZONE_MASK, coastBelow, coastSearchPoints, heightOverLake, isCoast, isSeaCell, isSnowy, landMetresPerUnit, landZone, onGlacier, seaMetresPerUnit, seaZone, wadingInSea } from './zones.js';
 import { deleteLocal, getLocalFile, hasLocal, isLocalId, listLocal, mergeCloseupLists, saveLocal } from './localCloseups.js';
@@ -109,6 +111,12 @@ const volcanoFx = createVolcanoFx(scene);
 const closeTrees = createCloseTrees(scene, closeGround);
 // The walls at the ice fronts (iceFront.js), when the atlas has any
 const iceScenery = createIceScenery(scene);
+// The ice on the polar seas (seaIce.js). The pattern and the cover are read once a page, the grid is
+// that of the sea on screen; null where there is no ice. See refreshSeaIce
+const seaIceScenery = createSeaIceScenery(scene);
+const seaIceMap = createSeaIceMap();
+const seaIce = { pattern: null, cover: null, grid: null };
+let seaIceAsked = false;
 // The icebergs off them
 const isOpenSea = (x, z) => underSea(groundTerrain, x, z);
 const bergs = createBergField({ isSea: isOpenSea });
@@ -1479,9 +1487,10 @@ function rebuildChart(stitched, win, { farLimit = 0, newMap = false, t0 = perfor
   wu.uTexOrigin.value.set(centerX, centerZ);
   waterMesh.position.set(centerX, 0, centerZ);
   // One sea for everything on screen, far tiles included
-  waterMesh.scale.setScalar(((2 * tileStream.farRing + 1.5) * span) / (span * 1.6));
+  waterMesh.scale.setScalar(seaSpan() / (span * 1.6));
   waterMesh.scale.y = 1;
   showIceFront();
+  refreshSeaIce();
 
   if (grassObj) {
     const gu = grassObj.material.uniforms;
@@ -1571,6 +1580,41 @@ function dropIceFront() {
   }
   edgeTex?.dispose();
   edgeTex = null;
+}
+
+/** How wide the sea on screen is, far tiles included. */
+function seaSpan() {
+  return (2 * tileStream.farRing + 1.5) * world.meta.worldSpan;
+}
+
+const SEA_ICE_NODES = 385; // to a side of its grid: under 100 units apart
+
+/** Lay the sea ice for the atlas on screen: whenever that changes, and when the ice file comes. */
+function refreshSeaIce() {
+  seaIce.grid = null;
+  if (atlas && canHaveFronts(world?.meta)) {
+    const { meta } = world;
+    const { centerX, centerZ, atlasSpan } = atlas.meta;
+    const span = seaSpan();
+    if (!seaIceAsked && reachesSeaIce(meta, centerX, centerZ, span)) loadSeaIce();
+    if (seaIce.cover) {
+      const fronts = atlas.front?.lines ?? [];
+      seaIce.grid = createIceGrid({ cover: seaIce.cover, meta, centerX, centerZ, span, n: SEA_ICE_NODES, fronts });
+    }
+    seaIceScenery.setGround({ heightTex: heightFloatTex, maskTex, span: atlasSpan, centerX, centerZ });
+  }
+  seaIceScenery.setGrid(seaIce.grid);
+}
+
+/** Ask for the ice file, once a page. Without it the sea stays open. */
+async function loadSeaIce() {
+  seaIceAsked = true;
+  const cover = await seaIceMap.load();
+  if (!cover) return;
+  seaIce.pattern = createFloePattern(); // a third of a second, but once
+  seaIceScenery.setPattern(seaIce.pattern);
+  seaIce.cover = cover;
+  refreshSeaIce();
 }
 
 /** Point the volcano effects at every active volcano on the tiles now loaded. */
@@ -2189,6 +2233,8 @@ function disposeWorldScene() {
   chartRetryAt = 0;
   clearTileDecor();
   iceScenery.dispose();
+  seaIce.grid = null;
+  seaIceScenery.dispose();
   bergs.setStanding([]);
   bergs.clear();
   calving.clear();
@@ -2387,7 +2433,7 @@ function installWorld(worldId, data) {
   // 2. Ocean Water Plane
   const waterGeo = new THREE.PlaneGeometry(worldSpan * 1.6, worldSpan * 1.6, 128, 128);
   waterGeo.rotateX(-Math.PI / 2);
-  waterMat = createWaterMaterial(heightFloatTex, maskTex, worldSpan, size);
+  waterMat = createWaterMaterial(heightFloatTex, maskTex, worldSpan, size, canHaveFronts(meta) ? seaIceScenery.uniforms : null);
   showSurf(heights, masks, size, 1);
   if (canHaveFronts(meta)) waterMat.defines.ICE_FRONT = 1;
   waterMat.uniforms.uVScale.value = state.vScale;
@@ -2853,6 +2899,7 @@ function setFogDensity(fogVal) {
   for (const m of farMats()) m.uniforms.uFogDensity.value = fogVal;
   if (waterMat) waterMat.uniforms.uFogDensity.value = fogVal;
   iceScenery.setLook({ fogDensity: fogVal });
+  seaIceScenery.setLook({ fogDensity: fogVal });
   for (const r of allRivers()) r.material.uniforms.uFogDensity.value = fogVal;
   for (const l of allLakes()) l.material.uniforms.uFogDensity.value = fogVal;
 }
@@ -2935,6 +2982,7 @@ function setStyleMode(styleIdx) {
   for (const m of farMats()) m.uniforms.uStyleMode.value = styleIdx;
   if (waterMat) waterMat.uniforms.uStyleMode.value = styleIdx;
   iceScenery.setLook({ styleMode: styleIdx });
+  seaIceScenery.setLook({ style: styleIdx });
   for (const r of allRivers()) {
     r.material.uniforms.uStyleMode.value = styleIdx;
     r.mesh.visible = styleIdx !== 2;
@@ -2983,6 +3031,7 @@ function updateSun() {
     waterMat.uniforms.uFogColor.value.copy(fogCol);
   }
   iceScenery.setLook({ sunDir: dir, fogColor: fogCol, mistColor: mistCol });
+  seaIceScenery.setLook({ sun: dir, fogColor: fogCol });
   for (const o of [...allRivers(), ...allLakes()]) {
     o.material.uniforms.uSunDir.value.copy(dir);
     o.material.uniforms.uFogColor.value.copy(fogCol);
@@ -3031,6 +3080,7 @@ document.getElementById('vscale-slider').addEventListener('input', (e) => {
   if (terrainMat) terrainMat.uniforms.uVScale.value = state.vScale;
   for (const m of farMats()) m.uniforms.uVScale.value = state.vScale;
   if (waterMat) waterMat.uniforms.uVScale.value = state.vScale;
+  seaIceScenery.setLook({ vScale: state.vScale });
   iceScenery.setLook({ vScale: state.vScale });
   for (const r of allRivers()) r.mesh.scale.y = state.vScale;
   for (const l of allLakes()) {
