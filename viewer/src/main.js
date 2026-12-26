@@ -1618,7 +1618,10 @@ function refreshSeaIce() {
     const { meta } = world;
     const { centerX, centerZ, atlasSpan } = atlas.meta;
     const span = seaSpan();
-    if (!seaIceAsked && reachesSeaIce(meta, centerX, centerZ, span)) loadSeaIce();
+    if (reachesSeaIce(meta, centerX, centerZ, span)) {
+      seaIceScenery.warmUp(renderer, camera);
+      if (!seaIceAsked) loadSeaIce();
+    }
     if (seaIce.cover) {
       const fronts = atlas.front?.lines ?? [];
       seaIce.grid = createIceGrid({ cover: seaIce.cover, meta, centerX, centerZ, span, n: SEA_ICE_NODES, fronts });

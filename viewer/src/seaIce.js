@@ -767,7 +767,8 @@ function blend(bytes, stride, at, x, z) {
 /**
  * Is a place ice or water? SEA_ICE_GLSL's seaIceAt is the same.
  *  - inside: world units from the floe's edge. In water it is negative, and ice is not nearer than
- *    that, but for a few units where a wide crack meets another, and for cracks that have closed. In a closed crack too it is negative, least along its middle.
+ *    that, but for a few units where a wide crack meets another, and for cracks that have closed. In a
+ *    closed crack too it is negative, least along its middle.
  *  - seam: 1 where the ice is a crack that has frozen shut, else 0.
  * @returns {{ice: boolean, inside: number, seam: number}}
  */
@@ -801,7 +802,8 @@ const PROBE_STEPS = 4;
 
 /**
  * How deep a boat's middle is within `room` units of ice: 0 when clear, `room` at the ice's edge, and
- * more further in, so that it can always back out the way it came.
+ * more further in, so that it can back out the way it came. Deep in a large plate it is the same all
+ * round, as `inside` goes no higher there, and does not tell the way out.
  */
 export function iceDepthFor(pattern, grid, x, z, room = 5) {
   const here = iceAt(pattern, grid, x, z);

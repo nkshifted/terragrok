@@ -4,7 +4,7 @@ import { ICE_GLSL } from './iceShading.js';
 import { LOOK_GLSL, lookPaletteData, PALETTE_CODES } from './landLooks.js';
 import { SNOW_GLSL } from './snowLine.js';
 import { SEA_ICE_GLSL } from './seaIce.js';
-import { SEA_ICE_LOOK_GLSL } from './seaIceScenery.js';
+import { OPEN_SEA_GLSL, SEA_ICE_LOOK_GLSL } from './seaIceScenery.js';
 import { SEA_DEPTH } from './vehiclePhysics.js';
 
 let blankRock = null;
@@ -1021,6 +1021,8 @@ export function createWaterMaterial(heightFloatTex, maskTex, worldSpan, gridSize
       uniform int uHasSeaIce;
 ${SEA_ICE_GLSL}
 ${SEA_ICE_LOOK_GLSL}
+#else
+${OPEN_SEA_GLSL}
 #endif
 
       varying vec3 vWorldPos;
@@ -1148,8 +1150,7 @@ ${SEA_ICE_LOOK_GLSL}
         vec3 N = normalize(vec3((w1 - 0.5) * 0.24 + (w2 - 0.5) * 0.14, 1.0, (w2 - 0.5) * 0.24 - (w1 - 0.5) * 0.14));
 
         vec3 shallowCol = vec3(0.14, 0.62, 0.66);
-        vec3 deepCol    = vec3(0.05, 0.20, 0.38);
-        vec3 baseCol = mix(shallowCol, deepCol, smoothstep(0.0, 16.0, depthM));
+        vec3 baseCol = mix(shallowCol, DEEP_SEA, smoothstep(0.0, 16.0, depthM));
 
         // Shoreline foam: animated bands along the coast. Measured from the shore, not by depth: a
         // shelf a few metres deep can be tens of kilometres wide, and a map draws depth at 1/20.
@@ -1176,7 +1177,9 @@ ${SEA_ICE_LOOK_GLSL}
             if (iceHere > 0.0) {
               vec3 eye = cameraPosition - vWorldPos;
               float eyeDist = length(eye);
-              iceColor = iceLit(iceTop(grid.xy, ice.y, icePx).rgb, vec3(0.0, 1.0, 0.0), eye / eyeDist);
+              vec2 slope = vec2(0.0); // not seen from as far as this
+              iceTop(grid.xy, ice.y, icePx, iceColor, slope);
+              iceColor = iceLit(iceColor, vec3(0.0, 1.0, 0.0), eye / eyeDist);
               if (inMap) iceColor = mix(iceSide(0.15, eye / eyeDist), iceColor, smoothstep(350.0, 700.0, eyeDist));
             }
             float rim = (1.0 - smoothstep(0.0, 6.0, -ice.y)) * (1.0 - smoothstep(1.0, 4.0, icePx));
@@ -1187,8 +1190,7 @@ ${SEA_ICE_LOOK_GLSL}
 
         // Fresnel sky reflection + crisp sun sparkle
         vec3 V = normalize(cameraPosition - vWorldPos);
-        float fresnel = pow(1.0 - max(dot(N, V), 0.0), 3.4);
-        baseCol = mix(baseCol, uFogColor * 1.05, fresnel * 0.58);
+        baseCol = withSky(baseCol, dot(N, V));
 
         vec3 H = normalize(normalize(uSunDir) + V);
         float spec = pow(max(dot(N, H), 0.0), 96.0);

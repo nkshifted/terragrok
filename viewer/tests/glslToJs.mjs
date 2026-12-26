@@ -76,7 +76,7 @@ const VECTOR_BUILT_IN = {
 };
 const BINDS = { '?': 1, '||': 2, '&&': 3, '==': 4, '!=': 4, '<': 5, '>': 5, '<=': 5, '>=': 5, '+': 6, '-': 6, '*': 7, '/': 7 };
 
-const TYPE = 'float|vec2|vec3|vec4|int|ivec2';
+const TYPE = 'float|vec2|vec3|vec4|int|ivec2|bool';
 
 /** GLSL statements as JavaScript that calls `gl` for every operator and function. `inouts` holds the
  *  places of such arguments, by function. */

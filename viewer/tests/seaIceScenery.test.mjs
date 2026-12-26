@@ -4,8 +4,9 @@ import * as THREE from 'three';
 import { frameOf } from '../src/earthFrame.js';
 import { lonLatToMerc } from '../src/earthGrid.js';
 import { createIceGrid, ICE_TOP, SEA_ICE_GLSL } from '../src/seaIce.js';
-import { createSeaIceScenery, ICE_LAP, reachesSeaIce } from '../src/seaIceScenery.js';
+import { createSeaIceScenery, ICE_LAP, OPEN_SEA_GLSL, reachesSeaIce } from '../src/seaIceScenery.js';
 import { createWaterMaterial } from '../src/terrainShader.js';
+import { bedUnderSea, NOT_SEA_MASK } from '../src/vehiclePhysics.js';
 import { vectorFunctions } from './glslToJs.mjs';
 
 const pattern = { n: 2, edge: new Uint8Array(4), floe: new Uint8Array(16) };
@@ -170,7 +171,9 @@ test('the place that the snow goes by stays put when the window moves', () => {
       uIceHome: ice.uniforms.uIceHome.value.toArray(),
       texelFetch: (_, [c, r]) => [...grid.data.subarray((r * grid.n + c) * 4, (r * grid.n + c) * 4 + 4)],
     });
-    return gl.iceGridAt([x, z]);
+    const [px, pz, share] = gl.iceGridAt([x, z]);
+    const [hx, hz] = gl.uIceHome;
+    return [px + hx * 4800, pz + hz * 4800, share];
   };
   for (const meta of metas) {
     const here = placeAt(meta, 0, 700, 300);
@@ -188,9 +191,10 @@ test('the place that the snow goes by stays put when the window moves', () => {
 
 test("the snow's noise repeats with its lap, and with nothing less", () => {
   const source = sheet().fragmentShader;
-  const cells = [...source.matchAll(/iceNoise\([^;]*?, ([\d.]+)\)/g)].map(([, cell]) => Number(cell));
+  const cells = [...source.matchAll(/iceNoise\([^;]*?, \w+(?: \* 3\.0)?, ([\d.]+)\)/g)].map(([, cell]) => Number(cell));
   assert.ok(cells.length > 5);
-  for (const cell of cells) assert.equal(ICE_LAP % cell, 0, `${cell}`);
+  assert.equal(cells.length, source.match(/iceNoise\(/g).length - 1, 'all but its own definition');
+  for (const cell of cells) assert.equal(4800 % cell, 0, `${cell}: a square of floes must be whole cells`);
   assert.ok(ICE_LAP >= 10 * 4800 && (80 * 4800) % ICE_LAP === 0, 'it joins up at 180 degrees');
 });
 
@@ -208,4 +212,120 @@ test('the file is asked for poleward of 55 degrees', () => {
   // A journey north from the equator
   const { z } = frameOf(tile(0)).toXZ(60, 15);
   assert.equal(reaches(tile(0), z), true);
+});
+
+// What the shader does with GLSL's own functions that glslToJs has not, and with its hash, which is of whole numbers
+const mod = (a, n) => (Array.isArray(a) ? a.map((v, i) => mod(v, Array.isArray(n) ? n[i] : n)) : a - n * Math.floor(a / n));
+const iceHash = ([x, z]) => (Math.imul(Math.imul(x, 1597334677) ^ Math.imul(z, 3812015801), 1597334677) >>> 16) / 65535;
+
+/** The snow's slope at (x, z) of a grid, its numbers kept as `round` keeps them. */
+function slopeOn(grid, home, round) {
+  const each = (f) => (a, b) => {
+    const wide = Array.isArray(a) ? a : b;
+    return Array.isArray(wide) ? wide.map((_, i) => round(f(Array.isArray(a) ? a[i] : a, Array.isArray(b) ? b[i] : b))) : round(f(a, b));
+  };
+  const gl = vectorFunctions(sheet().fragmentShader, ['iceGridNode', 'iceCoverIn', 'iceGridAt', 'iceNoise', 'iceTop'], {
+    '+': each((a, b) => a + b), '-': each((a, b) => a - b), '*': each((a, b) => a * b), '/': each((a, b) => a / b),
+    mod, iceHash,
+    uIceGrid: 'grid',
+    uIceGridAt: [grid.x0, grid.z0, grid.step, grid.n],
+    uIceHome: home,
+    texelFetch: (_, [c, r]) => [...grid.data.subarray((r * grid.n + c) * 4, (r * grid.n + c) * 4 + 4)],
+  });
+  // On a closed crack (inside is negative) the blocks of its ridge, the finest noise, count too
+  return (x, z, px, inside) => gl.iceTop(gl.iceGridAt([round(x), round(z)]).slice(0, 2), inside, px, [1, 1, 1], [0, 0])[1];
+}
+
+test('the snow at one\'s feet has no grain, in 32 bits and as far round the lap as can be', () => {
+  const plane = new Uint8Array(448 * 448).fill(255);
+  const meta = { earth: { gi: 15, gj: 63 } }; // 72S, the 15th square of the lap both ways
+  const grid = createIceGrid({ cover: { n: 448, north: plane, south: plane }, meta, centerX: 0, centerZ: 0, span: 36000, n: 385 });
+  assert.deepEqual([grid.squareX % 16, grid.squareZ % 16], [15, 15]);
+  const [exact, drawn] = [(v) => v, Math.fround].map((round) => slopeOn(grid, [15, 15], round));
+  for (const height of [2, 4, 30]) {
+    const px = (2 * height * Math.tan((33 * Math.PI) / 180)) / 1000; // of a screen 1000 pixels high, straight down
+    for (const inside of [40, -9]) {
+      let [error, grain, sum, count] = [0, 0, 0, 0];
+      for (const [x0, z0] of [[-7000.3, 6900.7], [2301.2, -5200.9], [6990.4, 1210.6], [-2390.1, -7100.2]]) {
+        let last = null;
+        for (let i = 0; i < 300; i++) {
+          const [x, z] = [x0 + i * px, z0 + i * px * 0.37];
+          const [a, b] = [exact(x, z, px, inside), drawn(x, z, px, inside)];
+          const off = [b[0] - a[0], b[1] - a[1]];
+          error = Math.max(error, Math.hypot(...off));
+          if (last) grain = Math.max(grain, Math.hypot(off[0] - last[0], off[1] - last[1]));
+          last = off;
+          sum += a[0] * a[0] + a[1] * a[1];
+          count++;
+        }
+      }
+      const slope = Math.sqrt(sum / count);
+      assert.ok(slope > 0.02, `${slope}`);
+      assert.ok(error < slope / 10 && grain < slope / 10, `at ${height}, ${inside}: slope ${slope}, error ${error}, from pixel to pixel ${grain}`);
+    }
+  }
+});
+
+test('the slope is that of the noise', () => {
+  const gl = vectorFunctions(sheet().fragmentShader, ['iceNoise'], { mod, iceHash });
+  for (const cell of [2.5, 15, 400]) {
+    for (let i = 0; i < 40; i++) {
+      const at = [i * 17.31 - 300, 911.7 - i * 23.9];
+      const [, east, south] = gl.iceNoise(at, [3, 15], cell);
+      const e = cell * 1e-5;
+      const rise = (dx, dz) => (gl.iceNoise([at[0] + dx, at[1] + dz], [3, 15], cell)[0] - gl.iceNoise([at[0] - dx, at[1] - dz], [3, 15], cell)[0]) / (2 * e);
+      assert.ok(Math.abs(east - rise(e, 0)) * cell < 1e-3 && Math.abs(south - rise(0, e)) * cell < 1e-3);
+    }
+  }
+  assert.doesNotMatch(sheet().fragmentShader.replace(/\/\/.*/g, '').replace(/dFd[xy]\(fromEye\.xz\)/g, ''), /dFd[xy]|fwidth/, 'only the pixel is measured on the screen');
+});
+
+test("the sheet's sea is the page's", () => {
+  for (const vScale of [1, 0.5, 2]) {
+    for (const bed of [-0.2, -0.05, 0.5, 1.0]) {
+      for (const lake of [0, NOT_SEA_MASK - 0.01, NOT_SEA_MASK + 0.01, 1]) {
+        const read = [];
+        const gl = vectorFunctions(sheet().fragmentShader, ['isSea'], {
+          uMasks: 'masks', uHeightTex: 'heights', uGround: [4800, -9600, 14400], uVScale: vScale,
+          textureLod: (of, uv) => (read.push(uv), of === 'masks' ? [0, lake, 0, 0] : [bed, 0, 0, 1]),
+        });
+        assert.equal(gl.isSea([4800 + 3600, -9600 + 3600]), bedUnderSea({ lake: () => lake }, bed * vScale, 0, 0), `${bed} ${lake} ${vScale}`);
+        assert.deepEqual(read[0], [0.75, 0.25], 'the first row is the south');
+      }
+    }
+  }
+});
+
+test('far off the sea is as white as the cover says, and floes go before they are too small', () => {
+  const gl = vectorFunctions(sheet().fragmentShader, ['iceShare', 'iceFar'], {});
+  assert.equal(gl.iceShare(0), 0);
+  assert.equal(gl.iceShare(0.11), 0);
+  for (const cover of [0.3, 0.5, 0.7]) assert.ok(Math.abs(gl.iceShare(cover) - cover) < 1e-9);
+  assert.equal(gl.iceShare(0.96), 1);
+  let last = 0;
+  for (let cover = 0; cover <= 1; cover += 0.01) {
+    assert.ok(gl.iceShare(cover) >= last - 1e-9);
+    last = gl.iceShare(cover);
+  }
+  assert.deepEqual([gl.iceFar(1), gl.iceFar(45), gl.iceFar(140), gl.iceFar(1000)], [0, 0, 1, 1]);
+});
+
+test('the sheet and all seas have one open water', () => {
+  for (const m of [sheet(), water(), createWaterMaterial(null, null, 1)]) {
+    const { fragmentShader } = m;
+    assert.ok(fragmentShader.includes(OPEN_SEA_GLSL));
+    assert.doesNotMatch(fragmentShader.replaceAll(OPEN_SEA_GLSL, ''), /0\.05, 0\.20, 0\.38|\b3\.4\b/);
+  }
+});
+
+test('the shader is compiled ahead, once for each world', () => {
+  const { scene, ice, mesh } = newScenery();
+  const compiled = [];
+  const renderer = { compile: (...given) => compiled.push(given) };
+  ice.warmUp(renderer, 'camera');
+  ice.warmUp(renderer, 'camera');
+  assert.deepEqual(compiled, [[mesh(), 'camera', scene]]);
+  ice.dispose();
+  ice.warmUp(renderer, 'camera');
+  assert.equal(compiled.length, 2);
 });

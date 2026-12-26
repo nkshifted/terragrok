@@ -459,7 +459,7 @@ test('each window of ground gets its sea ice, and leaving a world drops it', () 
 
 /** main.js's own refreshSeaIce, with stand-ins for what it calls. */
 function seaIceOfMain(cover) {
-  const calls = { load: 0, pattern: 0, grids: [], given: [], after: [] };
+  const calls = { load: 0, pattern: 0, grids: [], given: [], after: [], warm: [] };
   const make = new Function('calls', 'cover', `
     const seaIce = { pattern: null, cover: null, grid: null };
     let seaIceAsked = false;
@@ -473,7 +473,8 @@ function seaIceOfMain(cover) {
     const createIceGrid = (o) => { calls.grids.push(o); return 'grid'; };
     const syncPoleMarker = (meta) => calls.after.push(meta === world.meta && 'flag', seaIce.grid);
     const settleOnGround = () => calls.after.push('settled', seaIce.grid);
-    const seaIceScenery = { setPattern: (p) => calls.given.push(p), setGround() {}, setGrid: (g) => calls.given.push(g) };
+    const renderer = 'renderer', camera = 'camera';
+    const seaIceScenery = { warmUp: (...given) => calls.warm.push(...given, calls.load), setPattern: (p) => calls.given.push(p), setGround() {}, setGrid: (g) => calls.given.push(g) };
     ${source('seaSpan')}
     ${source('loadSeaIce')}
     ${source('refreshSeaIce')}
@@ -486,10 +487,12 @@ test('the ice file is asked for once a page, the first time the sea on screen is
   const m = seaIceOfMain('cover');
   m.refreshSeaIce();
   assert.equal(m.calls.load, 0, 'not in the tropics');
+  assert.deepEqual(m.calls.warm, []);
   m.calls.near = true;
   m.refreshSeaIce();
   m.refreshSeaIce();
   assert.deepEqual([m.calls.load, m.seaIce.grid], [1, null]);
+  assert.deepEqual(m.calls.warm.slice(0, 3), ['renderer', 'camera', 0], 'the shader is on its way when the file is asked for');
   await settled();
   assert.deepEqual(m.seaIce, { pattern: 'pattern', cover: 'cover', grid: 'grid' });
   assert.deepEqual(m.calls.given.slice(-2), ['pattern', 'grid']);

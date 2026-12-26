@@ -8,32 +8,51 @@ export const ICE_LAP = 16 * FLOE_SPAN;
 const ICE_FROM_LAT = 55; // no sea nearer the equator has ice
 
 const float = (v) => v.toFixed(6);
+/** The sea's own colour, for its shader (terrainShader.js) and for the water between floes far off. To
+ *  come after uFogColor. */
+export const OPEN_SEA_GLSL = /* glsl */ `
+const vec3 DEEP_SEA = vec3(0.05, 0.20, 0.38);
+// The sky in the water, the more the lower one looks: facing is 1 from straight above
+vec3 withSky(vec3 col, float facing) {
+  return mix(col, uFogColor * 1.05, pow(1.0 - max(facing, 0.0), 3.4) * 0.58);
+}
+`;
+
 /**
  * How the ice looks, for the sheet below and for the sea (terrainShader.js), which paints the ice
  * that is far off. To come after SEA_ICE_GLSL and the uniforms uSunDir, uFogColor and uStyleMode.
  * Colours here are before the fog. Nothing here says where ice is: that is seaIceAt.
  */
 export const SEA_ICE_LOOK_GLSL = /* glsl */ `
+${OPEN_SEA_GLSL}
 uniform vec2 uIceHome; // the pattern's squares that uIceGrid's places are less by, of one lap
 
-// Value noise on squares "cell" wide, that comes round after a lap
 float iceHash(vec2 knot) {
   uvec2 k = uvec2(knot) * uvec2(1597334677u, 3812015801u);
   uint n = (k.x ^ k.y) * 1597334677u;
   return float(n >> 16u) / 65535.0;
 }
-float iceNoise(vec2 at, float cell) {
+
+// Value noise on squares "cell" wide that comes round after a lap, and how it rises to the east and
+// south. The place is "at" and "home" squares of floes more, which are whole cells: they go in as such,
+// as tens of thousands of units would leave a 32 bit float too coarse for the snow at one's feet
+vec3 iceNoise(vec2 at, vec2 home, float cell) {
   vec2 p = at / cell;
   vec2 lap = vec2(${float(ICE_LAP)} / cell);
-  vec2 i = mod(floor(p), lap);
+  vec2 low = floor(p);
+  vec2 i = mod(low + home * (FLOE_SPAN / cell), lap);
   vec2 j = mod(i + 1.0, lap);
-  vec2 f = fract(p);
-  f = f * f * (3.0 - 2.0 * f);
-  return mix(mix(iceHash(i), iceHash(vec2(j.x, i.y)), f.x), mix(iceHash(vec2(i.x, j.y)), iceHash(j), f.x), f.y);
+  vec2 f = p - low;
+  vec2 u = f * f * (3.0 - 2.0 * f);
+  vec2 du = 6.0 * f * (1.0 - f) / cell;
+  float a = iceHash(i);
+  float b = iceHash(vec2(j.x, i.y));
+  float c = iceHash(vec2(i.x, j.y));
+  float d = iceHash(j);
+  return vec3(mix(mix(a, b, u.x), mix(c, d, u.x), u.y), mix(b - a, d - c, u.y) * du.x, mix(c - a, d - b, u.x) * du.y);
 }
 
-// The place among the floes, which goes on from square to square and is the same on every window and
-// map, and the cover
+// The place among the floes, less uIceHome's squares, and the cover
 vec3 iceGridAt(vec2 xz) {
   vec2 at = (xz - uIceGridAt.xy) / uIceGridAt.z;
   vec2 node = clamp(floor(at), 0.0, uIceGridAt.w - 2.0);
@@ -43,7 +62,7 @@ vec3 iceGridAt(vec2 xz) {
   vec4 c = iceGridNode(node + vec2(0.0, 1.0));
   vec4 d = iceGridNode(node + vec2(1.0, 1.0));
   vec2 place = mix(mix(a.xy, b.xy, part.x), mix(c.xy, d.xy, part.x), part.y);
-  return vec3(place + uIceHome * FLOE_SPAN, iceCoverIn(vec4(a.z, b.z, c.z, d.z), part));
+  return vec3(place, iceCoverIn(vec4(a.z, b.z, c.z, d.z), part));
 }
 
 // The share of the sea that is white where floes are too small to be drawn
@@ -57,45 +76,54 @@ float iceFar(float px) {
   return smoothstep(45.0, 140.0, px);
 }
 
-// The top of the ice at a place of iceGridAt: its colour, and in w how high its snow stands, for the
-// light. What is finer than a pixel fades to its average.
-vec4 iceTop(vec2 at, float inside, float px) {
-  float slow = iceNoise(at, 1200.0) * 0.55 + iceNoise(at + 3300.0, 400.0) * 0.45;
-  float tone = iceNoise(at + 700.0, 150.0) * 0.6 + iceNoise(at, 37.5) * 0.4;
+// The top of the ice at a place of iceGridAt: its colour, and the slope of its snow, for the light.
+// What is finer than a pixel fades to its average. The slope is that of the noise itself: from one
+// pixel to the next, near by, the noise changes by little more than a float's last digit.
+void iceTop(vec2 place, float inside, float px, inout vec3 col, inout vec2 slope) {
+  vec2 square = floor(place / FLOE_SPAN);
+  vec2 at = place - square * FLOE_SPAN;
+  vec2 home = square + uIceHome;
+  float slow = iceNoise(at, home, 1200.0).x * 0.55 + iceNoise(at + 3300.0, home, 400.0).x * 0.45;
+  float tone = iceNoise(at + 700.0, home, 150.0).x * 0.6 + iceNoise(at, home, 37.5).x * 0.4;
   float midFade = 1.0 - smoothstep(5.0, 18.0, px);
   float fineFade = 1.0 - smoothstep(0.4, 2.0, px);
 
   // The ice shader's firn (iceSurfaceColor), with the wind's marks: low ridges two units wide and a
   // few times as long. The turns are of whole numbers, so that these come round after a lap too
-  float bend = iceNoise(at + 200.0, 15.0) * 0.6 + iceNoise(at, 6.0) * 0.4;
+  vec3 bend = iceNoise(at + 200.0, home, 15.0) * 0.6 + iceNoise(at, home, 6.0) * 0.4;
   float wind = 0.5;
   float windFade = 1.0 - smoothstep(0.12, 0.65, px);
+  slope = bend.yz * 0.3;
   if (windFade > 0.0) {
     vec2 along = vec2(12.0 * at.x - 9.0 * at.y, 3.0 * at.x + 4.0 * at.y);
-    wind = mix(0.5, iceNoise(along, 30.0) * 0.6 + iceNoise(along * 3.0, 40.0) * 0.4, windFade);
+    vec2 alongHome = vec2(12.0 * home.x - 9.0 * home.y, 3.0 * home.x + 4.0 * home.y);
+    vec3 broad = iceNoise(along, alongHome, 30.0) * 0.6;
+    vec3 narrow = iceNoise(along * 3.0, alongHome * 3.0, 40.0) * 0.4;
+    wind = mix(0.5, broad.x + narrow.x, windFade);
+    vec2 rise = (broad.yz + narrow.yz * 3.0) * windFade * 0.22;
+    slope += vec2(12.0 * rise.x + 3.0 * rise.y, 4.0 * rise.y - 9.0 * rise.x);
   }
-  vec3 col = mix(vec3(0.90, 0.93, 0.98), vec3(0.98, 0.99, 1.0), wind * 0.7 + tone * 0.3);
+  col = mix(vec3(0.90, 0.93, 0.98), vec3(0.98, 0.99, 1.0), wind * 0.7 + tone * 0.3);
   // Uneven snow: thin and bluer here, deep there
   float thin = 1.0 - smoothstep(0.25, 0.62, slow * 0.6 + tone * 0.4);
   col = mix(col, vec3(0.74, 0.84, 0.92), thin * 0.6);
-  float high = bend * 0.3 + wind * 0.22;
 
   // Frozen cracks. Snow has covered most, by a noise that knows nothing of the squares of floes: so
   // floes run together into plains, and the same seams do not show in each square
-  float drift = iceNoise(at + 1900.0, 600.0) * 0.65 + iceNoise(at + 5100.0, 120.0) * 0.35;
+  float drift = iceNoise(at + 1900.0, home, 600.0).x * 0.65 + iceNoise(at + 5100.0, home, 120.0).x * 0.35;
   float bare = mix(0.04, 1.0, smoothstep(0.60, 0.70, drift)) * midFade;
   float band = 1.0 - smoothstep(-3.0, 0.5, inside);
-  float blocks = iceNoise(at, 2.5) * 0.6 + iceNoise(at + 90.0, 6.0) * 0.4;
+  vec3 blocks = iceNoise(at, home, 2.5) * 0.6 + iceNoise(at + 90.0, home, 6.0) * 0.4;
   float ridge = (1.0 - smoothstep(-7.0, -2.5, inside)) * bare;
   col = mix(col, vec3(0.60, 0.74, 0.84), band * bare * 0.55);
-  col = mix(col, vec3(0.93, 0.96, 1.0), ridge * smoothstep(0.35, 0.65, blocks) * 0.8);
-  high += ridge * blocks * 3.0;
+  col = mix(col, vec3(0.93, 0.96, 1.0), ridge * smoothstep(0.35, 0.65, blocks.x) * 0.8);
+  slope += blocks.yz * ridge * 3.0;
 
   // Pools of melt on the floes, away from their edges
-  float wet = smoothstep(0.50, 0.75, iceNoise(at + 2500.0, 400.0)) * smoothstep(4.0, 11.0, inside) * midFade;
-  float pool = wet * smoothstep(0.66, 0.74, iceNoise(at + 400.0, 60.0) * 0.6 + iceNoise(at, 15.0) * 0.4);
+  float wet = smoothstep(0.50, 0.75, iceNoise(at + 2500.0, home, 400.0).x) * smoothstep(4.0, 11.0, inside) * midFade;
+  float pool = wet * smoothstep(0.66, 0.74, iceNoise(at + 400.0, home, 60.0).x * 0.6 + iceNoise(at, home, 15.0).x * 0.4);
   col = mix(col, vec3(0.50, 0.64, 0.72), pool * 0.75);
-  return vec4(col, high * fineFade * (1.0 - pool));
+  slope *= fineFade * (1.0 - pool);
 }
 
 // The ground's light (terrainShader.js), a little less: white in full sun would show nothing on it
@@ -119,9 +147,11 @@ vec3 iceSide(float up, vec3 toEye) {
 
 const SHEET_VERTEX = /* glsl */ `
 varying vec3 vWorldPos;
+varying vec3 vFromEye;
 void main() {
   vec4 wp = modelMatrix * vec4(position, 1.0);
   vWorldPos = wp.xyz;
+  vFromEye = wp.xyz - cameraPosition;
   gl_Position = projectionMatrix * viewMatrix * wp;
 }
 `;
@@ -137,6 +167,7 @@ uniform vec3 uFogColor;
 uniform float uFogDensity;
 uniform int uStyleMode;
 varying vec3 vWorldPos;
+varying vec3 vFromEye; // a pixel's size read off large numbers would be all grain
 ${SEA_ICE_GLSL}
 ${SEA_ICE_LOOK_GLSL}
 const float SIDE_NEAR = 350.0; // units off, up to which the sides of floes are drawn whole,
@@ -144,8 +175,7 @@ const float SIDE_GONE = 700.0; // and from which they are left to the water belo
 
 // The sea, as the water's shader and the page read it
 bool isSea(vec2 xz) {
-  vec2 uv = (xz - uGround.xy) / uGround.z + 0.5;
-  uv.y = 1.0 - uv.y;
+  vec2 uv = vec2(xz.x - uGround.x, uGround.y - xz.y) / uGround.z + 0.5; // the first row is the south
   if (textureLod(uMasks, uv, 0.0).g > ${float(NOT_SEA_MASK)}) return false;
   return textureLod(uHeightTex, uv, 0.0).r * uVScale < ${float(SEA_DEPTH)};
 }
@@ -157,24 +187,14 @@ vec3 fogged(vec3 col, float dist) {
 
 void main() {
   vec2 xz = vWorldPos.xz;
-  vec3 fromEye = vWorldPos - cameraPosition;
-  // Derivatives first, before any branch or discard
-  vec2 across = dFdx(xz);
-  vec2 upward = dFdy(xz);
-  float px = max(length(across), length(upward));
+  vec3 fromEye = vFromEye;
+  // Before any branch or discard
+  float px = max(length(dFdx(fromEye.xz)), length(dFdy(fromEye.xz)));
   float far = iceFar(px);
   bool drawn = far < 1.0 && isSea(xz); // beyond that the water paints it
   vec3 ice = vec3(0.0, -1000.0, 0.0);
   if (drawn) ice = seaIceAt(xz);
   bool here = ice.x > 0.5;
-  vec3 grid = vec3(0.0);
-  vec4 top = vec4(0.0);
-  if (here) {
-    grid = iceGridAt(xz);
-    top = iceTop(grid.xy, ice.y, px);
-  }
-  float highA = dFdx(top.w);
-  float highB = dFdy(top.w);
 
   if (!drawn) discard;
   gl_FragDepth = gl_FragCoord.z;
@@ -189,16 +209,15 @@ void main() {
   }
 
   if (here) {
-    // The slope of the snow, but for the last pixels before an edge, beyond which it is not known
-    float area = across.x * upward.y - across.y * upward.x;
+    vec3 grid = iceGridAt(xz);
+    vec3 col = vec3(1.0);
     vec2 slope = vec2(0.0);
-    if (abs(area) > 0.0000001) slope = vec2(highA * upward.y - highB * across.y, highB * across.x - highA * upward.x) / area;
-    if (ice.z < 0.5) slope *= smoothstep(px, px * 3.0, ice.y);
+    iceTop(grid.xy, ice.y, px, col, slope);
     slope *= 0.8 / max(length(slope), 0.8);
-    vec3 lit = iceLit(top.rgb, normalize(vec3(-slope.x, 1.0, -slope.y)), toEye);
+    vec3 lit = iceLit(col, normalize(vec3(-slope.x, 1.0, -slope.y)), toEye);
     // A soft edge, half a pixel in, but where the crack beside it may be closed; and the plain mix of
     // ice and water far off
-    vec3 open = mix(vec3(0.05, 0.20, 0.38), uFogColor * 1.05, 0.58 * pow(1.0 - max(toEye.y, 0.0), 3.4));
+    vec3 open = withSky(DEEP_SEA, toEye.y);
     float edge = grid.z > CLOSING ? 1.0 : clamp(0.5 + ice.y / max(px, 0.0001), 0.0, 1.0);
     lit = mix(mix(iceSide(0.7, toEye), open, off), lit, edge);
     lit = mix(lit, open, far * (1.0 - iceShare(grid.z)));
@@ -302,7 +321,7 @@ export function createSeaIceScenery(scene) {
   });
   const mesh = new THREE.Mesh(geometry, material);
   mesh.frustumCulled = false; // it lies all round
-  mesh.renderOrder = 1; // after what stands before it, which it need not be worked out behind
+  mesh.renderOrder = 1; // after the land, which it lies among. It is worked out behind it all the same: it sets its own depth
   mesh.position.y = ICE_TOP;
   mesh.visible = false;
   scene.add(mesh);
@@ -325,8 +344,18 @@ export function createSeaIceScenery(scene) {
     uniforms.uIceHome.value.set(((grid.squareX % lap) + lap) % lap, ((grid.squareZ % lap) + lap) % lap);
   }
 
+  let warm = false;
+
   return {
     uniforms,
+
+    /** Have the graphics driver compile the shader in the background, when there may soon be ice: left to
+     *  the first frame with ice, that frame would take longer. */
+    warmUp(renderer, camera) {
+      if (warm) return;
+      warm = true;
+      renderer.compile(mesh, camera, scene);
+    },
 
     /** The square of floes, from createFloePattern: once, before the first grid. */
     setPattern({ n, edge, floe }) {
@@ -368,6 +397,7 @@ export function createSeaIceScenery(scene) {
       for (const name of ['uFloeEdge', 'uFloe', 'uIceGrid']) uniforms[name].value?.dispose();
       geometry.dispose();
       material.dispose();
+      warm = false;
     },
   };
 }
