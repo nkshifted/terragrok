@@ -166,8 +166,8 @@ either way, and at least 4.2 km. It stays open where a river that carries at lea
 near or nearer. The routing alone sees the dam; the ground is not changed, the sea is never dammed, and a
 dam that would leave the water no way out is left off.
 
-Limits. On 101 rivers of 5 m3/s or more, in 22.5 km windows cut from eight places, 46 turned back without
+Limits. On 107 rivers of 5 m3/s or more, in 22.5 km windows cut from eight places, 46 turned back without
 the dam and 1 does with it (the Colorado at 36.201, -112.1, where a higher bar stands further on); at 45 km
-none of 15 does. In very deep gorges the water can stand high over the ground (terragrok-p6i), more so now
+none of 17 does. In very deep gorges the water can stand high over the ground (terragrok-p6i), more so now
 that the river goes through. A closed lake whose lowest rim is the valley its river comes in by would spill
 over its next rim; no real case is known.
