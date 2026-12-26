@@ -569,19 +569,42 @@ test('the flag at the North Pole is planted when there is ice there, and gets it
     const createPoleMarker = (pole, { onIce }) => { const g = { pole, onIce, gone: false, userData: {}, position: {} }; made.push(g); return g; };
     const disposePoleMarker = (g) => { g.gone = true; };
     let poleMarker = null, poleMarkerAt = null, ice = false;
-    const seaIceUnder = (x, z) => ice && x === 5 && z === 6;
+    let known = true;
+    const groundKnown = () => known;
+    const seaIceUnder = (x, z) => known && ice && x === 5 && z === 6;
     ${source('syncPoleMarker')}
-    return { sync: syncPoleMarker, setIce: (on) => { ice = on; } };`)(made);
+    return { sync: syncPoleMarker, setIce: (on) => { ice = on; }, load: (on) => { known = on; } };`)(made);
   const north = { earth: { polar: 'n' } };
   m.sync(north);
   m.sync(north);
   m.setIce(true);
   m.sync(north);
   m.sync(north);
+  m.load(false);
+  m.sync(north); // the map was panned away from it: it stays as it is
+  m.load(true);
   m.setIce(false);
   m.sync(north);
   assert.deepEqual(made.map((g) => [g.onIce, g.gone]), [[false, true], [true, true], [false, false]]);
   assert.deepEqual([made[2].position.x, made[2].position.z], [5, 6]);
   m.sync({ earth: {} });
   assert.ok(made[2].gone);
+});
+
+test('ground is known on the loaded tiles that the ice grid reaches, and on the home tile before there are any', () => {
+  const ask = (atlas, far = []) => new Function('atlas', 'far', 'tileAt', `
+    const world = { meta: { worldSpan: 10 } }, atlasWin = { centerQi: 1, centerQj: 0 };
+    const tileStream = { farRing: 3, sampleFarHeight: (x) => (far.includes(Math.round(x / 10)) ? -30 : null) };
+    ${source('groundKnown')}
+    return groundKnown;`)(atlas, far, (span, x, z) => ({ qi: Math.round(x / span), qj: Math.round(z / span) }));
+  const chart = ask({ meta: { worldSpan: 10 }, slots: new Map([['1,0', 1]]) }, [3, 4, 5]);
+  assert.deepEqual([10, 30, 40, 50, 20].map((x) => chart(x, 0)), [true, true, true, false, false]);
+  const home = ask(null);
+  assert.deepEqual([home(4, -4), home(6, 0)], [true, false]);
+  assert.match(main, /const groundTerrain = \{[\s\S]*?\bknown: groundKnown,[\s\S]*?\n\};/);
+});
+
+test('the vertical scale stands the vehicle on its ground too, not only the explorer', () => {
+  const [slider] = main.match(/getElementById\('vscale-slider'\)[\s\S]*?\n\}\);/);
+  assert.match(slider, /vehicles\.reground\(\);/);
 });

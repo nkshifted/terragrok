@@ -10,7 +10,7 @@
  * (the loaded world ends).
  * `swamped` is set when a land vehicle comes down in water too deep for it, or drives into a
  * lake deeper than it can wade, or when the sea ice it stood on has gone: it is lost.
- * `onIce` is set while a land vehicle stands on sea ice.
+ * `onIce` is set while a land vehicle or a boat is on sea ice.
  *
  * The world is reached through a `terrain` object:
  *   height(x, z)            ground height (viewer metres, sea level 0)
@@ -24,6 +24,8 @@
  *                           between, so that slopes are not read across it, nor over the edge of
  *                           a floe (optional)
  *   ice(x, z)               is there sea ice here; `height` is then its top (optional)
+ *   known(x, z)             is the ground here loaded; where it is not, the rest means nothing
+ *                           (optional: all of it is)
  */
 
 export const VEHICLES = {
@@ -53,7 +55,12 @@ export const NOT_SEA_MASK = 0.05;
 
 /** Is the ground here under the sea: below its surface, and not cut off from it? */
 export function underSea(terrain, x, z) {
-  return terrain.height(x, z) < SEA_DEPTH && terrain.lake(x, z) <= NOT_SEA_MASK;
+  return bedUnderSea(terrain, terrain.height(x, z), x, z);
+}
+
+/** The same of ground of a given height, for one who has it already. Only `terrain.lake` is asked. */
+export function bedUnderSea(terrain, height, x, z) {
+  return height < SEA_DEPTH && terrain.lake(x, z) <= NOT_SEA_MASK;
 }
 
 /**
@@ -78,6 +85,11 @@ export function seaDepthMetres(terrain, x, z) {
 /** Is there sea ice here? */
 function onSeaIce(terrain, x, z) {
   return Boolean(terrain.ice?.(x, z));
+}
+
+/** Is the ground here loaded? */
+function isKnown(terrain, x, z) {
+  return !terrain.known || terrain.known(x, z);
 }
 
 /** The sea bed a land vehicle stands on: no deeper than it wades (in world units). */
@@ -240,22 +252,27 @@ const EDGE_MOVED = 4; // units that the edge of the same floe may lie elsewhere,
  * raised behind a front (iceFront.js), or sea ice comes or goes. A parked land vehicle is put at rest
  * on it. A ridden one drives on as if nothing had happened, or flies on if it is in a jump. One whose
  * sea ice has gone from under it is lost, unless there is ice right beside it. A boat comes to lie
- * on new sea ice, or on the water again. Gliders are left alone, and boats where sea ice never is.
+ * on new sea ice, or on the water again. Gliders and all other boats are left alone, and so is
+ * everything on ground that is not loaded: it is judged when that has come.
  */
 export function regroundVehicle(s, terrain, ridden) {
   const cfg = VEHICLES[s.kind];
-  if (cfg.medium === 'water' && terrain.ice) s.y = hullHeight(terrain, s.x, s.z, cfg);
-  if (cfg.medium !== 'land') return;
+  if (cfg.medium === 'air' || !isKnown(terrain, s.x, s.z)) return;
+  if (cfg.medium === 'water') {
+    const wasOnIce = s.onIce;
+    s.onIce = onSeaIce(terrain, s.x, s.z);
+    if (s.onIce || wasOnIce) s.y = hullHeight(terrain, s.x, s.z, cfg);
+    return;
+  }
   if (s.onIce && !(ridden && s.air) && seaDepthMetres(terrain, s.x, s.z) > cfg.wadeDepth) {
     const beside = findNearby(terrain, s.x, s.z, false, EDGE_MOVED, 1);
     if (beside) Object.assign(s, beside);
   }
   const ground = seaGround(terrain, s.x, s.z, cfg);
   if (ridden && s.air && s.y > ground) return;
-  const onIce = onSeaIce(terrain, s.x, s.z);
-  if (onIce) s.swamped = false; // ice that was gone for a while
-  else if (s.onIce && seaDepthMetres(terrain, s.x, s.z) > cfg.wadeDepth) s.swamped = true;
-  s.onIce = onIce;
+  if (seaDepthMetres(terrain, s.x, s.z) <= cfg.wadeDepth) s.swamped = false; // there is ground again
+  else if (s.onIce) s.swamped = true;
+  s.onIce = onSeaIce(terrain, s.x, s.z);
   // vyGround is how fast the slope it drives on rises or falls, which is still so
   if (!ridden || s.air) s.vyGround = 0;
   s.y = ground;
@@ -407,6 +424,7 @@ function stepWater(s, cfg, input, dt, terrain) {
       s.speed = 0;
     }
   }
+  s.onIce = onSeaIce(terrain, s.x, s.z);
   const surface = (x, z) => hullHeight(terrain, x, z, cfg);
   s.y = surface(s.x, s.z);
   if (cfg.rivers) {
@@ -571,5 +589,11 @@ export function stepVehicle(s, input, dt, terrain) {
   if (!(dt > 0)) return 0;
   s.age += dt;
   s.bent = 0; // heading change this step that the vehicle made by itself (following a river)
+  if (cfg.medium !== 'air' && !isKnown(terrain, s.x, s.z)) {
+    // Back from a far part of the map before the tiles here are: it waits for its ground
+    s.speed = 0;
+    s.blocked = 'edge';
+    return 0;
+  }
   return cfg.medium === 'air' ? stepGlider(s, cfg, input, dt, terrain) : stepSurface(s, cfg, input, dt, terrain);
 }

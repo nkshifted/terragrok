@@ -818,3 +818,26 @@ test('a boat between a berg and a floe is not pushed up on the ice', () => {
   run(s, sea, { throttle: 1 }, 3);
   assert.ok(s.z > from + 50, `from ${from} to ${s.z}`);
 });
+
+test('one lost with its ice is found again on any ground that it can stand on', () => {
+  const ice = [[-300, 300]];
+  let bed = -8;
+  const sea = floes(ice, { bed: () => bed });
+  const s = createVehicleState('jeep', 0, 0, EAST, sea);
+  ice.length = 0;
+  regroundVehicle(s, sea, false);
+  regroundVehicle(s, sea, false);
+  assert.equal(s.swamped, true);
+  bed = 3;
+  regroundVehicle(s, sea, false);
+  assert.deepEqual([s.swamped, s.y], [false, 3]);
+});
+
+test('a boat where no sea ice comes or goes is left alone, though the terrain can have some', () => {
+  const sea = floes([[500, 900]]);
+  const s = createVehicleState('boat', 0, 0, EAST, sea);
+  s.y += 3;
+  const before = { ...s };
+  for (const ridden of [true, false]) regroundVehicle(s, sea, ridden);
+  assert.deepEqual(s, before);
+});

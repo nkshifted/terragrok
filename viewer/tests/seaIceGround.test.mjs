@@ -213,3 +213,76 @@ test('at the North Pole, in closed ice, there is ground to plant the flag in', (
   assert.equal(terrain.ice(0, 0), true);
   assert.equal(underSea(terrain, 0, 0), false);
 });
+
+const grids = {}; // by the tile in the middle
+/** A terrain whose tiles are loaded within three of `at.tile`, as main.js has it: past them the bed is a
+ *  made-up -30 and nothing is known. The ice is within 12000 units of the pole; land where `land` says. */
+function loadedRound(land = () => false) {
+  const plane = new Uint8Array(N * N);
+  for (let i = 0; i < N * N; i++) if (Math.hypot((i % N) - 224, Math.floor(i / N) - 224) < 10) plane[i] = 250;
+  const cover = { n: N, north: plane, south: plane };
+  const ice = { pattern, grid: null };
+  let tile = [0, 0];
+  const known = (x, z) => Math.max(Math.abs(Math.round(x / 4800) - tile[0]), Math.abs(Math.round(z / 4800) - tile[1])) <= 3;
+  const terrain = { ...terrainOf(ice, { bed: (x, z) => (known(x, z) ? (land(x, z) ? 3 : -8) : -30) }), known };
+  const look = (i, j) => {
+    tile = [i, j];
+    ice.grid = grids[tile] ??= createIceGrid({ cover, meta: POLE, centerX: i * 4800, centerZ: j * 4800, span: 7.5 * 4800, n: 193 });
+  };
+  look(0, 0);
+  return { terrain, look, ice };
+}
+const AWAY = [1, 2, 3, 4, 5, 6, 8, 10];
+
+test('a vehicle whose tile is not loaded for a while is as it was, on ice and on land, parked and aboard', () => {
+  for (const land of [() => false, () => true]) {
+    for (const ridden of [true, false]) {
+      for (const [di, dj] of [[0, 1], [1, 0]]) {
+        const { terrain, look } = loadedRound(land);
+        for (const kind of ['jeep', 'horse', 'boat']) {
+          for (const [x, z] of [[0, 0], [100, 50], [-1200, 900], [1900, -1700]]) {
+            if (!land() && !terrain.ice(x, z)) continue;
+            const s = createVehicleState(kind, x, z, 1, terrain);
+            regroundVehicle(s, terrain, ridden);
+            const before = { ...s };
+            for (const d of [...AWAY, ...AWAY.toReversed(), 0]) {
+              look(di * d, dj * d);
+              regroundVehicle(s, terrain, ridden);
+              assert.deepEqual(s, before, `${kind} with the map ${d} tiles away`);
+            }
+          }
+        }
+      }
+    }
+  }
+});
+
+test('coming back to a vehicle before its tiles have, one waits for them', () => {
+  for (const land of [() => false, () => true]) {
+    for (const kind of ['jeep', 'horse', 'boat']) {
+      const { terrain, look } = loadedRound(land);
+      const s = createVehicleState(kind, 0, 0, 1, terrain);
+      regroundVehicle(s, terrain, true);
+      const { x, y, z } = s;
+      look(0, 8);
+      regroundVehicle(s, terrain, true);
+      for (let i = 0; i < 90; i++) go(s, terrain, { throttle: 1, action: true });
+      assert.deepEqual([s.x, s.y, s.z, s.swamped, s.air, s.blocked], [x, y, z, false, false, 'edge'], kind);
+      look(0, 0);
+      regroundVehicle(s, terrain, true);
+      for (let i = 0; i < 60; i++) go(s, terrain, { throttle: 1 });
+      if (kind !== 'boat' || !land()) assert.ok(Math.hypot(s.x - x, s.z - z) > 3, `${kind} goes on`);
+      assert.equal(s.swamped, false);
+    }
+  }
+});
+
+test('ice is not read past the end of its grid', () => {
+  const grid = gridAt(1);
+  const { ground } = terrainOf({ pattern, grid });
+  const end = grid.x0 + (grid.n - 1) * grid.step;
+  assert.equal(ground.under(end - 100, 0), true);
+  for (const [x, z] of [[end + 1, 0], [grid.x0 - 1, 0], [0, end + 1], [0, grid.z0 - 1]]) {
+    assert.deepEqual([ground.under(x, z), ground.height(x, z), ground.depth(x, z)], [false, -8, 0]);
+  }
+});

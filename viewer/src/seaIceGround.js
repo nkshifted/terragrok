@@ -1,11 +1,10 @@
 /**
  * The ground with the sea ice on it, for the feet, the vehicles and the bergs. Pure JS.
  *
- * Ice lies where it is drawn (seaIceScenery.js): on the sea, which is ground under SEA_DEPTH that the
- * lake mask does not cut off, wherever iceAt has ice. Its top is flat.
+ * Ice lies where it is drawn (seaIceScenery.js): on the sea, wherever iceAt has ice. Its top is flat.
  */
 import { iceAt, iceDepthFor, ICE_TOP } from './seaIce.js';
-import { NOT_SEA_MASK, SEA_DEPTH } from './vehiclePhysics.js';
+import { bedUnderSea } from './vehiclePhysics.js';
 
 /**
  * All heights are times the vertical scale.
@@ -16,8 +15,11 @@ import { NOT_SEA_MASK, SEA_DEPTH } from './vehiclePhysics.js';
  * @param {() => number} opts.vScale
  */
 export function createSeaIceGround({ ice, bed, lake, vScale }) {
-  const isSea = (h, x, z) => h < SEA_DEPTH && lake(x, z) <= NOT_SEA_MASK;
-  const iceOver = (h, x, z) => isSea(h, x, z) && iceAt(ice.pattern, ice.grid, x, z).ice;
+  const water = { lake };
+  const isSea = (h, x, z) => bedUnderSea(water, h, x, z);
+  /** Past its end the grid tells nothing. */
+  const onGrid = ({ x0, z0, step, n }, x, z) => x >= x0 && z >= z0 && x <= x0 + (n - 1) * step && z <= z0 + (n - 1) * step;
+  const iceOver = (h, x, z) => isSea(h, x, z) && onGrid(ice.grid, x, z) && iceAt(ice.pattern, ice.grid, x, z).ice;
   const top = () => ICE_TOP * vScale();
 
   /** The top of the ice, or the bed where there is none. */
@@ -33,7 +35,7 @@ export function createSeaIceGround({ ice, bed, lake, vScale }) {
     under: (x, z) => Boolean(ice.grid) && iceOver(bed(x, z), x, z),
 
     /** iceDepthFor, but 0 off the sea: the floes' pattern goes on under land and lakes. */
-    depth: (x, z) => (ice.grid && isSea(bed(x, z), x, z) ? iceDepthFor(ice.pattern, ice.grid, x, z) : 0),
+    depth: (x, z) => (ice.grid && onGrid(ice.grid, x, z) && isSea(bed(x, z), x, z) ? iceDepthFor(ice.pattern, ice.grid, x, z) : 0),
 
     /**
      * The height at (x, z) for a slope read from (fromX, fromZ). The edge of a floe is a step, not a

@@ -319,6 +319,7 @@ const groundTerrain = {
   move: (x, z, nx, nz) => resolveWalk(x, z, nx, nz),
   seaMetresPerUnit: () => seaMetresPerUnit(world?.meta) / (state.vScale || 1),
   ice: seaIceUnder,
+  known: groundKnown,
   // By an ice wall: boats stay off its foot, no slope is read across it, and no rider steps over it.
   // Boats stay off the icebergs and the floes too
   obstacle: (x, z) => Math.max(wallDepth(atlas, x, z), bergs.obstacle(x, z), seaIceGround.depth(x, z)),
@@ -1216,6 +1217,16 @@ function worldToGrid(x, z) {
 /** The ground at (x, z) as one stands on it: the sea ice where there is some, else the bed. */
 function sampleHeight(x, z) {
   return seaIceGround.height(x, z);
+}
+
+/** Is the ground at (x, z) loaded, and within reach of the sea ice's grid? Elsewhere sampleBed makes one up:
+ *  in the isometric view the tiles follow the map, not the explorer or the vehicle. */
+function groundKnown(x, z) {
+  if (!world) return false;
+  const t = tileAt(world.meta.worldSpan, x, z);
+  if (!atlas) return t.qi === 0 && t.qj === 0;
+  if (Math.max(Math.abs(t.qi - atlasWin.centerQi), Math.abs(t.qj - atlasWin.centerQj)) > tileStream.farRing) return false;
+  return atlas.slots.has(`${t.qi},${t.qj}`) || tileStream.sampleFarHeight(x, z) !== null;
 }
 
 /** The ground itself, under any sea ice, times the vertical scale. */
@@ -2548,9 +2559,11 @@ let poleMarkerAt = null;
 /** (Re)place the pole's flag for a home tile: whenever the world, the home tile or the sea ice changes. */
 function syncPoleMarker(meta) {
   const place = poleMarkerPlacement(meta);
-  const onIce = place !== null && seaIceUnder(place.x, place.z);
-  const at = poleMarkerPlacement(meta, { ice: onIce });
   const pole = meta?.earth?.polar;
+  // Too far off to know: as it was
+  const known = place !== null && groundKnown(place.x, place.z);
+  const onIce = known ? seaIceUnder(place.x, place.z) : poleMarker?.userData.pole === pole && Boolean(poleMarker?.userData.onIce);
+  const at = poleMarkerPlacement(meta, { ice: onIce });
   if (poleMarker && (!at || poleMarker.userData.pole !== pole || poleMarker.userData.onIce !== onIce)) {
     scene.remove(poleMarker);
     disposePoleMarker(poleMarker);
@@ -3105,6 +3118,7 @@ document.getElementById('vscale-slider').addEventListener('input', (e) => {
   }
   if (grassObj) grassObj.material.uniforms.uVScale.value = state.vScale;
   if (world) player.pos.y = standHeight(player.pos.x, player.pos.z);
+  vehicles.reground();
   updatePropsTransformAll();
   rebuildDrillBoxOverlay();
   rebuildCloseupBox();
