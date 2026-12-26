@@ -52,8 +52,10 @@ vec3 iceNoise(vec2 at, vec2 home, float cell) {
   return vec3(mix(mix(a, b, u.x), mix(c, d, u.x), u.y), mix(b - a, d - c, u.y) * du.x, mix(c - a, d - b, u.x) * du.y);
 }
 
-// The place among the floes, less uIceHome's squares, and the cover
-vec3 iceGridAt(vec2 xz) {
+// The place among the floes, less uIceHome's squares, and in z the cover; and what a step of the grid
+// to the east and to the south is among them. On the north's Mercator tiles the floes' own axes are
+// turned, by the longitude, and a unit of the world is more than one of theirs
+void iceGridAt(vec2 xz, inout vec3 grid, inout vec2 along, inout vec2 down) {
   vec2 at = (xz - uIceGridAt.xy) / uIceGridAt.z;
   vec2 node = clamp(floor(at), 0.0, uIceGridAt.w - 2.0);
   vec2 part = at - node;
@@ -61,8 +63,15 @@ vec3 iceGridAt(vec2 xz) {
   vec4 b = iceGridNode(node + vec2(1.0, 0.0));
   vec4 c = iceGridNode(node + vec2(0.0, 1.0));
   vec4 d = iceGridNode(node + vec2(1.0, 1.0));
+  along = mix(b.xy - a.xy, d.xy - c.xy, part.y);
+  down = mix(c.xy - a.xy, d.xy - b.xy, part.x);
   vec2 place = mix(mix(a.xy, b.xy, part.x), mix(c.xy, d.xy, part.x), part.y);
-  return vec3(place, iceCoverIn(vec4(a.z, b.z, c.z, d.z), part));
+  grid = vec3(place, iceCoverIn(vec4(a.z, b.z, c.z, d.z), part));
+}
+
+// How the snow of iceTop rises to the world's east and south
+vec2 snowSlope(vec3 snow, vec2 along, vec2 down) {
+  return vec2(dot(snow.yz, along), dot(snow.yz, down)) / uIceGridAt.z;
 }
 
 // The share of the sea that is white where floes are too small to be drawn
@@ -76,10 +85,11 @@ float iceFar(float px) {
   return smoothstep(45.0, 140.0, px);
 }
 
-// The top of the ice at a place of iceGridAt: its colour, and the slope of its snow, for the light.
-// What is finer than a pixel fades to its average. The slope is that of the noise itself: from one
-// pixel to the next, near by, the noise changes by little more than a float's last digit.
-void iceTop(vec2 place, float inside, float px, inout vec3 col, inout vec2 slope) {
+// The top of the ice at a place of iceGridAt: its colour, and its snow, for the light: how high it
+// stands, and how it rises along the floes' own x and z (snowSlope makes the world's of that). What is
+// finer than a pixel fades to its average. The slope is that of the noise itself: from one pixel to
+// the next, near by, the noise changes by little more than a float's last digit.
+void iceTop(vec2 place, float inside, float px, inout vec3 col, inout vec3 snow) {
   vec2 square = floor(place / FLOE_SPAN);
   vec2 at = place - square * FLOE_SPAN;
   vec2 home = square + uIceHome;
@@ -93,7 +103,7 @@ void iceTop(vec2 place, float inside, float px, inout vec3 col, inout vec2 slope
   vec3 bend = iceNoise(at + 200.0, home, 15.0) * 0.6 + iceNoise(at, home, 6.0) * 0.4;
   float wind = 0.5;
   float windFade = 1.0 - smoothstep(0.12, 0.65, px);
-  slope = bend.yz * 0.3;
+  snow = bend * 0.3;
   if (windFade > 0.0) {
     vec2 along = vec2(12.0 * at.x - 9.0 * at.y, 3.0 * at.x + 4.0 * at.y);
     vec2 alongHome = vec2(12.0 * home.x - 9.0 * home.y, 3.0 * home.x + 4.0 * home.y);
@@ -101,7 +111,7 @@ void iceTop(vec2 place, float inside, float px, inout vec3 col, inout vec2 slope
     vec3 narrow = iceNoise(along * 3.0, alongHome * 3.0, 40.0) * 0.4;
     wind = mix(0.5, broad.x + narrow.x, windFade);
     vec2 rise = (broad.yz + narrow.yz * 3.0) * windFade * 0.22;
-    slope += vec2(12.0 * rise.x + 3.0 * rise.y, 4.0 * rise.y - 9.0 * rise.x);
+    snow += vec3(wind * 0.22, 12.0 * rise.x + 3.0 * rise.y, 4.0 * rise.y - 9.0 * rise.x);
   }
   col = mix(vec3(0.90, 0.93, 0.98), vec3(0.98, 0.99, 1.0), wind * 0.7 + tone * 0.3);
   // Uneven snow: thin and bluer here, deep there
@@ -117,13 +127,13 @@ void iceTop(vec2 place, float inside, float px, inout vec3 col, inout vec2 slope
   float ridge = (1.0 - smoothstep(-7.0, -2.5, inside)) * bare;
   col = mix(col, vec3(0.60, 0.74, 0.84), band * bare * 0.55);
   col = mix(col, vec3(0.93, 0.96, 1.0), ridge * smoothstep(0.35, 0.65, blocks.x) * 0.8);
-  slope += blocks.yz * ridge * 3.0;
+  snow += blocks * ridge * 3.0;
 
   // Pools of melt on the floes, away from their edges
   float wet = smoothstep(0.50, 0.75, iceNoise(at + 2500.0, home, 400.0).x) * smoothstep(4.0, 11.0, inside) * midFade;
   float pool = wet * smoothstep(0.66, 0.74, iceNoise(at + 400.0, home, 60.0).x * 0.6 + iceNoise(at, home, 15.0).x * 0.4);
   col = mix(col, vec3(0.50, 0.64, 0.72), pool * 0.75);
-  slope *= fineFade * (1.0 - pool);
+  snow *= fineFade * (1.0 - pool);
 }
 
 // The ground's light (terrainShader.js), a little less: white in full sun would show nothing on it
@@ -208,11 +218,17 @@ void main() {
     return;
   }
 
+  if (!here && (off >= 1.0 || fromEye.y >= 0.0)) discard; // left to the water
+  vec3 grid = vec3(0.0);
+  vec2 along = vec2(0.0);
+  vec2 down = vec2(0.0);
+  iceGridAt(xz, grid, along, down);
+
   if (here) {
-    vec3 grid = iceGridAt(xz);
     vec3 col = vec3(1.0);
-    vec2 slope = vec2(0.0);
-    iceTop(grid.xy, ice.y, px, col, slope);
+    vec3 snow = vec3(0.0);
+    iceTop(grid.xy, ice.y, px, col, snow);
+    vec2 slope = snowSlope(snow, along, down);
     slope *= 0.8 / max(length(slope), 0.8);
     vec3 lit = iceLit(col, normalize(vec3(-slope.x, 1.0, -slope.y)), toEye);
     // A soft edge, half a pixel in, but where the crack beside it may be closed; and the plain mix of
@@ -226,37 +242,36 @@ void main() {
   }
 
   // Water below: does the view meet the side of a floe on its way down to it?
-  if (off >= 1.0 || fromEye.y >= 0.0) discard;
   float reach = 1.0 - off;
   vec2 run = fromEye.xz * (vWorldPos.y / -fromEye.y);
   float runLength = max(length(run), 0.0001);
   // Closed cracks are ice that "inside" does not tell of
-  bool closing = iceGridAt(xz).z > CLOSING - 0.02;
+  bool closing = grid.z > CLOSING - 0.02;
   if (!closing && -ice.y > runLength * reach) discard;
-  float down = 0.0;
+  float sunk = 0.0;
   float inside = ice.y;
   bool met = false;
   for (int i = 0; i < 8; i++) {
     // As far as there is surely no ice, but enough that the last step gets to the water
-    float least = (reach - down) / (8.0 - float(i)) * (closing || i > 4 ? 1.0 : 0.5);
-    float next = down + max(least, closing ? 0.0 : -inside / runLength);
+    float least = (reach - sunk) / (8.0 - float(i)) * (closing || i > 4 ? 1.0 : 0.5);
+    float next = sunk + max(least, closing ? 0.0 : -inside / runLength);
     if (next > reach + 0.0001) break;
     vec3 there = seaIceAt(xz + run * next);
     if (there.x > 0.5) {
       met = true;
       // Back to the edge that was stepped over
-      down = there.y > 0.0 && inside < 0.0 ? mix(down, next, inside / (inside - there.y)) : next;
+      sunk = there.y > 0.0 && inside < 0.0 ? mix(sunk, next, inside / (inside - there.y)) : next;
       break;
     }
-    down = next;
+    sunk = next;
     inside = there.y;
   }
   if (!met) discard;
-  vec3 at = vec3(xz.x + run.x * down, vWorldPos.y * (1.0 - down), xz.y + run.y * down);
+  vec3 at = vec3(xz.x + run.x * sunk, vWorldPos.y * (1.0 - sunk), xz.y + run.y * sunk);
   if (!isSea(at.xz)) discard;
   vec4 clip = projectionMatrix * viewMatrix * vec4(at, 1.0);
   gl_FragDepth = clamp(clip.z / clip.w * 0.5 + 0.5, 0.0, 1.0);
-  gl_FragColor = vec4(fogged(iceSide(1.0 - down, toEye), length(at - cameraPosition)), 1.0);
+  gl_FragColor = vec4(fogged(iceSide(1.0 - sunk, toEye), length(at - cameraPosition)), 1.0);
 }
 `;
 

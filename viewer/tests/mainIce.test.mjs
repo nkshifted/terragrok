@@ -611,3 +611,7 @@ test('the vertical scale stands the vehicle on its ground too, not only the expl
   const [slider] = main.match(/getElementById\('vscale-slider'\)[\s\S]*?\n\}\);/);
   assert.match(slider, /vehicles\.reground\(\);/);
 });
+
+test('a world opened near the ice has its shader compiled while it loads', () => {
+  assert.match(source('installWorld'), /tileStream\.start\([^\n]*\);\s*if \(reachesSeaIce\(meta, 0, 0, seaSpan\(\)\)\) seaIceScenery\.warmUp\(renderer, camera\);/);
+});

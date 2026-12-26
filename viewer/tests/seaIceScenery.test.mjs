@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import * as THREE from 'three';
-import { frameOf } from '../src/earthFrame.js';
+import { earthTileFor, frameOf } from '../src/earthFrame.js';
 import { lonLatToMerc } from '../src/earthGrid.js';
 import { createIceGrid, ICE_TOP, SEA_ICE_GLSL } from '../src/seaIce.js';
 import { createSeaIceScenery, ICE_LAP, OPEN_SEA_GLSL, reachesSeaIce } from '../src/seaIceScenery.js';
@@ -154,39 +154,110 @@ test("the shaders' words are none that GLSL ES 3.00 keeps for itself", () => {
   for (const m of [sheet(), water()]) assert.doesNotMatch(`${m.vertexShader}${m.fragmentShader}`.replace(/\/\/.*/g, ''), kept);
 });
 
-test('the place that the snow goes by stays put when the window moves', () => {
-  const plane = new Uint8Array(448 * 448).fill(255);
-  const cover = { n: 448, north: plane, south: plane };
-  const { u, v } = lonLatToMerc(-50, -72);
-  const metas = [{ earth: { polar: 'n', pi: 17, pj: 17 } }, { earth: { gi: Math.floor(u * 80), gj: Math.floor(v * 80) } }, { earth: { gi: 79, gj: Math.floor(v * 80) } }];
-  const lap = (d) => Math.abs(d - ICE_LAP * Math.round(d / ICE_LAP));
-  /** iceGridAt's place at (x, z) of a home tile, with whole squares, as the shaders have it. */
-  const placeAt = (meta, centerX, x, z) => {
-    const grid = createIceGrid({ cover, meta, centerX, centerZ: 0, span: 36000, n: 257 });
-    const { ice, mesh } = shownScenery();
-    ice.setGrid(grid);
-    const gl = vectorFunctions(mesh().material.fragmentShader, ['iceGridNode', 'iceCoverIn', 'iceGridAt'], {
-      uIceGrid: 'grid',
-      uIceGridAt: ice.uniforms.uIceGridAt.value.toArray(),
-      uIceHome: ice.uniforms.uIceHome.value.toArray(),
-      texelFetch: (_, [c, r]) => [...grid.data.subarray((r * grid.n + c) * 4, (r * grid.n + c) * 4 + 4)],
-    });
-    const [px, pz, share] = gl.iceGridAt([x, z]);
-    const [hx, hz] = gl.uIceHome;
-    return [px + hx * 4800, pz + hz * 4800, share];
+// What the shader does with GLSL's own functions that glslToJs has not, and with its hash, which is of whole numbers
+const mod = (a, n) => (Array.isArray(a) ? a.map((v, i) => mod(v, Array.isArray(n) ? n[i] : n)) : a - n * Math.floor(a / n));
+const iceHash = ([x, z]) => (Math.imul(Math.imul(x, 1597334677) ^ Math.imul(z, 3812015801), 1597334677) >>> 16) / 65535;
+
+const mercTile = (lat, lon) => {
+  const { u, v } = lonLatToMerc(lon, lat);
+  return { earth: { gi: Math.floor(u * 80), gj: Math.floor(v * 80) } };
+};
+const allIce = new Uint8Array(448 * 448).fill(255);
+const iceGrid = (meta, centerX = 0) =>
+  createIceGrid({ cover: { n: 448, north: allIce, south: allIce }, meta, centerX, centerZ: 0, span: 36000, n: 385 });
+
+/** The ice at (x, z) of a grid as the shaders have it, their numbers kept as `round` keeps them. */
+function snowOn(grid, round = (v) => v) {
+  const each = (f) => (a, b) => {
+    const wide = Array.isArray(a) ? a : b;
+    return Array.isArray(wide) ? wide.map((_, i) => round(f(Array.isArray(a) ? a[i] : a, Array.isArray(b) ? b[i] : b))) : round(f(a, b));
   };
+  const { ice, mesh } = shownScenery();
+  ice.setGrid(grid);
+  const gl = vectorFunctions(mesh().material.fragmentShader, ['iceGridNode', 'iceCoverIn', 'iceGridAt', 'snowSlope', 'iceNoise', 'iceTop'], {
+    '+': each((a, b) => a + b), '-': each((a, b) => a - b), '*': each((a, b) => a * b), '/': each((a, b) => a / b),
+    mod, iceHash,
+    uIceGrid: 'grid',
+    uIceGridAt: ice.uniforms.uIceGridAt.value.toArray(),
+    uIceHome: ice.uniforms.uIceHome.value.toArray(),
+    texelFetch: (_, [c, r]) => [...grid.data.subarray((r * grid.n + c) * 4, (r * grid.n + c) * 4 + 4)],
+  });
+  return (x, z, px, inside) => {
+    const [place, along, down] = gl.iceGridAt([round(x), round(z)], [0, 0, 0], [0, 0], [0, 0]);
+    const [color, snow] = gl.iceTop(place.slice(0, 2), inside, px, [1, 1, 1], [0, 0, 0]);
+    return { color, high: snow[0], slope: gl.snowSlope(snow, along, down), cover: place[2] };
+  };
+}
+
+test('the snow stays put when the window moves', () => {
+  const near = (a, b, most, what) => a.forEach((v, i) => assert.ok(Math.abs(v - b[i]) < most, `${what}: ${a} ${b}`));
+  const alike = (a, b, what) => {
+    near(a.color, b.color, 0.004, `${what}, colour`);
+    near([a.high, ...a.slope], [b.high, ...b.slope], 0.01, `${what}, snow`);
+  };
+  const metas = [{ earth: { polar: 'n', pi: 17, pj: 17 } }, mercTile(-72, -50), mercTile(78, 130), mercTile(-72, 179.9)];
+  const places = [[700, 300], [-2391.3, 1870.2], [1203.7, -2210.9], [35.1, -900.4]];
+  const colors = new Set();
   for (const meta of metas) {
-    const here = placeAt(meta, 0, 700, 300);
+    const here = snowOn(iceGrid(meta));
     for (const center of [4800, -4800, 9600]) {
-      const there = placeAt(meta, center, 700, 300);
-      assert.ok(lap(here[0] - there[0]) < 0.1 && lap(here[1] - there[1]) < 0.1, `${here} ${there}`);
-      assert.ok(Math.abs(here[2] - there[2]) < 1e-6);
+      const there = snowOn(iceGrid(meta, center));
+      for (const [x, z] of places) {
+        for (const inside of [40, -9]) {
+          alike(here(x, z, 0.05, inside), there(x, z, 0.05, inside), `${JSON.stringify(meta)} ${center}`);
+          colors.add(here(x, z, 0.05, inside).color.join());
+        }
+      }
     }
   }
+  assert.ok(colors.size > 20, 'places do differ');
   // Over 180 degrees too, where the squares are counted from 0 again
-  const east = { earth: { ...metas[2].earth, gi: 0 } };
-  const [a, b] = [placeAt(metas[2], 0, 4800 + 100, 50), placeAt(east, 0, 100, 50)];
-  assert.ok(lap(a[0] - b[0]) < 0.1 && lap(a[1] - b[1]) < 0.1);
+  const last = mercTile(-72, 179.9);
+  assert.equal(last.earth.gi, 79);
+  const [west, east] = [snowOn(iceGrid(last)), snowOn(iceGrid({ earth: { ...last.earth, gi: 0 } }))];
+  for (const [x, z] of places) alike(west(4800 + x, z, 0.05, 40), east(x, z, 0.05, 40), 'over 180');
+});
+
+test("the snow's slope is the world's, on tiles that the floes lie turned on too", () => {
+  for (const [lat, lon] of [[-72, -50], [80, 0], [80, 90], [80, 179], [75, -90]]) {
+    const snowAt = snowOn(iceGrid(mercTile(lat, lon)));
+    let [wrong, size] = [0, 0];
+    for (let i = 0; i < 60; i++) {
+      const [x, z] = [i * 71.3 - 2100, 1900 - i * 57.9];
+      const at = (dx, dz) => snowAt(x + dx, z + dz, 0.05, 2).high; // no pool or ridge as near an edge as this
+      const e = 1e-3;
+      const rise = [(at(e, 0) - at(-e, 0)) / (2 * e), (at(0, e) - at(0, -e)) / (2 * e)];
+      const { slope } = snowAt(x, z, 0.05, 2);
+      wrong = Math.max(wrong, Math.hypot(slope[0] - rise[0], slope[1] - rise[1]));
+      size = Math.max(size, Math.hypot(...rise));
+    }
+    assert.ok(size > 0.05 && wrong < size / 100, `${lat}, ${lon}: slope up to ${size}, wrong by ${wrong}`);
+  }
+});
+
+test('the switch at 83N leaves the snow, its slope and so its light as they were', () => {
+  for (const lon of [0, 40, 90, 179, -120]) {
+    const at = earthTileFor(83.02, lon);
+    const maps = [mercTile(82.98, lon), { earth: { polar: 'n', pi: at.i, pj: at.j } }];
+    const [merc, polar] = maps.map((meta) => {
+      const frame = frameOf(meta);
+      const snowAt = snowOn(iceGrid(meta));
+      return Array.from({ length: 25 }, (_, i) => {
+        const { x, z } = frame.toXZ(83 + i * 0.0007, lon + i * 0.0031);
+        const { color, slope } = snowAt(x, z, 0.05, 2);
+        // To the east and to the north, whichever way the map lies
+        const turn = frame.northAngle(x, z);
+        const [sin, cos] = [Math.sin(turn), Math.cos(turn)];
+        return { color, slope: [slope[0] * cos + slope[1] * sin, slope[0] * sin - slope[1] * cos] };
+      });
+    });
+    const most = Math.max(...polar.map(({ slope }) => Math.hypot(...slope)));
+    merc.forEach((m, i) => {
+      m.color.forEach((v, k) => assert.ok(Math.abs(v - polar[i].color[k]) < 0.01));
+      const off = Math.hypot(m.slope[0] - polar[i].slope[0], m.slope[1] - polar[i].slope[1]);
+      assert.ok(off < most / 20, `${lon}: ${m.slope} ${polar[i].slope}`);
+    });
+  }
 });
 
 test("the snow's noise repeats with its lap, and with nothing less", () => {
@@ -214,34 +285,10 @@ test('the file is asked for poleward of 55 degrees', () => {
   assert.equal(reaches(tile(0), z), true);
 });
 
-// What the shader does with GLSL's own functions that glslToJs has not, and with its hash, which is of whole numbers
-const mod = (a, n) => (Array.isArray(a) ? a.map((v, i) => mod(v, Array.isArray(n) ? n[i] : n)) : a - n * Math.floor(a / n));
-const iceHash = ([x, z]) => (Math.imul(Math.imul(x, 1597334677) ^ Math.imul(z, 3812015801), 1597334677) >>> 16) / 65535;
-
-/** The snow's slope at (x, z) of a grid, its numbers kept as `round` keeps them. */
-function slopeOn(grid, home, round) {
-  const each = (f) => (a, b) => {
-    const wide = Array.isArray(a) ? a : b;
-    return Array.isArray(wide) ? wide.map((_, i) => round(f(Array.isArray(a) ? a[i] : a, Array.isArray(b) ? b[i] : b))) : round(f(a, b));
-  };
-  const gl = vectorFunctions(sheet().fragmentShader, ['iceGridNode', 'iceCoverIn', 'iceGridAt', 'iceNoise', 'iceTop'], {
-    '+': each((a, b) => a + b), '-': each((a, b) => a - b), '*': each((a, b) => a * b), '/': each((a, b) => a / b),
-    mod, iceHash,
-    uIceGrid: 'grid',
-    uIceGridAt: [grid.x0, grid.z0, grid.step, grid.n],
-    uIceHome: home,
-    texelFetch: (_, [c, r]) => [...grid.data.subarray((r * grid.n + c) * 4, (r * grid.n + c) * 4 + 4)],
-  });
-  // On a closed crack (inside is negative) the blocks of its ridge, the finest noise, count too
-  return (x, z, px, inside) => gl.iceTop(gl.iceGridAt([round(x), round(z)]).slice(0, 2), inside, px, [1, 1, 1], [0, 0])[1];
-}
-
 test('the snow at one\'s feet has no grain, in 32 bits and as far round the lap as can be', () => {
-  const plane = new Uint8Array(448 * 448).fill(255);
-  const meta = { earth: { gi: 15, gj: 63 } }; // 72S, the 15th square of the lap both ways
-  const grid = createIceGrid({ cover: { n: 448, north: plane, south: plane }, meta, centerX: 0, centerZ: 0, span: 36000, n: 385 });
+  const grid = iceGrid({ earth: { gi: 15, gj: 63 } }); // 72S, the 15th square of the lap both ways
   assert.deepEqual([grid.squareX % 16, grid.squareZ % 16], [15, 15]);
-  const [exact, drawn] = [(v) => v, Math.fround].map((round) => slopeOn(grid, [15, 15], round));
+  const [exact, drawn] = [(v) => v, Math.fround].map((round) => snowOn(grid, round));
   for (const height of [2, 4, 30]) {
     const px = (2 * height * Math.tan((33 * Math.PI) / 180)) / 1000; // of a screen 1000 pixels high, straight down
     for (const inside of [40, -9]) {
@@ -250,7 +297,7 @@ test('the snow at one\'s feet has no grain, in 32 bits and as far round the lap 
         let last = null;
         for (let i = 0; i < 300; i++) {
           const [x, z] = [x0 + i * px, z0 + i * px * 0.37];
-          const [a, b] = [exact(x, z, px, inside), drawn(x, z, px, inside)];
+          const [a, b] = [exact(x, z, px, inside).slope, drawn(x, z, px, inside).slope];
           const off = [b[0] - a[0], b[1] - a[1]];
           error = Math.max(error, Math.hypot(...off));
           if (last) grain = Math.max(grain, Math.hypot(off[0] - last[0], off[1] - last[1]));

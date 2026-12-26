@@ -1167,7 +1167,10 @@ ${OPEN_SEA_GLSL}
         float iceHere = 0.0;
         vec3 iceColor = vec3(0.0);
         if (uHasSeaIce == 1 && (!inMap || terrainH < ${SEA_DEPTH.toFixed(6)})) {
-          vec3 grid = iceGridAt(vWorldPos.xz);
+          vec3 grid = vec3(0.0);
+          vec2 along = vec2(0.0);
+          vec2 down = vec2(0.0);
+          iceGridAt(vWorldPos.xz, grid, along, down);
           if (grid.z > 0.0) {
             float farIce = iceFar(icePx);
             vec3 ice = vec3(0.0, -1000.0, 0.0);
@@ -1177,8 +1180,8 @@ ${OPEN_SEA_GLSL}
             if (iceHere > 0.0) {
               vec3 eye = cameraPosition - vWorldPos;
               float eyeDist = length(eye);
-              vec2 slope = vec2(0.0); // not seen from as far as this
-              iceTop(grid.xy, ice.y, icePx, iceColor, slope);
+              vec3 snow = vec3(0.0); // not seen from as far as this
+              iceTop(grid.xy, ice.y, icePx, iceColor, snow);
               iceColor = iceLit(iceColor, vec3(0.0, 1.0, 0.0), eye / eyeDist);
               if (inMap) iceColor = mix(iceSide(0.15, eye / eyeDist), iceColor, smoothstep(350.0, 700.0, eyeDist));
             }

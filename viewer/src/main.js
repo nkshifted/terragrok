@@ -2543,6 +2543,7 @@ function installWorld(worldId, data) {
   }
   homeMeanClimate = meanClimateOf(climate);
   tileStream.start(meta, { heights, masks, climate, rock, ice, look, rivers: splines, lakes });
+  if (reachesSeaIce(meta, 0, 0, seaSpan())) seaIceScenery.warmUp(renderer, camera); // while the world still loads
   syncPoleMarker(meta);
 }
 
