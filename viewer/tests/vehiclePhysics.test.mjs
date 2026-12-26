@@ -625,3 +625,196 @@ test('a boat pinned on a shore or a wall is not pushed onto it', () => {
     assert.equal(s.x, 12.5);
   }
 });
+
+// Sea ice: floes 1.2 high on a sea 8 deep, which are [from, to] along x and endless along z
+const TOP = 1.2;
+function floes(list, { bed = () => -8 } = {}) {
+  const on = (x) => bed(x) < -0.1 && list.some(([from, to]) => x >= from && x <= to);
+  const terrain = world((x) => (on(x) ? TOP : bed(x)));
+  return Object.assign(terrain, {
+    list,
+    ice: (x) => on(x),
+    footing: (x, z, fromX) => (bed(x) >= -0.1 ? bed(x) : on(fromX) ? TOP : bed(fromX) < -0.1 ? bed(x) : terrain.height(x)),
+    obstacle: (x) => Math.max(0, ...list.map(([from, to]) => 5 + Math.min(x - from, to - x))),
+    seaMetresPerUnit: () => 20,
+  });
+}
+
+test('a boat stops at a floe and backs out', () => {
+  const sea = floes([[50, 400]]);
+  for (const kind of ['boat', 'canoe']) {
+    const s = run(createVehicleState(kind, 0, 0, EAST, sea), sea, { throttle: 1 }, 6);
+    assert.ok(s.x > 43 && s.x <= 45 && s.blocked === 'terrain' && s.y === 0, `${kind} at ${s.x}`);
+    run(s, sea, { throttle: -1 }, 3);
+    assert.ok(s.x < 25, `${kind} backed to ${s.x}`);
+  }
+});
+
+test('a boat passes a 25-unit crack', () => {
+  const sea = floes([[-200, -12.5], [12.5, 200]]);
+  const s = run(createVehicleState('boat', 3, 0, 0, sea), sea, { throttle: 1 }, 5);
+  assert.ok(s.z > 200 && !s.blocked);
+});
+
+test('a boat in a crack that closes backs out', () => {
+  // A crack along z that narrows by one unit in ten, to nothing at z = 200
+  const half = (z) => Math.max(0, 20 - z / 10);
+  const sea = {
+    ...world(() => -8),
+    height: (x, z) => (Math.abs(x) > half(z) || z >= 200 ? TOP : -8),
+    ice: (x, z) => Math.abs(x) > half(z) || z >= 200,
+    obstacle: (x, z) => Math.max(0, 5 + Math.abs(x) - half(z)),
+  };
+  const s = run(createVehicleState('boat', 0, 0, 0, sea), sea, { throttle: 1 }, 6);
+  assert.ok(s.z > 140 && s.z <= 150 && s.blocked === 'terrain', `at ${s.z}`);
+  run(s, sea, { throttle: -1 }, 6);
+  assert.ok(s.z < 50, `backed to ${s.z}`);
+});
+
+test('a jeep and a horse drive over a floe, from the shore and back', () => {
+  const sea = floes([[0, 900]], { bed: (x) => (x < 0 ? Math.min(20, -x * 0.1) : -8) });
+  for (const kind of ['jeep', 'horse']) {
+    const s = createVehicleState(kind, -60, 0, EAST, sea);
+    for (let i = 0; i < 6 / DT; i++) {
+      run(s, sea, { throttle: 1 }, DT);
+      assert.ok(!s.air && !s.blocked && !s.swamped, `${kind} at ${s.x}`);
+      if (s.x > 40) assert.equal(s.y, TOP);
+    }
+    assert.ok(s.x > 150, `${kind} at ${s.x}`);
+    s.heading = -EAST;
+    for (let i = 0; i < 14 / DT && s.x > -80; i++) run(s, sea, { throttle: 1 }, DT);
+    assert.ok(s.x <= -80 && !s.swamped, `${kind} ashore, at ${s.x}`);
+  }
+});
+
+test("a jeep over a floe's edge does as at a shore as deep", () => {
+  const sea = floes([[-300, 50]]);
+  const shore = { ...world((x) => (x < 0 ? 0.5 : -0.5 - x)), seaMetresPerUnit: () => 20 };
+  const ashore = run(createVehicleState('jeep', -100, 0, EAST, shore), shore, { throttle: 1 }, 5);
+  for (const kind of ['jeep', 'horse']) {
+    const s = run(createVehicleState(kind, -100, 0, EAST, sea), sea, { throttle: 1 }, 5);
+    assert.deepEqual([s.blocked, s.swamped, s.y], [ashore.blocked, false, TOP], kind);
+    assert.ok(s.x > 45 && s.x <= 50, `${kind} at ${s.x}`);
+    run(s, sea, { throttle: -1 }, 3);
+    assert.ok(s.x < 30, `${kind} backed to ${s.x}`);
+    // A jump takes it in, and there it is lost, as anywhere
+    s.x = 49;
+    s.speed = 28;
+    run(s, sea, { throttle: 1, action: true }, DT);
+    run(s, sea, { throttle: 1 }, 2);
+    assert.ok(s.swamped, kind);
+  }
+});
+
+test('a jeep jumps a crack onto the next floe', () => {
+  const sea = floes([[-400, 0], [25, 400]]);
+  const s = run(createVehicleState('jeep', -300, 0, EAST, sea), sea, { throttle: 1 }, 3);
+  while (s.x < -8) run(s, sea, { throttle: 1 }, DT);
+  run(s, sea, { throttle: 1, action: true }, DT);
+  run(s, sea, { throttle: 1 }, 1.2);
+  assert.ok(s.x > 25 && s.y === TOP && !s.swamped, `at ${s.x}, ${s.y}`);
+});
+
+test('a glider lands on a floe, launches from it, and is not lifted by its edge', () => {
+  const sea = floes([[0, 2000]]);
+  const s = createVehicleState('glider', 500, 0, EAST, sea);
+  s.age = 5;
+  for (let i = 0; i < 40 / DT && !s.landed; i++) run(s, sea, { throttle: 1 }, DT);
+  assert.ok(s.landed && Math.abs(s.y - TOP - 1.2) < 1e-9, `at ${s.y}`);
+  assert.equal(summonSpot('glider', sea, 500, 0).ok, true);
+  // The same flight towards a floe and over open water
+  const flight = (terrain) => run(Object.assign(createVehicleState('glider', -200, 0, EAST, terrain), { y: 200, vy: 0 }), terrain, {}, 5).y;
+  assert.ok(Math.abs(flight(sea) - flight(floes([]))) < 1.5);
+});
+
+test('a boat summoned on a floe takes water within reach, or says there is none', () => {
+  const sea = floes([[-300, 40]]);
+  const near = summonSpot('boat', sea, 0, 0, 0);
+  assert.ok(near.ok && near.x >= 45, `at ${near.x}`);
+  const far = summonSpot('boat', sea, -150, 0, 0);
+  assert.equal(far.ok, false);
+  assert.match(far.reason, /none within reach/);
+  assert.ok(summonSpot('jeep', sea, 80, 0).x <= 40, 'a swimmer gets a jeep on the ice');
+});
+
+test('a boat that ice has come down on lies on it, and settles when the ice goes', () => {
+  const ice = [];
+  const sea = floes(ice);
+  const s = createVehicleState('boat', 0, 0, EAST, sea);
+  ice.push([-300, 30]);
+  regroundVehicle(s, sea, false);
+  assert.ok(s.y >= TOP && s.y < TOP + 0.5, `at ${s.y}`);
+  // It goes slowly over the ice, and then sails
+  let fastest = 0;
+  while (s.x < 30) {
+    run(s, sea, { throttle: 1 }, DT);
+    fastest = Math.max(fastest, s.speed);
+    assert.equal(s.blocked, false);
+  }
+  assert.ok(fastest < 40, `${fastest}`);
+  run(s, sea, { throttle: 1 }, 5);
+  assert.ok(s.x > 100 && s.y === 0);
+  s.x = 0;
+  regroundVehicle(s, sea, false);
+  ice.length = 0;
+  regroundVehicle(s, sea, false);
+  assert.equal(s.y, 0);
+});
+
+test('ice brought down on a boat is no way ashore', () => {
+  const sea = floes([[-300, 300]], { bed: (x) => (x > 20 ? 0.5 : -8) });
+  const s = run(createVehicleState('boat', 0, 0, EAST, sea), sea, { throttle: 1 }, 4);
+  assert.ok(s.x <= 20 && s.blocked === 'terrain', `at ${s.x}`);
+});
+
+test('a jeep whose ice has gone is in the water, and lost to whoever rides it', () => {
+  const ice = [[-300, 300]];
+  const sea = floes(ice);
+  for (const ridden of [true, false]) {
+    ice[0] = [-300, 300];
+    const s = createVehicleState('jeep', 0, 0, EAST, sea);
+    ice[0] = [900, 1000];
+    regroundVehicle(s, sea, ridden);
+    assert.ok(s.y < 0 && s.swamped, `at ${s.y}`);
+    // The same ice back again, as when its tiles are loaded again
+    ice[0] = [-300, 300];
+    regroundVehicle(s, sea, ridden);
+    assert.deepEqual([s.y, s.swamped], [TOP, false]);
+    // An edge that lies a hair further in on the other map does not cost one the jeep
+    ice[0] = [-300, -1];
+    regroundVehicle(s, sea, ridden);
+    assert.ok(!s.swamped && s.y === TOP && s.x <= -1 && s.x > -5, `at ${s.x}`);
+  }
+  // One that waded there all along is not lost
+  const shallow = { ...world(() => -0.02), ice: () => false, seaMetresPerUnit: () => 20 };
+  const wading = createVehicleState('jeep', 0, 0, EAST, shallow);
+  shallow.height = () => -0.2;
+  regroundVehicle(wading, shallow, true);
+  assert.equal(wading.swamped, false);
+});
+
+test('the swell stops at the floes', () => {
+  const sea = floes([[0, 100]]);
+  const water = seaSwell(sea, () => PUSH_EAST);
+  assert.equal(water(-10, 0), PUSH_EAST);
+  assert.equal(water(50, 0).y, 0);
+  const s = pushed(createVehicleState('boat', -20, 0, 0, sea), sea, 30);
+  assert.ok(s.x > -6 && s.x <= -5, `at ${s.x}`);
+});
+
+test('a boat between a berg and a floe is not pushed up on the ice', () => {
+  const berg = { x: 0, z: 0 };
+  const sea = floes([[20, 300]]);
+  const ice = sea.obstacle;
+  sea.obstacle = (x, z) => Math.max(ice(x), 13 - Math.hypot(x - berg.x, z - berg.z), 0);
+  const s = createVehicleState('boat', 14, 0.5, 0, sea);
+  for (let i = 0; i < 60 * 20; i++) {
+    const hit = against(berg, s);
+    if (!hit || shoveBoat(s, hit, DT, sea)) berg.x += DT * 0.5;
+    assert.ok(isWater(sea, s.x, s.z), `on the ice at ${s.x}`);
+  }
+  // And it can sail away
+  const from = s.z;
+  run(s, sea, { throttle: 1 }, 3);
+  assert.ok(s.z > from + 50, `from ${from} to ${s.z}`);
+});

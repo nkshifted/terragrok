@@ -766,9 +766,9 @@ export function createVehicles({ scene, terrain, swell, bergs, loadModel = (url)
     /** The ground may have changed height: see regroundVehicle. */
     reground() {
       if (!state) return;
-      const { y } = state;
+      const { x, y, z } = state;
       regroundVehicle(state, terrain, riding);
-      if (state.y !== y) pose();
+      if (state.x !== x || state.y !== y || state.z !== z) pose();
     },
 
     /** The same place on another map (mapSwitch.js): move to (x, z) and turn, keeping the speed. */

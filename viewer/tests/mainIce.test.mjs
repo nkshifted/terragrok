@@ -438,7 +438,7 @@ test('the close trees and plants of BedMachine\'s cold rock are its stones; tund
   const itemsAt = (clim) => {
     const given = {
       world: { meta: { worldSpan: 4800, maxElev: 100 } }, atlas: {}, closeGroundHere: {}, state: { vScale: 1 }, THREE: { MathUtils: { radToDeg: (r) => (r * 180) / Math.PI, degToRad: (d) => (d * Math.PI) / 180 } },
-      sampleMasks: () => ({ lake: 0, river: 0, moisture: 0.5 }), sampleHeight: () => 20, sampleSlopeDeg: () => 0, sampleLook: () => LOOK.TUNDRA, sampleClimate: () => clim, sampleIceCode: () => 0,
+      sampleMasks: () => ({ lake: 0, river: 0, moisture: 0.5 }), sampleBed: () => 20, sampleSlopeDeg: () => 0, sampleLook: () => LOOK.TUNDRA, sampleClimate: () => clim, sampleIceCode: () => 0,
       onYoungGround: () => false, isMountainIce: () => false, snowyAt: () => false, coldRockAt: coldRockAt(true), inAmericas: () => false, landMetresPerUnit: () => 33, canGrow, LOW_SHORE_M, LOOKS,
     };
     const closeGround = new Function(...Object.keys(given), `${source('closeGround')}; return closeGround;`)(...Object.values(given));
@@ -452,14 +452,14 @@ test('each window of ground gets its sea ice, and leaving a world drops it', () 
   const chart = source('rebuildChart');
   assert.match(chart, /\brefreshSeaIce\(\);/);
   assert.ok(chart.indexOf('atlas = stitched;') < chart.indexOf('refreshSeaIce();'));
-  assert.ok(chart.indexOf('refreshSeaIce();') < chart.indexOf('settleOnGround();'), 'the ice is there before anyone is stood on it');
+  assert.doesNotMatch(chart, /settleOnGround\(\)/, 'refreshSeaIce does that, once the ice is there');
   assert.match(source('disposeWorldScene'), /\bseaIce\.grid = null;\s*seaIceScenery\.dispose\(\);/);
   assert.match(source('installWorld'), /createWaterMaterial\([^;]*canHaveFronts\(meta\) \? seaIceScenery\.uniforms : null\);/);
 });
 
 /** main.js's own refreshSeaIce, with stand-ins for what it calls. */
 function seaIceOfMain(cover) {
-  const calls = { load: 0, pattern: 0, grids: [], given: [] };
+  const calls = { load: 0, pattern: 0, grids: [], given: [], after: [] };
   const make = new Function('calls', 'cover', `
     const seaIce = { pattern: null, cover: null, grid: null };
     let seaIceAsked = false;
@@ -471,6 +471,8 @@ function seaIceOfMain(cover) {
     const seaIceMap = { load: async () => { calls.load++; return cover; } };
     const createFloePattern = () => { calls.pattern++; return 'pattern'; };
     const createIceGrid = (o) => { calls.grids.push(o); return 'grid'; };
+    const syncPoleMarker = (meta) => calls.after.push(meta === world.meta && 'flag', seaIce.grid);
+    const settleOnGround = () => calls.after.push('settled', seaIce.grid);
     const seaIceScenery = { setPattern: (p) => calls.given.push(p), setGround() {}, setGrid: (g) => calls.given.push(g) };
     ${source('seaSpan')}
     ${source('loadSeaIce')}
@@ -517,4 +519,69 @@ test('the sea ice has the light, fog, style and height of the sea', () => {
   assert.match(source('setFogDensity'), /seaIceScenery\.setLook\(\{ fogDensity: fogVal \}\);/);
   assert.match(source('setStyleMode'), /seaIceScenery\.setLook\(\{ style: styleIdx \}\);/);
   assert.match(main, /waterMat\.uniforms\.uVScale\.value = state\.vScale;\s*seaIceScenery\.setLook\(\{ vScale: state\.vScale \}\);\s*iceScenery\.setLook/);
+});
+
+test('when the ice comes or goes, everyone and the flag are put where they can be', async () => {
+  const m = seaIceOfMain('cover');
+  m.calls.near = true;
+  m.refreshSeaIce();
+  assert.deepEqual(m.calls.after, ['flag', null, 'settled', null], 'on open sea');
+  await settled();
+  assert.deepEqual(m.calls.after.slice(4), ['flag', 'grid', 'settled', 'grid'], 'the file has come');
+  m.leave();
+  m.refreshSeaIce();
+  assert.deepEqual(m.calls.after.slice(8), ['flag', null, 'settled', null]);
+});
+
+test('bergs keep off floes: the sea they know is the one with the ice on it', () => {
+  assert.match(main, /const isOpenSea = \(x, z\) => underSea\(groundTerrain, x, z\);/);
+  const terrain = main.match(/const groundTerrain = \{[\s\S]*?\n\};/)[0];
+  assert.match(terrain, /height: \(x, z\) => sampleHeight\(x, z\),/);
+  assert.match(terrain, /\bice: seaIceUnder,/);
+  assert.match(terrain, /obstacle: [^\n]*seaIceGround\.depth\(x, z\)/);
+  assert.match(source('sampleHeight'), /return seaIceGround\.height\(x, z\);/);
+});
+
+test('what means the bed does not see the ice', () => {
+  assert.match(source('installWorld'), /const sampleRenderedMeshHeight = \(wx, wz\) => sampleBed\(wx, wz\)/);
+  for (const fn of ['closeGround', 'refreshVolcanoFx']) {
+    assert.match(source(fn), /sampleBed\(x, z\) \/ state\.vScale/);
+    assert.doesNotMatch(source(fn), /sampleHeight/);
+  }
+  assert.match(source('updateTelemetry'), /isSeaCell\(sampleBed\(x, z\), near\.lake\)/, 'a coast is one in winter too');
+});
+
+test('on a floe the readout says Sea Ice, 0 m and no slope', () => {
+  const code = source('updateTelemetry');
+  assert.match(code, /if \(onSeaIce\) zone = 'Sea Ice';\s*else if \(isSeaCell\(elev, m\.lake\)\) zone = seaZone\(elev\);/);
+  assert.match(code, /const elev = onSeaIce \? 0 : ground - lift;/);
+  const slope = (ice) => new Function('seaIceUnder', 'groundTerrain', 'THREE', `${source('sampleSlopeDeg')}; return sampleSlopeDeg;`)(
+    () => ice, { footing: (x) => x }, { MathUtils: { radToDeg: (r) => (r * 180) / Math.PI } })(0, 0);
+  assert.equal(slope(true), 0);
+  assert.ok(Math.abs(slope(false) - 45) < 1e-9);
+});
+
+test('the flag at the North Pole is planted when there is ice there, and gets its buoy back when not', () => {
+  const made = [];
+  const m = new Function('made', `
+    const scene = { add() {}, remove() {} };
+    const poleMarkerPlacement = (meta, { ice } = {}) => (meta?.earth?.polar ? { x: 5, z: 6, ice } : null);
+    const createPoleMarker = (pole, { onIce }) => { const g = { pole, onIce, gone: false, userData: {}, position: {} }; made.push(g); return g; };
+    const disposePoleMarker = (g) => { g.gone = true; };
+    let poleMarker = null, poleMarkerAt = null, ice = false;
+    const seaIceUnder = (x, z) => ice && x === 5 && z === 6;
+    ${source('syncPoleMarker')}
+    return { sync: syncPoleMarker, setIce: (on) => { ice = on; } };`)(made);
+  const north = { earth: { polar: 'n' } };
+  m.sync(north);
+  m.sync(north);
+  m.setIce(true);
+  m.sync(north);
+  m.sync(north);
+  m.setIce(false);
+  m.sync(north);
+  assert.deepEqual(made.map((g) => [g.onIce, g.gone]), [[false, true], [true, true], [false, false]]);
+  assert.deepEqual([made[2].position.x, made[2].position.z], [5, 6]);
+  m.sync({ earth: {} });
+  assert.ok(made[2].gone);
 });

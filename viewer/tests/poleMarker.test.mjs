@@ -74,3 +74,32 @@ test('disposePoleMarker frees every geometry, material and the sign texture', ()
     for (const [t, n] of calls) assert.equal(n, 1, `${t.type} disposed ${n} times`);
   }
 });
+
+/** The marker's `body` and own height after a while. */
+function swayed(marker, y) {
+  const body = marker.getObjectByName('body');
+  let bob = 0;
+  for (let t = 0; t < 10; t += 0.3) {
+    marker.userData.update(t, y);
+    bob = Math.max(bob, Math.abs(body.position.y), Math.abs(body.rotation.x), Math.abs(body.rotation.z));
+  }
+  return { bob, y: marker.position.y };
+}
+
+test('the north flag on the ice has no buoy and does not bob', () => {
+  assert.equal(poleMarkerPlacement(polarMeta('n'), { ice: true }).onWater, false);
+  const g = createPoleMarker('n', { onIce: true });
+  assert.equal(g.userData.sign, 'North Pole · 90°N');
+  assert.equal(g.getObjectByName('buoy'), undefined);
+  assert.deepEqual(swayed(g, 1.2), { bob: 0, y: 1.2 });
+  g.updateMatrixWorld(true);
+  const pole = new THREE.Box3().setFromObject(g.getObjectByName('pole'));
+  assert.ok(Math.abs(pole.min.y - 1.2) < 1e-6, `its foot at ${pole.min.y}`);
+});
+
+test('without ice it keeps its buoy', () => {
+  for (const at of [poleMarkerPlacement(polarMeta('n')), poleMarkerPlacement(polarMeta('n'), { ice: false })]) assert.equal(at.onWater, true);
+  const g = createPoleMarker('n', { onIce: false });
+  assert.ok(g.getObjectByName('buoy'));
+  assert.ok(swayed(g, 0).bob > 0.1);
+});

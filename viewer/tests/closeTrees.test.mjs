@@ -348,7 +348,7 @@ function closeGround(over = {}) {
     landMetresPerUnit: () => 33,
     canGrow: () => true,
     sampleMasks: () => ({ river: 0, lake: 0, moisture: 0.5 }),
-    sampleHeight: () => 40,
+    sampleBed: () => 40,
     sampleLook: () => 1,
     onYoungGround: () => false,
     snowyAt: () => false,
@@ -397,7 +397,7 @@ test("the page's ground is null where nothing is mapped or grows, the cheap reas
 });
 
 test("the page's ground goes down to the lowest shore of a look", () => {
-  const at = (m) => closeGround({ canGrow, sampleHeight: () => (2 * m) / 33, sampleSlopeDeg: () => 0 }).ask(0, 0);
+  const at = (m) => closeGround({ canGrow, sampleBed: () => (2 * m) / 33, sampleSlopeDeg: () => 0 }).ask(0, 0);
   assert.ok(at(0.51));
   assert.equal(at(0.49), null);
 });

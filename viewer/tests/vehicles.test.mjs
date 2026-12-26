@@ -192,3 +192,22 @@ test('a model that cannot be had leaves the stand-in, and the next summon tries 
   await settled();
   assert.equal(drawn(), 'model');
 });
+
+test('a car parked at the edge of a floe is drawn where it is put when that edge moves', () => {
+  let edge = 0;
+  const scene = new THREE.Scene();
+  const terrain = {
+    height: (x) => (x <= edge ? 1.2 : -8),
+    ice: (x) => x <= edge,
+    lake: () => 0,
+    move: (x, z, nx, nz) => ({ x: nx, z: nz, blocked: false }),
+  };
+  const vehicles = createVehicles({ scene, terrain, loadModel: () => new Promise(() => {}) });
+  assert.ok(vehicles.summon('jeep', 0, 0, 0).ok);
+  vehicles.dismount();
+  edge = -2;
+  vehicles.reground();
+  const { x, y } = vehicles.state;
+  assert.ok(x <= -2 && x > -5 && y === 1.2, `at ${x}, ${y}`);
+  assert.equal(scene.children[0].position.x, x);
+});

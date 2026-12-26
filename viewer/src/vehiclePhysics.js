@@ -9,7 +9,8 @@
  * `blocked` is false, 'terrain' (too steep, no water), 'deep' (sea too deep to wade) or 'edge'
  * (the loaded world ends).
  * `swamped` is set when a land vehicle comes down in water too deep for it, or drives into a
- * lake deeper than it can wade: it is lost.
+ * lake deeper than it can wade, or when the sea ice it stood on has gone: it is lost.
+ * `onIce` is set while a land vehicle stands on sea ice.
  *
  * The world is reached through a `terrain` object:
  *   height(x, z)            ground height (viewer metres, sea level 0)
@@ -20,7 +21,9 @@
  *   obstacle(x, z)          depth inside something a boat may not enter, 0 when clear (optional)
  *   walled(ax, az, bx, bz)  is there an ice wall between the two points (optional)
  *   footing(x, z, fromX, fromZ)  height(x, z), or height(fromX, fromZ) when an ice wall lies
- *                           between, so that slopes are not read across it (optional)
+ *                           between, so that slopes are not read across it, nor over the edge of
+ *                           a floe (optional)
+ *   ice(x, z)               is there sea ice here; `height` is then its top (optional)
  */
 
 export const VEHICLES = {
@@ -70,6 +73,11 @@ function seaScale(terrain) {
 export function seaDepthMetres(terrain, x, z) {
   if (!underSea(terrain, x, z)) return 0;
   return -terrain.height(x, z) * seaScale(terrain);
+}
+
+/** Is there sea ice here? */
+function onSeaIce(terrain, x, z) {
+  return Boolean(terrain.ice?.(x, z));
 }
 
 /** The sea bed a land vehicle stands on: no deeper than it wades (in world units). */
@@ -213,7 +221,7 @@ export function stepDownSpot(terrain, s) {
 export function createVehicleState(kind, x, z, heading, terrain) {
   const cfg = VEHICLES[kind];
   const ground = terrain.height(x, z);
-  const s = { kind, x, z, y: ground, heading, speed: 0, vy: 0, vyGround: 0, bent: 0, pitch: 0, roll: 0, age: 0, air: false, lifting: false, blocked: false, landed: false, swamped: false, held: false };
+  const s = { kind, x, z, y: ground, heading, speed: 0, vy: 0, vyGround: 0, bent: 0, pitch: 0, roll: 0, age: 0, air: false, lifting: false, blocked: false, landed: false, swamped: false, held: false, onIce: onSeaIce(terrain, x, z) };
   if (cfg.medium === 'water') s.y = waterLevel(terrain, x, z);
   if (cfg.medium === 'air') {
     // A launch kick, so a glider is usable from flat ground as well as from a summit
@@ -225,16 +233,29 @@ export function createVehicleState(kind, x, z, heading, terrain) {
   return s;
 }
 
+const EDGE_MOVED = 4; // units that the edge of the same floe may lie elsewhere, on another map or window
+
 /**
- * Put a land vehicle back on its ground when the ground itself has changed height, as where ice is
- * raised behind a front (iceFront.js). A parked one is put at rest on it. A ridden one drives on as
- * if nothing had happened, or flies on if it is in a jump. Boats and gliders are left alone.
+ * Put a vehicle back on its ground when the ground itself has changed height, as where ice is
+ * raised behind a front (iceFront.js), or sea ice comes or goes. A parked land vehicle is put at rest
+ * on it. A ridden one drives on as if nothing had happened, or flies on if it is in a jump. One whose
+ * sea ice has gone from under it is lost, unless there is ice right beside it. A boat comes to lie
+ * on new sea ice, or on the water again. Gliders are left alone, and boats where sea ice never is.
  */
 export function regroundVehicle(s, terrain, ridden) {
   const cfg = VEHICLES[s.kind];
+  if (cfg.medium === 'water' && terrain.ice) s.y = hullHeight(terrain, s.x, s.z, cfg);
   if (cfg.medium !== 'land') return;
+  if (s.onIce && !(ridden && s.air) && seaDepthMetres(terrain, s.x, s.z) > cfg.wadeDepth) {
+    const beside = findNearby(terrain, s.x, s.z, false, EDGE_MOVED, 1);
+    if (beside) Object.assign(s, beside);
+  }
   const ground = seaGround(terrain, s.x, s.z, cfg);
   if (ridden && s.air && s.y > ground) return;
+  const onIce = onSeaIce(terrain, s.x, s.z);
+  if (onIce) s.swamped = false; // ice that was gone for a while
+  else if (s.onIce && seaDepthMetres(terrain, s.x, s.z) > cfg.wadeDepth) s.swamped = true;
+  s.onIce = onIce;
   // vyGround is how fast the slope it drives on rises or falls, which is still so
   if (!ridden || s.air) s.vyGround = 0;
   s.y = ground;
@@ -342,12 +363,24 @@ export function shoveBoat(s, { depth, nx, nz }, dt, terrain) {
   return false;
 }
 
+/** How high a boat lies: on the water, or on whatever else it has come to be on. */
+function hullHeight(terrain, x, z, cfg) {
+  return isWater(terrain, x, z, cfg.rivers) ? waterLevel(terrain, x, z) : terrain.height(x, z) + 0.15;
+}
+
+const ICE_DRAG = 1.2; // of its speed that a boat loses a second as it slides over ice
+
 function stepWater(s, cfg, input, dt, terrain) {
+  // Ice has come down on it: it may slide over that, whichever way, until it is off it. Not only the
+  // way that iceDepthFor gets less, which far inside a large floe there may be none of
+  const onIce = onSeaIce(terrain, s.x, s.z);
+  if (onIce) s.speed *= Math.exp(-ICE_DRAG * dt);
   if (s.speed !== 0) {
     const dist = s.speed * dt;
     const nx = s.x + Math.sin(s.heading) * dist;
     const nz = s.z + Math.cos(s.heading) * dist;
-    if (stoppedByObstacle(s, terrain, nx, nz)) {
+    if (onIce && onSeaIce(terrain, nx, nz)) advance(s, terrain, nx, nz);
+    else if (!onIce && stoppedByObstacle(s, terrain, nx, nz)) {
       s.blocked = 'terrain';
       s.speed = 0;
     } else if (isWater(terrain, nx, nz, cfg.rivers)) advance(s, terrain, nx, nz);
@@ -374,7 +407,7 @@ function stepWater(s, cfg, input, dt, terrain) {
       s.speed = 0;
     }
   }
-  const surface = (x, z) => (isWater(terrain, x, z, cfg.rivers) ? waterLevel(terrain, x, z) : terrain.height(x, z) + 0.15);
+  const surface = (x, z) => hullHeight(terrain, x, z, cfg);
   s.y = surface(s.x, s.z);
   if (cfg.rivers) {
     // A river runs downhill: the hull lies along the water's slope, bow down on a steep reach.
@@ -408,6 +441,7 @@ function stepAirborne(s, cfg, dt, terrain) {
     s.vyGround = 0;
     s.air = false;
     s.speed *= 0.92;
+    s.onIce = onSeaIce(terrain, s.x, s.z);
     if (seaDepthMetres(terrain, s.x, s.z) > cfg.wadeDepth) {
       // Came down in water it cannot drive or wade out of
       s.swamped = true;
@@ -423,15 +457,17 @@ function stepLand(s, cfg, input, dt, terrain) {
   if (s.speed !== 0) {
     const nx = s.x + Math.sin(s.heading) * s.speed * dt;
     const nz = s.z + Math.cos(s.heading) * s.speed * dt;
-    // Water it would wade into is a barrier; water at the foot of a drop is not (it goes over)
+    // Water it would wade into is a barrier; water at the foot of a drop is not (it goes over). The
+    // edge of sea ice is no drop, however deep the bed below
     const bedAhead = terrain.height(nx, nz);
-    const tooDeep = seaDepthMetres(terrain, nx, nz) > cfg.wadeDepth && s.y - bedAhead < 3 + cfg.wadeDepth / seaScale(terrain);
+    const tooDeep = seaDepthMetres(terrain, nx, nz) > cfg.wadeDepth && (s.onIce || s.y - bedAhead < 3 + cfg.wadeDepth / seaScale(terrain));
     const climb = slopeDegAlong(terrain, nx, nz, s.heading) * Math.sign(s.speed);
     if (tooDeep || climb > cfg.maxSlope) {
       s.blocked = tooDeep ? 'deep' : 'terrain';
       s.speed = 0;
     } else advance(s, terrain, nx, nz);
   }
+  s.onIce = onSeaIce(terrain, s.x, s.z);
   // A lake is no barrier: driven or ridden in past wading depth, the vehicle is lost
   if (swampedInLake(s, cfg, terrain)) return;
   const ground = seaGround(terrain, s.x, s.z, cfg);
@@ -448,7 +484,8 @@ function stepLand(s, cfg, input, dt, terrain) {
     s.y = coasting;
   } else {
     s.y = ground;
-    s.vyGround += ((ground - y0) / dt - s.vyGround) * Math.min(1, dt * 10);
+    // (sea ice is flat, and the step up to it no slope)
+    s.vyGround = s.onIce ? 0 : s.vyGround + ((ground - y0) / dt - s.vyGround) * Math.min(1, dt * 10);
   }
   const k = Math.min(1, dt * 8);
   s.pitch += ((slopeDegAlong(terrain, s.x, s.z, s.heading, 4) * Math.PI) / 180 - s.pitch) * k;
@@ -497,8 +534,10 @@ function stepGlider(s, cfg, input, dt, terrain) {
   s.speed = approach(s.speed, targetSpeed, 34 * dt);
 
   // Ridge lift: air pushed up a slope the glider is flying towards
-  const ahead = terrain.height(s.x + Math.sin(s.heading) * 70, s.z + Math.cos(s.heading) * 70);
-  const rise = Math.max(0, Math.min(0.5, (ahead - terrain.height(s.x, s.z)) / 70));
+  const [ax, az] = [s.x + Math.sin(s.heading) * 70, s.z + Math.cos(s.heading) * 70];
+  // (sea ice stands over the water, not over the bed)
+  const here = onSeaIce(terrain, ax, az) ? ground : terrain.height(s.x, s.z);
+  const rise = Math.max(0, Math.min(0.5, (terrain.height(ax, az) - here) / 70));
   sink -= rise * 16;
 
   s.vy += (-sink - s.vy) * Math.min(1, dt * 1.4);

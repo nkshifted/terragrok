@@ -21,7 +21,8 @@ import { loadTileRasters } from './tilePack.js';
 import { isColdRock } from './snowLine.js';
 import { createIceFrontClient, createWorkerRecord } from './iceFrontClient.js';
 import { createIceScenery } from './iceScenery.js';
-import { createFloePattern, createIceGrid, createSeaIceMap } from './seaIce.js';
+import { createFloePattern, createIceGrid, createSeaIceMap, ICE_TOP } from './seaIce.js';
+import { createSeaIceGround } from './seaIceGround.js';
 import { createSeaIceScenery, reachesSeaIce } from './seaIceScenery.js';
 import { worldsUrl } from './worldsUrl.js';
 import { LAKE_ZONE_MASK, coastBelow, coastSearchPoints, heightOverLake, isCoast, isSeaCell, isSnowy, landMetresPerUnit, landZone, onGlacier, seaMetresPerUnit, seaZone, wadingInSea } from './zones.js';
@@ -117,6 +118,9 @@ const seaIceScenery = createSeaIceScenery(scene);
 const seaIceMap = createSeaIceMap();
 const seaIce = { pattern: null, cover: null, grid: null };
 let seaIceAsked = false;
+// The same ice as ground: what one stands on is sampleHeight, what lies under it sampleBed
+const seaIceGround = createSeaIceGround({ ice: seaIce, bed: sampleBed, lake: (x, z) => sampleMasks(x, z).lake, vScale: () => state.vScale });
+const seaIceUnder = seaIceGround.under;
 // The icebergs off them
 const isOpenSea = (x, z) => underSea(groundTerrain, x, z);
 const bergs = createBergField({ isSea: isOpenSea });
@@ -314,13 +318,14 @@ const groundTerrain = {
   river: (x, z) => sampleMasks(x, z).river,
   move: (x, z, nx, nz) => resolveWalk(x, z, nx, nz),
   seaMetresPerUnit: () => seaMetresPerUnit(world?.meta) / (state.vScale || 1),
+  ice: seaIceUnder,
   // By an ice wall: boats stay off its foot, no slope is read across it, and no rider steps over it.
-  // Boats stay off the icebergs too
-  obstacle: (x, z) => Math.max(wallDepth(atlas, x, z), bergs.obstacle(x, z)),
+  // Boats stay off the icebergs and the floes too
+  obstacle: (x, z) => Math.max(wallDepth(atlas, x, z), bergs.obstacle(x, z), seaIceGround.depth(x, z)),
   wall: (x, z) => wallDepth(atlas, x, z),
   walled: (ax, az, bx, bz) => wallBetween(atlas, ax, az, bx, bz),
   footing: (x, z, fromX, fromZ) =>
-    wallBetween(atlas, x, z, fromX, fromZ) ? sampleHeight(fromX, fromZ) : sampleHeight(x, z),
+    wallBetween(atlas, x, z, fromX, fromZ) ? sampleHeight(fromX, fromZ) : seaIceGround.footing(x, z, fromX, fromZ),
 };
 const swellAt = seaSwell(groundTerrain, calving.swellAt);
 const vehicles = createVehicles({ scene, terrain: groundTerrain, swell: swellAt, bergs });
@@ -1208,7 +1213,13 @@ function worldToGrid(x, z) {
   };
 }
 
+/** The ground at (x, z) as one stands on it: the sea ice where there is some, else the bed. */
 function sampleHeight(x, z) {
+  return seaIceGround.height(x, z);
+}
+
+/** The ground itself, under any sea ice, times the vertical scale. */
+function sampleBed(x, z) {
   if (!world) return 0;
   if (atlas) {
     // Stitched surface near the player; low-detail far copies beyond it; open sea elsewhere
@@ -1515,7 +1526,6 @@ function rebuildChart(stitched, win, { farLimit = 0, newMap = false, t0 = perfor
   setStyleMode(state.styleMode);
   showNewDecor();
   closeTrees.refresh();
-  settleOnGround();
   console.info(
     `[seam-atlas] centre ${win.centerQi},${win.centerQj} · ${win.tiles.size} tiles · ` +
       `${built} decor jobs done · ${farDecor.size} far tiles (${farBuilt} new) · ${(performance.now() - t0).toFixed(0)} ms`
@@ -1545,7 +1555,7 @@ function showNewDecor() {
   for (const g of allProps()) g.visible = shown;
 }
 
-/** Tiles came or changed: stand the explorer and vehicle on them, and light their volcanoes. */
+/** Tiles or the sea ice came or changed: stand the explorer and vehicle on them, and light their volcanoes. */
 function settleOnGround() {
   if (player.grounded) player.pos.y = standHeight(player.pos.x, player.pos.z);
   vehicles.reground();
@@ -1589,7 +1599,8 @@ function seaSpan() {
 
 const SEA_ICE_NODES = 385; // to a side of its grid: under 100 units apart
 
-/** Lay the sea ice for the atlas on screen: whenever that changes, and when the ice file comes. */
+/** Lay the sea ice for the atlas on screen, whenever that changes and when the ice file comes; and stand
+ *  everyone, and the pole's flag, on what there is now. */
 function refreshSeaIce() {
   seaIce.grid = null;
   if (atlas && canHaveFronts(world?.meta)) {
@@ -1604,6 +1615,8 @@ function refreshSeaIce() {
     seaIceScenery.setGround({ heightTex: heightFloatTex, maskTex, span: atlasSpan, centerX, centerZ });
   }
   seaIceScenery.setGrid(seaIce.grid);
+  syncPoleMarker(world?.meta);
+  settleOnGround();
 }
 
 /** Ask for the ice file, once a page. Without it the sea stays open. */
@@ -1632,7 +1645,7 @@ function refreshVolcanoFx() {
       // A crater that filled with rain (regions made before craters were kept dry) has gone quiet
       if (!v.active || lakeLevelAt(x, z) != null) continue;
       // The crater floor: the ground at the cone's centre (heights are stored unscaled)
-      const ground = sampleHeight(x, z) / state.vScale;
+      const ground = sampleBed(x, z) / state.vScale;
       list.push({ id: v.id, kind: v.kind, x, z, y: ground > 0.5 ? ground : v.summitM - 6, radiusM: v.radiusM });
     }
   };
@@ -2016,6 +2029,7 @@ function updatePropsTransformAll() {
 }
 
 function sampleSlopeDeg(x, z) {
+  if (seaIceUnder(x, z)) return 0;
   const eps = 3.5;
   const at = (px, pz) => groundTerrain.footing(px, pz, x, z);
   const hx = (at(x + eps, z) - at(x - eps, z)) / (2 * eps);
@@ -2038,7 +2052,7 @@ function lakeIndexFor(lakes, gridSize) {
 }
 
 /**
- * Height of the lake surface at (x, z), in the same units as sampleHeight, or null when the
+ * Height of the lake surface at (x, z), in the same units as sampleBed, or null when the
  * point is not on a lake. The lake MASK says where lakes are; only the lake list knows how high
  * each one's water stands above its bed.
  */
@@ -2190,7 +2204,7 @@ function closeGround(x, z) {
   if (!atlas && Math.max(Math.abs(x), Math.abs(z)) > meta.worldSpan / 2) return null;
   const here = closeGroundHere;
   const masks = sampleMasks(x, z);
-  here.elevUnits = sampleHeight(x, z) / state.vScale;
+  here.elevUnits = sampleBed(x, z) / state.vScale;
   here.metresPerUnit = landMetresPerUnit(meta);
   here.lake = masks.lake;
   here.river = masks.river;
@@ -2444,7 +2458,7 @@ function installWorld(worldId, data) {
 
   // 3. Real 3D Flowing River Ribbons & Flat-Surfaced Alpine/Valley Lakes
   // Sample full-resolution heightfield (not a downsampled mesh) so ribbons hug 2K/4K riverbeds
-  const sampleRenderedMeshHeight = (wx, wz) => sampleHeight(wx, wz) / Math.max(state.vScale, 1e-6);
+  const sampleRenderedMeshHeight = (wx, wz) => sampleBed(wx, wz) / Math.max(state.vScale, 1e-6);
   riverObj = buildRiverSystem(splines, sampleRenderedMeshHeight, notSea);
   riverObj.mesh.scale.y = state.vScale;
   scene.add(riverObj.mesh);
@@ -2531,11 +2545,13 @@ function warmUpFarGround() {
 let poleMarker = null;
 let poleMarkerAt = null;
 
-/** (Re)place the pole's flag for a home tile: whenever the world, or the home tile, changes. */
+/** (Re)place the pole's flag for a home tile: whenever the world, the home tile or the sea ice changes. */
 function syncPoleMarker(meta) {
-  const at = poleMarkerPlacement(meta);
+  const place = poleMarkerPlacement(meta);
+  const onIce = place !== null && seaIceUnder(place.x, place.z);
+  const at = poleMarkerPlacement(meta, { ice: onIce });
   const pole = meta?.earth?.polar;
-  if (poleMarker && (!at || poleMarker.userData.pole !== pole)) {
+  if (poleMarker && (!at || poleMarker.userData.pole !== pole || poleMarker.userData.onIce !== onIce)) {
     scene.remove(poleMarker);
     disposePoleMarker(poleMarker);
     poleMarker = null;
@@ -2543,8 +2559,9 @@ function syncPoleMarker(meta) {
   poleMarkerAt = at;
   if (!at) return;
   if (!poleMarker) {
-    poleMarker = createPoleMarker(pole);
+    poleMarker = createPoleMarker(pole, { onIce });
     poleMarker.userData.pole = pole;
+    poleMarker.userData.onIce = onIce;
     scene.add(poleMarker);
   }
   poleMarker.position.x = at.x;
@@ -2553,7 +2570,7 @@ function syncPoleMarker(meta) {
 
 function updatePoleMarker(t) {
   if (!poleMarker || !poleMarkerAt) return;
-  // The sea there is world height 0; the south pole's ground comes from whichever tiles are loaded
+  // The sea there is world height 0; the ground, or the ice, comes from whichever tiles are loaded
   const y = poleMarkerAt.onWater ? 0 : Math.max(sampleHeight(poleMarkerAt.x, poleMarkerAt.z), 0);
   poleMarker.userData.update(t, y);
 }
@@ -2816,7 +2833,6 @@ function swapWorld(worldId, data, swap) {
   chartRetryAt = 0;
   tileStream.start(meta, swap.home, swap.staged);
   rebuildChart(swap.stitched, swap.win, { farLimit: FAR_TILES_PER_FRAME, newMap: true });
-  syncPoleMarker(meta);
 }
 
 /**
@@ -3504,7 +3520,8 @@ function updateOnFoot(dt, forwardInput, rightInput, sprint) {
   const m = sampleMasks(player.pos.x, player.pos.z);
   const groundY = sampleHeight(player.pos.x, player.pos.z);
   const onIce = bergRide.on;
-  const inWater = !onIce && (wadingInSea(groundY, m.lake) || m.river > 0.42 || m.lake > 0.4);
+  const onFloe = seaIceUnder(player.pos.x, player.pos.z); // over a river's mouth too
+  const inWater = !onIce && !onFloe && (wadingInSea(groundY, m.lake) || m.river > 0.42 || m.lake > 0.4);
   let climbing = slopeDeg > 28 && !inWater && groundY > 2.0;
 
   // Any walking key gets a sitter up, as X does; Space does nothing until they are up
@@ -3823,7 +3840,9 @@ function updateTelemetry() {
       : player.pos;
   const ground = sampleHeight(pt.x, pt.z);
   const lift = liftAt(pt.x, pt.z) * state.vScale;
-  const elev = ground - lift; // ice behind a wall is drawn higher than it is
+  const onSeaIce = seaIceUnder(pt.x, pt.z);
+  // Ice behind a wall is drawn higher than it is, and that on the sea is at the sea's level
+  const elev = onSeaIce ? 0 : ground - lift;
   const slope = sampleSlopeDeg(pt.x, pt.z);
   const m = sampleMasks(pt.x, pt.z);
   const clim = sampleClimate(pt.x, pt.z);
@@ -3833,7 +3852,8 @@ function updateTelemetry() {
   // a boat the water's surface rather than the sea bed. The map view reads the ground it points at.
   // On a lake both read its surface: the bed under it is cut to a drawn depth, not a real one
   const lakeTop = m.lake > 0.4 ? lakeLevelAt(pt.x, pt.z) : null;
-  const drawn = heightOverLake(state.camMode === 'diorama' ? ground : player.pos.y, lakeTop);
+  const over = heightOverLake(state.camMode === 'diorama' ? ground : player.pos.y, lakeTop);
+  const drawn = onSeaIce ? Math.max(0, over - ICE_TOP * state.vScale) : over;
   // Real places are drawn to a scale: show the real height, not world units. The sea floor has a
   // scale of its own, and only where it is the true floor (seaMetresPerUnit)
   const scaleMeta = world?.meta;
@@ -3880,11 +3900,12 @@ function updateTelemetry() {
       // A river's bed is cut below the sea's level far inland, out to the faint edge of its
       // mark: it is not the sea
       const near = sampleMasks(x, z);
-      return near.river < 1 / 255 && isSeaCell(sampleHeight(x, z), near.lake);
+      return near.river < 1 / 255 && isSeaCell(sampleBed(x, z), near.lake);
     })
   );
   let zone = 'Meadow Plains';
-  if (isSeaCell(elev, m.lake)) zone = seaZone(elev);
+  if (onSeaIce) zone = 'Sea Ice';
+  else if (isSeaCell(elev, m.lake)) zone = seaZone(elev);
   else if (onGlacier({ elev, lake: m.lake, code: sampleIceCode(pt.x, pt.z), alpha: clim?.alpha ?? 255 })) zone = 'Glacier';
   else if (elev < 0 && m.lake <= LAKE_ZONE_MASK) zone = 'Basin Below Sea Level';
   else if (m.river > 0.35) zone = 'River Valley';

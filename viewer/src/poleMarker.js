@@ -1,6 +1,6 @@
 // The flag at each geographic pole of the Earth world. Built from three.js primitives (the sign's
-// lettering is drawn on a canvas); no assets. The north one stands on a floating buoy, for the
-// North Pole is open sea; the south one is planted in the ice.
+// lettering is drawn on a canvas); no assets. Both are planted in the ice; but while the ice on the
+// sea is not known (seaIce.js), the north one stands on a floating buoy.
 import * as THREE from 'three';
 import { POLE_TILE } from './earthFrame.js';
 
@@ -11,13 +11,14 @@ const SIGN_TEXT = { n: 'North Pole · 90°N', s: 'South Pole · 90°S' };
 /**
  * Where the pole is in the home tile's coordinates, when the home is a polar tile: the pole is
  * the middle of tile (POLE_TILE, POLE_TILE), whole tiles from any other. null on Mercator and on
- * any world that is not Earth. `onWater`: the sea surface there (the North Pole), not ground.
+ * any world that is not Earth. `onWater`: the sea's surface is there, not ground: the North Pole,
+ * unless there is `ice` on it.
  */
-export function poleMarkerPlacement(meta) {
+export function poleMarkerPlacement(meta, { ice = false } = {}) {
   const e = meta?.earth;
   if (!e?.polar) return null;
   const span = meta.worldSpan || TILE_SPAN;
-  return { x: (POLE_TILE - e.pi) * span, z: (POLE_TILE - e.pj) * span, onWater: e.polar === 'n' };
+  return { x: (POLE_TILE - e.pi) * span, z: (POLE_TILE - e.pj) * span, onWater: e.polar === 'n' && !ice };
 }
 
 function signTexture(text) {
@@ -41,10 +42,14 @@ function signTexture(text) {
   return tex;
 }
 
-/** @param {'n'|'s'} pole */
-export function createPoleMarker(pole) {
+/**
+ * @param {'n'|'s'} pole
+ * @param {{onIce?: boolean}} [opts]  onIce: the north one stands on ice, not on its buoy
+ */
+export function createPoleMarker(pole, { onIce = false } = {}) {
   if (pole !== 'n' && pole !== 's') throw new Error(`pole must be 'n' or 's', not ${pole}`);
   const north = pole === 'n';
+  const afloat = north && !onIce;
   const group = new THREE.Group();
   group.name = `pole-marker-${pole}`;
   group.userData.sign = SIGN_TEXT[pole];
@@ -54,8 +59,8 @@ export function createPoleMarker(pole) {
   const body = new THREE.Group();
   body.name = 'body';
   group.add(body);
-  const base = north ? 1.2 : 0; // the buoy's deck
-  if (north) {
+  const base = afloat ? 1.2 : 0; // the buoy's deck
+  if (afloat) {
     const buoy = new THREE.Mesh(new THREE.CylinderGeometry(2.6, 3.2, 2.4, 16), mat(0xd9482b));
     buoy.name = 'buoy';
     buoy.position.y = 0.4;
@@ -102,7 +107,7 @@ export function createPoleMarker(pole) {
     flag.rotation.y = Math.sin(t * 1.7) * 0.18;
     flag.rotation.z = Math.sin(t * 2.3 + 1) * 0.04;
     group.position.y = baseY;
-    if (north) {
+    if (afloat) {
       body.position.y = Math.sin(t * 0.9) * 0.22;
       body.rotation.z = Math.sin(t * 0.7) * 0.03;
       body.rotation.x = Math.sin(t * 0.8 + 2) * 0.03;
