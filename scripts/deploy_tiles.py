@@ -6,8 +6,12 @@ would be uploaded and touches neither the network nor tofu.
 The Mercator and polar bakes live in separate folders: stage them into one first with
 `scripts/stage_worlds.py MERCATOR_DIR POLAR_DIR STAGE_DIR`, then `--worlds STAGE_DIR`. The upload
 refuses, before any aws call, a manifest that lists no Mercator tiles, and polar files whose pole the
-manifest's "polar" key does not list. Order: the tiles' data, the overviews, then the tiles' JSON, so a
-tile's JSON never names a file that is not there yet; the close-up list and the manifest go last.
+manifest's "polar" key does not list. Order: the tiles' data, then the tiles' JSON, so a tile's JSON never
+names a file that is not there yet; the close-up list and the manifest go last.
+
+The three overviews (the pictures the globe and the flat map show) are not part of this: only --sea-ice
+sends them, painted. After baking one again, paint them again (experiments/earth_sea_ice.py --overviews)
+and run --sea-ice. A new bucket needs one --sea-ice run.
 
 A close-up pieces release (--closeup-pieces) sends what the site reads: the tile pieces, ice/ and
 depth/, each ground set index7.json names (its chunks, its .entries and its index.json), and
@@ -27,8 +31,8 @@ the tiles' files, then index.json, then the cache is purged. It refuses a folder
 
 --sea-ice DIR sends the sea ice (out/sea_ice, made by experiments/earth_sea_ice.py) to the bucket's root:
 earth_sea_ice.u8z and the three overviews painted with it, and nothing else, then the cache is purged.
-It refuses a folder that lacks one of the four, or an ice file of the wrong size. A later tile deploy
-sends the overviews of --worlds, so those must be the painted ones by then.
+It refuses a folder that lacks one of the four, an ice file of the wrong size, or a picture that is not a
+whole painted one.
 
 --remove PREFIX (repeatable, with --closeup-pieces) deletes closeup_pieces/<PREFIX> from the bucket
 (aws s3 rm --recursive for a folder prefix ending in /, aws s3 rm for a single file such as dry.binz),
@@ -85,13 +89,13 @@ def select_files(names: list[str], ids: list[str]) -> list[str]:
         n
         for n in names
         if n != "earth_closeups.json"
-        and (n.startswith(("earth_x", "earth_overview.", *POLAR_TILES)) or n in POLAR_OVERVIEWS or n == "earth_manifest.json" or n.startswith(prefixes))
+        and (n.startswith(("earth_x", *POLAR_TILES)) or n == "earth_manifest.json" or n.startswith(prefixes))
     ]
 
 
 def check_manifest(worlds: Path, selected: list[str]) -> dict:
     """SystemExit, before any aws call, unless worlds/earth_manifest.json lists Mercator tiles and,
-    for each pole whose tiles or overview are among `selected` (file names), a `polar[pole]` with tiles. The live site
+    for each pole whose tiles or overview are among `selected` (the folder's file names), a `polar[pole]` with tiles. The live site
     reads an empty "tiles" as every tile open sea, and polar files without their manifest entry as
     a polar map of sea. Returns the manifest."""
     path = worlds / "earth_manifest.json"
@@ -129,7 +133,6 @@ def upload_commands(bucket: str, endpoint: str, worlds: Path, ids: list[str], st
     ]
     return [
         sync(["earth_x*", *[f"{p}*" for p in POLAR_TILES], *closeups], "--exclude", "*.json", "--content-type", "application/octet-stream"),
-        sync(["earth_overview.jpg", *POLAR_OVERVIEWS], "--content-type", "image/jpeg"),
         sync(json_includes, "--content-type", "application/json"),
         ["aws", "s3", "cp", str(staged / "earth_closeups.json"), dest + "earth_closeups.json", *common,
          "--cache-control", "no-cache", "--content-type", "application/json"],
@@ -403,6 +406,13 @@ def deploy_regions(folder: Path, dry_run: bool) -> None:
 
 SEA_ICE_FILE = "earth_sea_ice.u8z"
 SEA_ICE_BYTES = 448 * 448 * 2  # unpacked: experiments/earth_sea_ice.py's two planes
+PAINTED = b"terragrok sea ice"  # earth_sea_ice.PAINTED, the painted pictures' JPEG comment
+
+
+def is_painted(path: Path) -> bool:
+    """A whole JPEG with the painter's comment in its head."""
+    data = path.read_bytes()
+    return data.startswith(b"\xff\xd8") and PAINTED in data[:1024] and data.endswith(b"\xff\xd9")
 
 
 def check_sea_ice(folder: Path) -> list[Path]:
@@ -418,6 +428,9 @@ def check_sea_ice(folder: Path) -> list[Path]:
         raise SystemExit(f"{files[0]} does not unpack: {error}") from error
     if size != SEA_ICE_BYTES:
         raise SystemExit(f"{files[0]} unpacks to {size} bytes, not 448 x 448 x 2")
+    bad = [p.name for p in files[1:] if not is_painted(p)]
+    if bad:
+        raise SystemExit(f"{folder}: not whole painted pictures: {', '.join(bad)}: make them with experiments/earth_sea_ice.py --overviews")
     return files
 
 
@@ -534,9 +547,9 @@ def main() -> None:
             closeup_files = [n for n in selected if n.startswith("earth_closeup_")]
             polar = [n for n in selected if n.startswith(POLAR_TILES)]
             print(f"earth_x files: {len(tiles)}")
-            print(f"polar tile files: {len(polar)}, polar overviews: {sum(n in POLAR_OVERVIEWS for n in selected)}")
+            print(f"polar tile files: {len(polar)}")
             polar_tiles = ", ".join(f"{p}: {len(v.get('tiles', []))}" for p, v in sorted((manifest.get("polar") or {}).items()))
-            print(f"manifest: 1 ({len(manifest['tiles'])} Mercator tiles; polar tiles {polar_tiles or 'none'}), overview: 1")
+            print(f"manifest: 1 ({len(manifest['tiles'])} Mercator tiles; polar tiles {polar_tiles or 'none'})")
             print(f"close-up files: {len(closeup_files)} ({len(ids)} close-ups)")
             print(f"earth_closeups.json: {len(entries)} entries: {', '.join(e['id'] for e in entries)}")
             for command in upload_commands("<bucket>", "<r2_endpoint>", worlds, ids, staged):

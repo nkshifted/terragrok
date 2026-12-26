@@ -173,6 +173,16 @@ uv run python scripts/stage_worlds.py viewer/public/worlds out/polar_worlds STAG
 uv run python scripts/deploy_tiles.py --worlds STAGE --dry-run
 ```
 
+**Sea ice, and the overviews.** The upload above does not send the three overviews: they go with the sea
+ice, painted on them ([`experiments/earth_sea_ice.py`](experiments/earth_sea_ice.py)). Paint them again
+after baking one again, from the unpainted originals, and upload. A new bucket needs this once.
+
+```bash
+uv run python experiments/earth_sea_ice.py --out out/sea_ice                  # the ice file
+uv run python experiments/earth_sea_ice.py --overviews --worlds viewer/public/worlds --polar out/polar_worlds --out out/sea_ice
+uv run python scripts/deploy_tiles.py --sea-ice out/sea_ice --dry-run         # without --dry-run: send them
+```
+
 **Natural regions.** Which region of RESOLVE Ecoregions 2017 each part of a tile is in, in small files
 of their own ([`experiments/earth_regions.py`](experiments/earth_regions.py)) that the explorer fetches
 beside the tile's ([`viewer/src/regionFiles.js`](viewer/src/regionFiles.js)). They go up on their own,

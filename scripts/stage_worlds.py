@@ -9,7 +9,7 @@ gets a symlink to every file the site reads from either folder, and one merged e
 MERCATOR_DIR's, with POLAR_DIR's "polar" key added. Neither source folder is changed.
 
 From MERCATOR_DIR: earth_x*, earth_overview.jpg, earth_closeup_* and earth_closeups.json (the upload
-picks the public close-ups). From POLAR_DIR: earth_n_x*, earth_s_x*, earth_overview_n.jpg and
+picks the public close-ups; it leaves the overviews, which only its --sea-ice sends). From POLAR_DIR: earth_n_x*, earth_s_x*, earth_overview_n.jpg and
 earth_overview_s.jpg. Never the bake's bookkeeping (polar_sea_*.json) or temp files.
 
 Refuses (exit 1, nothing made) when MERCATOR_DIR's manifest lists no tiles, POLAR_DIR's has no

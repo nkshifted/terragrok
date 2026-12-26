@@ -42,7 +42,9 @@ Wrangler (the site deploy).
 6. **Wait for the zone to become active.** That takes from minutes to a few hours; the zone's
    Overview page shows its status, and its "Check nameservers now" button can speed it up.
 7. **Run `just infra-apply` again.** It creates the tile domain.
-8. **Run `just deploy-tiles`, then `just deploy-site`.**
+8. **Run `just deploy-tiles`, then `just deploy-site`.** The globe's and the flat map's pictures are not
+   among the tiles: make them and send them with `scripts/deploy_tiles.py --sea-ice out/sea_ice`
+   (the main README, "Sea ice, and the overviews").
 9. **Check the result.** Open `https://terragrok.moviesgonebad.com` in a private window. In
    DevTools, confirm the tiles load from `terragrok-tiles.moviesgonebad.com` and carry a
    `cf-cache-status` header. Then check CORS on a cached tile, first with no Origin and then

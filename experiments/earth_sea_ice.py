@@ -20,7 +20,9 @@ flat map show (earth_bake.write_overview and write_polar_overview), and the copi
 from __future__ import annotations
 
 import argparse
+import os
 import sys
+import zlib
 from collections.abc import Callable
 from pathlib import Path
 
@@ -236,8 +238,23 @@ def paint_overviews(worlds: Path, polar: Path, out: Path, grids: np.ndarray, sea
     for path in sources:
         with Image.open(path) as im:
             rgb = np.asarray(im.convert("RGB"))
-        Image.fromarray(paint_picture(rgb, path.name, grids, sea_at)).save(out / path.name, quality=86, comment=PAINTED)
+        painted = Image.fromarray(paint_picture(rgb, path.name, grids, sea_at))
+        # Written aside and moved in whole: no half a picture is left, and a link there is not written through
+        tmp = out / f"{path.name}.{os.getpid()}.tmp"
+        try:
+            painted.save(tmp, format="JPEG", quality=86, comment=PAINTED)
+            os.replace(tmp, out / path.name)
+        finally:
+            tmp.unlink(missing_ok=True)
         print(f"wrote {out / path.name}", flush=True)
+
+
+def read_grids(path: Path) -> np.ndarray:
+    """The ice file's planes; exits naming the file and the command that makes it."""
+    try:
+        return unpack_planes(path.read_bytes(), GRID_N, 2)
+    except (OSError, EOFError, zlib.error, ValueError) as error:
+        raise SystemExit(f"{path} is missing or not the ice file ({error}): make it with python experiments/earth_sea_ice.py --out {path.parent}") from error
 
 
 def main() -> None:
@@ -251,8 +268,7 @@ def main() -> None:
     if args.overviews:
         if not (args.worlds and args.polar):
             ap.error("--overviews needs --worlds and --polar")
-        grids = unpack_planes((args.out / FILE_NAME).read_bytes(), GRID_N, 2)
-        paint_overviews(args.worlds, args.polar, args.out, grids)
+        paint_overviews(args.worlds, args.polar, args.out, read_grids(args.out / FILE_NAME))
         return
     files = {pole: month_files(args.months, pole) for pole in HEMISPHERES}  # both, before any work
     grids = np.stack([hemisphere(files[pole], pole) for pole in HEMISPHERES], axis=-1)

@@ -178,6 +178,10 @@ both bakes' files into a new folder with one merged manifest, then `scripts/depl
 --worlds STAGE_DIR`. `deploy_tiles.py` refuses a manifest with no Mercator tiles, and polar files
 whose pole the manifest does not list.
 
+The three overviews are not part of that upload. `scripts/deploy_tiles.py --sea-ice out/sea_ice` alone
+sends them, painted with the sea ice by `experiments/earth_sea_ice.py --overviews`, beside the ice file.
+After baking an overview again, paint and send again; never copy painted pictures over the originals.
+
 The natural regions (`experiments/earth_regions.py --out out/regions`) are files of their own, under
 `regions/`, and no tile's JSON names them. `scripts/deploy_tiles.py --regions out/regions` sends the
 tiles' files, then `index.json`, then purges the cache; it refuses a folder whose index is not whole.

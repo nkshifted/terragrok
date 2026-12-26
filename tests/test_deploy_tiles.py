@@ -42,7 +42,7 @@ def test_select_files():
         "earth_closeup_baikal_olkhon.json", "planet_s1_x.json", "tile_s1_x.json", "catalog.json",
     ]  # fmt: skip
     assert sorted(select_files(names, ["fuji"])) == sorted([
-        "earth_x40_y30.json", "earth_x40_y30.height.u16z", "earth_manifest.json", "earth_overview.jpg",
+        "earth_x40_y30.json", "earth_x40_y30.height.u16z", "earth_manifest.json",
         "earth_closeup_fuji.json", "earth_closeup_fuji.height.u16z",
     ])  # fmt: skip
 
@@ -353,7 +353,7 @@ def test_full_deploy_sends_streams_pieces(tmp_path):
     assert any(fnmatch.fnmatchcase("earth_x41_y22.streams.binz", i) for i in includes)
 
 
-def test_select_files_includes_polar_tiles_and_overviews_but_not_sea_logs():
+def test_select_files_includes_polar_tiles_but_not_overviews_or_sea_logs():
     names = [
         "earth_n_x17_y17.json", "earth_n_x17_y17.rivers.json", "earth_s_x03_y04.height.u16z",
         "earth_s_x03_y04.masks.u8z", "earth_x41_y28.ice.u8z", "earth_n_x01_y01.ice.u8z", "earth_overview_n.jpg", "earth_overview_s.jpg",
@@ -362,7 +362,7 @@ def test_select_files_includes_polar_tiles_and_overviews_but_not_sea_logs():
     ]  # fmt: skip
     assert sorted(select_files(names, [])) == sorted([
         "earth_n_x17_y17.json", "earth_n_x17_y17.rivers.json", "earth_s_x03_y04.height.u16z",
-        "earth_s_x03_y04.masks.u8z", "earth_x41_y28.ice.u8z", "earth_n_x01_y01.ice.u8z", "earth_overview_n.jpg", "earth_overview_s.jpg", "earth_manifest.json",
+        "earth_s_x03_y04.masks.u8z", "earth_x41_y28.ice.u8z", "earth_n_x01_y01.ice.u8z", "earth_manifest.json",
     ])  # fmt: skip
 
 
@@ -381,12 +381,13 @@ def test_upload_commands_cover_polar_files_with_content_types(tmp_path):
 
     json_sync = next(c for c in commands if c[2] == "sync" and ctype(c) == "application/json")
     octet_sync = next(c for c in commands if c[2] == "sync" and ctype(c) == "application/octet-stream")
-    jpeg_sync = next(c for c in commands if c[2] == "sync" and ctype(c) == "image/jpeg")
     assert {"earth_n_x*.json", "earth_s_x*.json"} <= set(includes(json_sync))
     assert {"earth_n_x*", "earth_s_x*"} <= set(includes(octet_sync))
     for name in ("earth_x41_y28.ice.u8z", "earth_n_x01_y01.ice.u8z"):
         assert any(fnmatch.fnmatchcase(name, i) for i in includes(octet_sync))
-    assert {"earth_overview_n.jpg", "earth_overview_s.jpg"} <= set(includes(jpeg_sync))
+    # the overviews are --sea-ice's alone: these are unpainted
+    for name in ("earth_overview.jpg", "earth_overview_n.jpg", "earth_overview_s.jpg"):
+        assert not any(fnmatch.fnmatchcase(name, i) for c in commands for i in includes(c))
     assert not any("polar_sea" in a for c in commands for a in c)
 
 
@@ -394,10 +395,10 @@ def test_a_tiles_json_goes_up_after_its_data_and_the_manifest_last(tmp_path):
     from deploy_tiles import upload_commands
 
     commands = upload_commands("b", "e", tmp_path, ["fuji"], tmp_path)
-    assert [(c[2], c[c.index("--content-type") + 1]) for c in commands[:3]] == [
-        ("sync", "application/octet-stream"), ("sync", "image/jpeg"), ("sync", "application/json"),
+    assert [(c[2], c[c.index("--content-type") + 1]) for c in commands[:2]] == [
+        ("sync", "application/octet-stream"), ("sync", "application/json"),
     ]  # fmt: skip
-    assert [c[4] for c in commands[3:]] == ["s3://b/earth_closeups.json", "s3://b/earth_manifest.json"]
+    assert [c[4] for c in commands[2:]] == ["s3://b/earth_closeups.json", "s3://b/earth_manifest.json"]
     # nor does the sync of the tiles' JSON send the manifest early
     assert not any("earth_manifest.json" in a for c in commands[:-1] for a in c)
 
@@ -460,7 +461,8 @@ def test_deploy_dry_run_with_mercator_and_listed_polar_files_prints_both(tmp_pat
     _run_main(monkeypatch, tmp_path, folder, True)
     out = capsys.readouterr().out
     assert "earth_x files: 1" in out
-    assert "polar tile files: 1, polar overviews: 1" in out
+    assert "polar tile files: 1\n" in out
+    assert "overview" not in out and ".jpg" not in out
     assert "1 Mercator tiles; polar tiles n: 1" in out
 
 
@@ -559,10 +561,16 @@ def test_regions_goes_alone(tmp_path, monkeypatch):
             _run_regions(monkeypatch, folder, *more, "--dry-run")
 
 
+# the head and the end of a painted picture, which is all the upload looks at
+PAINTED_JPEG = b"\xff\xd8\xff\xfe\x00\x12terragrok sea ice\xff\xd9"
+
+
 def _sea_ice(tmp_path, ice=None):
     folder = tmp_path / "sea_ice"
     folder.mkdir()
-    _touch(folder, ["earth_overview.jpg", "earth_overview_n.jpg", "earth_overview_s.jpg", "notes.txt"])
+    for name in ("earth_overview.jpg", "earth_overview_n.jpg", "earth_overview_s.jpg"):
+        (folder / name).write_bytes(PAINTED_JPEG)
+    _touch(folder, ["notes.txt"])
     (folder / "earth_sea_ice.u8z").write_bytes(gzip.compress(bytes(448 * 448 * 2)) if ice is None else ice)
     return folder
 
@@ -628,3 +636,29 @@ def test_sea_ice_goes_alone(tmp_path, monkeypatch):
     for more in (["--regions", "x"], ["--closeup-pieces", "x"], ["--only", "depth/"], ["--remove", "copernicus/"]):
         with pytest.raises(SystemExit):
             _run_sea_ice(monkeypatch, folder, *more, "--dry-run")
+
+
+@pytest.mark.parametrize(
+    "data",
+    [b"", PAINTED_JPEG[:-2], b"\xff\xd8 an original \xff\xd9", b"<!doctype html>", PAINTED_JPEG[2:]],
+    ids=["empty", "cut off", "unpainted", "a page", "no head"],
+)
+@pytest.mark.parametrize("name", ["earth_overview.jpg", "earth_overview_n.jpg", "earth_overview_s.jpg"])
+def test_sea_ice_refuses_a_picture_that_is_not_a_whole_painted_one(tmp_path, monkeypatch, name, data):
+    folder = _sea_ice(tmp_path)
+    (folder / name).write_bytes(data)
+    with pytest.raises(SystemExit, match=name):
+        _run_sea_ice(monkeypatch, folder)
+
+
+def test_the_uploads_painted_mark_is_the_painters(tmp_path):
+    """Against a picture the painter really wrote."""
+    sys.path.insert(0, str(ROOT / "experiments"))
+    import deploy_tiles
+    import earth_sea_ice
+    from PIL import Image
+
+    assert deploy_tiles.PAINTED == earth_sea_ice.PAINTED
+    path = tmp_path / "a.jpg"
+    Image.new("RGB", (8, 8)).save(path, quality=86, comment=earth_sea_ice.PAINTED)
+    assert deploy_tiles.is_painted(path)

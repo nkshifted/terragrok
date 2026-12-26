@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import gzip
 import sys
 from pathlib import Path
 
@@ -202,3 +203,113 @@ def test_a_lacking_picture_is_named(tmp_path):
     (worlds / "earth_overview_s.jpg").unlink()
     with pytest.raises(SystemExit, match="earth_overview_s.jpg"):
         si.paint_overviews(worlds, worlds, tmp_path / "out", flat_cover(1.0), sea_at=all_sea)
+
+
+def half_cover() -> np.ndarray:
+    """Ice on one side only: east of Greenwich in the north (lon 90), and the 180 side in the south."""
+    grids = np.zeros((si.GRID_N, si.GRID_N, 2), dtype=np.uint8)
+    grids[:, si.MIDDLE + 1 :, 0] = 255
+    grids[si.MIDDLE + 1 :, :, 1] = 255
+    return grids
+
+
+def pixel_of(name: str, lon: float, lat: float, size: int) -> tuple[int, int]:
+    """(column, row) of a place, as the page finds it (lonLatToMerc, capUV in earthPicker.js)."""
+    if name == "earth_overview.jpg":
+        u = (lon + 180.0) / 360.0
+        v = 0.5 - np.log(np.tan(np.pi / 4.0 + np.radians(lat) / 2.0)) / (2.0 * np.pi)
+    else:
+        pole = name[-5]
+        half = np.hypot(*earth_polar.lonlat_to_xz(pole, 0.0, 84.0 if pole == "n" else -84.0))
+        u, v = (np.array(earth_polar.lonlat_to_xz(pole, lon, lat)) / half + 1.0) / 2.0
+    return int(u * size), int(v * size)
+
+
+# (lon, lat, iced by half_cover)
+MERCATOR_PLACES = [
+    (45, 75, True), (135, 75, True), (-45, 75, False), (-135, 75, False),
+    (135, -75, True), (-135, -75, True), (45, -75, False), (-45, -75, False), (90, 0, False),
+]  # fmt: skip
+PLACES = {
+    "earth_overview.jpg": MERCATOR_PLACES,
+    "earth_overview_n.jpg": [(45, 86, True), (135, 86, True), (-45, 86, False), (-135, 86, False)],
+    "earth_overview_s.jpg": [(135, -86, True), (-135, -86, True), (45, -86, False), (-45, -86, False)],
+}
+
+
+def test_each_picture_is_painted_where_its_places_are(tmp_path):
+    from PIL import Image
+
+    size = 64
+    (tmp_path / "in").mkdir()
+    for name in si.OVERVIEWS:
+        Image.new("RGB", (size, size), SEA_BLUE).save(tmp_path / "in" / name, quality=86)
+    si.paint_overviews(tmp_path / "in", tmp_path / "in", tmp_path / "out", half_cover(), sea_at=all_sea)
+    for name, places in PLACES.items():
+        with Image.open(tmp_path / "out" / name) as im:
+            for lon, lat, iced in places:
+                got = im.getpixel(pixel_of(name, lon, lat, size))
+                assert np.abs(np.subtract(got, si.ICE_RGB if iced else SEA_BLUE)).max() <= 12, (name, lon, lat, got)
+
+
+def test_a_link_in_out_is_replaced_and_not_written_through(tmp_path):
+    worlds = write_overviews(tmp_path / "in")
+    (tmp_path / "out").mkdir()
+    other = tmp_path / "other.jpg"
+    other.write_bytes(b"keep")
+    (tmp_path / "out" / "earth_overview.jpg").symlink_to(other)
+    si.paint_overviews(worlds, worlds, tmp_path / "out", flat_cover(1.0), sea_at=all_sea)
+    assert other.read_bytes() == b"keep"
+    assert not (tmp_path / "out" / "earth_overview.jpg").is_symlink()
+
+
+def test_a_failed_save_leaves_no_broken_picture(tmp_path, monkeypatch):
+    from PIL import Image
+
+    worlds = write_overviews(tmp_path / "in")
+    (tmp_path / "out").mkdir()
+    (tmp_path / "out" / "earth_overview.jpg").write_bytes(b"the last good one")
+
+    def cut_off(self, path, *args, **kwargs):
+        Path(path).write_bytes(b"\xff\xd8")
+        raise OSError("disk full")
+
+    monkeypatch.setattr(Image.Image, "save", cut_off)
+    with pytest.raises(OSError, match="disk full"):
+        si.paint_overviews(worlds, worlds, tmp_path / "out", flat_cover(1.0), sea_at=all_sea)
+    assert [p.name for p in (tmp_path / "out").iterdir()] == ["earth_overview.jpg"]
+    assert (tmp_path / "out" / "earth_overview.jpg").read_bytes() == b"the last good one"
+
+
+@pytest.mark.parametrize("data", [None, b"<!doctype html>", gzip.compress(bytes(100)), gzip.compress(bytes(448 * 448 * 2))[:-9]])
+def test_a_missing_or_wrong_ice_file_is_named_with_its_command(tmp_path, monkeypatch, data):
+    worlds = write_overviews(tmp_path / "in")
+    (tmp_path / "out").mkdir()
+    if data is not None:
+        (tmp_path / "out" / si.FILE_NAME).write_bytes(data)
+    argv = ["earth_sea_ice.py", "--overviews", "--worlds", str(worlds), "--polar", str(worlds), "--out", str(tmp_path / "out")]
+    monkeypatch.setattr(sys, "argv", argv)
+    with pytest.raises(SystemExit) as stop:
+        si.main()
+    assert si.FILE_NAME in str(stop.value) and "python experiments/earth_sea_ice.py --out" in str(stop.value)
+
+
+def test_the_sea_at_known_places():
+    import earth_ice
+    import earth_source
+
+    needed = [earth_source.PIECES_DIR / "ground90" / "index.json", earth_source.PIECES_DIR / "depth" / "index.json", earth_ice.ICE_CACHE]
+    if not all(p.exists() for p in needed):
+        pytest.skip("no prepared ground, depth or BedMachine cache under out/")
+    places = [
+        (-30.0, 40.0, True),  # mid Atlantic
+        (10.0, 23.0, False),  # Sahara
+        (-40.0, 75.0, False),  # Greenland's ice sheet
+        (-58.86, 82.14, True),  # sea ice the ground has as land: BedMachine's ocean
+        (-60.0, -78.0, False),  # the Ronne ice shelf, which the ground has as sea
+        (-45.0, -72.0, True),  # the Weddell Sea
+        (0.0, 89.9, True),
+    ]
+    # one at a time: a call reads all the ground between its places
+    ask = lambda lon, lat: bool(si.sea_at(np.array([lon]), np.array([lat]), np.array([1000.0]))[0])
+    assert [ask(lon, lat) for lon, lat, _ in places] == [sea for _, _, sea in places]
