@@ -3800,8 +3800,8 @@ function summonVehicle(kind, heading) {
   const cfg = VEHICLES[kind];
   if (forTouch) {
     const go = touchControls?.oneHand ? 'tap Slow or Fast to go' : 'push the stick to go';
-    const how = cfg.climb ? `${touchControls?.oneHand ? 'drag to steer' : 'the stick steers'}, Climb catches the wind` : `${go}, drag to steer`;
-    showToast(`${res.label}: ${how}${res.skins > 1 ? '. Tap it to change it' : ''}`);
+    const how = cfg.climb ? `${touchControls?.oneHand ? 'drag to steer' : 'the stick steers'}, hold Climb to go up. Hold Let go for the menu` : `${go}, drag to steer`;
+    showToast(`${res.label}: ${how}${res.skins > 1 ? '. Tap it to change it' : ''}`, cfg.climb ? 5000 : undefined);
     return;
   }
   const extra =

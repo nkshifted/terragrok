@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { STICK_PX, aroundPoints, buttonsFor, fullScreenWay, createThumb, inStickArea, layoutFor, menuItems, menuPlaces, paceLabels, paceMove, stickMove, wantsTouch } from '../src/touchControls.js';
+import { STICK_PX, aroundPoints, buttonsFor, createClimb, fullScreenWay, createThumb, inStickArea, layoutFor, menuItems, menuPlaces, paceLabels, paceMove, stickMove, wantsTouch } from '../src/touchControls.js';
 
 const near = (a, b, msg) => assert.ok(Math.abs(a - b) < 1e-6, `${msg ?? ''} ${a} is not ${b}`);
 
@@ -86,11 +86,13 @@ test('the round menu fits a 360 px wide screen and a 320 px high one, its button
   }
 });
 
-function thumbRig() {
+function thumbRig(sustained = false) {
   const log = [];
   let due = null;
   const thumb = createThumb({
     after: (fn) => ((due = fn), () => (due = null)),
+    sustained: () => sustained,
+    onSustain: (on, tapped) => log.push(['sustain', on, tapped]),
     onPress: () => log.push('press'),
     onOpen: () => log.push('open'),
     onSlide: (x, y) => log.push(['slide', x, y]),
@@ -179,4 +181,47 @@ test('One hand, riding: a slow and a fast pace, and Back while held once stopped
 test('One hand, gliding: it never stops; Slow floats and Dive dives', () => {
   assert.deepEqual(paceLabels(1, 'air'), ['Slow', 'Cruise', 'Dive']);
   assert.deepEqual([0, 1, 2].map((p) => paceMove(p, 'air').forward), [-1, 0, 1]);
+});
+
+test('a button that lasts, like Climb, starts at once, ends with a long hold, and never opens the menu', () => {
+  const { thumb, log, hold } = thumbRig(true);
+  thumb.down(10, 10);
+  assert.deepEqual(log.splice(0), [['sustain', true, false]]);
+  hold();
+  thumb.move(80, 10);
+  thumb.up(80, 10);
+  assert.deepEqual(log.splice(0), [['sustain', false, false]]);
+  thumb.down(10, 10);
+  thumb.up(10, 10); // a tap: the button decides what that means
+  assert.deepEqual(log.splice(0), [['sustain', true, false], ['sustain', false, true]]);
+  thumb.down(10, 10);
+  thumb.cancel(); // the browser took the finger
+  assert.deepEqual(log.splice(0), [['sustain', true, false], ['sustain', false, false]]);
+});
+
+test('Climb lasts as long as it is held; a tap leaves it on until the next', () => {
+  const climb = createClimb();
+  climb.press(true);
+  assert.deepEqual([climb.on, climb.stays], [true, false]);
+  climb.press(false, false);
+  assert.deepEqual([climb.on, climb.stays], [false, false]);
+  climb.press(true);
+  climb.press(false, true);
+  assert.deepEqual([climb.on, climb.stays], [true, true]);
+  climb.press(true);
+  climb.press(false, true);
+  assert.deepEqual([climb.on, climb.stays], [false, false]);
+  climb.press(true);
+  climb.press(false, true);
+  climb.press(true); // held, after a tap had left it on
+  climb.press(false, false);
+  assert.equal(climb.on, false);
+});
+
+test('the round menu groups the rides, the view and the layout, and leaves the rest plain', () => {
+  const groups = Object.fromEntries(menuItems({ view: 'third', riding: null }).map((i) => [i.id, i.group]));
+  for (const id of ['horse', 'jeep', 'boat', 'canoe', 'glider']) assert.equal(groups[id], 'ride', id);
+  assert.equal(groups.view, 'view');
+  assert.equal(groups.layout, 'layout');
+  for (const id of ['more', 'sit', 'explorer', 'globe']) assert.equal(groups[id], undefined, id);
 });

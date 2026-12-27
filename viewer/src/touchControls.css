@@ -142,7 +142,20 @@ body.touch #telemetry .k {
   font-size: 13.5px;
   background: rgba(15, 22, 33, 0.9);
 }
-#touch-wheel button.on {
+/* Muted, so that the eye finds the kind of choice first: the rides, the view, the other layout */
+#touch-wheel button[data-group='ride'] {
+  background: rgba(62, 104, 88, 0.95);
+  border-color: rgba(168, 208, 190, 0.45);
+}
+#touch-wheel button[data-group='view'] {
+  background: rgba(66, 92, 130, 0.95);
+  border-color: rgba(172, 196, 230, 0.45);
+}
+#touch-wheel button[data-group='layout'] {
+  background: rgba(110, 82, 122, 0.95);
+  border-color: rgba(214, 190, 224, 0.45);
+}
+#touch-controls #touch-wheel button.on {
   background: #7cc4ff;
   color: #0b1826;
 }

@@ -96,22 +96,22 @@ export function buttonsFor(s) {
 }
 
 /**
- * The round menu's choices; `ring` 0 is the nearest to the thumb. The last is the other layout, but
+ * The round menu's choices; `ring` 0 is the nearest to the thumb, `group` its color. The last is the other layout, but
  * sideways, where there is only the one.
  */
 export function menuItems({ view, riding, layout = 'two', sideways = false }) {
   const items = [
-    { id: 'view', label: 'View', ring: 0 },
+    { id: 'view', label: 'View', ring: 0, group: 'view' },
     { id: 'more', label: 'More', ring: 0 },
     { id: 'sit', label: 'Sit', ring: 0 },
-    { id: 'horse', label: 'Horse', ring: 1 },
-    { id: 'jeep', label: 'Car', ring: 1 },
-    { id: 'boat', label: 'Boat', ring: 1 },
-    { id: 'canoe', label: 'Canoe', ring: 1 },
-    { id: 'glider', label: 'Glider', ring: 1 },
+    { id: 'horse', label: 'Horse', ring: 1, group: 'ride' },
+    { id: 'jeep', label: 'Car', ring: 1, group: 'ride' },
+    { id: 'boat', label: 'Boat', ring: 1, group: 'ride' },
+    { id: 'canoe', label: 'Canoe', ring: 1, group: 'ride' },
+    { id: 'glider', label: 'Glider', ring: 1, group: 'ride' },
     { id: 'explorer', label: 'Explorer', ring: 2 },
     { id: 'globe', label: 'Globe', ring: 2 },
-    { id: 'layout', label: layout === 'one' ? 'Two thumbs' : 'One hand', ring: 2 },
+    { id: 'layout', label: layout === 'one' ? 'Two thumbs' : 'One hand', ring: 2, group: 'layout' },
   ];
   const lacks = { sit: view === 'diorama' || riding, layout: sideways };
   return items.filter((i) => !lacks[i.id]);
@@ -135,22 +135,26 @@ export function menuPlaces(items) {
 
 /**
  * A finger on one of the right-hand buttons: a tap presses it, holding opens the menu, and from there
- * sliding to a choice and letting go chooses it.
+ * sliding to a choice and letting go chooses it. A button that is `sustained` when the finger comes down
+ * has no menu: it acts for as long as it is held.
  * @param {{after?: (fn: () => void) => () => void, onPress: () => void, onOpen: () => void,
- *          onSlide: (x: number, y: number) => void, onChoose: (x: number, y: number) => void}} on
+ *          onSlide: (x: number, y: number) => void, onChoose: (x: number, y: number) => void,
+ *          sustained?: () => boolean, onSustain?: (on: boolean, tapped: boolean) => void}} on
  *        `after` calls back once the finger has been held long enough, and returns a way to call that off
  */
-export function createThumb({ after = laterBy(HOLD_MS), onPress, onOpen, onSlide, onChoose }) {
-  let phase = 'up'; // 'down', then 'held' once the menu is open
+export function createThumb({ after = laterBy(HOLD_MS), onPress, onOpen, onSlide, onChoose, sustained = () => false, onSustain }) {
+  let phase = 'up'; // 'down', then 'held' once the menu is open; or 'brief', then 'long', if sustained
   let start = null;
   let slid = false;
   let callOff = () => {};
   return {
     down(x, y) {
-      phase = 'down';
+      phase = sustained() ? 'brief' : 'down';
       start = [x, y];
       slid = false;
+      if (phase === 'brief') onSustain(true, false);
       callOff = after(() => {
+        if (phase === 'brief') phase = 'long';
         if (phase !== 'down') return;
         phase = 'held';
         onOpen();
@@ -166,11 +170,30 @@ export function createThumb({ after = laterBy(HOLD_MS), onPress, onOpen, onSlide
       const was = phase;
       phase = 'up';
       if (was === 'down') onPress();
+      else if (was === 'brief' || was === 'long') onSustain(false, was === 'brief');
       else if (was === 'held' && slid) onChoose(x, y);
     },
     cancel() {
       callOff();
+      if (phase === 'brief' || phase === 'long') onSustain(false, false);
       phase = 'up';
+    },
+  };
+}
+
+/** The glider's Climb: on while held, as with the space bar; a tap leaves it on until the next press. */
+export function createClimb() {
+  let stayed = false; // when this press began
+  return {
+    on: false,
+    stays: false,
+    press(down, tapped = false) {
+      if (down) stayed = this.stays;
+      this.stays = !down && tapped && !stayed;
+      this.on = down || this.stays;
+    },
+    stop() {
+      this.on = this.stays = false;
     },
   };
 }
@@ -287,14 +310,17 @@ export function installTouchControls({ canvas, move, status, act, ride, toast })
 
   // ---- What the buttons do ----
   let jumpFrames = 0; // a tap must be seen by the game's next frame, however short it was
-  let climbing = false;
+  const climb = createClimb();
   const deeds = {
     ...act,
     layout: switchLayout,
     jump: () => (jumpFrames = 2),
-    climb: () => (climbing = !climbing),
+    climb() { // from a keyboard: as a tap
+      climb.press(true);
+      climb.press(false, true);
+    },
   };
-  const now = () => buttonsFor({ ...status(), climbing });
+  const now = () => buttonsFor({ ...status(), climbing: climb.stays });
 
   // ---- The round menu ----
   const items = new Map(); // element -> choice
@@ -303,6 +329,7 @@ export function installTouchControls({ canvas, move, status, act, ride, toast })
     wheel.replaceChildren(
       ...menuPlaces(menuItems({ ...status(), layout, sideways })).map((p) => {
         const b = make('button', null, null, p.label);
+        if (p.group) b.dataset.group = p.group;
         b.style.left = `${p.x}px`;
         b.style.top = `${p.y}px`;
         items.set(b, p.id);
@@ -341,6 +368,8 @@ export function installTouchControls({ canvas, move, status, act, ride, toast })
 
   for (const [button, which] of [[mainButton, 'main'], [nearButton, 'near']]) {
     const thumb = createThumb({
+      sustained: () => now()[which]?.id === 'climb',
+      onSustain: (on, tapped) => climb.press(on, tapped),
       onPress: () => deeds[now()[which]?.id]?.(),
       onOpen: openMenu,
       onSlide: itemAt,
@@ -486,8 +515,8 @@ export function installTouchControls({ canvas, move, status, act, ride, toast })
       move.byView = layout === 'one';
       const on = s.riding ? s.medium : null;
       if (layout === 'one') Object.assign(move, s.view === 'diorama' ? paceMove(0, null) : paceMove(pace, on, back !== null));
-      if (s.medium !== 'air' || !s.riding) climbing = false;
-      move.jump = climbing || jumpFrames > 0;
+      if (s.medium !== 'air' || !s.riding) climb.stop();
+      move.jump = climb.on || jumpFrames > 0;
       if (jumpFrames > 0) jumpFrames--;
       const where = geo.hidden ? '' : here.textContent;
       if (place.textContent !== where) place.textContent = where;
