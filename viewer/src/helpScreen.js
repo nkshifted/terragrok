@@ -156,7 +156,7 @@ const TOUCH_SECTIONS = [
     rows: [
       ['One finger', 'Move the map'],
       ['Two fingers', 'Pinch to zoom, twist to turn'],
-      ['Tap', 'Move the explorer there (get off first)'],
+      ['Tap', 'Move the explorer there, on foot'],
       ['Explore', 'Back to the ground at the pin'],
     ],
   },

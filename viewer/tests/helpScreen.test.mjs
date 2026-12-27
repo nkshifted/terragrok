@@ -124,6 +124,7 @@ test('on a touch screen the help tells of fingers, and not of keys', () => {
   assert.match(text(c), /Globe/);
   assert.match(text(c), /One hand/);
   assert.match(text(c), /Hold Climb/);
+  assert.doesNotMatch(text(c), /get off first/i); // a tap on the map moves a rider too
   assert.match(text(c), /Two thumbs/);
   assert.doesNotMatch(text(c), /W A S D|Scroll|Shift|"N \/|Esc/);
   assert.equal(c.credits.length, helpContent(mode('earth'), 'explorer').credits.length);

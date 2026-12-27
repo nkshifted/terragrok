@@ -1147,12 +1147,10 @@ const fingers = createFingers({
       return;
     }
     if (state.camMode !== 'diorama') return;
-    if (vehicles.riding) {
-      showToast('Get off first to move the pin'); // moving it would leave the vehicle behind
-      return;
-    }
     const hit = pickTerrainAtNdc(pointerNdc.x, pointerNdc.y);
-    if (hit) relocateExplorerTo(hit.x, hit.z);
+    if (!hit || (atlas && !canWalk(hit.x, hit.z))) return; // not loaded: a rider keeps their ride
+    const left = vehicles.riding ? VEHICLES[vehicles.kind].label.toLowerCase() : null;
+    if (relocateExplorerTo(hit.x, hit.z) && left) showToast(`On foot here. The round menu brings back the ${left}`);
   },
 });
 
