@@ -1,0 +1,324 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<title>Explorer phone controls</title>
+<meta name="claude:search" content="A playable mockup comparing three sets of touch controls for a 3D terrain explorer game on a phone: two thumbs with a joystick, tap to walk, and one hand with auto-walk. A person switches layouts, walks a small valley with a lake and mountains, rides a horse, boat or glider, and changes view. Dark glass buttons over a low-poly landscape.">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<style>
+:root{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html,body{height:100%;margin:0;overflow:hidden;overscroll-behavior:none}
+body{background:#0d1520;color:#eef4fa;font:15px/1.4 -apple-system,BlinkMacSystemFont,Inter,"Segoe UI",Roboto,sans-serif;display:flex;flex-direction:column;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
+button{font:inherit;color:inherit;border:0;background:none;padding:0;cursor:pointer;touch-action:manipulation}
+button:focus-visible{outline:2px solid #7cc4ff;outline-offset:2px}
+[hidden]{display:none!important}
+#top{display:flex;align-items:center;gap:6px;padding:4px max(10px,env(safe-area-inset-right)) 4px max(10px,env(safe-area-inset-left));background:#0d1520}
+#top h1{font-size:15px;margin:0 8px 0 0;font-weight:650;display:none}
+#tabs{display:flex;flex:1;gap:4px;max-width:420px}
+#tabs button{flex:1;height:44px;border-radius:9px;color:#a9bacb;white-space:nowrap;font-size:14px}
+#tabs button[aria-pressed=true]{background:#7cc4ff;color:#0b1826;font-weight:650}
+#how,#turn{height:44px;padding:0 12px;border-radius:9px;background:#1c2939;font-size:14px;white-space:nowrap}
+#turn{display:none;margin-left:auto}
+#room{flex:1;min-height:0;display:grid;place-items:center}
+#stage{position:relative;width:100%;height:100%;overflow:hidden;container-type:size;background:#a9cbe2}
+canvas{display:block;width:100%;height:100%;touch-action:none}
+.glass{background:rgba(15,22,33,.74);border:1px solid rgba(255,255,255,.16);border-radius:12px}
+.act{min-width:64px;height:64px;border-radius:32px;padding:0 14px;font-weight:650}
+.act:active,.pill button:active,#sheet button:active{background:#7cc4ff;color:#0b1826}
+.act.big{min-width:78px;height:78px;border-radius:39px}
+.act.hot{background:#f2b84b;color:#231703;border-color:#f2b84b}
+#status{position:absolute;left:12px;top:10px;padding:5px 11px;font-size:13px;pointer-events:none;font-variant-numeric:tabular-nums}
+#right{position:absolute;right:12px;top:10px;display:flex;gap:8px}
+#north{width:44px;height:44px;border-radius:50%;display:grid;place-items:center;font-weight:700;font-size:14px;pointer-events:none}
+#north i{font-style:normal;color:#ff8f7d;transform:translateY(-11px)}
+#menu{height:44px;padding:0 15px;font-weight:600}
+#ring{position:absolute;width:116px;height:116px;margin:-58px;border-radius:50%;background:rgba(15,22,33,.36);border:2px solid rgba(255,255,255,.5);pointer-events:none}
+#ring.rest{opacity:.6}
+#ring.run{border-color:#f2b84b}
+#knob{position:absolute;left:50%;top:50%;width:52px;height:52px;margin:-26px;border-radius:50%;background:#eef4fa}
+#corner{position:absolute;right:max(18px,env(safe-area-inset-right));bottom:20px;display:flex;align-items:flex-end;gap:12px}
+#speed{position:absolute;left:12px;bottom:20px;display:flex;padding:4px;border-radius:36px;pointer-events:auto}
+#stage:has(#wheel:not([hidden])) #speed{visibility:hidden}
+#speed button{width:62px;height:66px;border-radius:32px;font-weight:600}
+#speed button[aria-pressed=true]{background:#7cc4ff;color:#0b1826}
+#dock{position:absolute;left:50%;bottom:10px;transform:translateX(-50%);display:flex;padding:4px;width:min(400px,calc(100% - 24px))}
+#dock button{flex:1;height:46px;border-radius:9px}
+#dock button[aria-expanded=true]{background:#7cc4ff;color:#0b1826}
+#pop{position:absolute;left:50%;bottom:76px;transform:translateX(-50%);padding:6px;display:flex;flex-wrap:wrap;gap:4px;justify-content:center;width:max-content;max-width:calc(100% - 24px)}
+#pop button,#sheet button.o{min-height:44px;padding:0 14px;border-radius:9px;background:rgba(255,255,255,.09)}
+#pop button[aria-pressed=true],#sheet button.o[aria-pressed=true]{background:#7cc4ff;color:#0b1826;font-weight:600}
+#near{position:absolute;left:50%;bottom:78px;transform:translateX(-50%);height:52px}
+#shade{position:absolute;inset:0;background:rgba(5,10,16,.35)}
+#sheet{position:absolute;left:50%;bottom:0;transform:translateX(-50%);width:min(620px,100%);max-height:86cqh;overflow:auto;padding:12px 16px 18px;border-radius:18px 18px 0 0;background:rgba(15,22,33,.94)}
+#sheet div{display:grid;grid-template-columns:78px 1fr;align-items:center;gap:8px;margin-top:8px}
+#sheet span{color:#a9bacb;font-size:14px}
+#sheet p{margin:0;display:flex;flex-wrap:wrap;gap:4px}
+#sheet header{display:flex;justify-content:space-between;align-items:center;font-weight:650}
+#sheet header button{height:44px;padding:0 14px;color:#7cc4ff}
+#wheel{position:absolute;right:57px;bottom:59px;width:0;height:0}
+#wheel button{position:absolute;width:70px;height:70px;margin:-35px;border-radius:50%;font-size:14px;font-weight:600;background:rgba(15,22,33,.9);border:1px solid rgba(255,255,255,.22)}
+#wheel button.on{background:#7cc4ff;color:#0b1826}
+#toast{position:absolute;left:50%;top:62px;transform:translateX(-50%);padding:8px 14px;font-size:14px;width:max-content;max-width:calc(100% - 24px);text-align:center;pointer-events:none;opacity:0;transition:opacity .2s}
+#toast.show{opacity:1}
+#help{position:absolute;inset:0;display:grid;place-items:center;background:rgba(5,10,16,.5);padding:12px}
+#help section{max-width:440px;max-height:100%;overflow:auto;padding:16px 18px;background:rgba(15,22,33,.96)}
+#help h2{margin:0 0 6px;font-size:20px}
+#help ul{margin:0 0 10px;padding-left:18px}
+#help small{display:block;font-size:13px;color:#a9bacb;margin-bottom:12px}
+#help section button{height:46px;width:100%;border-radius:10px;background:#7cc4ff;color:#0b1826;font-weight:650}
+@media(min-width:900px) and (min-height:560px){
+ #top{padding:8px 16px}#top h1,#turn{display:block}
+ #stage{width:844px;height:390px;border-radius:34px;box-shadow:0 0 0 9px #05090e,0 0 0 11px #35465a}
+ #stage.up{width:min(390px,46vh);height:min(844px,calc(100% - 40px));min-width:360px}
+}
+@media(prefers-reduced-motion:reduce){#toast{transition:none}}
+</style></head><body>
+<div id="top"><h1>Explorer phone controls</h1><div id="tabs"></div><button id="how">How</button><button id="turn">Turn phone</button></div>
+<div id="room"><div id="stage">
+ <canvas id="view" aria-label="A small 3D valley to walk around in"></canvas>
+ <div id="status" class="glass"></div>
+ <div id="right"><div id="north" class="glass"><i>N</i></div><button id="menu" class="glass">Menu</button></div>
+ <div id="ring"><div id="knob"></div></div>
+ <div id="speed" class="glass"></div>
+ <button id="near" class="glass act hot"></button>
+ <div id="dock" class="glass"></div>
+ <div id="pop" class="glass" hidden></div>
+ <div id="corner"><button id="second" class="glass act"></button><button id="main" class="glass act big"></button></div>
+ <div id="wheel" hidden></div>
+ <div id="shade" hidden></div><div id="sheet" class="glass" hidden></div>
+ <div id="toast" class="glass" role="status"></div>
+ <div id="help"><section class="glass"><h2></h2><ul></ul><small></small><button>Try it</button></section></div>
+</div></div>
+<script src="https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.min.js"></script>
+<script>
+{
+const $=i=>document.getElementById(i),stage=$('stage'),canvas=$('view'),T=window.THREE;
+const LAYOUTS={
+ thumbs:{name:'Two thumbs',tips:['Left thumb on the ground: walk. Push far to run.','Right thumb: drag to look around.','Yellow button: get on or off what is near you.','Menu: view, rides, explorer and style.']},
+ tap:{name:'Tap to go',tips:['Tap the ground: walk there. Tap twice: run.','Tap the horse or the boat: go and get on.','Tap your explorer: jump.','Drag to look around. The bar at the bottom changes view, ride and explorer.']},
+ onehand:{name:'One hand',tips:['Stop, Walk or Run: you keep moving by yourself.','Drag anywhere to steer.','Big button: does what fits the moment.','Hold the big button: a round menu. Slide to a choice and let go.']}};
+const NAMES=['Rowan','Amara','Malik','Freya','Pip'],COATS=[0xc8553d,0xe0a030,0x3f7fb5,0x7b5ea7,0x4f9d69];
+const S={layout:'thumbs',view:'third',ride:'walk',who:0,style:0,iso:'pan',x:0,z:38,y:0,vy:0,face:Math.PI,yaw:Math.PI,pitch:.3,dist:9,speed:0,sit:false,throttle:0,goal:null,stick:{x:0,y:0},fx:0,fz:0,isoDist:95,isoYaw:Math.PI,moving:0};
+globalThis.mock=S;
+
+// The valley: a lake at (34,-14), hills, mountains round the edge. Water is at 0.
+const LX=34,LZ=-14,EDGE=190,clamp=(v,a,b)=>Math.min(b,Math.max(a,v));
+function h(x,z){
+ const r=Math.hypot(x,z),d=Math.hypot(x-LX,(z-LZ)*1.25)+4*Math.sin(Math.atan2(z-LZ,x-LX)*3);
+ let y=3.2+1.6*Math.sin(x*.05+1)+1.5*Math.cos(z*.06)+.6*Math.sin(x*.13+z*.11);
+ const m=clamp((r-70)/110,0,1);
+ y+=m*m*(46+22*Math.sin(x*.045+z*.02)+18*Math.cos(z*.052-x*.017)+6*Math.sin(x*.16)*Math.cos(z*.14));
+ const k=clamp((d-24)/16,0,1),s=k*k*(3-2*k);
+ return -5+(y+5)*s;
+}
+const wet=(x,z)=>h(x,z)<-.35;
+let R,scene,cam,ground,sun,me,coat,horse,boat,glider,pin,mark,ray;
+function toast(t){$('toast').textContent=t;$('toast').classList.add('show');clearTimeout(toast.t);toast.t=setTimeout(()=>$('toast').classList.remove('show'),2200)}
+function box(w,H,d,c,x,y,z,to){const m=new T.Mesh(new T.BoxGeometry(w,H,d),new T.MeshLambertMaterial({color:c}));m.position.set(x,y,z);to.add(m);return m}
+function paint(){
+ const g=ground.geometry,p=g.attributes.position,n=g.attributes.normal,a=g.attributes.color,c=new T.Color();
+ for(let i=0;i<p.count;i++){
+  const y=p.getY(i),up=n.getY(i),v=.5+.5*Math.sin(p.getX(i)*.09+2*Math.sin(p.getZ(i)*.07));
+  if(S.style===2){c.setHSL(.3-clamp(y/75,0,1)*.24,.38,.78);if(y>0&&y%6<1.1)c.multiplyScalar(.66)}
+  else if(y<.7)c.set(0xd3c08d);
+  else if(y>44+v*6)c.set(0xf4f7fa);
+  else if(up<.8||y>34)c.set(0x8b857b);
+  else c.set(0x6f9a4a).lerp(new T.Color(0x93ad58),v);
+  a.setXYZ(i,c.r,c.g,c.b);
+ }
+ a.needsUpdate=true;ground.material.flatShading=S.style===1;ground.material.needsUpdate=true;
+}
+function build(){
+ R=new T.WebGLRenderer({canvas,antialias:true});R.setPixelRatio(Math.min(devicePixelRatio||1,2));
+ scene=new T.Scene();scene.background=new T.Color(0xa9cbe2);scene.fog=new T.Fog(0xa9cbe2,110,380);
+ cam=new T.PerspectiveCamera(58,1,.2,700);ray=new T.Raycaster();
+ scene.add(new T.HemisphereLight(0xdcecff,0x6b6a4c,1.7));sun=new T.DirectionalLight(0xfff0d0,2.4);sun.position.set(-80,90,40);scene.add(sun);
+ const g=new T.PlaneGeometry(440,440,170,170);g.rotateX(-Math.PI/2);const p=g.attributes.position;
+ for(let i=0;i<p.count;i++)p.setY(i,h(p.getX(i),p.getZ(i)));
+ g.computeVertexNormals();g.setAttribute('color',new T.BufferAttribute(new Float32Array(p.count*3),3));
+ ground=new T.Mesh(g,new T.MeshLambertMaterial({vertexColors:true}));scene.add(ground);paint();
+ const w=new T.Mesh(new T.CircleGeometry(60,48),new T.MeshPhongMaterial({color:0x2f7f9e,transparent:true,opacity:.86,shininess:90}));w.rotation.x=-Math.PI/2;w.position.set(LX,0,LZ);scene.add(w);
+ let seed=7;const rnd=()=>(seed=(seed*16807)%2147483647)/2147483647,spots=[];
+ for(let i=0;i<5000&&spots.length<620;i++){const x=(rnd()-.5)*350,z=(rnd()-.5)*350,y=h(x,z);if(y>2&&y<32&&Math.hypot(x,z-38)>13&&Math.sin(x*.06)+Math.cos(z*.07+x*.02)>-.1)spots.push([x,y,z,.7+rnd()*.8])}
+ const tree=new T.InstancedMesh(new T.ConeGeometry(1.5,5,7),new T.MeshLambertMaterial({color:0x2f6338}),spots.length),trunk=new T.InstancedMesh(new T.CylinderGeometry(.2,.28,1.6,5),new T.MeshLambertMaterial({color:0x6b4b32}),spots.length),M=new T.Matrix4(),q=new T.Quaternion();
+ spots.forEach(([x,y,z,s],i)=>{const v=new T.Vector3(s,s,s);tree.setMatrixAt(i,M.compose(new T.Vector3(x,y+3.7*s,z),q,v));trunk.setMatrixAt(i,M.compose(new T.Vector3(x,y+.7*s,z),q,v))});
+ scene.add(tree,trunk);
+ me=new T.Group();coat=box(.62,.8,.36,COATS[0],0,1.12,0,me);box(.24,.74,.26,0x34414f,-.16,.37,0,me);box(.24,.74,.26,0x34414f,.16,.37,0,me);
+ const head=new T.Mesh(new T.SphereGeometry(.24,14,10),new T.MeshLambertMaterial({color:0xc99474}));head.position.set(0,1.74,0);me.add(head);box(.6,.07,.6,0x6b4b32,0,1.9,0,me);box(.44,.52,.22,0x4b5d3a,0,1.16,-.28,me);scene.add(me);
+ horse=new T.Group();box(.7,.78,1.9,0x7a4c2d,0,1.3,0,horse);box(.34,.95,.4,0x7a4c2d,0,1.95,.95,horse);box(.32,.34,.75,0x8a5a38,0,2.3,1.25,horse);box(.1,.7,.12,0x2c1c12,0,1.35,-1.02,horse);for(const a of[-.23,.23])for(const b of[-.75,.75])box(.18,1,.2,0x5e3920,a,.5,b,horse);scene.add(horse);
+ boat=new T.Group();box(1.5,.5,3.4,0xa9693a,0,.18,0,boat);box(1.1,.1,2.9,0x6b4024,0,.45,0,boat);const bow=new T.Mesh(new T.ConeGeometry(.75,1.1,4),new T.MeshLambertMaterial({color:0xa9693a}));bow.rotation.set(Math.PI/2,Math.PI/4,0);bow.position.set(0,.2,2.2);boat.add(bow);scene.add(boat);
+ glider=new T.Group();const s=new T.Shape();s.moveTo(0,1.6);s.lineTo(4,-1);s.lineTo(0,-.4);s.lineTo(-4,-1);const wing=new T.Mesh(new T.ShapeGeometry(s),new T.MeshLambertMaterial({color:0xe2543e,side:T.DoubleSide}));wing.rotation.x=Math.PI/2;wing.position.y=2.6;glider.add(wing);scene.add(glider);
+ pin=new T.Group();const ball=new T.Mesh(new T.SphereGeometry(1.5,16,12),new T.MeshBasicMaterial({color:0xf2543e}));ball.position.y=8;pin.add(ball);const rod=new T.Mesh(new T.CylinderGeometry(.18,.18,7),new T.MeshBasicMaterial({color:0xffffff}));rod.position.y=3.6;pin.add(rod);scene.add(pin);
+ mark=new T.Mesh(new T.RingGeometry(.55,.85,28),new T.MeshBasicMaterial({color:0xf2b84b,side:T.DoubleSide,depthTest:false,transparent:true}));mark.rotation.x=-Math.PI/2;scene.add(mark);
+ horse.position.set(-7,h(-7,30),30);horse.rotation.y=1.2;shoreBoat();
+}
+function shoreBoat(){const a=Math.atan2(S.z-LZ,S.x-LX);let r=0;while(r<60&&wet(LX+Math.cos(a)*(r+4),LZ+Math.sin(a)*(r+4)))r+=.5;boat.position.set(LX+Math.cos(a)*r,0,LZ+Math.sin(a)*r);boat.rotation.y=a}
+
+// What the player can do now. `near` is the thing to get on or off, `main` what the big button does otherwise.
+const far=o=>Math.hypot(o.position.x-S.x,o.position.z-S.z);
+function near(){
+ if(S.ride==='walk'){if(far(horse)<4.5)return['Get on',()=>mount('horse')];if(far(boat)<9)return['Board',()=>mount('boat')];if(S.y>20)return['Glide',()=>mount('glider')];return null}
+ return S.ride==='glider'?['Land',land]:['Get off',getOff];
+}
+const main=()=>S.ride==='boat'?['',()=>{}]:S.ride==='glider'?['Climb',()=>{S.vy=9;toast('Caught the wind')}]:['Jump',()=>{if(S.sit)S.sit=false;else if(S.vy===0){S.vy=S.ride==='horse'?8:6}}];
+function mount(k){S.goal=null;S.sit=false;S.ride=k;
+ if(k==='horse'){S.x=horse.position.x;S.z=horse.position.z;S.vy=0}
+ if(k==='boat'){S.x=boat.position.x;S.z=boat.position.z;S.y=0;S.vy=0;S.face=S.yaw=Math.atan2(LX-S.x,LZ-S.z)}
+ if(k==='glider'){S.y=Math.max(S.y,h(S.x,S.z))+14;S.vy=0}
+ ui()}
+function getOff(){const was=S.ride;S.ride='walk';S.goal=null;S.throttle=0;S.vy=0;
+ if(was!=='horse'&&wet(S.x,S.z)||was==='boat')for(let r=1,ok=0;r<90&&!ok;r++)for(let a=0;a<6.28&&!ok;a+=.3){const x=S.x+Math.cos(a)*r,z=S.z+Math.sin(a)*r;if(h(x,z)>.4){S.x=x;S.z=z;ok=1}}
+ if(was==='horse'){S.x+=Math.cos(S.face)*1.6;S.z-=Math.sin(S.face)*1.6}
+ S.y=h(S.x,S.z);ui()}
+function land(){if(wet(S.x,S.z)){toast('Not over the water');return}S.ride='walk';S.goal=null;S.throttle=0;S.y=h(S.x,S.z);S.vy=0;ui();toast('Landed')}
+function summon(k){
+ if(k==='walk'){if(S.ride==='glider'&&!wet(S.x,S.z))land();else if(S.ride!=='walk')getOff();return}
+ if(S.ride===k)return;
+ if(S.ride==='boat')getOff();
+ if(S.ride==='glider'){if(wet(S.x,S.z)){toast('Leave the water first');return}S.y=h(S.x,S.z)}
+ if(k==='horse')horse.position.set(S.x,h(S.x,S.z),S.z);
+ if(k==='boat'){shoreBoat();toast('Taken to the lake: a boat needs water')}
+ mount(k)}
+const GROUPS=()=>[
+ ['View',[['third','Behind'],['first','Eyes'],['iso','Isometric']],S.view,setView],
+ ['Ride',[['walk','On foot'],['horse','Horse'],['boat','Boat'],['glider','Glider']],S.ride,summon],
+ ['Explorer',NAMES.map((n,i)=>[i,n]),S.who,v=>{S.who=v;coat.material.color.set(COATS[v])}],
+ ['Style',[[0,'Detailed'],[1,'Faceted'],[2,'Topo map']],S.style,v=>{S.style=v;paint()}],
+ ['Rest',[[true,'Sit'],[false,'Stand']],S.sit,v=>{if(S.ride==='walk'){S.sit=v;S.goal=null;S.throttle=0}else toast('Get off first')}],
+ ['One finger',[['pan','Moves the map'],['turn','Turns it']],S.iso,v=>{S.iso=v}]];
+function setView(v){if(v==='iso'&&S.view!=='iso'){S.fx=S.x;S.fz=S.z;S.isoYaw=S.yaw}S.view=v;S.goal=null;S.throttle=0;S.stick={x:0,y:0};if(v==='iso')toast('Pinch to zoom, twist to turn, tap to move the pin')}
+const opts=([,list,cur])=>list.map(([v,n],i)=>`<button class="o" data-i="${i}" aria-pressed="${v===cur}">${n}</button>`).join('');
+function sheet(open){$('sheet').hidden=$('shade').hidden=!open;if(!open)return;
+ const g=GROUPS();$('sheet').innerHTML='<header>Menu<button data-x>Close</button></header>'+g.map((e,i)=>`<div data-g="${i}"><span>${e[0]}</span><p>${opts(e)}</p></div>`).join('')}
+$('sheet').onclick=e=>{const b=e.target.closest('button');if(!b)return;if('x'in b.dataset)return sheet(false);const g=GROUPS()[b.closest('[data-g]').dataset.g];g[3](g[1][b.dataset.i][0]);ui();sheet(g[0]!=='Ride'&&g[0]!=='View')};
+$('shade').onclick=()=>sheet(false);$('menu').onclick=()=>sheet(true);
+const DOCK=()=>GROUPS().filter(g=>S.view==='iso'?['View','One finger','Style'].includes(g[0]):['View','Ride','Explorer','Style'].includes(g[0]));
+let popped=-1;
+function pop(i){popped=i;$('pop').hidden=i<0;if(i>=0)$('pop').innerHTML=opts(DOCK()[i]);ui()}
+$('dock').onclick=e=>{const b=e.target.closest('button');if(b)pop(+b.dataset.i===popped?-1:+b.dataset.i)};
+$('pop').onclick=e=>{const b=e.target.closest('button');if(!b)return;const g=DOCK()[popped];g[3](g[1][b.dataset.i][0]);pop(-1)};
+$('speed').onclick=e=>{const b=e.target.closest('button');if(b){S.throttle=+b.dataset.v;S.sit=false;ui()}};
+$('second').onclick=$('near').onclick=()=>{const n=near();if(n)n[1]();ui()};
+
+// The one-hand layout's big button: tap for the moment's action, hold for the round menu
+const WHEEL=[['View',()=>setView({third:'first',first:'iso',iso:'third'}[S.view])],['Horse',()=>summon('horse')],['Boat',()=>summon('boat')],['Glider',()=>summon('glider')],['Explorer',()=>{S.who=(S.who+1)%5;coat.material.color.set(COATS[S.who]);toast(NAMES[S.who])}],['Style',()=>{S.style=(S.style+1)%3;paint()}],['Sit',()=>{if(S.ride==='walk'){S.sit=!S.sit;S.throttle=0}else toast('Get off first')}]];
+$('wheel').innerHTML=WHEEL.map(([n],i)=>{const inner=i<3,a=inner?(4+i*41)*Math.PI/180:(1+(i-3)*28)*Math.PI/180,r=inner?108:188;return`<button data-i="${i}" style="left:${-r*Math.cos(a)}px;top:${-r*Math.sin(a)}px">${n}</button>`}).join('');
+function pick(i){$('wheel').hidden=true;if(i>=0)WHEEL[i][1]();ui()}
+$('wheel').onclick=e=>{const b=e.target.closest('button');if(b)pick(+b.dataset.i)};
+let hold=0,held=false;
+const under=e=>{const b=document.elementFromPoint(e.clientX,e.clientY)?.closest?.('#wheel button');for(const o of $('wheel').children)o.classList.toggle('on',o===b);return b?+b.dataset.i:-1};
+const act=()=>{const n=near();(S.view==='iso'?()=>setView('third'):S.layout==='onehand'&&n?n[1]:main()[1])();ui()};
+$('main').onpointerdown=e=>{if(S.layout!=='onehand')return;$('main').setPointerCapture(e.pointerId);held=false;if(!$('wheel').hidden){pick(-1);held=true;return}hold=setTimeout(()=>{held=true;$('wheel').hidden=false},320)};
+$('main').onpointermove=e=>{if(held&&!$('wheel').hidden)under(e)};
+$('main').onpointerup=e=>{clearTimeout(hold);if(held&&!$('wheel').hidden){const i=under(e);if(i>=0)pick(i)}};
+$('main').onpointercancel=()=>clearTimeout(hold);
+$('main').onclick=()=>{if(held){held=false;return}act()};
+$('main').oncontextmenu=canvas.oncontextmenu=e=>e.preventDefault();
+
+function ui(){
+ const L=S.layout,iso=S.view==='iso',n=near();
+ $('tabs').innerHTML=Object.entries(LAYOUTS).map(([k,v])=>`<button data-k="${k}" aria-pressed="${k===L}">${v.name}</button>`).join('');
+ $('menu').hidden=L!=='thumbs';$('dock').hidden=L!=='tap';$('speed').hidden=L!=='onehand'||iso;
+ $('dock').innerHTML=DOCK().map((g,i)=>`<button data-i="${i}" aria-expanded="${i===popped}">${g[0]}</button>`).join('');
+ $('speed').innerHTML=['Stop','Walk','Run'].map((t,i)=>`<button data-v="${i}" aria-pressed="${S.throttle===i}">${t}</button>`).join('');
+ live(n)}
+let last='';
+function live(n=near()){
+ const L=S.layout,iso=S.view==='iso',m=main()[0],key=[L,iso,n&&n[0],m,popped,S.throttle].join();if(key===last)return;last=key;
+ $('ring').hidden=L!=='thumbs'||iso;
+ $('main').hidden=L==='tap'||(iso&&L==='thumbs')||(!m&&L==='thumbs');$('main').textContent=iso?'Go there':L==='onehand'&&n?n[0]:m;
+ $('main').classList.toggle('hot',L==='onehand'&&!!n&&!iso);
+ $('second').hidden=L!=='thumbs'||iso||!n;$('second').classList.add('hot');$('second').textContent=n?n[0]:'';
+ $('near').hidden=L!=='tap'||iso||!n||popped>=0;$('near').textContent=n?n[0]:''}
+$('tabs').onclick=e=>{const b=e.target.closest('button');if(b)choose(b.dataset.k,true)};
+function choose(k,tell){S.layout=k;S.goal=null;S.throttle=0;S.stick={x:0,y:0};popped=-1;$('pop').hidden=$('wheel').hidden=true;sheet(false);restRing();history.replaceState(null,'','#'+k);ui();if(tell)help()}
+function help(){const l=LAYOUTS[S.layout];$('help').hidden=false;$('help').querySelector('h2').textContent=l.name;$('help').querySelector('ul').innerHTML=l.tips.map(t=>`<li>${t}</li>`).join('');
+ $('help').querySelector('small').textContent='A stand-in valley, not the real game: judge the controls, not the looks or the speed.'+(matchMedia('(pointer:fine)').matches?' With a mouse you have one finger: scroll to zoom. Open it on a phone to use two.':'')}
+$('help').onclick=e=>{if(e.target===$('help')||e.target.closest('button'))$('help').hidden=true};$('how').onclick=help;
+$('turn').onclick=()=>stage.classList.toggle('up');
+
+// Fingers on the view. The first in the lower left is the stick (two-thumbs layout); the rest look, pinch and twist.
+const P=new Map();let stick=null,tapAt=0;
+function restRing(){const r=$('ring');r.style.left='92px';r.style.top='calc(100% - 88px)';r.className='rest';$('knob').style.transform=''}
+const local=e=>{const r=stage.getBoundingClientRect();return[e.clientX-r.left,e.clientY-r.top,r.width,r.height]};
+canvas.onpointerdown=e=>{canvas.setPointerCapture(e.pointerId);const[x,y,w,H]=local(e);if(popped>=0)pop(-1);if(!$('wheel').hidden){pick(-1)}
+ if(S.layout==='thumbs'&&S.view!=='iso'&&!stick&&x<w*.45&&y>H*.3){stick={id:e.pointerId,x,y};$('ring').style.left=x+'px';$('ring').style.top=y+'px';$('ring').className='';return}
+ P.set(e.pointerId,{x,y,sx:x,sy:y,t:performance.now(),many:P.size>0});if(P.size>1)for(const p of P.values())p.many=true};
+canvas.onpointermove=e=>{const[x,y]=local(e);
+ if(stick&&stick.id===e.pointerId){let dx=x-stick.x,dy=y-stick.y;const l=Math.hypot(dx,dy),k=l>58?58/l:1;S.stick={x:dx/Math.max(l,58),y:dy/Math.max(l,58)};S.run=l>62;$('ring').className=S.run?'run':'';$('knob').style.transform=`translate(${dx*k}px,${dy*k}px)`;S.sit=false;return}
+ const p=P.get(e.pointerId);if(!p)return;const dx=x-p.x,dy=y-p.y,iso=S.view==='iso';
+ if(P.size===2){const o=[...P.values()].find(v=>v!==p),a=Math.hypot(p.x-o.x,p.y-o.y),b=Math.hypot(x-o.x,y-o.y),t=Math.atan2(y-o.y,x-o.x)-Math.atan2(p.y-o.y,p.x-o.x);if(a>8&&b>8)zoom(a/b);if(iso)S.isoYaw+=Math.atan2(Math.sin(t),Math.cos(t))}
+ else if(P.size===1&&(Math.hypot(x-p.sx,y-p.sy)>8||p.drag)){p.drag=true;
+  if(!iso){S.yaw-=dx*.0075;S.pitch=clamp(S.pitch+dy*.005,S.view==='first'?-1:-.05,1.1)}
+  else if(S.iso==='turn')S.isoYaw-=dx*.0075;
+  else{const k=S.isoDist*.0024,s=Math.sin(S.isoYaw),c=Math.cos(S.isoYaw);S.fx=clamp(S.fx+(c*dx+s*dy*1.3)*k,-EDGE,EDGE);S.fz=clamp(S.fz+(-s*dx+c*dy*1.3)*k,-EDGE,EDGE)}}
+ p.x=x;p.y=y};
+const up=e=>{if(stick&&stick.id===e.pointerId){stick=null;S.stick={x:0,y:0};S.run=false;restRing();return}
+ const p=P.get(e.pointerId);P.delete(e.pointerId);if(p&&e.type==='pointerup'&&!p.drag&&!p.many&&performance.now()-p.t<350)tap(p.x,p.y)};
+canvas.onpointerup=canvas.onpointercancel=up;
+function zoom(k){if(S.view==='iso')S.isoDist=clamp(S.isoDist*k,30,210);else S.dist=clamp(S.dist*k,4,26)}
+stage.addEventListener('wheel',e=>{if(e.target===canvas){e.preventDefault();zoom(Math.exp(e.deltaY*.001))}},{passive:false});
+function tap(x,y){
+ const v=new T.Vector2(x/stage.clientWidth*2-1,1-y/stage.clientHeight*2);ray.setFromCamera(v,cam);
+ const near2=o=>{const p=o.position.clone();p.y+=1.2;p.project(cam);return p.z<1&&Math.hypot((p.x+1)/2*stage.clientWidth-x,(1-p.y)/2*stage.clientHeight-y)<38};
+ const tapped=S.layout==='tap'&&S.view!=='iso';
+ if(tapped&&S.view==='third'&&near2(me)){main()[1]();return}
+ if(!tapped&&S.view!=='iso')return;
+ const hit=ray.intersectObject(ground)[0];if(!hit&&S.ride!=='glider')return;
+ if(S.view==='iso'){if(S.ride!=='walk'){toast('Get off first');return}if(h(hit.point.x,hit.point.z)<.2){toast('That is water');return}S.x=clamp(hit.point.x,-EDGE,EDGE);S.z=clamp(hit.point.z,-EDGE,EDGE);S.y=h(S.x,S.z);S.sit=false;return}
+ const now=performance.now(),run=now-tapAt<420;tapAt=now;S.sit=false;
+ let on=null;if(S.ride==='walk')on=near2(horse)?'horse':near2(boat)?'boat':null;
+ let q=hit?hit.point:ray.ray.at(150,new T.Vector3());
+ if(S.ride==='boat'){const t=-ray.ray.origin.y/ray.ray.direction.y;if(t>0&&t<120)q=ray.ray.at(t,new T.Vector3())}
+ if(on)q=(on==='horse'?horse:boat).position;
+ S.goal={x:clamp(q.x,-EDGE,EDGE),z:clamp(q.z,-EDGE,EDGE),run:run||(S.goal?.run&&run),on}}
+
+const SPEED={walk:[4.5,9.5],horse:[9,17],boat:[6,11],glider:[15,22]};
+const turnTo=(a,b,k)=>a+Math.atan2(Math.sin(b-a),Math.cos(b-a))*k;
+function step(dt){
+ let want=null,run=false,push=0;const g=S.goal;
+ if(S.view!=='iso'){
+  if(S.layout==='thumbs'){const l=Math.hypot(S.stick.x,S.stick.y);if(l>.12){want=S.yaw-Math.atan2(S.stick.x,-S.stick.y);push=clamp(l,.35,1);run=S.run}}
+  else if(S.layout==='onehand'){if(S.throttle){want=S.yaw;push=1;run=S.throttle===2}else if(S.ride==='glider')want=S.yaw}
+  else if(g){const d=Math.hypot(g.x-S.x,g.z-S.z);want=Math.atan2(g.x-S.x,g.z-S.z);push=1;run=g.run;
+   if(g.on&&d<(g.on==='boat'?9:2.5)){mount(g.on);return}if(d<(S.ride==='walk'?.4:2.5)){S.goal=null;push=0;want=null}}
+  if(S.ride==='glider')push=1;
+ }
+ if(want!==null)S.face=turnTo(S.face,want,1-Math.exp(-dt*(S.ride==='walk'?12:S.ride==='horse'?5:2.4)));
+ const aim=push*SPEED[S.ride][run?1:0];S.speed+=(aim-S.speed)*(1-Math.exp(-dt*(S.ride==='walk'?12:2.5)));if(S.speed<.03)S.speed=0;
+ if(S.speed){const x=clamp(S.x+Math.sin(S.face)*S.speed*dt,-EDGE,EDGE),z=clamp(S.z+Math.cos(S.face)*S.speed*dt,-EDGE,EDGE);
+  const bad=S.ride==='boat'?!wet(x,z):S.ride==='glider'?false:wet(x,z);
+  if(bad){S.speed=0;if(S.goal)S.goal=null;if(S.ride!=='boat'&&!step.t){toast('Too deep to walk: use the boat');step.t=setTimeout(()=>step.t=0,4000)}}else{S.x=x;S.z=z}}
+ const floor=S.ride==='boat'?0:Math.max(h(S.x,S.z),S.ride==='glider'?0:-9);
+ if(S.view!=='iso'||S.vy){
+  if(S.ride==='glider'){if(S.view!=='iso'){S.vy+=(-1.6-S.vy)*(1-Math.exp(-dt*.8));S.y+=S.vy*dt;if(S.y<floor+.6){if(wet(S.x,S.z)){S.y=floor+.6;S.vy=5;toast('The wind lifts you off the water')}else land()}}}
+  else if(S.vy!==0){S.vy-=16*dt;S.y+=S.vy*dt;if(S.y<=floor){S.y=floor;S.vy=0}}
+  else S.y=floor;
+ }
+ if(S.layout==='tap'&&S.speed>.5&&!P.size)S.yaw=turnTo(S.yaw,S.face,1-Math.exp(-dt*.9));
+}
+let W=0,H=0,then=0,shown='';
+function frame(now){
+ const dt=Math.min(.05,(now-then)/1000||0);then=now;
+ if(stage.clientWidth!==W||stage.clientHeight!==H){W=stage.clientWidth;H=stage.clientHeight;R.setSize(W,H,false);cam.aspect=W/H;cam.fov=W>H?54:66;cam.updateProjectionMatrix()}
+ step(dt);
+ const iso=S.view==='iso',t=now/1000,seat={walk:0,horse:1.05,boat:.05,glider:.4}[S.ride],bob=S.ride==='walk'?Math.abs(Math.sin(t*(S.speed>6?13:9)))*Math.min(S.speed,6)*.018:S.ride==='horse'?Math.abs(Math.sin(t*9))*Math.min(S.speed,9)*.03:0;
+ me.position.set(S.x,S.y+seat+bob-(S.sit||S.ride==='boat'?.45:0),S.z);me.rotation.y=S.face;me.visible=S.view!=='first';
+ if(S.ride==='horse'){horse.position.set(S.x,S.y+bob,S.z);horse.rotation.y=S.face}
+ boat.position.y=Math.sin(t*1.6)*.07-.05;if(S.ride==='boat'){boat.position.x=S.x;boat.position.z=S.z;boat.rotation.y=S.face}
+ glider.visible=S.ride==='glider';glider.position.set(S.x,S.y+.4,S.z);glider.rotation.y=S.face;
+ pin.visible=iso;pin.position.set(S.x,S.y,S.z);pin.scale.setScalar(S.isoDist/95);
+ mark.visible=!!S.goal;if(S.goal){mark.position.set(S.goal.x,Math.max(h(S.goal.x,S.goal.z),0)+.15,S.goal.z);mark.scale.setScalar(1.2+.25*Math.sin(t*7))}
+ const yaw=iso?S.isoYaw:S.yaw,s=Math.sin(yaw),c=Math.cos(yaw);
+ if(iso){scene.fog.near=400;scene.fog.far=800;const y=Math.max(h(S.fx,S.fz),0),d=S.isoDist;cam.position.set(S.fx-s*d*.72,y+d*.72,S.fz-c*d*.72);cam.lookAt(S.fx,y,S.fz)}
+ else{scene.fog.near=110;scene.fog.far=380;const eye=S.y+seat+1.75;
+  if(S.view==='first'){cam.position.set(S.x,eye,S.z);cam.lookAt(S.x+s,eye-Math.tan(S.pitch-.25),S.z+c)}
+  else{const d=S.dist*(S.ride==='walk'?1:S.ride==='glider'?1.5:1.25),r=d*Math.cos(S.pitch),x=S.x-s*r,z=S.z-c*r;cam.position.set(x,Math.max(eye+d*Math.sin(S.pitch),h(x,z)+.8,.8),z);cam.lookAt(S.x,eye,S.z)}}
+ $('north').style.transform=`rotate(${yaw-Math.PI}rad)`;
+ const word=iso?'Map':S.ride==='walk'?(S.sit?'Sitting':S.speed>6?'Running':S.speed>.3?'Walking':'Standing'):{horse:'Riding',boat:'Sailing',glider:'Gliding'}[S.ride],line=`${word}, ${Math.max(0,Math.round(S.y*10))} m`;
+ if(line!==shown)$('status').textContent=shown=line;
+ live();R.render(scene,cam);requestAnimationFrame(frame)}
+const fromHash=()=>LAYOUTS[location.hash.slice(1)]?location.hash.slice(1):'thumbs';
+if(!T){toast('The 3D library did not load. Check the connection and reload.')}
+else try{build();choose(fromHash(),true);addEventListener('hashchange',()=>choose(fromHash(),true));requestAnimationFrame(frame)}catch(e){$('help').hidden=true;toast('This browser could not start 3D: '+e.message)}
+}
+</script></body></html>
