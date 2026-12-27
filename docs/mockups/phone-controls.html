@@ -23,14 +23,14 @@ button:focus-visible{outline:2px solid #7cc4ff;outline-offset:2px}
 canvas{display:block;width:100%;height:100%;touch-action:none}
 .glass{background:rgba(15,22,33,.74);border:1px solid rgba(255,255,255,.16);border-radius:12px}
 .act{min-width:64px;height:64px;border-radius:32px;padding:0 14px;font-weight:650}
-.act:active,.pill button:active,#sheet button:active{background:#7cc4ff;color:#0b1826}
+.act,#wheel button,#speed button,#dock button,#pop button{touch-action:none}
+.act:active{background:#7cc4ff;color:#0b1826}
 .act.big{min-width:78px;height:78px;border-radius:39px}
 .act.hot{background:#f2b84b;color:#231703;border-color:#f2b84b}
 #status{position:absolute;left:12px;top:10px;padding:5px 11px;font-size:13px;pointer-events:none;font-variant-numeric:tabular-nums}
 #right{position:absolute;right:12px;top:10px;display:flex;gap:8px}
 #north{width:44px;height:44px;border-radius:50%;display:grid;place-items:center;font-weight:700;font-size:14px;pointer-events:none}
 #north i{font-style:normal;color:#ff8f7d;transform:translateY(-11px)}
-#menu{height:44px;padding:0 15px;font-weight:600}
 #ring{position:absolute;width:116px;height:116px;margin:-58px;border-radius:50%;background:rgba(15,22,33,.36);border:2px solid rgba(255,255,255,.5);pointer-events:none}
 #ring.rest{opacity:.6}
 #ring.run{border-color:#f2b84b}
@@ -38,22 +38,16 @@ canvas{display:block;width:100%;height:100%;touch-action:none}
 #corner{position:absolute;right:max(18px,env(safe-area-inset-right));bottom:20px;display:flex;align-items:flex-end;gap:12px}
 #speed{position:absolute;left:12px;bottom:20px;display:flex;padding:4px;border-radius:36px;pointer-events:auto}
 #stage:has(#wheel:not([hidden])) #speed{visibility:hidden}
+#stage:has(#wheel:not([hidden])) #second{opacity:0}
 #speed button{width:62px;height:66px;border-radius:32px;font-weight:600}
 #speed button[aria-pressed=true]{background:#7cc4ff;color:#0b1826}
 #dock{position:absolute;left:50%;bottom:10px;transform:translateX(-50%);display:flex;padding:4px;width:min(400px,calc(100% - 24px))}
 #dock button{flex:1;height:46px;border-radius:9px}
 #dock button[aria-expanded=true]{background:#7cc4ff;color:#0b1826}
 #pop{position:absolute;left:50%;bottom:76px;transform:translateX(-50%);padding:6px;display:flex;flex-wrap:wrap;gap:4px;justify-content:center;width:max-content;max-width:calc(100% - 24px)}
-#pop button,#sheet button.o{min-height:44px;padding:0 14px;border-radius:9px;background:rgba(255,255,255,.09)}
-#pop button[aria-pressed=true],#sheet button.o[aria-pressed=true]{background:#7cc4ff;color:#0b1826;font-weight:600}
+#pop button{min-height:44px;padding:0 14px;border-radius:9px;background:rgba(255,255,255,.09)}
+#pop button[aria-pressed=true]{background:#7cc4ff;color:#0b1826;font-weight:600}
 #near{position:absolute;left:50%;bottom:78px;transform:translateX(-50%);height:52px}
-#shade{position:absolute;inset:0;background:rgba(5,10,16,.35)}
-#sheet{position:absolute;left:50%;bottom:0;transform:translateX(-50%);width:min(620px,100%);max-height:86cqh;overflow:auto;padding:12px 16px 18px;border-radius:18px 18px 0 0;background:rgba(15,22,33,.94)}
-#sheet div{display:grid;grid-template-columns:78px 1fr;align-items:center;gap:8px;margin-top:8px}
-#sheet span{color:#a9bacb;font-size:14px}
-#sheet p{margin:0;display:flex;flex-wrap:wrap;gap:4px}
-#sheet header{display:flex;justify-content:space-between;align-items:center;font-weight:650}
-#sheet header button{height:44px;padding:0 14px;color:#7cc4ff}
 #wheel{position:absolute;right:57px;bottom:59px;width:0;height:0}
 #wheel button{position:absolute;width:70px;height:70px;margin:-35px;border-radius:50%;font-size:14px;font-weight:600;background:rgba(15,22,33,.9);border:1px solid rgba(255,255,255,.22)}
 #wheel button.on{background:#7cc4ff;color:#0b1826}
@@ -76,7 +70,7 @@ canvas{display:block;width:100%;height:100%;touch-action:none}
 <div id="room"><div id="stage">
  <canvas id="view" aria-label="A small 3D valley to walk around in"></canvas>
  <div id="status" class="glass"></div>
- <div id="right"><div id="north" class="glass"><i>N</i></div><button id="menu" class="glass">Menu</button></div>
+ <div id="right"><div id="north" class="glass"><i>N</i></div></div>
  <div id="ring"><div id="knob"></div></div>
  <div id="speed" class="glass"></div>
  <button id="near" class="glass act hot"></button>
@@ -84,7 +78,6 @@ canvas{display:block;width:100%;height:100%;touch-action:none}
  <div id="pop" class="glass" hidden></div>
  <div id="corner"><button id="second" class="glass act"></button><button id="main" class="glass act big"></button></div>
  <div id="wheel" hidden></div>
- <div id="shade" hidden></div><div id="sheet" class="glass" hidden></div>
  <div id="toast" class="glass" role="status"></div>
  <div id="help"><section class="glass"><h2></h2><ul></ul><small></small><button>Try it</button></section></div>
 </div></div>
@@ -93,7 +86,7 @@ canvas{display:block;width:100%;height:100%;touch-action:none}
 {
 const $=i=>document.getElementById(i),stage=$('stage'),canvas=$('view'),T=window.THREE;
 const LAYOUTS={
- thumbs:{name:'Two thumbs',tips:['Left thumb on the ground: walk. Push far to run.','Right thumb: drag to look around.','Yellow button: get on or off what is near you.','Menu: view, rides, explorer and style.']},
+ thumbs:{name:'Two thumbs',tips:['Left thumb on the ground: walk. Push far to run.','Right thumb: drag to look around.','Yellow button: get on or off what is near you.','Hold a button on the right: a round menu. Slide to a choice and let go.']},
  tap:{name:'Tap to go',tips:['Tap the ground: walk there. Tap twice: run.','Tap the horse or the boat: go and get on.','Tap your explorer: jump.','Drag to look around. The bar at the bottom changes view, ride and explorer.']},
  onehand:{name:'One hand',tips:['Stop, Walk or Run: you keep moving by yourself.','Drag anywhere to steer.','Big button: does what fits the moment.','Hold the big button: a round menu. Slide to a choice and let go.']}};
 const NAMES=['Rowan','Amara','Malik','Freya','Pip'],COATS=[0xc8553d,0xe0a030,0x3f7fb5,0x7b5ea7,0x4f9d69];
@@ -187,37 +180,39 @@ const GROUPS=()=>[
  ['One finger',[['pan','Moves the map'],['turn','Turns it']],S.iso,v=>{S.iso=v}]];
 function setView(v){if(v==='iso'&&S.view!=='iso'){S.fx=S.x;S.fz=S.z;S.isoYaw=S.yaw}S.view=v;S.goal=null;S.throttle=0;S.stick={x:0,y:0};if(v==='iso')toast('Pinch to zoom, twist to turn, tap to move the pin')}
 const opts=([,list,cur])=>list.map(([v,n],i)=>`<button class="o" data-i="${i}" aria-pressed="${v===cur}">${n}</button>`).join('');
-function sheet(open){$('sheet').hidden=$('shade').hidden=!open;if(!open)return;
- const g=GROUPS();$('sheet').innerHTML='<header>Menu<button data-x>Close</button></header>'+g.map((e,i)=>`<div data-g="${i}"><span>${e[0]}</span><p>${opts(e)}</p></div>`).join('')}
-$('sheet').onclick=e=>{const b=e.target.closest('button');if(!b)return;if('x'in b.dataset)return sheet(false);const g=GROUPS()[b.closest('[data-g]').dataset.g];g[3](g[1][b.dataset.i][0]);ui();sheet(g[0]!=='Ride'&&g[0]!=='View')};
-$('shade').onclick=()=>sheet(false);$('menu').onclick=()=>sheet(true);
 const DOCK=()=>GROUPS().filter(g=>S.view==='iso'?['View','One finger','Style'].includes(g[0]):['View','Ride','Explorer','Style'].includes(g[0]));
+// Act on the touch itself: with another finger already down (the stick), browsers send no click.
+// A click with detail 0 is the keyboard's.
+function press(box,fn){box.onpointerdown=e=>{const b=e.target.closest('button');if(b){e.preventDefault();fn(b)}};box.onclick=e=>{const b=e.target.closest('button');if(b&&e.detail===0)fn(b)}}
 let popped=-1;
 function pop(i){popped=i;$('pop').hidden=i<0;if(i>=0)$('pop').innerHTML=opts(DOCK()[i]);ui()}
-$('dock').onclick=e=>{const b=e.target.closest('button');if(b)pop(+b.dataset.i===popped?-1:+b.dataset.i)};
-$('pop').onclick=e=>{const b=e.target.closest('button');if(!b)return;const g=DOCK()[popped];g[3](g[1][b.dataset.i][0]);pop(-1)};
-$('speed').onclick=e=>{const b=e.target.closest('button');if(b){S.throttle=+b.dataset.v;S.sit=false;ui()}};
-$('second').onclick=$('near').onclick=()=>{const n=near();if(n)n[1]();ui()};
+press($('dock'),b=>pop(+b.dataset.i===popped?-1:+b.dataset.i));
+press($('pop'),b=>{const g=DOCK()[popped];g[3](g[1][b.dataset.i][0]);pop(-1)});
+press($('speed'),b=>{S.throttle=+b.dataset.v;S.sit=false;ui()});
+const useNear=()=>{const n=near();if(n)n[1]();ui()};press($('near'),useNear);
 
-// The one-hand layout's big button: tap for the moment's action, hold for the round menu
-const WHEEL=[['View',()=>setView({third:'first',first:'iso',iso:'third'}[S.view])],['Horse',()=>summon('horse')],['Boat',()=>summon('boat')],['Glider',()=>summon('glider')],['Explorer',()=>{S.who=(S.who+1)%5;coat.material.color.set(COATS[S.who]);toast(NAMES[S.who])}],['Style',()=>{S.style=(S.style+1)%3;paint()}],['Sit',()=>{if(S.ride==='walk'){S.sit=!S.sit;S.throttle=0}else toast('Get off first')}]];
+// The buttons under the right thumb: tap for the moment's action, hold for the round menu
+const WHEEL=[['View',()=>setView({third:'first',first:'iso',iso:'third'}[S.view])],['Horse',()=>summon('horse')],['Boat',()=>summon('boat')],['Glider',()=>summon('glider')],['Explorer',()=>{S.who=(S.who+1)%5;coat.material.color.set(COATS[S.who]);toast(NAMES[S.who])}],['Style',()=>{S.style=(S.style+1)%3;paint()}],['Sit',()=>{if(S.view==='iso'){S.iso=S.iso==='pan'?'turn':'pan';toast(S.iso==='pan'?'One finger moves the map':'One finger turns the map')}else if(S.ride==='walk'){S.sit=!S.sit;S.throttle=0}else toast('Get off first')}]];
 $('wheel').innerHTML=WHEEL.map(([n],i)=>{const inner=i<3,a=inner?(4+i*41)*Math.PI/180:(1+(i-3)*28)*Math.PI/180,r=inner?108:188;return`<button data-i="${i}" style="left:${-r*Math.cos(a)}px;top:${-r*Math.sin(a)}px">${n}</button>`}).join('');
 function pick(i){$('wheel').hidden=true;if(i>=0)WHEEL[i][1]();ui()}
-$('wheel').onclick=e=>{const b=e.target.closest('button');if(b)pick(+b.dataset.i)};
-let hold=0,held=false;
+press($('wheel'),b=>pick(+b.dataset.i));
+let hold=0,held=0;
 const under=e=>{const b=document.elementFromPoint(e.clientX,e.clientY)?.closest?.('#wheel button');for(const o of $('wheel').children)o.classList.toggle('on',o===b);return b?+b.dataset.i:-1};
-const act=()=>{const n=near();(S.view==='iso'?()=>setView('third'):S.layout==='onehand'&&n?n[1]:main()[1])();ui()};
-$('main').onpointerdown=e=>{if(S.layout!=='onehand')return;$('main').setPointerCapture(e.pointerId);held=false;if(!$('wheel').hidden){pick(-1);held=true;return}hold=setTimeout(()=>{held=true;$('wheel').hidden=false},320)};
-$('main').onpointermove=e=>{if(held&&!$('wheel').hidden)under(e)};
-$('main').onpointerup=e=>{clearTimeout(hold);if(held&&!$('wheel').hidden){const i=under(e);if(i>=0)pick(i)}};
-$('main').onpointercancel=()=>clearTimeout(hold);
-$('main').onclick=()=>{if(held){held=false;return}act()};
-$('main').oncontextmenu=canvas.oncontextmenu=e=>e.preventDefault();
+const act=()=>{const n=near();(S.view==='iso'?()=>setView('third'):n&&(S.layout==='onehand'||!main()[0])?n[1]:main()[1])();ui()};
+function thumb(el,fn){let at,slid; // slid: a finger that never moved chooses nothing
+ // held: 0 up, 1 down, 2 the menu opened under this finger
+ el.onpointerdown=e=>{at=[e.clientX,e.clientY];slid=false;el.setPointerCapture(e.pointerId);if(!$('wheel').hidden){pick(-1);return}held=1;clearTimeout(hold);hold=setTimeout(()=>{held=2;const sit=$('wheel').lastChild;sit.textContent=S.view!=='iso'?'Sit':S.iso==='pan'?'Drag turns':'Drag moves';$('wheel').hidden=false},320)};
+ el.onpointermove=e=>{if(Math.hypot(e.clientX-at[0],e.clientY-at[1])>20)slid=true;if(held===2&&slid)under(e)};
+ el.onpointerup=e=>{clearTimeout(hold);const was=held;held=0;if(was===2&&slid){const i=under(e);if(i>=0)pick(i)}else if(was===1)fn()};
+ el.onpointercancel=()=>{clearTimeout(hold);held=0};
+ el.onclick=e=>{if(e.detail===0)fn()}}
+thumb($('main'),act);thumb($('second'),useNear);
+$('main').oncontextmenu=$('second').oncontextmenu=canvas.oncontextmenu=e=>e.preventDefault();
 
 function ui(){
  const L=S.layout,iso=S.view==='iso',n=near();
  $('tabs').innerHTML=Object.entries(LAYOUTS).map(([k,v])=>`<button data-k="${k}" aria-pressed="${k===L}">${v.name}</button>`).join('');
- $('menu').hidden=L!=='thumbs';$('dock').hidden=L!=='tap';$('speed').hidden=L!=='onehand'||iso;
+ $('dock').hidden=L!=='tap';$('speed').hidden=L!=='onehand'||iso;
  $('dock').innerHTML=DOCK().map((g,i)=>`<button data-i="${i}" aria-expanded="${i===popped}">${g[0]}</button>`).join('');
  $('speed').innerHTML=['Stop','Walk','Run'].map((t,i)=>`<button data-v="${i}" aria-pressed="${S.throttle===i}">${t}</button>`).join('');
  live(n)}
@@ -225,12 +220,12 @@ let last='';
 function live(n=near()){
  const L=S.layout,iso=S.view==='iso',m=main()[0],key=[L,iso,n&&n[0],m,popped,S.throttle].join();if(key===last)return;last=key;
  $('ring').hidden=L!=='thumbs'||iso;
- $('main').hidden=L==='tap'||(iso&&L==='thumbs')||(!m&&L==='thumbs');$('main').textContent=iso?'Go there':L==='onehand'&&n?n[0]:m;
- $('main').classList.toggle('hot',L==='onehand'&&!!n&&!iso);
- $('second').hidden=L!=='thumbs'||iso||!n;$('second').classList.add('hot');$('second').textContent=n?n[0]:'';
+ const one=n&&(L==='onehand'||!m);$('main').hidden=L==='tap';$('main').textContent=iso?'Go there':one?n[0]:m;
+ $('main').classList.toggle('hot',!!one&&!iso);
+ $('second').hidden=L!=='thumbs'||iso||!n||!m;$('second').classList.add('hot');$('second').textContent=n?n[0]:'';
  $('near').hidden=L!=='tap'||iso||!n||popped>=0;$('near').textContent=n?n[0]:''}
 $('tabs').onclick=e=>{const b=e.target.closest('button');if(b)choose(b.dataset.k,true)};
-function choose(k,tell){S.layout=k;S.goal=null;S.throttle=0;S.stick={x:0,y:0};popped=-1;$('pop').hidden=$('wheel').hidden=true;sheet(false);restRing();history.replaceState(null,'','#'+k);ui();if(tell)help()}
+function choose(k,tell){S.layout=k;S.goal=null;S.throttle=0;S.stick={x:0,y:0};popped=-1;$('pop').hidden=$('wheel').hidden=true;restRing();history.replaceState(null,'','#'+k);ui();if(tell)help()}
 function help(){const l=LAYOUTS[S.layout];$('help').hidden=false;$('help').querySelector('h2').textContent=l.name;$('help').querySelector('ul').innerHTML=l.tips.map(t=>`<li>${t}</li>`).join('');
  $('help').querySelector('small').textContent='A stand-in valley, not the real game: judge the controls, not the looks or the speed.'+(matchMedia('(pointer:fine)').matches?' With a mouse you have one finger: scroll to zoom. Open it on a phone to use two.':'')}
 $('help').onclick=e=>{if(e.target===$('help')||e.target.closest('button'))$('help').hidden=true};$('how').onclick=help;
@@ -240,8 +235,9 @@ $('turn').onclick=()=>stage.classList.toggle('up');
 const P=new Map();let stick=null,tapAt=0;
 function restRing(){const r=$('ring');r.style.left='92px';r.style.top='calc(100% - 88px)';r.className='rest';$('knob').style.transform=''}
 const local=e=>{const r=stage.getBoundingClientRect();return[e.clientX-r.left,e.clientY-r.top,r.width,r.height]};
-canvas.onpointerdown=e=>{canvas.setPointerCapture(e.pointerId);const[x,y,w,H]=local(e);if(popped>=0)pop(-1);if(!$('wheel').hidden){pick(-1)}
+canvas.onpointerdown=e=>{canvas.setPointerCapture(e.pointerId);const[x,y,w,H]=local(e);if(popped>=0)pop(-1);
  if(S.layout==='thumbs'&&S.view!=='iso'&&!stick&&x<w*.45&&y>H*.3){stick={id:e.pointerId,x,y};$('ring').style.left=x+'px';$('ring').style.top=y+'px';$('ring').className='';return}
+ if(!$('wheel').hidden)pick(-1);
  P.set(e.pointerId,{x,y,sx:x,sy:y,t:performance.now(),many:P.size>0});if(P.size>1)for(const p of P.values())p.many=true};
 canvas.onpointermove=e=>{const[x,y]=local(e);
  if(stick&&stick.id===e.pointerId){let dx=x-stick.x,dy=y-stick.y;const l=Math.hypot(dx,dy),k=l>58?58/l:1;S.stick={x:dx/Math.max(l,58),y:dy/Math.max(l,58)};S.run=l>62;$('ring').className=S.run?'run':'';$('knob').style.transform=`translate(${dx*k}px,${dy*k}px)`;S.sit=false;return}
