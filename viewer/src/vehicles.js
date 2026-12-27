@@ -701,10 +701,14 @@ export function createVehicles({ scene, terrain, swell, bergs, loadModel = (url)
       return { ok: true, label: skinOf(kind)?.label || VEHICLES[kind].label, swapped: swap, skins: skins.length };
     },
 
+    /** Is the parked vehicle near enough to get on? */
+    inReach(x, z) {
+      return Boolean(state) && !riding && Math.hypot(state.x - x, state.z - z) <= MOUNT_RANGE;
+    },
+
     /** Mount the parked vehicle if the player is next to it. */
     mountNearby(x, z) {
-      if (!state || riding) return false;
-      if (Math.hypot(state.x - x, state.z - z) > MOUNT_RANGE) return false;
+      if (!this.inReach(x, z)) return false;
       riding = true;
       return true;
     },

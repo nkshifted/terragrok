@@ -1,0 +1,246 @@
+/* The explorer on a touch screen (touchControls.js puts body.touch): the desktop's panels are away,
+   and what is on screen is the stick, the buttons, a compass and one line of readout. */
+body.touch {
+  -webkit-touch-callout: none;
+  --right: max(18px, env(safe-area-inset-right));
+  --left: max(10px, env(safe-area-inset-left));
+}
+body.touch #controls-help,
+body.touch [data-in-round-menu],
+body.touch:not(.touch-more) #hud-left,
+body.touch #telemetry .stat:not(:first-child):not(#toggle-elev),
+body.touch #telemetry .k {
+  display: none;
+}
+
+#touch-controls {
+  position: fixed;
+  inset: 0;
+  z-index: 15;
+  pointer-events: none;
+}
+#touch-controls [hidden],
+#touch-shade[hidden] {
+  display: none;
+}
+#touch-controls button {
+  pointer-events: auto;
+  touch-action: none;
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  background: rgba(15, 22, 33, 0.72);
+  color: #eef4fa;
+  font: 600 15px/1.1 inherit;
+  font-family: inherit;
+  padding: 0;
+  -webkit-user-select: none;
+  user-select: none;
+}
+#touch-ring {
+  position: absolute;
+  left: calc(var(--left) + 78px);
+  bottom: 24px;
+  width: 116px;
+  height: 116px;
+  margin-left: -58px;
+  border-radius: 50%;
+  border: 2px solid rgba(255, 255, 255, 0.45);
+  background: rgba(15, 22, 33, 0.3);
+  opacity: 0.65;
+}
+#touch-ring.held {
+  margin-top: -58px;
+  opacity: 1;
+}
+#touch-ring.run {
+  border-color: #f2b84b;
+}
+#touch-knob {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 52px;
+  height: 52px;
+  margin: -26px;
+  border-radius: 50%;
+  background: rgba(238, 244, 250, 0.9);
+}
+/* The round menu's places count from the middle of this button (menuPlaces) */
+#touch-main {
+  position: absolute;
+  right: var(--right);
+  bottom: 20px;
+  width: 78px;
+  height: 78px;
+  border-radius: 50%;
+}
+#touch-near {
+  position: absolute;
+  right: calc(var(--right) + 90px);
+  bottom: 20px;
+  min-width: 70px;
+  height: 64px;
+  padding: 0 12px !important;
+  border-radius: 32px;
+}
+#touch-controls #touch-near,
+#touch-controls .hot {
+  background: #f2b84b;
+  border-color: #f2b84b;
+  color: #231703;
+}
+#touch-controls .touch-button:active {
+  background: #7cc4ff;
+  color: #0b1826;
+}
+#touch-controls.menu-open #touch-near {
+  opacity: 0;
+}
+#touch-controls.menu-open #touch-ring {
+  opacity: 0.2;
+}
+#touch-wheel {
+  position: absolute;
+  right: calc(var(--right) + 39px);
+  bottom: 59px;
+  width: 0;
+  height: 0;
+}
+#touch-wheel button {
+  position: absolute;
+  width: 64px;
+  height: 64px;
+  margin: -32px;
+  border-radius: 50%;
+  font-size: 13.5px;
+  background: rgba(15, 22, 33, 0.9);
+}
+#touch-wheel button.on {
+  background: #7cc4ff;
+  color: #0b1826;
+}
+
+/* One line: what you are doing, and how high up */
+body.touch #telemetry {
+  top: 10px;
+  bottom: auto;
+  left: var(--left);
+  padding: 6px 10px;
+  gap: 10px;
+}
+body.touch .stat-toggle {
+  margin: -6px;
+  padding: 6px;
+}
+body.touch #compass:not(.map-on) {
+  top: 8px;
+  right: calc(var(--right) - 10px);
+  transform: scale(0.72);
+  transform-origin: top right;
+}
+body.touch #compass.map-on {
+  top: 8px;
+  right: calc(var(--right) - 10px);
+}
+body.touch #minimap-zoom button {
+  width: 34px;
+  height: 34px;
+  line-height: 32px;
+}
+body.touch #closeup-link {
+  top: 54px;
+  left: var(--left);
+  transform: none;
+  padding: 9px 12px;
+}
+body.touch #toast {
+  top: 104px;
+  bottom: auto;
+  width: max-content;
+  max-width: calc(100vw - 32px);
+  text-align: center;
+}
+body.touch #scale-bar {
+  left: calc(var(--left) + 60px);
+}
+
+/* "More": the side panel as a sheet from the bottom */
+#touch-shade {
+  position: fixed;
+  inset: 0;
+  z-index: 39;
+  background: rgba(5, 10, 16, 0.4);
+}
+body.touch.touch-more #hud-left {
+  z-index: 40;
+  top: auto;
+  bottom: 0;
+  left: 50%;
+  width: min(520px, 100vw);
+  max-height: 84%;
+  transform: translateX(-50%);
+  padding: 14px 16px 24px;
+  border-radius: 18px 18px 0 0;
+  background: rgba(15, 22, 33, 0.95);
+  overscroll-behavior: contain;
+}
+body.touch #hud-left > * {
+  flex: none;
+}
+body.touch #touch-more-close {
+  position: absolute;
+  top: 6px;
+  right: 8px;
+  width: 44px;
+  height: 44px;
+  border: 0;
+  background: none;
+  color: #a9bacb;
+  font-size: 26px;
+}
+body.touch #hud-left button:not(#touch-more-close),
+body.touch #hud-left select,
+body.touch #hud-left .crumb-link {
+  min-height: 44px;
+  font-size: 14px;
+  margin-top: 0;
+}
+body.touch #hud-left .crumb-link {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 14px;
+}
+/* 16 px, or Safari zooms the page in when one is tapped */
+body.touch #hud-left input[type='text'] {
+  min-height: 44px;
+  font-size: 16px;
+}
+body.touch #hud-left input[type='range'] {
+  height: 36px;
+}
+body.touch #hud-left .hint {
+  display: none;
+}
+body.touch #hud-left .btn-row > button {
+  flex: 1;
+}
+#touch-more-row {
+  display: flex;
+  gap: 6px;
+}
+#touch-more-row > button {
+  flex: 1 1 0;
+  min-width: 0;
+  margin: 0;
+  justify-content: center;
+  text-align: center;
+}
+body.touch #hud-left #geo {
+  position: static;
+  width: auto;
+  padding: 0;
+  border: 0;
+  background: none;
+  box-shadow: none;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}

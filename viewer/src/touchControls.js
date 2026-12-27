@@ -1,0 +1,352 @@
+// The controls on a touch screen: a joystick under the left thumb, one or two buttons under the right,
+// and a round menu that a held button opens. The panels made for a desktop are hidden there
+// (touchControls.css); what the round menu does not have opens from its "More".
+//
+// Everything acts on pointer events, never on click: while one finger is down (on the stick) a phone's
+// browser sends no click for another.
+
+export const STICK_PX = 58; // the stick's ring, middle to edge
+const RUN_PX = 68; // pushed out past the ring: run
+const DEAD = 0.15; // of the way out: nothing yet
+const HOLD_MS = 320;
+const SLID_PX = 20; // a held finger that has moved less chooses nothing
+const HINT_KEY = 'terragrok.menuFound';
+
+/** Is this a page for fingers? `coarse`: the device's main pointer is one. ?touch=1 or 0 overrides. */
+export function wantsTouch(search, coarse) {
+  const asked = new URLSearchParams(search).get('touch');
+  return asked === null ? coarse : asked === '1';
+}
+
+/** Where a finger coming down takes the stick: the lower left of the view. */
+export function inStickArea(x, y, width, height) {
+  return x < width * 0.45 && y > height * 0.35;
+}
+
+/**
+ * What a push of the stick asks for, from its middle to (dx, dy) in pixels.
+ * @param {'land' | 'water' | 'air' | null} medium what is being ridden; null on foot
+ * @returns {{forward: number, right: number, sprint: boolean}} amounts in -1..1
+ */
+export function stickMove(dx, dy, medium) {
+  const far = Math.hypot(dx, dy);
+  const push = (Math.min(1, far / STICK_PX) - DEAD) / (1 - DEAD);
+  if (push <= 0) return { forward: 0, right: 0, sprint: false };
+  let forward = (-dy / far) * push;
+  let right = (dx / far) * push;
+  if (medium === 'air') {
+    // Ahead is a dive: only for a firm push, or every "go on" would end in the ground
+    forward = Math.sign(forward) * Math.max(0, Math.abs(forward) - 0.55) / 0.45;
+    if (Math.abs(right) < 0.12) right = 0;
+  } else if (medium) {
+    // Pushed roughly ahead, a ride comes round to where you look; only a sideways push steers by itself
+    right = Math.sign(right) * Math.max(0, Math.abs(right) - 0.45 * Math.abs(forward));
+  }
+  return { forward: forward || 0, right: right || 0, sprint: far > RUN_PX };
+}
+
+/**
+ * The buttons for the moment: `main`, always there, and `near`, for getting on and off.
+ * @param {{view: string, riding: string | null, medium: string | null, jumps: boolean,
+ *          near: string | null, sitting: boolean, climbing: boolean}} s
+ */
+export function buttonsFor(s) {
+  if (s.view === 'diorama') return { main: { id: 'explore', label: 'Explore' }, near: null };
+  if (s.riding && s.medium === 'air') return { main: { id: 'climb', label: s.climbing ? 'Glide' : 'Climb' }, near: { id: 'mount', label: 'Let go' } };
+  if (s.riding && !s.jumps) return { main: { id: 'mount', label: 'Get off' }, near: null };
+  if (s.riding) return { main: { id: 'jump', label: 'Jump' }, near: { id: 'mount', label: 'Get off' } };
+  if (s.sitting) return { main: { id: 'sit', label: 'Stand' }, near: null };
+  return { main: { id: 'jump', label: 'Jump' }, near: s.near ? { id: 'mount', label: 'Get on' } : null };
+}
+
+/** The round menu's choices; `ring` 0 is the nearest to the thumb. */
+export function menuItems({ view, riding }) {
+  const items = [
+    { id: 'view', label: 'View', ring: 0 },
+    { id: 'more', label: 'More', ring: 0 },
+    { id: 'sit', label: 'Sit', ring: 0 },
+    { id: 'horse', label: 'Horse', ring: 1 },
+    { id: 'jeep', label: 'Car', ring: 1 },
+    { id: 'boat', label: 'Boat', ring: 1 },
+    { id: 'canoe', label: 'Canoe', ring: 1 },
+    { id: 'glider', label: 'Glider', ring: 1 },
+    { id: 'explorer', label: 'Explorer', ring: 2 },
+    { id: 'style', label: 'Style', ring: 2 },
+  ];
+  return items.filter((i) => i.id !== 'sit' || (view !== 'diorama' && !riding));
+}
+
+const RINGS = [
+  { r: 104, from: 2, step: 43 },
+  { r: 186, from: 1, step: 22 },
+  { r: 256, from: 4, step: 16 },
+];
+
+/** Each choice's middle, in pixels from the main button's: up and to the left of it. */
+export function menuPlaces(items) {
+  const placed = [0, 0, 0];
+  return items.map((item) => {
+    const { r, from, step } = RINGS[item.ring];
+    const angle = ((from + step * placed[item.ring]++) * Math.PI) / 180;
+    return { ...item, x: -r * Math.cos(angle), y: -r * Math.sin(angle) };
+  });
+}
+
+/**
+ * A finger on one of the right-hand buttons: a tap presses it, holding opens the menu, and from there
+ * sliding to a choice and letting go chooses it.
+ * @param {{after?: (fn: () => void) => () => void, onPress: () => void, onOpen: () => void,
+ *          onSlide: (x: number, y: number) => void, onChoose: (x: number, y: number) => void}} on
+ *        `after` calls back once the finger has been held long enough, and returns a way to call that off
+ */
+export function createThumb({ after = laterBy(HOLD_MS), onPress, onOpen, onSlide, onChoose }) {
+  let phase = 'up'; // 'down', then 'held' once the menu is open
+  let start = null;
+  let slid = false;
+  let callOff = () => {};
+  return {
+    down(x, y) {
+      phase = 'down';
+      start = [x, y];
+      slid = false;
+      callOff = after(() => {
+        if (phase !== 'down') return;
+        phase = 'held';
+        onOpen();
+      });
+    },
+    move(x, y) {
+      if (phase !== 'held') return;
+      if (Math.hypot(x - start[0], y - start[1]) > SLID_PX) slid = true;
+      if (slid) onSlide(x, y);
+    },
+    up(x, y) {
+      callOff();
+      const was = phase;
+      phase = 'up';
+      if (was === 'down') onPress();
+      else if (was === 'held' && slid) onChoose(x, y);
+    },
+    cancel() {
+      callOff();
+      phase = 'up';
+    },
+  };
+}
+
+const laterBy = (ms) => (fn) => {
+  const timer = setTimeout(fn, ms);
+  return () => clearTimeout(timer);
+};
+
+/**
+ * Put the controls on the page (it has body.touch already).
+ * @param {{canvas: HTMLCanvasElement, move: {forward: number, right: number, sprint: boolean, jump: boolean},
+ *          status: () => Parameters<typeof buttonsFor>[0], act: Record<string, () => void>,
+ *          ride: (kind: string) => void, toast: (text: string) => void}} host
+ *        `move` is filled in for the game to read; `act` has explore, mount, sit, view, explorer, style
+ *        and minimap
+ */
+export function installTouchControls({ canvas, move, status, act, ride, toast }) {
+  const make = (tag, id, cls, text) => {
+    const el = document.createElement(tag);
+    if (id) el.id = id;
+    if (cls) el.className = cls;
+    if (text) el.textContent = text;
+    if (tag === 'button') el.type = 'button';
+    return el;
+  };
+  const root = make('div', 'touch-controls');
+  const ring = make('div', 'touch-ring');
+  const knob = make('div', 'touch-knob');
+  const wheel = make('div', 'touch-wheel');
+  const nearButton = make('button', 'touch-near', 'touch-button');
+  const mainButton = make('button', 'touch-main', 'touch-button');
+  ring.append(knob);
+  wheel.hidden = true;
+  root.append(ring, nearButton, mainButton, wheel);
+  document.body.append(root);
+
+  // ---- The stick ----
+  let stick = null; // {id, x, y} of the finger that has it
+  function restStick() {
+    stick = null;
+    Object.assign(move, { forward: 0, right: 0, sprint: false });
+    ring.classList.remove('held', 'run');
+    ring.style.left = ring.style.top = ring.style.bottom = knob.style.transform = '';
+  }
+  function pushStick(x, y) {
+    const [dx, dy] = [x - stick.x, y - stick.y];
+    const { riding, medium } = status();
+    Object.assign(move, stickMove(dx, dy, riding ? medium : null));
+    const k = Math.min(1, STICK_PX / (Math.hypot(dx, dy) || 1));
+    knob.style.transform = `translate(${dx * k}px, ${dy * k}px)`;
+    ring.classList.toggle('run', move.sprint);
+  }
+
+  // ---- What the buttons do ----
+  let jumpFrames = 0; // a tap must be seen by the game's next frame, however short it was
+  let climbing = false;
+  const deeds = {
+    ...act,
+    jump: () => (jumpFrames = 2),
+    climb: () => (climbing = !climbing),
+  };
+  const now = () => buttonsFor({ ...status(), climbing });
+
+  // ---- The round menu ----
+  const items = new Map(); // element -> choice
+  function openMenu() {
+    items.clear();
+    wheel.replaceChildren(
+      ...menuPlaces(menuItems(status())).map((p) => {
+        const b = make('button', null, null, p.label);
+        b.style.left = `${p.x}px`;
+        b.style.top = `${p.y}px`;
+        items.set(b, p.id);
+        return b;
+      })
+    );
+    wheel.hidden = false;
+    root.classList.add('menu-open');
+    try {
+      localStorage.setItem(HINT_KEY, '1');
+    } catch {
+      // private browsing: the hint comes again next time
+    }
+  }
+  function closeMenu() {
+    wheel.hidden = true;
+    root.classList.remove('menu-open');
+  }
+  function choose(id) {
+    closeMenu();
+    if (id === 'more') openMore();
+    else if (deeds[id]) deeds[id]();
+    else ride(id);
+  }
+  const itemAt = (x, y) => {
+    const b = document.elementFromPoint(x, y)?.closest?.('#touch-wheel button');
+    for (const el of items.keys()) el.classList.toggle('on', el === b);
+    return items.get(b);
+  };
+  wheel.addEventListener('pointerdown', (e) => {
+    const id = items.get(e.target.closest('button'));
+    if (!id) return;
+    e.preventDefault();
+    choose(id);
+  });
+
+  for (const [button, which] of [[mainButton, 'main'], [nearButton, 'near']]) {
+    const thumb = createThumb({
+      onPress: () => deeds[now()[which]?.id]?.(),
+      onOpen: openMenu,
+      onSlide: itemAt,
+      onChoose: (x, y) => {
+        const id = itemAt(x, y);
+        if (id) choose(id);
+      },
+    });
+    button.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      if (!wheel.hidden) {
+        closeMenu();
+        return;
+      }
+      button.setPointerCapture(e.pointerId);
+      thumb.down(e.clientX, e.clientY);
+    });
+    button.addEventListener('pointermove', (e) => thumb.move(e.clientX, e.clientY));
+    button.addEventListener('pointerup', (e) => thumb.up(e.clientX, e.clientY));
+    button.addEventListener('pointercancel', () => thumb.cancel());
+    // A keyboard or a screen reader sends a click with no pointer before it
+    button.addEventListener('click', (e) => {
+      if (e.detail === 0) deeds[now()[which]?.id]?.();
+    });
+    button.addEventListener('contextmenu', (e) => e.preventDefault());
+  }
+
+  // ---- "More": the side panel as a sheet, with what the round menu lacks ----
+  const sheet = document.getElementById('hud-left');
+  const shade = make('div', 'touch-shade');
+  shade.hidden = true;
+  document.body.append(shade);
+  const row = make('div', 'touch-more-row');
+  const minimap = make('button', null, 'mini', 'Minimap');
+  minimap.addEventListener('click', () => act.minimap());
+  row.append(minimap, ...document.querySelectorAll('#controls-help .help-open-btn'));
+  const done = make('button', 'touch-more-close', null, '×');
+  done.setAttribute('aria-label', 'Close');
+  sheet.prepend(done);
+  sheet.querySelector('.brand').after(document.getElementById('geo'), row);
+  function openMore() {
+    document.body.classList.add('touch-more');
+    shade.hidden = false;
+    sheet.scrollTop = 0;
+  }
+  function closeMore() {
+    document.body.classList.remove('touch-more');
+    shade.hidden = true;
+  }
+  shade.addEventListener('pointerdown', closeMore);
+  // It goes away on a choice; making a close-up reports there, and Go says there what it cannot read
+  const STAYS = '#btn-closeup-create, #btn-closeup-cancel, #geo-go, #geo-here';
+  sheet.addEventListener('click', (e) => {
+    if (e.target.closest('button, a') && !e.target.closest(STAYS)) closeMore();
+  });
+
+  let found = false;
+  try {
+    found = Boolean(localStorage.getItem(HINT_KEY));
+  } catch {
+    // private browsing: show the hint
+  }
+
+  let shown = '';
+  return {
+    /** The canvas's pointer events come here first; true: the stick has this finger. */
+    down(e) {
+      if (!wheel.hidden) closeMenu();
+      if (stick || e.pointerType === 'mouse' || status().view === 'diorama') return false;
+      if (!inStickArea(e.clientX, e.clientY, canvas.clientWidth, canvas.clientHeight)) return false;
+      stick = { id: e.pointerId, x: e.clientX, y: e.clientY };
+      ring.classList.add('held');
+      ring.style.left = `${e.clientX}px`;
+      ring.style.top = `${e.clientY}px`;
+      ring.style.bottom = 'auto';
+      return true;
+    },
+    move(e) {
+      if (stick?.id !== e.pointerId) return false;
+      pushStick(e.clientX, e.clientY);
+      return true;
+    },
+    up(e) {
+      if (stick?.id !== e.pointerId) return false;
+      restStick();
+      return true;
+    },
+    closeMore,
+    /** Once a frame, before the game reads `move`. */
+    update() {
+      const s = status();
+      if (s.view === 'diorama' && stick) restStick();
+      if (s.medium !== 'air' || !s.riding) climbing = false;
+      move.jump = climbing || jumpFrames > 0;
+      if (jumpFrames > 0) jumpFrames--;
+      const { main, near } = now();
+      const next = `${s.view === 'diorama'}|${main.label}|${near?.label ?? ''}`;
+      if (next === shown) return;
+      shown = next;
+      ring.hidden = s.view === 'diorama';
+      mainButton.textContent = main.label;
+      mainButton.classList.toggle('hot', main.id === 'mount');
+      nearButton.hidden = !near;
+      nearButton.textContent = near?.label ?? '';
+    },
+    /** Tell a new visitor of the menu, until it has been opened once. */
+    hint() {
+      if (!found) toast('Hold the button on the right for views, rides and more');
+    },
+  };
+}

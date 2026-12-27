@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import './style.css';
+import './touchControls.css';
 import { blankEdgeTexture, createSkyDome, createTerrainMaterial, createWaterMaterial, oneCellIceTexture, oneCellLookTexture, swellHeight } from './terrainShader.js';
 import { buildLakeSystem, buildRiverSystem } from './rivers.js';
 import { createGrassField } from './grass.js';
@@ -46,6 +47,7 @@ import {
 import { CHARACTER_PRESETS, createCharacter } from './character.js';
 import { createVehicles } from './vehicles.js';
 import { ISO_DIST, globeUrl, isoFrom } from './globeTrip.js';
+import { installTouchControls, wantsTouch } from './touchControls.js';
 import { createFingers, dragOverGround, readMove } from './touchInput.js';
 import { headingOf, loadHeading, saveHeading, yawFor } from './heading.js';
 import { SURF_CELLS, surfRaster } from './surf.js';
@@ -494,8 +496,11 @@ const sight = { lift: 0, cut: 0 };
 
 // ---------- Input Handling ----------
 const keys = new Set();
-// What the touch controls ask for: amounts in -1..1. Nothing sets it yet (terragrok-tk6.2)
+// What the touch controls ask for: amounts in -1..1 (touchControls.js)
 const touchMove = { forward: 0, right: 0, sprint: false, jump: false };
+const forTouch = wantsTouch(window.location.search, window.matchMedia('(pointer: coarse)').matches);
+document.body.classList.toggle('touch', forTouch); // at once, or the panels flash by
+let touchControls = null;
 const ISO_PITCH = 40; // degrees the isometric camera looks down
 const pointerNdc = { x: 0, y: 0, inside: false };
 const pickRaycaster = new THREE.Raycaster();
@@ -1068,12 +1073,7 @@ window.addEventListener('keydown', (e) => {
   if (k === '3') setCameraMode('diorama');
   if (k === 'v') setStyleMode((state.styleMode + 1) % 3);
   if (k === 'h') document.body.classList.toggle('hud-hidden');
-  if (k === 'm' && !e.repeat) {
-    minimapSettings.on = !minimapSettings.on;
-    saveMinimapSettings(minimapSettings);
-    syncMinimapUi();
-    if (state.camMode === 'diorama') showToast(minimapSettings.on ? 'Minimap on: it shows outside the isometric view' : 'Minimap off');
-  }
+  if (k === 'm' && !e.repeat) toggleMinimap();
   if (k === 'n' && !e.repeat && namesAvailable()) setLabelLayers(toggleAll(labelSettings), true);
   if (k === 'c') setCharacter(character.presetIndex + 1);
   if (k === 'e') toggleMount();
@@ -1140,15 +1140,18 @@ const fingers = createFingers({
 
 canvas.addEventListener('pointerdown', (e) => {
   updatePointerNdc(e);
-  fingers.down(e);
   canvas.setPointerCapture(e.pointerId);
+  if (touchControls?.down(e)) return;
+  fingers.down(e);
 });
 canvas.addEventListener('pointerup', (e) => {
   updatePointerNdc(e);
-  fingers.up(e);
+  if (!touchControls?.up(e)) fingers.up(e);
   if (canvas.hasPointerCapture(e.pointerId)) canvas.releasePointerCapture(e.pointerId);
 });
-canvas.addEventListener('pointercancel', (e) => fingers.cancel(e));
+canvas.addEventListener('pointercancel', (e) => {
+  if (!touchControls?.up(e)) fingers.cancel(e);
+});
 canvas.addEventListener('pointerleave', () => {
   pointerNdc.inside = false;
   dioramaCursorHit = null;
@@ -1161,7 +1164,7 @@ canvas.addEventListener('dblclick', (e) => {
 });
 canvas.addEventListener('pointermove', (e) => {
   updatePointerNdc(e);
-  fingers.move(e);
+  if (!touchControls?.move(e)) fingers.move(e);
 });
 canvas.addEventListener(
   'wheel',
@@ -3279,7 +3282,9 @@ document.getElementById('geo-form')?.addEventListener('submit', (e) => {
     return;
   }
   input.blur();
-  goToLatLon(place.lat, place.lon);
+  goToLatLon(place.lat, place.lon).then(() => {
+    if (!document.getElementById('geo-status').textContent) touchControls?.closeMore();
+  });
 });
 for (const type of ['keydown', 'keyup']) {
   document.getElementById('geo-input')?.addEventListener(type, (e) => e.stopPropagation());
@@ -3397,6 +3402,7 @@ function updateMovement(dt) {
   if (vehicles.riding) bergRide.leave();
   else bergRide.carry(player);
 
+  touchControls?.update();
   const { forward: forwardInput, right: rightInput, sprint, jump } = readMove(keys, touchMove, state.autoWalk);
 
   if (state.camMode === 'diorama') {
@@ -3767,13 +3773,17 @@ function summonVehicle(kind, heading) {
     return;
   }
   if (res.swapped) {
-    showToast(`${res.label} (${VEHICLES[kind].key.toUpperCase()} again for the next look)`);
+    showToast(`${res.label} (${forTouch ? 'choose it' : VEHICLES[kind].key.toUpperCase()} again for the next look)`);
     return;
   }
   player.velY = 0;
   player.grounded = true;
   camRig.yaw = vehicles.state.heading + Math.PI; // start out looking over the vehicle's tail
   const cfg = VEHICLES[kind];
+  if (forTouch) {
+    showToast(`${res.label}: ${cfg.climb ? 'the stick steers, Climb catches the wind' : 'push the stick to go, drag to steer'}`);
+    return;
+  }
   const extra =
     (cfg.jump ? ', Space jumps' : cfg.climb ? ', hold Space to catch the wind' : '') +
     (res.skins > 1 ? `, ${cfg.key.toUpperCase()} again changes ${cfg.label.toLowerCase()}` : '');
@@ -3871,7 +3881,7 @@ function updateRiding(dt, forwardInput, rightInput, sprint, jump) {
     // Driven or ridden into deep water: the rider swims, the vehicle is gone
     leaveVehicle({ inPlace: true });
     vehicles.release();
-    showToast(`The ${cfg.label.toLowerCase()} is lost to the water. ${cfg.key.toUpperCase()} summons another on land`);
+    showToast(`The ${cfg.label.toLowerCase()} is lost to the water. ${forTouch ? 'The round menu' : cfg.key.toUpperCase()} summons another on land`);
   }
 }
 
@@ -4117,8 +4127,9 @@ function minimapShowing() {
 function syncMinimapUi() {
   const showing = minimapShowing();
   // The compass is the minimap's ring: it comes and goes with the map. The isometric view has no
-  // minimap (it is the map), so there the compass stands alone
-  const bareCompass = state.camMode === 'diorama';
+  // minimap (it is the map), so there the compass stands alone; so it does on a touch screen, which
+  // has no other sign of where north is
+  const bareCompass = state.camMode === 'diorama' || (forTouch && !showing);
   if (elCompass) elCompass.hidden = !showing && !bareCompass;
   elCompass?.classList.toggle('map-on', showing);
   document.body.classList.toggle('minimap-on', showing);
@@ -4126,6 +4137,13 @@ function syncMinimapUi() {
   const can = zoomButtons(minimapSettings.zoom);
   if (elMinimapIn) elMinimapIn.disabled = !can.zoomIn;
   if (elMinimapOut) elMinimapOut.disabled = !can.zoomOut;
+}
+
+function toggleMinimap() {
+  minimapSettings.on = !minimapSettings.on;
+  saveMinimapSettings(minimapSettings);
+  syncMinimapUi();
+  if (state.camMode === 'diorama') showToast(minimapSettings.on ? 'Minimap on: it shows outside the isometric view' : 'Minimap off');
 }
 
 function zoomMinimap(step) {
@@ -4460,6 +4478,52 @@ async function fetchCatalogs() {
   return { baseCatalog, synthCatalog };
 }
 
+const VIEWS = [['third', 'Behind the explorer'], ['first', 'Through their eyes'], ['diorama', 'Isometric map: pinch, twist, tap to move the pin']];
+const STYLES = ['High detail', 'Faceted', 'Topographic map'];
+
+function startTouchControls() {
+  document.getElementById('section-world').hidden = !appMode.has('planets');
+  touchControls = installTouchControls({
+    canvas,
+    move: touchMove,
+    toast: showToast,
+    status: () => {
+      const cfg = vehicles.riding ? VEHICLES[vehicles.kind] : null;
+      return {
+        view: state.camMode,
+        riding: cfg ? vehicles.kind : null,
+        medium: cfg?.medium ?? null,
+        jumps: Boolean(cfg?.jump),
+        near: vehicles.inReach(player.pos.x, player.pos.z) ? vehicles.kind : null,
+        sitting: Boolean(player.sitting),
+      };
+    },
+    act: {
+      explore: () => setCameraMode('third'),
+      mount: toggleMount,
+      sit: toggleSit,
+      minimap: toggleMinimap,
+      view() {
+        const [mode, name] = VIEWS[(VIEWS.findIndex(([m]) => m === state.camMode) + 1) % VIEWS.length];
+        setCameraMode(mode);
+        showToast(name);
+      },
+      explorer() {
+        setCharacter(character.presetIndex + 1);
+        showToast(CHARACTER_PRESETS[character.presetIndex].label);
+      },
+      style() {
+        setStyleMode((state.styleMode + 1) % 3);
+        showToast(STYLES[state.styleMode]);
+      },
+    },
+    ride(kind) {
+      if (state.camMode === 'diorama') setCameraMode('third');
+      summonVehicle(kind);
+    },
+  });
+}
+
 async function init() {
   appMode = await loadAppMode();
   // Without a planet generator a bare /index.html has nothing to show: go straight to Earth
@@ -4508,7 +4572,7 @@ async function init() {
   select.value = startId;
 
   revealAllowed(document, appMode);
-  installHelpScreen(appMode, 'explorer');
+  installHelpScreen(appMode, 'explorer', forTouch);
   installSuggestionBox({
     // Where the visitor is, kept with the note: it is often what the note is about
     getPlace: () => {
@@ -4517,6 +4581,7 @@ async function init() {
     },
     onSent: showToast,
   });
+  if (forTouch) startTouchControls();
   // The close-up section also depends on the world (Earth only): keep it hidden until loadWorld decides
   syncCloseupSection();
   if (!appMode.has('planets')) {
@@ -4554,6 +4619,7 @@ async function init() {
   document.getElementById('sun-slider').value = '26';
   updateSun();
   animate();
+  touchControls?.hint();
   vehicles.preload(); // once the world is up, so as not to hold up its files
 }
 

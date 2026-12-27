@@ -106,6 +106,65 @@ const EXPLORER_SECTIONS = [
   },
 ];
 
+// On a touch screen (touchControls.js) there are no keys, and no panels but the "More" list
+const TOUCH_SECTIONS = [
+  {
+    title: 'Moving',
+    rows: [
+      ['Left thumb', 'Walk: push the stick a little to stroll, past its ring to run'],
+      ['Drag', 'Look around'],
+      ['Pinch', 'Camera nearer or farther'],
+      ['Button on the right', 'Jump; or what fits the moment'],
+      ['Yellow button', 'Get on or off what you are beside'],
+    ],
+  },
+  {
+    title: 'The round menu',
+    rows: [
+      ['Hold a right-hand button', 'Opens it: slide to a choice and let go, or let go and tap one'],
+      ['View', 'Behind the explorer, through their eyes, or the isometric map'],
+      ['Horse, Car, Boat, Canoe, Glider', 'Summon one; choose it again for its next look'],
+      ['Explorer / Style', 'The next explorer; the next way to draw the land'],
+      ['Sit', 'Sit down; Stand gets you up'],
+      ['More', 'Back to Earth, go to a place, names, minimap, close-ups, the sun'],
+    ],
+  },
+  {
+    title: 'Riding and gliding',
+    rows: [
+      ['Push ahead', 'Go, turning to where you look'],
+      ['Push sideways / back', 'Steer / slow down and back up'],
+      ['Climb', 'The glider catches the wind; Glide stops climbing'],
+      ['Push hard ahead', 'The glider dives'],
+    ],
+  },
+  {
+    title: 'Isometric map',
+    rows: [
+      ['One finger', 'Move the map'],
+      ['Two fingers', 'Pinch to zoom, twist to turn'],
+      ['Tap', 'Move the explorer there (get off first)'],
+      ['Explore', 'Back to the ground at the pin'],
+    ],
+  },
+  {
+    title: 'Exploring Earth',
+    rows: [
+      ['', 'The ground is the real Earth, mountains drawn about three times their true height.'],
+      ['Walk on', 'The land beyond loads as you near it: no edge to the world'],
+      ['Go to box', 'In More: latitude and longitude, like 45.98, 7.66 or 33.9S 18.4E'],
+    ],
+  },
+  {
+    title: 'Close-ups',
+    rows: [
+      ['', 'Some places are baked again at far finer detail.'],
+      ['Enter close-up', 'Shown at the top while you stand in one'],
+      ['Create Close-up', 'In More: name it, pick a size, then Create. Your browser makes it and keeps it on this device'],
+    ],
+  },
+];
+
 const LANDING_SECTIONS = [
   {
     title: 'Picking a place',
@@ -256,11 +315,12 @@ const MODE_NAMES = {
 
 /**
  * What the help screen shows for `appMode` (from appMode.js) on `page`: 'explorer' or 'landing'.
+ * `touch`: the explorer has its touch controls.
  * @returns {{title: string, subtitle: string, sections: {title: string, rows: string[][]}[],
  *   credits: {what: string, text: string, url: string}[], creditsSummary: string}}
  */
-export function helpContent(appMode, page) {
-  const all = page === 'landing' ? LANDING_SECTIONS : EXPLORER_SECTIONS;
+export function helpContent(appMode, page, touch = false) {
+  const all = page === 'landing' ? LANDING_SECTIONS : touch ? TOUCH_SECTIONS : EXPLORER_SECTIONS;
   return {
     title: page === 'landing' ? 'TerraGrok · choosing where to go' : 'TerraGrok · exploring',
     subtitle: `This copy of TerraGrok shows ${MODE_NAMES[appMode.mode] ?? MODE_NAMES.earth}.`,
@@ -277,7 +337,7 @@ export function helpContent(appMode, page) {
   };
 }
 
-function build(content) {
+function build(content, touch) {
   const el = (tag, cls, txt) => {
     const e = document.createElement(tag);
     if (cls) e.className = cls;
@@ -328,7 +388,7 @@ function build(content) {
     p.append(link, ` · ${c.text}`);
     credits.append(p);
   }
-  card.append(head, grid, credits, el('p', 'help-foot', 'Press ? or Esc to close'));
+  card.append(head, grid, credits, el('p', 'help-foot', touch ? 'Tap × to close' : 'Press ? or Esc to close'));
   root.append(card);
   return { root, close };
 }
@@ -337,8 +397,8 @@ function build(content) {
  * Put the help screen on the page. `?` toggles it; Esc closes it; any element marked
  * data-help-open opens it. While it is open, keys go to it and not to the app behind.
  */
-export function installHelpScreen(appMode, page) {
-  const { root, close } = build(helpContent(appMode, page));
+export function installHelpScreen(appMode, page, touch = false) {
+  const { root, close } = build(helpContent(appMode, page, touch), touch);
   document.body.append(root);
   let lastFocus = null;
   const isOpen = () => !root.hidden;

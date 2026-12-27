@@ -114,3 +114,12 @@ test('the sea ice credit cites the record as NSIDC asks, and says what was chang
   for (const want of ['Meier, W. N.', 'G02202, Version 6', 'doi:10.7265/b18j-z797', 'Changed here: ']) assert.ok(given.includes(want), want);
   assert.equal(url, 'https://nsidc.org/data/g02202/versions/6');
 });
+
+test('on a touch screen the help tells of fingers, and not of keys', () => {
+  const c = helpContent(mode('earth'), 'explorer', true);
+  assert.equal(titles(c)[0], 'Moving');
+  assert.ok(titles(c).includes('The round menu'));
+  assert.ok(titles(c).includes('Close-ups'));
+  assert.doesNotMatch(text(c), /W A S D|Scroll|Shift|"N \/|Esc/);
+  assert.equal(c.credits.length, helpContent(mode('earth'), 'explorer').credits.length);
+});
