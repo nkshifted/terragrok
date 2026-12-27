@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { STICK_PX, aroundPoints, buttonsFor, fullScreenWay, createThumb, inStickArea, menuItems, menuPlaces, stickMove, wantsTouch } from '../src/touchControls.js';
+import { STICK_PX, aroundPoints, buttonsFor, fullScreenWay, createThumb, inStickArea, layoutFor, menuItems, menuPlaces, paceLabels, paceMove, stickMove, wantsTouch } from '../src/touchControls.js';
 
 const near = (a, b, msg) => assert.ok(Math.abs(a - b) < 1e-6, `${msg ?? ''} ${a} is not ${b}`);
 
@@ -69,7 +69,7 @@ test('the buttons fit the moment', () => {
 test('the round menu has every ride, and leaves out sitting where one cannot', () => {
   const ids = (s) => menuItems(s).map((i) => i.id);
   const all = ids({ view: 'third', riding: null });
-  for (const id of ['globe', 'view', 'more', 'sit', 'horse', 'jeep', 'boat', 'canoe', 'glider', 'explorer', 'style']) assert.ok(all.includes(id), id);
+  for (const id of ['globe', 'view', 'more', 'sit', 'horse', 'jeep', 'boat', 'canoe', 'glider', 'explorer', 'layout']) assert.ok(all.includes(id), id);
   assert.ok(!ids({ view: 'diorama', riding: null }).includes('sit'));
   assert.ok(!ids({ view: 'third', riding: 'horse' }).includes('sit'));
 });
@@ -143,4 +143,40 @@ test('full screen: the browser does it where it can, an iPhone from its home scr
   assert.equal(fullScreenWay({ asApp: true, canAsk: true }), 'none');
   assert.equal(fullScreenWay({ asApp: false, canAsk: true }), 'ask');
   assert.equal(fullScreenWay({ asApp: false, canAsk: false }), 'home-screen');
+});
+
+test('One hand is for an upright phone; sideways it is always Two thumbs', () => {
+  assert.equal(layoutFor('one', false), 'one');
+  assert.equal(layoutFor('one', true), 'two');
+  assert.equal(layoutFor('two', false), 'two');
+  assert.equal(layoutFor(null, false), 'two'); // a new visitor
+});
+
+test('the round menu offers the other layout, and none sideways, where there is no choice', () => {
+  const offer = (s) => menuItems({ view: 'third', riding: null, ...s }).find((i) => i.id === 'layout')?.label;
+  assert.equal(offer({ layout: 'two' }), 'One hand');
+  assert.equal(offer({ layout: 'one' }), 'Two thumbs');
+  assert.equal(offer({ layout: 'two', sideways: true }), undefined);
+});
+
+test('One hand, on foot: Stop, Walk and Run', () => {
+  assert.deepEqual(paceLabels(0, null), ['Stop', 'Walk', 'Run']);
+  assert.deepEqual(paceMove(0, null), { forward: 0, right: 0, sprint: false });
+  assert.deepEqual(paceMove(1, null), { forward: 1, right: 0, sprint: false });
+  assert.deepEqual(paceMove(2, null), { forward: 1, right: 0, sprint: true });
+});
+
+test('One hand, riding: a slow and a fast pace, and Back while held once stopped', () => {
+  for (const medium of ['land', 'water']) {
+    assert.deepEqual(paceLabels(1, medium), ['Stop', 'Slow', 'Fast']);
+    assert.deepEqual(paceLabels(0, medium), ['Back', 'Slow', 'Fast']);
+    assert.deepEqual(paceMove(1, medium), { forward: 0.5, right: 0, sprint: false });
+    assert.deepEqual(paceMove(2, medium), { forward: 1, right: 0, sprint: true });
+    assert.deepEqual(paceMove(0, medium, true), { forward: -1, right: 0, sprint: false });
+  }
+});
+
+test('One hand, gliding: it never stops; Slow floats and Dive dives', () => {
+  assert.deepEqual(paceLabels(1, 'air'), ['Slow', 'Cruise', 'Dive']);
+  assert.deepEqual([0, 1, 2].map((p) => paceMove(p, 'air').forward), [-1, 0, 1]);
 });

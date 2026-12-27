@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { createFingers, dragOverGround, readMove } from '../src/touchInput.js';
+import { createFingers, dragOverGround, readMove, steersByView } from '../src/touchInput.js';
 
 function rig() {
   const log = [];
@@ -138,4 +138,13 @@ test('a pinch says where the middle of the two fingers is, and how far it moved'
   f.down(ev(2, 200, 100));
   f.move(ev(2, 220, 140));
   assert.deepEqual(seen, [{ x: 160, y: 120, dx: 10, dy: 20 }]);
+});
+
+test('a ride going ahead comes round to the view; the glider only with One hand', () => {
+  assert.equal(steersByView(1, 0, 'land', false), true);
+  assert.equal(steersByView(0, 0, 'land', true), false); // stopped: look around freely
+  assert.equal(steersByView(-1, 0, 'water', true), false);
+  assert.equal(steersByView(1, 0.5, 'land', false), false); // steered by hand
+  assert.equal(steersByView(1, 0, 'air', false), false);
+  for (const forward of [-1, 0, 1]) assert.equal(steersByView(forward, 0, 'air', true), true);
 });

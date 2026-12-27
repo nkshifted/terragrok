@@ -94,8 +94,34 @@ body.touch #telemetry .k {
   background: #7cc4ff;
   color: #0b1826;
 }
-#touch-controls.menu-open #touch-near {
+#touch-controls.menu-open #touch-near,
+#touch-controls.menu-open #touch-pace {
   opacity: 0;
+}
+/* One hand: the paces, above the buttons and under the same thumb */
+#touch-pace {
+  position: absolute;
+  right: var(--right);
+  bottom: calc(var(--bottom) + 92px);
+  display: flex;
+}
+#touch-pace button {
+  width: 68px;
+  height: 52px;
+}
+#touch-pace button:first-child {
+  border-radius: 26px 0 0 26px;
+}
+#touch-pace button:last-child {
+  border-radius: 0 26px 26px 0;
+}
+#touch-pace button + button {
+  border-left: 0;
+}
+#touch-pace button[aria-pressed='true'],
+#touch-pace button:active {
+  background: #7cc4ff;
+  color: #0b1826;
 }
 #touch-controls.menu-open #touch-ring {
   opacity: 0.2;

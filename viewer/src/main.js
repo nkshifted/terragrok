@@ -48,7 +48,7 @@ import { CHARACTER_PRESETS, createCharacter } from './character.js';
 import { createVehicles } from './vehicles.js';
 import { ISO_DIST, globeUrl, isoFrom } from './globeTrip.js';
 import { aroundPoints, installTouchControls, wantsTouch } from './touchControls.js';
-import { createFingers, dragOverGround, readMove } from './touchInput.js';
+import { createFingers, dragOverGround, readMove, steersByView } from './touchInput.js';
 import { headingOf, loadHeading, saveHeading, yawFor } from './heading.js';
 import { SURF_CELLS, surfRaster } from './surf.js';
 import { LAKE_SWIM_DEPTH, NOT_SEA_MASK, VEHICLES, WALK_SPEED, decayCarry, footFloor, seaDepthMetres, seaSwell, underSea } from './vehiclePhysics.js';
@@ -497,7 +497,7 @@ const sight = { lift: 0, cut: 0 };
 // ---------- Input Handling ----------
 const keys = new Set();
 // What the touch controls ask for: amounts in -1..1 (touchControls.js)
-const touchMove = { forward: 0, right: 0, sprint: false, jump: false };
+const touchMove = { forward: 0, right: 0, sprint: false, jump: false, byView: false };
 const forTouch = wantsTouch(window.location.search, window.matchMedia('(pointer: coarse)').matches);
 document.body.classList.toggle('touch', forTouch); // at once, or the panels flash by
 let touchControls = null;
@@ -3799,7 +3799,9 @@ function summonVehicle(kind, heading) {
   camRig.yaw = vehicles.state.heading + Math.PI; // start out looking over the vehicle's tail
   const cfg = VEHICLES[kind];
   if (forTouch) {
-    showToast(`${res.label}: ${cfg.climb ? 'the stick steers, Climb catches the wind' : 'push the stick to go, drag to steer'}${res.skins > 1 ? '. Tap it to change it' : ''}`);
+    const go = touchControls?.oneHand ? 'tap Slow or Fast to go' : 'push the stick to go';
+    const how = cfg.climb ? `${touchControls?.oneHand ? 'drag to steer' : 'the stick steers'}, Climb catches the wind` : `${go}, drag to steer`;
+    showToast(`${res.label}: ${how}${res.skins > 1 ? '. Tap it to change it' : ''}`);
     return;
   }
   const extra =
@@ -3862,9 +3864,10 @@ function updateRiding(dt, forwardInput, rightInput, sprint, jump) {
   player.sitting = false;
   // Steering, as on foot: hold W and turn the camera, and the vehicle comes round to face where
   // you look, as fast as it can turn. A/D still steer directly, and then the camera follows.
-  // Not while stopped or reversing (you can look around freely), nor in the air.
+  // Not while stopped or reversing (you can look around freely); in the air, only with the touch
+  // controls' One hand.
   const before = vehicles.state;
-  const byCamera = rightInput === 0 && forwardInput > 0 && VEHICLES[before.kind].medium !== 'air';
+  const byCamera = steersByView(forwardInput, rightInput, VEHICLES[before.kind].medium, touchMove.byView);
   let steer = rightInput;
   if (byCamera) {
     let off = camRig.yaw - Math.PI - before.heading; // camera forward, as a heading
@@ -4497,7 +4500,6 @@ async function fetchCatalogs() {
 }
 
 const VIEWS = [['third', 'Behind the explorer'], ['first', 'Through their eyes'], ['diorama', 'Isometric map: pinch, twist, tap to move the pin']];
-const STYLES = ['High detail', 'Faceted', 'Topographic map'];
 
 function startTouchControls() {
   document.getElementById('section-world').hidden = !appMode.has('planets');
@@ -4530,10 +4532,6 @@ function startTouchControls() {
       explorer() {
         setCharacter(character.presetIndex + 1);
         showToast(CHARACTER_PRESETS[character.presetIndex].label);
-      },
-      style() {
-        setStyleMode((state.styleMode + 1) % 3);
-        showToast(STYLES[state.styleMode]);
       },
     },
     ride(kind) {

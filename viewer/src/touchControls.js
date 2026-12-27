@@ -1,5 +1,6 @@
-// The controls on a touch screen: a joystick under the left thumb, one or two buttons under the right,
-// and a round menu that a held button opens. The panels made for a desktop are hidden there
+// The controls on a touch screen: one or two buttons under the right thumb, and a round menu that a held
+// button opens. To move there is a joystick under the left thumb, or, with One hand, three paces above
+// the buttons, a drag then steering. The panels made for a desktop are hidden there
 // (touchControls.css); what the round menu does not have opens from its "More".
 //
 // Everything acts on pointer events, never on click: while one finger is down (on the stick) a phone's
@@ -11,6 +12,7 @@ const DEAD = 0.15; // of the way out: nothing yet
 const HOLD_MS = 320;
 const SLID_PX = 20; // a held finger that has moved less chooses nothing
 const HINT_KEY = 'terragrok.menuFound';
+const LAYOUT_KEY = 'terragrok.touchLayout';
 
 /** Is this a page for fingers? `coarse`: the device's main pointer is one. ?touch=1 or 0 overrides. */
 export function wantsTouch(search, coarse) {
@@ -45,6 +47,25 @@ export function stickMove(dx, dy, medium) {
   return { forward: forward || 0, right: right || 0, sprint: far > RUN_PX };
 }
 
+/** Which layout to show, 'one' hand or 'two' thumbs: a phone held sideways takes both hands anyway. */
+export function layoutFor(chosen, sideways) {
+  return chosen === 'one' && !sideways ? 'one' : 'two';
+}
+
+/** One hand's three paces, by the medium ridden (null on foot). A stopped ride's Stop backs it up. */
+export function paceLabels(pace, medium) {
+  if (medium === 'air') return ['Slow', 'Cruise', 'Dive'];
+  if (medium) return [pace === 0 ? 'Back' : 'Stop', 'Slow', 'Fast'];
+  return ['Stop', 'Walk', 'Run'];
+}
+
+/** What a pace asks for, as stickMove; `back` while Back is held. */
+export function paceMove(pace, medium, back = false) {
+  if (medium === 'air') return { forward: pace - 1, right: 0, sprint: false };
+  if (back) return { forward: -1, right: 0, sprint: false };
+  return { forward: [0, medium ? 0.5 : 1, 1][pace], right: 0, sprint: pace === 2 };
+}
+
 /** Is (x, y) within `pad` pixels of the smallest upright box around `points`, [x, y] each? */
 export function aroundPoints(points, x, y, pad) {
   const xs = points.map((p) => p[0]);
@@ -74,8 +95,11 @@ export function buttonsFor(s) {
   return { main: { id: 'jump', label: 'Jump' }, near: s.near ? { id: 'mount', label: 'Get on' } : null };
 }
 
-/** The round menu's choices; `ring` 0 is the nearest to the thumb. */
-export function menuItems({ view, riding }) {
+/**
+ * The round menu's choices; `ring` 0 is the nearest to the thumb. The last is the other layout, but
+ * sideways, where there is only the one.
+ */
+export function menuItems({ view, riding, layout = 'two', sideways = false }) {
   const items = [
     { id: 'view', label: 'View', ring: 0 },
     { id: 'more', label: 'More', ring: 0 },
@@ -86,10 +110,11 @@ export function menuItems({ view, riding }) {
     { id: 'canoe', label: 'Canoe', ring: 1 },
     { id: 'glider', label: 'Glider', ring: 1 },
     { id: 'explorer', label: 'Explorer', ring: 2 },
-    { id: 'style', label: 'Style', ring: 2 },
     { id: 'globe', label: 'Globe', ring: 2 },
+    { id: 'layout', label: layout === 'one' ? 'Two thumbs' : 'One hand', ring: 2 },
   ];
-  return items.filter((i) => i.id !== 'sit' || (view !== 'diorama' && !riding));
+  const lacks = { sit: view === 'diorama' || riding, layout: sideways };
+  return items.filter((i) => !lacks[i.id]);
 }
 
 const RINGS = [
@@ -157,11 +182,11 @@ const laterBy = (ms) => (fn) => {
 
 /**
  * Put the controls on the page (it has body.touch already).
- * @param {{canvas: HTMLCanvasElement, move: {forward: number, right: number, sprint: boolean, jump: boolean},
+ * @param {{canvas: HTMLCanvasElement, move: {forward: number, right: number, sprint: boolean, jump: boolean, byView: boolean},
  *          status: () => Parameters<typeof buttonsFor>[0], act: Record<string, () => void>,
  *          ride: (kind: string) => void, toast: (text: string) => void}} host
- *        `move` is filled in for the game to read; `act` has explore, mount, sit, view, explorer, style,
- *        globe and minimap
+ *        `move` is filled in for the game to read (`byView`: a drag steers, the glider too); `act` has
+ *        explore, mount, sit, view, explorer, globe and minimap
  */
 export function installTouchControls({ canvas, move, status, act, ride, toast }) {
   const make = (tag, id, cls, text) => {
@@ -180,7 +205,10 @@ export function installTouchControls({ canvas, move, status, act, ride, toast })
   const mainButton = make('button', 'touch-main', 'touch-button');
   ring.append(knob);
   wheel.hidden = true;
-  root.append(ring, nearButton, mainButton, wheel);
+  const paces = make('div', 'touch-pace');
+  const paceButtons = [0, 1, 2].map(() => make('button'));
+  paces.append(...paceButtons);
+  root.append(ring, paces, nearButton, mainButton, wheel);
   document.body.append(root);
 
   // ---- The stick ----
@@ -200,11 +228,69 @@ export function installTouchControls({ canvas, move, status, act, ride, toast })
     ring.classList.toggle('run', move.sprint);
   }
 
+  // ---- One hand: a pace that lasts, and the view to steer by ----
+  let chosen = null;
+  try {
+    chosen = localStorage.getItem(LAYOUT_KEY);
+  } catch {
+    // private browsing: two thumbs, until chosen otherwise
+  }
+  let sideways = window.innerWidth > window.innerHeight;
+  let layout = layoutFor(chosen, sideways);
+  let pace = 0;
+  let back = null; // the pointer that holds Back
+  const medium = () => (status().riding ? status().medium : null);
+  /** Stop; the glider cannot, and cruises. */
+  function rest() {
+    restStick();
+    pace = medium() === 'air' ? 1 : 0;
+    back = null;
+  }
+  function relayout() {
+    const next = layoutFor(chosen, sideways);
+    if (next === layout) return;
+    layout = next;
+    rest();
+  }
+  function switchLayout() {
+    chosen = layout === 'one' ? 'two' : 'one';
+    try {
+      localStorage.setItem(LAYOUT_KEY, chosen);
+    } catch {
+      // private browsing: for this visit only
+    }
+    relayout();
+    if (layout === 'two') toast('Two thumbs: the joystick is on the left');
+    else toast(`One hand: ${medium() === 'air' ? '' : `tap ${paceLabels(0, medium())[1]} to go, `}drag to steer`, 4000);
+  }
+  paceButtons.forEach((b, i) => {
+    const press = () => {
+      pace = i;
+    };
+    b.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      if (i === 0 && pace === 0 && medium() && medium() !== 'air') {
+        b.setPointerCapture(e.pointerId);
+        back = e.pointerId;
+      } else press();
+    });
+    for (const type of ['pointerup', 'pointercancel']) {
+      b.addEventListener(type, (e) => {
+        if (back === e.pointerId) back = null;
+      });
+    }
+    b.addEventListener('click', (e) => {
+      if (e.detail === 0) press();
+    });
+    b.addEventListener('contextmenu', (e) => e.preventDefault());
+  });
+
   // ---- What the buttons do ----
   let jumpFrames = 0; // a tap must be seen by the game's next frame, however short it was
   let climbing = false;
   const deeds = {
     ...act,
+    layout: switchLayout,
     jump: () => (jumpFrames = 2),
     climb: () => (climbing = !climbing),
   };
@@ -215,7 +301,7 @@ export function installTouchControls({ canvas, move, status, act, ride, toast })
   function openMenu() {
     items.clear();
     wheel.replaceChildren(
-      ...menuPlaces(menuItems(status())).map((p) => {
+      ...menuPlaces(menuItems({ ...status(), layout, sideways })).map((p) => {
         const b = make('button', null, null, p.label);
         b.style.left = `${p.x}px`;
         b.style.top = `${p.y}px`;
@@ -292,6 +378,7 @@ export function installTouchControls({ canvas, move, status, act, ride, toast })
   here.after(copy);
   here.addEventListener('click', () => setTimeout(closeSheets, 900)); // once "Copied" has been seen
   function openPlace() {
+    rest(); // no walking on behind it
     document.body.classList.add('touch-geo');
     shade.hidden = false;
   }
@@ -319,6 +406,7 @@ export function installTouchControls({ canvas, move, status, act, ride, toast })
   sheet.prepend(done);
   sheet.querySelector('.brand').after(row);
   function openMore() {
+    rest();
     document.body.classList.add('touch-more');
     shade.hidden = false;
     sheet.scrollTop = 0;
@@ -356,11 +444,13 @@ export function installTouchControls({ canvas, move, status, act, ride, toast })
   }
 
   let shown = '';
+  let aboard = null; // the ride at the last frame
+  let sat = false;
   return {
     /** The canvas's pointer events come here first; true: the stick has this finger. */
     down(e) {
       if (!wheel.hidden) closeMenu();
-      if (stick || e.pointerType === 'mouse' || status().view === 'diorama') return false;
+      if (layout === 'one' || stick || e.pointerType === 'mouse' || status().view === 'diorama') return false;
       if (!inStickArea(e.clientX, e.clientY, canvas.clientWidth, canvas.clientHeight)) return false;
       stick = { id: e.pointerId, x: e.clientX, y: e.clientY };
       ring.classList.add('held');
@@ -380,10 +470,22 @@ export function installTouchControls({ canvas, move, status, act, ride, toast })
       return true;
     },
     closeSheets,
+    get oneHand() {
+      return layout === 'one';
+    },
     /** Once a frame, before the game reads `move`. */
     update() {
       const s = status();
-      if (s.view === 'diorama' && stick) restStick();
+      // A phone's keyboard can leave a view wider than high: that is not the phone turned
+      if (!document.activeElement?.matches('input, textarea')) sideways = window.innerWidth > window.innerHeight;
+      relayout();
+      // Getting on or off, sitting down and the map all end a pace
+      if (s.riding !== aboard || (s.sitting && !sat) || (s.view === 'diorama' && (stick || pace))) rest();
+      aboard = s.riding;
+      sat = s.sitting;
+      move.byView = layout === 'one';
+      const on = s.riding ? s.medium : null;
+      if (layout === 'one') Object.assign(move, s.view === 'diorama' ? paceMove(0, null) : paceMove(pace, on, back !== null));
       if (s.medium !== 'air' || !s.riding) climbing = false;
       move.jump = climbing || jumpFrames > 0;
       if (jumpFrames > 0) jumpFrames--;
@@ -391,10 +493,16 @@ export function installTouchControls({ canvas, move, status, act, ride, toast })
       if (place.textContent !== where) place.textContent = where;
       place.hidden = !where;
       const { main, near } = now();
-      const next = `${s.view === 'diorama'}|${main.label}|${near?.label ?? ''}`;
+      const labels = paceLabels(pace, on);
+      const next = [s.view === 'diorama', layout, pace, labels, main.label, near?.label].join('|');
       if (next === shown) return;
       shown = next;
-      ring.hidden = s.view === 'diorama';
+      ring.hidden = s.view === 'diorama' || layout === 'one';
+      paces.hidden = s.view === 'diorama' || layout !== 'one';
+      paceButtons.forEach((b, i) => {
+        b.textContent = labels[i];
+        b.setAttribute('aria-pressed', i === pace && labels[i] !== 'Back');
+      });
       mainButton.textContent = main.label;
       mainButton.classList.toggle('hot', main.id === 'mount');
       nearButton.hidden = !near;

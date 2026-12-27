@@ -122,6 +122,8 @@ test('on a touch screen the help tells of fingers, and not of keys', () => {
   assert.ok(titles(c).includes('Close-ups'));
   assert.match(text(c), /Add to Home Screen/);
   assert.match(text(c), /Globe/);
+  assert.match(text(c), /One hand/);
+  assert.match(text(c), /Two thumbs/);
   assert.doesNotMatch(text(c), /W A S D|Scroll|Shift|"N \/|Esc/);
   assert.equal(c.credits.length, helpContent(mode('earth'), 'explorer').credits.length);
 });

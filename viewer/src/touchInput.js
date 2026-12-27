@@ -88,6 +88,15 @@ export function readMove(keys, touch, autoWalk) {
 }
 
 /**
+ * Does the ride come round to face where the view looks? Going ahead it does, unless steered by hand
+ * (`right`). The glider only when `always`: with One hand there is nothing else to steer it by.
+ */
+export function steersByView(forward, right, medium, always) {
+  if (right !== 0) return false;
+  return medium === 'air' ? Boolean(always) : forward > 0;
+}
+
+/**
  * How far the isometric view's centre moves for a drag of (dx, dy) pixels, so that the ground stays
  * under the finger (exactly so at the middle of the screen).
  * @param {{yaw: number, dist: number, fov: number, pitch: number, height: number}} view

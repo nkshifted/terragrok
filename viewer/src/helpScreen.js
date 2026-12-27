@@ -119,15 +119,25 @@ const TOUCH_SECTIONS = [
     ],
   },
   {
+    title: 'With One hand',
+    rows: [
+      ['Stop / Walk / Run', 'You keep going at that pace by yourself'],
+      ['Drag', 'Steer, on foot and on every ride'],
+      ['Back', 'On a stopped ride: hold it to back up'],
+      ['Slow / Cruise / Dive', 'The glider: float, fly level, or go down fast'],
+    ],
+  },
+  {
     title: 'The round menu',
     rows: [
       ['Hold a right-hand button', 'Opens it: slide to a choice and let go, or let go and tap one'],
       ['View', 'Behind the explorer, through their eyes, or the isometric map'],
       ['Horse, Car, Boat, Canoe, Glider', 'Summon one'],
       ['Globe', 'Back to the Earth, to pick somewhere else'],
-      ['Explorer / Style', 'The next explorer; the next way to draw the land'],
+      ['Explorer', 'The next explorer'],
+      ['One hand / Two thumbs', 'Change the controls: for one thumb, or for both. Sideways they are always for both'],
       ['Sit', 'Sit down; Stand gets you up'],
-      ['More', 'Minimap, full screen, names, landmarks, close-ups, the sun'],
+      ['More', 'Minimap, full screen, how the land is drawn, names, landmarks, close-ups, the sun'],
     ],
   },
   {
