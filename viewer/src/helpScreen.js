@@ -213,6 +213,22 @@ const LANDING_SECTIONS = [
   },
 ];
 
+/** The landing page under fingers. */
+const LANDING_TOUCH_SECTIONS = [
+  {
+    title: 'Picking a place',
+    rows: [
+      ['Globe / Flat map', 'Two ways to look at the Earth'],
+      ['One finger', 'Turn the globe, or move the flat map'],
+      ['Pinch', 'Nearer or farther'],
+      ['Tap land', 'Explore it: the explorer opens there. The polar seas work too'],
+      ['Places', 'Famous spots, and close-ups: places in far finer detail'],
+      ['← Back to exploring', 'Return to where you were'],
+    ],
+  },
+  ...LANDING_SECTIONS.filter((s) => s.needs),
+];
+
 /** Where Earth's ground, water, climate and ice come from, as each source asks to be credited
  *  (wording checked 2026-12-19 against the pages linked). Shown on both pages in every mode. */
 const CREDITS = [
@@ -324,12 +340,12 @@ const MODE_NAMES = {
 
 /**
  * What the help screen shows for `appMode` (from appMode.js) on `page`: 'explorer' or 'landing'.
- * `touch`: the explorer has its touch controls.
+ * `touch`: the page has its touch controls.
  * @returns {{title: string, subtitle: string, sections: {title: string, rows: string[][]}[],
  *   credits: {what: string, text: string, url: string}[], creditsSummary: string}}
  */
 export function helpContent(appMode, page, touch = false) {
-  const all = page === 'landing' ? LANDING_SECTIONS : touch ? TOUCH_SECTIONS : EXPLORER_SECTIONS;
+  const all = page === 'landing' ? (touch ? LANDING_TOUCH_SECTIONS : LANDING_SECTIONS) : touch ? TOUCH_SECTIONS : EXPLORER_SECTIONS;
   return {
     title: page === 'landing' ? 'TerraGrok · choosing where to go' : 'TerraGrok · exploring',
     subtitle: `This copy of TerraGrok shows ${MODE_NAMES[appMode.mode] ?? MODE_NAMES.earth}.`,

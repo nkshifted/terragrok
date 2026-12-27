@@ -8,6 +8,8 @@ import {
 } from './tectonics.js';
 import { coarseSizeForResolution, encodeChartTilePayload, extractChartTile } from './stage1Conditioning.js';
 import { setupEarthView } from './earthPicker.js';
+import { wantsTouch } from './touchControls.js';
+import './touchMap.css';
 import { worldsUrl } from './worldsUrl.js';
 import { loadAppMode, revealAllowed } from './appMode.js';
 import { landingView } from './landingMode.js';
@@ -2251,6 +2253,8 @@ async function boot() {
   const appMode = await loadAppMode();
   const view = landingView(appMode, window.location.search);
   const planets = appMode.has('planets');
+  const touch = wantsTouch(window.location.search, window.matchMedia('(pointer: coarse)').matches);
+  document.body.classList.toggle('touch', touch);
   if (!planets) {
     // Earth only: the panel is Earth's menu
     document.title = 'TerraGrok Earth';
@@ -2260,11 +2264,11 @@ async function boot() {
   // Before anything is revealed, so the view not chosen never shows
   document.body.classList.toggle('earth-view', view === 'earth');
   revealAllowed(document, appMode);
-  installHelpScreen(appMode, 'landing');
+  installHelpScreen(appMode, 'landing', touch);
   installSuggestionBox({ getPlace: () => 'landing page' });
   // Set up and shown first, so Earth's manifest and globe don't wait for planet generation
   const earthView = setupEarthView({
-    onBack: planets ? startAnimating : null, developerHints: planets, serverCloseups: appMode.has('closeups'),
+    onBack: planets ? startAnimating : null, developerHints: planets, serverCloseups: appMode.has('closeups'), touch,
   });
   if (view === 'earth') earthView.show();
   if (planets) {

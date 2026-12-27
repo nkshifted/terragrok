@@ -125,3 +125,11 @@ test('on a touch screen the help tells of fingers, and not of keys', () => {
   assert.doesNotMatch(text(c), /W A S D|Scroll|Shift|"N \/|Esc/);
   assert.equal(c.credits.length, helpContent(mode('earth'), 'explorer').credits.length);
 });
+
+test('the globe page help tells of fingers on a touch screen, and not of the mouse or keys', () => {
+  const c = helpContent(mode('earth'), 'landing', true);
+  assert.match(text(c), /Pinch/);
+  assert.match(text(c), /Tap/);
+  assert.doesNotMatch(text(c), /[Cc]lick|[Ss]croll|Esc|Hide or show/);
+  assert.match(text(helpContent(mode('earth'), 'landing')), /scroll/);
+});

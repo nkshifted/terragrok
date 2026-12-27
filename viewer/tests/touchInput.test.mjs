@@ -129,3 +129,13 @@ test('dragging over the isometric ground keeps the place under the finger', () =
   const turned = dragOverGround(10, 0, { ...view, yaw: Math.PI / 2 });
   assert.ok(Math.abs(turned.x) < 1e-9 && Math.abs(turned.z - 10 * unit) < 1e-9);
 });
+
+test('a pinch says where the middle of the two fingers is, and how far it moved', () => {
+  const seen = [];
+  const f = createFingers({ onDrag() {}, onTap() {}, onPinch: (scale, turn, middle) => seen.push(middle) });
+  const ev = (pointerId, clientX, clientY) => ({ pointerId, clientX, clientY, timeStamp: 0, pointerType: 'touch' });
+  f.down(ev(1, 100, 100));
+  f.down(ev(2, 200, 100));
+  f.move(ev(2, 220, 140));
+  assert.deepEqual(seen, [{ x: 160, y: 120, dx: 10, dy: 20 }]);
+});

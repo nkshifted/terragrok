@@ -7,10 +7,11 @@ const TAP_MS = 350;
  * Turns pointer events on the view into drags, pinches and taps. The mouse only drags, from its first
  * pixel; a finger drags once it has left its place. With two down, neither drags nor taps.
  * @param {{onDrag: (dx: number, dy: number, touch: boolean) => void,
- *          onPinch: (scale: number, turn: number) => void,
+ *          onPinch: (scale: number, turn: number, middle: {x: number, y: number, dx: number, dy: number}) => void,
  *          onTap: (x: number, y: number) => void}} on
  *        `scale` is how many times further apart the fingers are than at the last call, `turn` how far
- *        they turned since (radians, clockwise on the screen); pixels are the page's
+ *        they turned since (radians, clockwise on the screen), `middle` the point halfway between them
+ *        and how far it moved since; pixels are the page's
  */
 export function createFingers({ onDrag, onPinch, onTap }) {
   const down = new Map(); // pointer id -> finger, in the order they came down
@@ -48,7 +49,12 @@ export function createFingers({ onDrag, onPinch, onTap }) {
       const now = Math.hypot(finger.x - other.x, finger.y - other.y);
       if (before < 1 || now < 1) return;
       const turn = Math.atan2(finger.y - other.y, finger.x - other.x) - Math.atan2(y - other.y, x - other.x);
-      onPinch(now / before, Math.atan2(Math.sin(turn), Math.cos(turn)));
+      onPinch(now / before, Math.atan2(Math.sin(turn), Math.cos(turn)), {
+        x: (finger.x + other.x) / 2,
+        y: (finger.y + other.y) / 2,
+        dx: (finger.x - x) / 2,
+        dy: (finger.y - y) / 2,
+      });
     },
     up(e) {
       const finger = lift(e);
