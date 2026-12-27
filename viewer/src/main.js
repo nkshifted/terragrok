@@ -46,6 +46,10 @@ import {
 } from './earthGrid.js';
 import { CHARACTER_PRESETS, createCharacter } from './character.js';
 import { createVehicles } from './vehicles.js';
+import { Line2 } from 'three/examples/jsm/lines/Line2.js';
+import { LineGeometry } from 'three/examples/jsm/lines/LineGeometry.js';
+import { LineMaterial } from 'three/examples/jsm/lines/LineMaterial.js';
+import { aimAfterPress, boxViewDist } from './closeupAim.js';
 import { ISO_DIST, globeUrl, isoFrom } from './globeTrip.js';
 import { aroundPoints, installTouchControls, wantsTouch } from './touchControls.js';
 import { createFingers, dragOverGround, readMove, steersByView } from './touchInput.js';
@@ -642,13 +646,38 @@ function closeupSpanUnits(km) {
   return (km * 1000) / metresPerUnit;
 }
 
+/** The outline again, as wide on screen from any distance: yellow on black shows on any ground. */
+function addOutline(group) {
+  const line = group.children.find((o) => o.isLine);
+  const path = Array.from(line.geometry.attributes.position.array);
+  [['#14100a', 8], ['#ffd23c', 4]].forEach(([color, linewidth], i) => {
+    const geometry = new LineGeometry();
+    geometry.setPositions(path);
+    const outline = new Line2(geometry, new LineMaterial({ color, linewidth, transparent: true, depthTest: false }));
+    outline.renderOrder = 20 + i;
+    group.add(outline);
+  });
+}
+
 function rebuildCloseupBox() {
   disposeGroup(closeupBoxGroup);
   closeupBoxGroup = null;
-  if (!world?.meta?.earth || !closeupUi.aiming || state.camMode !== 'diorama') return;
+  const shown = Boolean(world?.meta?.earth && closeupUi.aiming && state.camMode === 'diorama');
+  const button = document.getElementById('btn-closeup-aim');
+  button?.classList.toggle('active', shown);
+  if (button) button.textContent = shown ? 'Hide box' : 'Show box';
+  if (!shown) return;
   const liftY = Math.max(world.meta.worldSpan * 0.0022, 1.5);
-  closeupBoxGroup = buildTerrainBoxMesh(player.pos.x, player.pos.z, closeupSpanUnits(closeupUi.km), '#ffb84a', 0.1, liftY);
+  closeupBoxGroup = buildTerrainBoxMesh(player.pos.x, player.pos.z, closeupSpanUnits(closeupUi.km), '#ffb84a', 0.16, liftY);
+  addOutline(closeupBoxGroup);
   scene.add(closeupBoxGroup);
+}
+
+/** Move the map so that the whole box is in view. */
+function frameCloseupBox() {
+  camRig.dioramaCenter.set(player.pos.x, getDioramaPlaneY(), player.pos.z);
+  const dist = boxViewDist(closeupSpanUnits(closeupUi.km), { fov: camera.fov, aspect: camera.aspect, pitch: ISO_PITCH });
+  camRig.dioramaDist = THREE.MathUtils.clamp(dist, ISO_DIST.min, ISO_DIST.max);
 }
 
 function syncCloseupSection() {
@@ -656,7 +685,6 @@ function syncCloseupSection() {
   if (!section) return;
   section.hidden = !world?.meta?.earth;
   if (section.hidden) closeupUi.aiming = false;
-  document.getElementById('btn-closeup-aim')?.classList.toggle('active', closeupUi.aiming);
   rebuildCloseupBox();
 }
 
@@ -689,12 +717,12 @@ function renderLocalCloseupList() {
       });
       const tag = document.createElement('span');
       tag.className = 'local-tag';
-      tag.textContent = 'on this computer';
+      tag.textContent = `on this ${forTouch ? 'device' : 'computer'}`;
       const del = document.createElement('button');
       del.className = 'mini local-delete';
       del.textContent = 'Delete';
       del.addEventListener('click', async () => {
-        if (!confirm(`Delete the close-up “${c.name}” from this computer?`)) return;
+        if (!confirm(`Delete the close-up “${c.name}” from this ${forTouch ? 'device' : 'computer'}?`)) return;
         await deleteLocal(c.id);
         document.querySelector(`#world-select option[value="${c.id}"]`)?.remove();
         await refreshCloseups();
@@ -3307,13 +3335,18 @@ for (const type of ['keydown', 'keyup']) {
 }
 
 document.getElementById('btn-closeup-aim')?.addEventListener('click', () => {
-  closeupUi.aiming = !closeupUi.aiming;
-  if (closeupUi.aiming && state.camMode !== 'diorama') setCameraMode('diorama');
+  closeupUi.aiming = aimAfterPress({ aiming: closeupUi.aiming, onMap: state.camMode === 'diorama' });
+  if (closeupUi.aiming) {
+    if (state.camMode !== 'diorama') setCameraMode('diorama');
+    frameCloseupBox();
+    showToast(`The box is ${closeupUi.km} km across, around the pin`);
+  }
   syncCloseupSection();
 });
 document.getElementById('closeup-km')?.addEventListener('change', (e) => {
   closeupUi.km = Number(e.target.value) || 45;
   rebuildCloseupBox();
+  if (closeupBoxGroup) frameCloseupBox();
 });
 document.getElementById('btn-closeup-create')?.addEventListener('click', createCloseupAtPin);
 // Typing a name must not walk the explorer or switch views
