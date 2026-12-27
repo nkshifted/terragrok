@@ -4,6 +4,8 @@ body.touch {
   -webkit-touch-callout: none;
   --right: max(18px, env(safe-area-inset-right));
   --left: max(10px, env(safe-area-inset-left));
+  --top: max(10px, env(safe-area-inset-top));
+  --bottom: max(20px, env(safe-area-inset-bottom));
 }
 body.touch #controls-help,
 body.touch [data-in-round-menu],
@@ -38,7 +40,7 @@ body.touch #telemetry .k {
 #touch-ring {
   position: absolute;
   left: calc(var(--left) + 78px);
-  bottom: 24px;
+  bottom: calc(var(--bottom) + 4px);
   width: 116px;
   height: 116px;
   margin-left: -58px;
@@ -68,7 +70,7 @@ body.touch #telemetry .k {
 #touch-main {
   position: absolute;
   right: var(--right);
-  bottom: 20px;
+  bottom: var(--bottom);
   width: 78px;
   height: 78px;
   border-radius: 50%;
@@ -76,7 +78,7 @@ body.touch #telemetry .k {
 #touch-near {
   position: absolute;
   right: calc(var(--right) + 90px);
-  bottom: 20px;
+  bottom: var(--bottom);
   min-width: 70px;
   height: 64px;
   padding: 0 12px !important;
@@ -101,7 +103,7 @@ body.touch #telemetry .k {
 #touch-wheel {
   position: absolute;
   right: calc(var(--right) + 39px);
-  bottom: 59px;
+  bottom: calc(var(--bottom) + 39px);
   width: 0;
   height: 0;
 }
@@ -121,7 +123,7 @@ body.touch #telemetry .k {
 
 /* One line: what you are doing, and how high up */
 body.touch #telemetry {
-  top: 10px;
+  top: var(--top);
   bottom: auto;
   left: var(--left);
   padding: 6px 10px;
@@ -132,13 +134,13 @@ body.touch .stat-toggle {
   padding: 6px;
 }
 body.touch #compass:not(.map-on) {
-  top: 8px;
+  top: calc(var(--top) - 2px);
   right: calc(var(--right) - 10px);
   transform: scale(0.72);
   transform-origin: top right;
 }
 body.touch #compass.map-on {
-  top: 8px;
+  top: calc(var(--top) - 2px);
   right: calc(var(--right) - 10px);
 }
 body.touch #minimap-zoom button {
@@ -147,13 +149,13 @@ body.touch #minimap-zoom button {
   line-height: 32px;
 }
 body.touch #closeup-link {
-  top: 54px;
+  top: calc(var(--top) + 84px);
   left: var(--left);
   transform: none;
   padding: 9px 12px;
 }
 body.touch #toast {
-  top: 104px;
+  top: calc(var(--top) + 132px);
   bottom: auto;
   width: max-content;
   max-width: calc(100vw - 32px);
@@ -161,6 +163,7 @@ body.touch #toast {
 }
 body.touch #scale-bar {
   left: calc(var(--left) + 60px);
+  bottom: var(--bottom);
 }
 
 /* "More": the side panel as a sheet from the bottom */
@@ -178,7 +181,7 @@ body.touch.touch-more #hud-left {
   width: min(520px, 100vw);
   max-height: 84%;
   transform: translateX(-50%);
-  padding: 14px 16px 24px;
+  padding: 14px 16px max(24px, env(safe-area-inset-bottom));
   border-radius: 18px 18px 0 0;
   background: rgba(15, 22, 33, 0.95);
   overscroll-behavior: contain;
@@ -224,23 +227,71 @@ body.touch #hud-left .btn-row > button {
   flex: 1;
 }
 #touch-more-row {
-  display: flex;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
   gap: 6px;
 }
 #touch-more-row > button {
-  flex: 1 1 0;
   min-width: 0;
   margin: 0;
   justify-content: center;
   text-align: center;
 }
-body.touch #hud-left #geo {
-  position: static;
-  width: auto;
-  padding: 0;
-  border: 0;
-  background: none;
-  box-shadow: none;
-  backdrop-filter: none;
-  -webkit-backdrop-filter: none;
+
+/* Where you are, under the readout; a tap opens the box to copy it or go elsewhere */
+#touch-controls #touch-place {
+  position: absolute;
+  top: calc(var(--top) + 40px);
+  left: var(--left);
+  height: 38px;
+  padding: 0 12px;
+  border-radius: 12px;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+body.touch:not(.touch-geo) #geo {
+  display: none;
+}
+body.touch.touch-geo #geo {
+  z-index: 40;
+  top: var(--top);
+  left: 50%;
+  right: auto;
+  width: min(340px, calc(100vw - 24px));
+  padding: 12px;
+  transform: translateX(-50%);
+  background: rgba(15, 22, 33, 0.95);
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 8px;
+}
+body.touch #geo-form,
+body.touch #geo-status {
+  grid-column: 1 / -1;
+  margin: 0;
+}
+body.touch #geo-status {
+  font-size: 13px;
+}
+body.touch #geo-here {
+  font-size: 15px;
+}
+body.touch #geo button {
+  min-height: 44px;
+  min-width: 64px;
+  font-size: 14px;
+}
+/* 16 px, or Safari zooms the page in when it is tapped */
+body.touch #geo-input {
+  min-height: 44px;
+  font-size: 16px;
+}
+#touch-shade {
+  touch-action: none;
+}
+@media (orientation: landscape) {
+  body.touch #toast {
+    top: calc(var(--top) + 4px);
+    max-width: calc(100vw - 440px);
+  }
 }

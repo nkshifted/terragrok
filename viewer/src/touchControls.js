@@ -45,6 +45,21 @@ export function stickMove(dx, dy, medium) {
   return { forward: forward || 0, right: right || 0, sprint: far > RUN_PX };
 }
 
+/** Is (x, y) within `pad` pixels of the smallest upright box around `points`, [x, y] each? */
+export function aroundPoints(points, x, y, pad) {
+  const xs = points.map((p) => p[0]);
+  const ys = points.map((p) => p[1]);
+  return x >= Math.min(...xs) - pad && x <= Math.max(...xs) + pad && y >= Math.min(...ys) - pad && y <= Math.max(...ys) + pad;
+}
+
+/**
+ * How to be rid of the address bar: 'none' to do as an app has none, 'ask' the browser for the full
+ * screen, or, on an iPhone, whose browser gives a page none, open the site from the 'home-screen'.
+ */
+export function fullScreenWay({ asApp, canAsk }) {
+  return asApp ? 'none' : canAsk ? 'ask' : 'home-screen';
+}
+
 /**
  * The buttons for the moment: `main`, always there, and `near`, for getting on and off.
  * @param {{view: string, riding: string | null, medium: string | null, jumps: boolean,
@@ -72,6 +87,7 @@ export function menuItems({ view, riding }) {
     { id: 'glider', label: 'Glider', ring: 1 },
     { id: 'explorer', label: 'Explorer', ring: 2 },
     { id: 'style', label: 'Style', ring: 2 },
+    { id: 'globe', label: 'Globe', ring: 2 },
   ];
   return items.filter((i) => i.id !== 'sit' || (view !== 'diorama' && !riding));
 }
@@ -144,8 +160,8 @@ const laterBy = (ms) => (fn) => {
  * @param {{canvas: HTMLCanvasElement, move: {forward: number, right: number, sprint: boolean, jump: boolean},
  *          status: () => Parameters<typeof buttonsFor>[0], act: Record<string, () => void>,
  *          ride: (kind: string) => void, toast: (text: string) => void}} host
- *        `move` is filled in for the game to read; `act` has explore, mount, sit, view, explorer, style
- *        and minimap
+ *        `move` is filled in for the game to read; `act` has explore, mount, sit, view, explorer, style,
+ *        globe and minimap
  */
 export function installTouchControls({ canvas, move, status, act, ride, toast }) {
   const make = (tag, id, cls, text) => {
@@ -266,34 +282,71 @@ export function installTouchControls({ canvas, move, status, act, ride, toast })
     button.addEventListener('contextmenu', (e) => e.preventDefault());
   }
 
+  // ---- Where you are: under the readout, and a tap opens the box to copy it or go elsewhere ----
+  const geo = document.getElementById('geo');
+  const here = document.getElementById('geo-here');
+  const place = make('button', 'touch-place', null);
+  root.append(place);
+  const copy = make('button', 'touch-copy', 'mini', 'Copy');
+  copy.addEventListener('click', () => here.click());
+  here.after(copy);
+  here.addEventListener('click', () => setTimeout(closeSheets, 900)); // once "Copied" has been seen
+  function openPlace() {
+    document.body.classList.add('touch-geo');
+    shade.hidden = false;
+  }
+  place.addEventListener('pointerdown', (e) => {
+    e.preventDefault();
+    openPlace();
+  });
+  place.addEventListener('click', (e) => {
+    if (e.detail === 0) openPlace();
+  });
+
   // ---- "More": the side panel as a sheet, with what the round menu lacks ----
   const sheet = document.getElementById('hud-left');
   const shade = make('div', 'touch-shade');
   shade.hidden = true;
   document.body.append(shade);
   const row = make('div', 'touch-more-row');
+  const full = make('button', null, 'mini', 'Full screen');
+  full.addEventListener('click', goFullScreen);
   const minimap = make('button', null, 'mini', 'Minimap');
   minimap.addEventListener('click', () => act.minimap());
-  row.append(minimap, ...document.querySelectorAll('#controls-help .help-open-btn'));
+  row.append(minimap, full, ...document.querySelectorAll('#controls-help .help-open-btn'));
   const done = make('button', 'touch-more-close', null, '×');
   done.setAttribute('aria-label', 'Close');
   sheet.prepend(done);
-  sheet.querySelector('.brand').after(document.getElementById('geo'), row);
+  sheet.querySelector('.brand').after(row);
   function openMore() {
     document.body.classList.add('touch-more');
     shade.hidden = false;
     sheet.scrollTop = 0;
   }
-  function closeMore() {
-    document.body.classList.remove('touch-more');
+  function closeSheets() {
+    document.body.classList.remove('touch-more', 'touch-geo');
     shade.hidden = true;
   }
-  shade.addEventListener('pointerdown', closeMore);
-  // It goes away on a choice; making a close-up reports there, and Go says there what it cannot read
-  const STAYS = '#btn-closeup-create, #btn-closeup-cancel, #geo-go, #geo-here';
+  shade.addEventListener('pointerdown', closeSheets);
+  // It goes away on a choice, but for making a close-up, which reports there
+  const STAYS = '#btn-closeup-create, #btn-closeup-cancel';
   sheet.addEventListener('click', (e) => {
-    if (e.target.closest('button, a') && !e.target.closest(STAYS)) closeMore();
+    if (e.target.closest('button, a') && !e.target.closest(STAYS)) closeSheets();
   });
+
+  function goFullScreen() {
+    const page = document.documentElement;
+    const ask = page.requestFullscreen ?? page.webkitRequestFullscreen;
+    if (document.fullscreenElement) {
+      document.exitFullscreen();
+      return;
+    }
+    const asApp = navigator.standalone === true || ['standalone', 'fullscreen'].some((m) => window.matchMedia(`(display-mode: ${m})`).matches);
+    const way = fullScreenWay({ asApp, canAsk: Boolean(ask) });
+    if (way === 'ask') Promise.resolve(ask.call(page)).catch(() => toast('This browser would not go full screen'));
+    else if (way === 'home-screen') toast('Safari: Share, then Add to Home Screen. Opened from its icon, there is no address bar', 7000);
+    else toast('Already without an address bar');
+  }
 
   let found = false;
   try {
@@ -326,7 +379,7 @@ export function installTouchControls({ canvas, move, status, act, ride, toast })
       restStick();
       return true;
     },
-    closeMore,
+    closeSheets,
     /** Once a frame, before the game reads `move`. */
     update() {
       const s = status();
@@ -334,6 +387,9 @@ export function installTouchControls({ canvas, move, status, act, ride, toast })
       if (s.medium !== 'air' || !s.riding) climbing = false;
       move.jump = climbing || jumpFrames > 0;
       if (jumpFrames > 0) jumpFrames--;
+      const where = geo.hidden ? '' : here.textContent;
+      if (place.textContent !== where) place.textContent = where;
+      place.hidden = !where;
       const { main, near } = now();
       const next = `${s.view === 'diorama'}|${main.label}|${near?.label ?? ''}`;
       if (next === shown) return;

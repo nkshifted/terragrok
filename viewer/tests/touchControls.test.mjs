@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { STICK_PX, buttonsFor, createThumb, inStickArea, menuItems, menuPlaces, stickMove, wantsTouch } from '../src/touchControls.js';
+import { STICK_PX, aroundPoints, buttonsFor, fullScreenWay, createThumb, inStickArea, menuItems, menuPlaces, stickMove, wantsTouch } from '../src/touchControls.js';
 
 const near = (a, b, msg) => assert.ok(Math.abs(a - b) < 1e-6, `${msg ?? ''} ${a} is not ${b}`);
 
@@ -69,7 +69,7 @@ test('the buttons fit the moment', () => {
 test('the round menu has every ride, and leaves out sitting where one cannot', () => {
   const ids = (s) => menuItems(s).map((i) => i.id);
   const all = ids({ view: 'third', riding: null });
-  for (const id of ['view', 'more', 'sit', 'horse', 'jeep', 'boat', 'canoe', 'glider', 'explorer', 'style']) assert.ok(all.includes(id), id);
+  for (const id of ['globe', 'view', 'more', 'sit', 'horse', 'jeep', 'boat', 'canoe', 'glider', 'explorer', 'style']) assert.ok(all.includes(id), id);
   assert.ok(!ids({ view: 'diorama', riding: null }).includes('sit'));
   assert.ok(!ids({ view: 'third', riding: 'horse' }).includes('sit'));
 });
@@ -129,4 +129,18 @@ test('a touch the browser takes away presses and opens nothing', () => {
   hold();
   thumb.up(10, 10);
   assert.deepEqual(log, []);
+});
+
+test('a tap counts for a ride when it lands on it or close by', () => {
+  const box = [[100, 200], [180, 200], [100, 300], [180, 300]];
+  assert.equal(aroundPoints(box, 140, 250, 20), true);
+  assert.equal(aroundPoints(box, 85, 250, 20), true);
+  assert.equal(aroundPoints(box, 60, 250, 20), false);
+  assert.equal(aroundPoints(box, 140, 340, 20), false);
+});
+
+test('full screen: the browser does it where it can, an iPhone from its home screen, and an app has it', () => {
+  assert.equal(fullScreenWay({ asApp: true, canAsk: true }), 'none');
+  assert.equal(fullScreenWay({ asApp: false, canAsk: true }), 'ask');
+  assert.equal(fullScreenWay({ asApp: false, canAsk: false }), 'home-screen');
 });

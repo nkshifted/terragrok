@@ -47,7 +47,7 @@ import {
 import { CHARACTER_PRESETS, createCharacter } from './character.js';
 import { createVehicles } from './vehicles.js';
 import { ISO_DIST, globeUrl, isoFrom } from './globeTrip.js';
-import { installTouchControls, wantsTouch } from './touchControls.js';
+import { aroundPoints, installTouchControls, wantsTouch } from './touchControls.js';
 import { createFingers, dragOverGround, readMove } from './touchInput.js';
 import { headingOf, loadHeading, saveHeading, yawFor } from './heading.js';
 import { SURF_CELLS, surfRaster } from './surf.js';
@@ -1108,6 +1108,20 @@ function zoomBy(factor) {
   }
 }
 
+/** Did a tap at (x, y) on the page land on what is being ridden, if that has more than one look? */
+function tappedRide(x, y) {
+  if (!vehicles.riding || vehicles.looks < 2 || !vehicles.group) return false;
+  const { min, max } = new THREE.Box3().setFromObject(vehicles.group);
+  const rect = canvas.getBoundingClientRect();
+  const corners = [];
+  for (let i = 0; i < 8; i++) {
+    const p = new THREE.Vector3(i & 1 ? max.x : min.x, i & 2 ? max.y : min.y, i & 4 ? max.z : min.z).project(camera);
+    if (p.z > 1) return false; // behind the camera
+    corners.push([rect.left + ((p.x + 1) / 2) * rect.width, rect.top + ((1 - p.y) / 2) * rect.height]);
+  }
+  return aroundPoints(corners, x, y, 16);
+}
+
 const fingers = createFingers({
   onDrag(dx, dy, touch) {
     if (state.camMode !== 'diorama') {
@@ -1127,7 +1141,11 @@ const fingers = createFingers({
     zoomBy(1 / scale);
     if (state.camMode === 'diorama') camRig.dioramaYaw += turn;
   },
-  onTap() {
+  onTap(x, y) {
+    if (state.camMode === 'third' && tappedRide(x, y)) {
+      summonVehicle(vehicles.kind); // aboard one already: its next look
+      return;
+    }
     if (state.camMode !== 'diorama') return;
     if (vehicles.riding) {
       showToast('Get off first to move the pin'); // moving it would leave the vehicle behind
@@ -3283,7 +3301,7 @@ document.getElementById('geo-form')?.addEventListener('submit', (e) => {
   }
   input.blur();
   goToLatLon(place.lat, place.lon).then(() => {
-    if (!document.getElementById('geo-status').textContent) touchControls?.closeMore();
+    if (!document.getElementById('geo-status').textContent) touchControls?.closeSheets();
   });
 });
 for (const type of ['keydown', 'keyup']) {
@@ -3752,13 +3770,13 @@ function updateOnFoot(dt, forwardInput, rightInput, sprint, jump) {
 }
 
 let toastTimer = 0;
-function showToast(text) {
+function showToast(text, ms = 2600) {
   const el = document.getElementById('toast');
   if (!el) return;
   el.textContent = text;
   el.classList.add('show');
   window.clearTimeout(toastTimer);
-  toastTimer = window.setTimeout(() => el.classList.remove('show'), 2600);
+  toastTimer = window.setTimeout(() => el.classList.remove('show'), ms);
 }
 
 /** @param {number} [heading] direction to face (atan2(dx, dz)); the player's by default */
@@ -3773,7 +3791,7 @@ function summonVehicle(kind, heading) {
     return;
   }
   if (res.swapped) {
-    showToast(`${res.label} (${forTouch ? 'choose it' : VEHICLES[kind].key.toUpperCase()} again for the next look)`);
+    showToast(forTouch ? res.label : `${res.label} (${VEHICLES[kind].key.toUpperCase()} again for the next look)`);
     return;
   }
   player.velY = 0;
@@ -3781,7 +3799,7 @@ function summonVehicle(kind, heading) {
   camRig.yaw = vehicles.state.heading + Math.PI; // start out looking over the vehicle's tail
   const cfg = VEHICLES[kind];
   if (forTouch) {
-    showToast(`${res.label}: ${cfg.climb ? 'the stick steers, Climb catches the wind' : 'push the stick to go, drag to steer'}`);
+    showToast(`${res.label}: ${cfg.climb ? 'the stick steers, Climb catches the wind' : 'push the stick to go, drag to steer'}${res.skins > 1 ? '. Tap it to change it' : ''}`);
     return;
   }
   const extra =
@@ -4503,6 +4521,7 @@ function startTouchControls() {
       mount: toggleMount,
       sit: toggleSit,
       minimap: toggleMinimap,
+      globe: () => document.getElementById('link-planet').click(),
       view() {
         const [mode, name] = VIEWS[(VIEWS.findIndex(([m]) => m === state.camMode) + 1) % VIEWS.length];
         setCameraMode(mode);

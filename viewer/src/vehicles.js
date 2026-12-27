@@ -650,6 +650,14 @@ export function createVehicles({ scene, terrain, swell, bergs, loadModel = (url)
     get state() {
       return state;
     },
+    /** What is drawn of it, or null. */
+    get group() {
+      return model?.group ?? null;
+    },
+    /** How many looks it has. */
+    get looks() {
+      return MODELS[state?.kind]?.length ?? 0;
+    },
     /** True while the rider is inside a closed vehicle and should not be drawn. */
     get hideRider() {
       return riding && Boolean(model?.hideRider);

@@ -123,10 +123,11 @@ const TOUCH_SECTIONS = [
     rows: [
       ['Hold a right-hand button', 'Opens it: slide to a choice and let go, or let go and tap one'],
       ['View', 'Behind the explorer, through their eyes, or the isometric map'],
-      ['Horse, Car, Boat, Canoe, Glider', 'Summon one; choose it again for its next look'],
+      ['Horse, Car, Boat, Canoe, Glider', 'Summon one'],
+      ['Globe', 'Back to the Earth, to pick somewhere else'],
       ['Explorer / Style', 'The next explorer; the next way to draw the land'],
       ['Sit', 'Sit down; Stand gets you up'],
-      ['More', 'Back to Earth, go to a place, names, minimap, close-ups, the sun'],
+      ['More', 'Minimap, full screen, names, landmarks, close-ups, the sun'],
     ],
   },
   {
@@ -134,6 +135,7 @@ const TOUCH_SECTIONS = [
     rows: [
       ['Push ahead', 'Go, turning to where you look'],
       ['Push sideways / back', 'Steer / slow down and back up'],
+      ['Tap your boat, canoe or car', 'Its next look: sailboat, tall ship… inner tube… jeep, truck, van'],
       ['Climb', 'The glider catches the wind; Glide stops climbing'],
       ['Push hard ahead', 'The glider dives'],
     ],
@@ -152,7 +154,7 @@ const TOUCH_SECTIONS = [
     rows: [
       ['', 'The ground is the real Earth, mountains drawn about three times their true height.'],
       ['Walk on', 'The land beyond loads as you near it: no edge to the world'],
-      ['Go to box', 'In More: latitude and longitude, like 45.98, 7.66 or 33.9S 18.4E'],
+      ['Coordinates', 'Top left, where you stand: tap them to copy, or to go to others, like 45.98, 7.66 or 33.9S 18.4E'],
     ],
   },
   {
@@ -161,6 +163,13 @@ const TOUCH_SECTIONS = [
       ['', 'Some places are baked again at far finer detail.'],
       ['Enter close-up', 'Shown at the top while you stand in one'],
       ['Create Close-up', 'In More: name it, pick a size, then Create. Your browser makes it and keeps it on this device'],
+    ],
+  },
+  {
+    title: 'Without the address bar',
+    rows: [
+      ['iPhone', 'In Safari: Share, then Add to Home Screen. Opened from its icon, the whole screen is the world. Close-ups made in Safari stay in Safari'],
+      ['Other phones, tablets', 'More, then Full screen'],
     ],
   },
 ];
