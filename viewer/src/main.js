@@ -46,6 +46,7 @@ import {
 import { CHARACTER_PRESETS, createCharacter } from './character.js';
 import { createVehicles } from './vehicles.js';
 import { ISO_DIST, globeUrl, isoFrom } from './globeTrip.js';
+import { createFingers, dragOverGround, readMove } from './touchInput.js';
 import { headingOf, loadHeading, saveHeading, yawFor } from './heading.js';
 import { SURF_CELLS, surfRaster } from './surf.js';
 import { LAKE_SWIM_DEPTH, NOT_SEA_MASK, VEHICLES, WALK_SPEED, decayCarry, footFloor, seaDepthMetres, seaSwell, underSea } from './vehiclePhysics.js';
@@ -493,8 +494,9 @@ const sight = { lift: 0, cut: 0 };
 
 // ---------- Input Handling ----------
 const keys = new Set();
-let isDragging = false;
-let lastMouse = { x: 0, y: 0 };
+// What the touch controls ask for: amounts in -1..1. Nothing sets it yet (terragrok-tk6.2)
+const touchMove = { forward: 0, right: 0, sprint: false, jump: false };
+const ISO_PITCH = 40; // degrees the isometric camera looks down
 const pointerNdc = { x: 0, y: 0, inside: false };
 const pickRaycaster = new THREE.Raycaster();
 let dioramaCursorHit = null;
@@ -1097,16 +1099,56 @@ window.addEventListener('keydown', (e) => {
 });
 window.addEventListener('keyup', (e) => keys.delete(e.key.toLowerCase()));
 
+/** Bring the camera nearer (factor under 1) or take it further away. */
+function zoomBy(factor) {
+  if (state.camMode === 'diorama') {
+    camRig.dioramaDist = THREE.MathUtils.clamp(camRig.dioramaDist * factor, ISO_DIST.min, ISO_DIST.max);
+  } else if (state.camMode === 'third') {
+    camRig.dist = THREE.MathUtils.clamp(camRig.dist * factor, 8, 120);
+  }
+}
+
+const fingers = createFingers({
+  onDrag(dx, dy, touch) {
+    if (state.camMode !== 'diorama') {
+      camRig.yaw -= dx * 0.0055;
+      camRig.pitch = THREE.MathUtils.clamp(camRig.pitch + dy * 0.0045, -0.55, 1.25);
+    } else if (touch) {
+      // Without keys to move over the map, one finger moves it; two turn it
+      const view = { yaw: camRig.dioramaYaw, dist: camRig.dioramaDist, fov: camera.fov, pitch: ISO_PITCH, height: canvas.clientHeight };
+      const by = dragOverGround(dx, dy, view);
+      camRig.dioramaCenter.x += by.x; // updateMovement keeps it on the map
+      camRig.dioramaCenter.z += by.z;
+    } else {
+      camRig.dioramaYaw -= dx * 0.006;
+    }
+  },
+  onPinch(scale, turn) {
+    zoomBy(1 / scale);
+    if (state.camMode === 'diorama') camRig.dioramaYaw += turn;
+  },
+  onTap() {
+    if (state.camMode !== 'diorama') return;
+    if (vehicles.riding) {
+      showToast('Get off first to move the pin'); // moving it would leave the vehicle behind
+      return;
+    }
+    const hit = pickTerrainAtNdc(pointerNdc.x, pointerNdc.y);
+    if (hit) relocateExplorerTo(hit.x, hit.z);
+  },
+});
+
 canvas.addEventListener('pointerdown', (e) => {
   updatePointerNdc(e);
-  isDragging = true;
-  lastMouse = { x: e.clientX, y: e.clientY };
+  fingers.down(e);
   canvas.setPointerCapture(e.pointerId);
 });
 canvas.addEventListener('pointerup', (e) => {
-  isDragging = false;
+  updatePointerNdc(e);
+  fingers.up(e);
   if (canvas.hasPointerCapture(e.pointerId)) canvas.releasePointerCapture(e.pointerId);
 });
+canvas.addEventListener('pointercancel', (e) => fingers.cancel(e));
 canvas.addEventListener('pointerleave', () => {
   pointerNdc.inside = false;
   dioramaCursorHit = null;
@@ -1119,27 +1161,13 @@ canvas.addEventListener('dblclick', (e) => {
 });
 canvas.addEventListener('pointermove', (e) => {
   updatePointerNdc(e);
-  if (!isDragging) return;
-  const dx = e.clientX - lastMouse.x;
-  const dy = e.clientY - lastMouse.y;
-  lastMouse = { x: e.clientX, y: e.clientY };
-
-  if (state.camMode === 'diorama') {
-    camRig.dioramaYaw -= dx * 0.006;
-  } else {
-    camRig.yaw -= dx * 0.0055;
-    camRig.pitch = THREE.MathUtils.clamp(camRig.pitch + dy * 0.0045, -0.55, 1.25);
-  }
+  fingers.move(e);
 });
 canvas.addEventListener(
   'wheel',
   (e) => {
     e.preventDefault();
-    if (state.camMode === 'diorama') {
-      camRig.dioramaDist = THREE.MathUtils.clamp(camRig.dioramaDist * (1 + e.deltaY * 0.001), ISO_DIST.min, ISO_DIST.max);
-    } else if (state.camMode === 'third') {
-      camRig.dist = THREE.MathUtils.clamp(camRig.dist * (1 + e.deltaY * 0.001), 8, 120);
-    }
+    zoomBy(1 + e.deltaY * 0.001);
   },
   { passive: false }
 );
@@ -3369,10 +3397,7 @@ function updateMovement(dt) {
   if (vehicles.riding) bergRide.leave();
   else bergRide.carry(player);
 
-  const back = keys.has('s') || keys.has('arrowdown');
-  const forwardInput = (keys.has('w') || keys.has('arrowup') || (state.autoWalk && !back) ? 1 : 0) - (back ? 1 : 0);
-  const rightInput = (keys.has('d') || keys.has('arrowright') ? 1 : 0) - (keys.has('a') || keys.has('arrowleft') ? 1 : 0);
-  const sprint = keys.has('shift');
+  const { forward: forwardInput, right: rightInput, sprint, jump } = readMove(keys, touchMove, state.autoWalk);
 
   if (state.camMode === 'diorama') {
     const panSpeed = (sprint ? 260 : 140) * (camRig.dioramaDist / 700);
@@ -3385,7 +3410,7 @@ function updateMovement(dt) {
     // Keep camera glide strictly on a level aerial plane (zero jumping up/down over ridges!)
     camRig.dioramaCenter.y = getDioramaPlaneY();
 
-    const pitch = THREE.MathUtils.degToRad(40);
+    const pitch = THREE.MathUtils.degToRad(ISO_PITCH);
     const hDist = Math.cos(pitch) * camRig.dioramaDist;
     const vDist = Math.sin(pitch) * camRig.dioramaDist;
     const camX = camRig.dioramaCenter.x + Math.sin(camRig.dioramaYaw) * hDist;
@@ -3430,7 +3455,7 @@ function updateMovement(dt) {
     if (pinDropFlash > 0) pinDropFlash = Math.max(0, pinDropFlash - dt * 2.4);
 
     // Update live terrain cursor reticle for 'T' / double-click relocation
-    if (pointerNdc.inside && !isDragging) {
+    if (pointerNdc.inside && fingers.count === 0) {
       dioramaCursorHit = pickTerrainAtNdc(pointerNdc.x, pointerNdc.y);
     } else {
       dioramaCursorHit = null;
@@ -3451,10 +3476,10 @@ function updateMovement(dt) {
     return;
   }
 
-  if (vehicles.riding) updateRiding(dt, forwardInput, rightInput, sprint);
+  if (vehicles.riding) updateRiding(dt, forwardInput, rightInput, sprint, jump);
   else {
     vehicles.update(dt, null, clock.elapsedTime);
-    updateOnFoot(dt, forwardInput, rightInput, sprint);
+    updateOnFoot(dt, forwardInput, rightInput, sprint, jump);
     bergRide.done(player);
   }
 
@@ -3556,7 +3581,7 @@ function footStep(toX, toZ) {
   return { x, z, blocked: false };
 }
 
-function updateOnFoot(dt, forwardInput, rightInput, sprint) {
+function updateOnFoot(dt, forwardInput, rightInput, sprint, jump) {
   if (player.grounded) {
     player.seaJump = false;
     player.waterJump = false;
@@ -3585,6 +3610,8 @@ function updateOnFoot(dt, forwardInput, rightInput, sprint) {
   }
   else if (climbing) speed *= 0.46;
   else if (inWater) speed *= 0.62;
+  const push = Math.min(1, Math.hypot(forwardInput, rightInput)); // under 1: a joystick pushed part of the way
+  speed *= push;
 
   const move = new THREE.Vector3();
   let hitMapEdge = false;
@@ -3613,7 +3640,7 @@ function updateOnFoot(dt, forwardInput, rightInput, sprint) {
   // bed. Depth is real metres in the sea (seaDepthMetres); dry ground below sea level is just ground
   const seaDeep = seaDepthMetres(groundTerrain, player.pos.x, player.pos.z) > LAKE_SWIM_DEPTH;
   const floorY = footFloor(groundTerrain, player.pos.x, player.pos.z);
-  if (keys.has(' ') && player.grounded && !player.sitting) {
+  if (jump && player.grounded && !player.sitting) {
     player.velY = 22;
     player.grounded = false;
     player.seaJump = !onIce && (fromSide === 'sea' || seaDeep);
@@ -3696,7 +3723,8 @@ function updateOnFoot(dt, forwardInput, rightInput, sprint) {
   else if (!moving) character.setMotion('idle');
   else if (climbing) character.setMotion('walk', sprint ? 1.5 : 1.1);
   else if (inWater) character.setMotion('walk', 1.3);
-  else character.setMotion(sprint ? 'sprint' : 'jog', sprint ? 1.25 : 1.1);
+  else if (push < 0.5) character.setMotion('walk', 0.5 + 1.5 * push);
+  else character.setMotion(sprint ? 'sprint' : 'jog', (sprint ? 1.25 : 1.1) * push);
   // Swim clips are authored with the water surface at the model's origin, while the player
   // stands on the bed: lift the body to the surface (sea level is 0; a lake has its own level)
   // Measured from where the player stands, which is clamped and so not always the bed itself
@@ -3802,7 +3830,7 @@ function toggleMount() {
   }
 }
 
-function updateRiding(dt, forwardInput, rightInput, sprint) {
+function updateRiding(dt, forwardInput, rightInput, sprint, jump) {
   player.sitting = false;
   // Steering, as on foot: hold W and turn the camera, and the vehicle comes round to face where
   // you look, as fast as it can turn. A/D still steer directly, and then the camera follows.
@@ -3815,7 +3843,7 @@ function updateRiding(dt, forwardInput, rightInput, sprint) {
     off = Math.atan2(Math.sin(off), Math.cos(off));
     if (Math.abs(off) > 0.02) steer = THREE.MathUtils.clamp(-off * 3, -1, 1);
   }
-  const res = vehicles.update(dt, { throttle: forwardInput, steer, steerKey: rightInput !== 0, boost: sprint, action: keys.has(' ') }, clock.elapsedTime);
+  const res = vehicles.update(dt, { throttle: forwardInput, steer, steerKey: rightInput !== 0, boost: sprint, action: jump }, clock.elapsedTime);
   const v = vehicles.state;
   const cfg = VEHICLES[v.kind];
   // Steered with A/D (or carried round a river bend), the chase camera turns with the vehicle

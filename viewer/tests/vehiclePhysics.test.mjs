@@ -858,3 +858,25 @@ test('feet rest on dry ground and on the bed where one wades; a swimmer floats j
   // Dry ground below the sea
   assert.equal(at(-30, { lake: () => 0.1 }), -30);
 });
+
+test('a part push of the throttle gives that part of the top speed, forward and back', () => {
+  for (const kind of ['jeep', 'horse']) {
+    const half = run(createVehicleState(kind, 0, 0, EAST, FLAT), FLAT, { throttle: 0.5 }, 10);
+    assert.ok(Math.abs(half.speed - VEHICLES[kind].maxSpeed / 2) < 0.5, `${kind}: ${half.speed}`);
+    const back = run(createVehicleState(kind, 0, 0, EAST, FLAT), FLAT, { throttle: -0.5 }, 5);
+    assert.ok(Math.abs(back.speed + VEHICLES[kind].reverse / 2) < 0.5, `${kind}: ${back.speed}`);
+  }
+});
+
+test('a part push of the glider lies between its cruise and its dive', () => {
+  const HIGH = world(() => 0);
+  const speedAt = (throttle) => {
+    const s = createVehicleState('glider', 0, 0, EAST, HIGH);
+    s.y = 5000;
+    return run(s, HIGH, { throttle }, 5).speed;
+  };
+  const { cruise, dive, flare } = VEHICLES.glider;
+  assert.ok(Math.abs(speedAt(0.5) - (cruise + dive) / 2) < 0.5);
+  assert.ok(Math.abs(speedAt(-0.5) - (cruise + flare) / 2) < 0.5);
+  assert.ok(Math.abs(speedAt(1) - dive) < 0.5);
+});

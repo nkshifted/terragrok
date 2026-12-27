@@ -527,13 +527,14 @@ function stepSurface(s, cfg, input, dt, terrain) {
   const airborne = s.air;
   if (!airborne) {
     let top = cfg.maxSpeed * (input.boost && cfg.boost ? cfg.boost : 1);
+    if (input.throttle > 0) top *= input.throttle; // a joystick pushed part of the way
     // Climbing costs speed: down to under half on the steepest slope it can manage
     if (cfg.maxSlope) top *= 1 - 0.55 * clamp((slopeDegAlong(terrain, s.x, s.z, s.heading) * Math.sign(s.speed || 1)) / cfg.maxSlope, 0, 1);
     if (input.throttle > 0) {
       const building = s.speed >= WALK_SPEED && s.speed < top;
       s.speed = approach(s.speed, top, (building ? Math.max(top - WALK_SPEED, 1) / RAMP_SECONDS : cfg.accel) * dt);
     }
-    else if (input.throttle < 0) s.speed = approach(s.speed, -cfg.reverse, cfg.accel * 1.6 * dt);
+    else if (input.throttle < 0) s.speed = approach(s.speed, cfg.reverse * input.throttle, cfg.accel * 1.6 * dt);
     else s.speed *= Math.exp(-cfg.coast * dt);
     if (Math.abs(s.speed) < 0.05 && input.throttle === 0) s.speed = 0;
   }
@@ -555,8 +556,9 @@ function stepGlider(s, cfg, input, dt, terrain) {
   // Catching the wind: a steady climb at a little less airspeed, up to a ceiling above ground
   s.lifting = Boolean(input.action) && s.y - ground < cfg.ceiling;
   // Stick forward dives (fast, steep); back flares (slow, floaty)
-  let targetSpeed = input.throttle > 0 ? cfg.dive : input.throttle < 0 ? cfg.flare : cfg.cruise;
-  let sink = input.throttle > 0 ? cfg.sinkDive : input.throttle < 0 ? cfg.sinkFlare : cfg.sinkCruise;
+  const push = Math.abs(input.throttle);
+  let targetSpeed = cfg.cruise + ((input.throttle > 0 ? cfg.dive : cfg.flare) - cfg.cruise) * push;
+  let sink = cfg.sinkCruise + ((input.throttle > 0 ? cfg.sinkDive : cfg.sinkFlare) - cfg.sinkCruise) * push;
   if (s.lifting) {
     sink = -cfg.climb;
     targetSpeed *= 0.85;
