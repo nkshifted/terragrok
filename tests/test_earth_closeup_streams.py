@@ -333,6 +333,7 @@ def test_the_bake_gives_the_solver_the_dam(monkeypatch, tmp_path):
     ground = lambda u, v, px: (np.full((len(v), len(u)), 500.0, np.float32), np.ones((len(v), len(u)), bool))  # noqa: E731
     monkeypatch.setattr(ec, "read_ground", ground)
     monkeypatch.setattr(ec, "ice_at", lambda u, v, det: None)
+    monkeypatch.setattr(ec, "load_shares", lambda: types.SimpleNamespace(window=lambda r0, r1, c0, c1: None))  # no glaciers
     monkeypatch.setattr(ec, "read_climate", lambda u, v: {k: np.full((len(v), len(u)), x, np.float32) for k, x in (("temp", 10), ("precip", 800), ("season", 5))})
     monkeypatch.setattr(ec, "real_lakes", lambda elev, u, v, k: (elev, np.zeros(elev.shape, bool), np.zeros(elev.shape, np.float32)))
     lon, lat = 8.0, 46.0

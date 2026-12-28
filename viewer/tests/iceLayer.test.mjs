@@ -13,7 +13,9 @@ test("a tile's ice: its codes, or one cell for the whole tile", () => {
   assert.deepEqual(tileIce({ earth: { bake: 17 } }, null), one(0), 'baked before there was a map');
   assert.deepEqual(tileIce({ earth: {} }, null), one(0), 'no bake number');
   assert.deepEqual(tileIce({ earth: { bake: 18 }, iceSize: 2 }, null), one(0), 'its file did not load');
-  assert.deepEqual(tileIce({ closeup: { redRock: 0 } }, null), one(0), 'a close-up');
+  assert.deepEqual(tileIce({ closeup: { redRock: 0 } }, null), one(0), 'a close-up baked before the outlines were asked');
+  assert.deepEqual(tileIce({ closeup: { redRock: 0 }, mappedIce: true }, null), one(1), 'a close-up with no glacier in it');
+  assert.equal(tileIce({ closeup: { redRock: 0 }, mappedIce: true, iceSize: 2 }, codes).n, 2);
   assert.deepEqual(tileIce({ size: 2048 }, null), one(0), 'a generated world');
 });
 

@@ -215,6 +215,10 @@ class Shares:
         self._near[:-1] |= wide[1:]
         self._blocks: OrderedDict[int, np.ndarray] = OrderedDict()
 
+    def block_keys(self) -> list[int]:
+        """The blocks holding ice, each as row * 360 + column, ascending."""
+        return [int(k) for k in np.nonzero(self._has.ravel())[0]]
+
     def _block(self, key: int) -> np.ndarray:
         block = self._blocks.pop(key, None)
         if block is None:
@@ -236,6 +240,22 @@ class Shares:
         ends = np.nonzero(np.diff(key[sel]))[0] + 1
         for part in np.split(sel, ends):
             out[part] = self._block(int(key[part[0]]))[row[part] % CELLS, col[part] % CELLS]
+        return out
+
+    def window(self, r0: int, r1: int, c0: int, c1: int) -> np.ndarray | None:
+        """The shares (0..255, uint8) of rows r0..r1 and columns c0..c1 of the lattice, both ends in;
+        columns may run past the date line. None when no block of it holds ice."""
+        out = None
+        for bj in range(r0 // CELLS, r1 // CELLS + 1):
+            for bi in range(c0 // CELLS, c1 // CELLS + 1):
+                if not (0 <= bj < 180 and self._has[bj, bi % 360]):
+                    continue
+                if out is None:
+                    out = np.zeros((r1 - r0 + 1, c1 - c0 + 1), dtype=np.uint8)
+                top, left = bj * CELLS, bi * CELLS
+                a, b = max(r0, top), min(r1 + 1, top + CELLS)
+                c, d = max(c0, left), min(c1 + 1, left + CELLS)
+                out[a - r0 : b - r0, c - c0 : d - c0] = self._block(bj * 360 + bi % 360)[a - top : b - top, c - left : d - left]
         return out
 
     def _mean(self, lon: np.ndarray, lat: np.ndarray, footprint_m: np.ndarray | None) -> np.ndarray:

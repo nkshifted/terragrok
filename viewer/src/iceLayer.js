@@ -19,13 +19,13 @@ export function oneCellIce(code) {
 }
 
 /**
- * A tile's ice layer.
+ * A tile's ice layer. A close-up baked with the glacier outlines says so (`mappedIce`).
  * @param {object} meta  the tile's JSON
  * @param {Uint8Array | null} codes  its ice file, from loadTileRasters
  */
 export function tileIce(meta, codes) {
   if (meta.iceSize && codes) return { data: codes, n: meta.iceSize };
-  const iceFree = meta.earth?.bake >= MAPPED_ICE_BAKE && !meta.iceSize;
+  const iceFree = (meta.earth?.bake >= MAPPED_ICE_BAKE || meta.mappedIce) && !meta.iceSize;
   return oneCellIce(iceFree ? NO_ICE : NOT_MAPPED);
 }
 

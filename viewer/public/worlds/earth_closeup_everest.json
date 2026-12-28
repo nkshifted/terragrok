@@ -4,6 +4,8 @@
  "subtitle": "27.99\u00b0N 86.92\u00b0E \u00b7 45 km across, 22 m/px, heights x1.5",
  "size": 2048,
  "climateSize": 512,
+ "iceSize": 1024,
+ "mappedIce": true,
  "lakeGridSize": 1024,
  "resolution": "2K",
  "biome": "Polar Glacier",
@@ -51,12 +53,12 @@
    0.4978
   ],
   "river": [
-   0.3654,
-   0.2101
+   0.0948,
+   0.8168
   ],
   "coast": [
-   0.2956,
-   0.0034
+   0.0523,
+   0.9946
   ]
  }
 }

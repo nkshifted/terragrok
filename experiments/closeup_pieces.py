@@ -61,6 +61,13 @@ holding the cells its window's points weight. index7.json "ice" holds per region
                  elsewhere it is NaN. A chunk with no surface and no kept bed is not written; reading
                  it as all NaN gives the same answers (every read is weighted by a finite surface or bed).
 
+Glaciers (--glaciers, terragrok-9g0). The shares earth_glaciers.py builds from the RGI 7.0 outlines, one file a
+1 degree block that holds ice; index7.json "glaciers" is {"path": "ice/glaciers", "cells": 1200, "blocks": [k, ...]},
+k = row * 360 + column of the block, rows from the south pole and columns from 180 W.
+
+  ice/glaciers/<row>_<column>.icez   gzip of u8 share[1200 * 1200] (0 none .. 255 all ice), row 0 the south
+                 one, column 0 the west one.
+
 Piece formats. Each .binz file is the gzip (level 9, no timestamp) of the bytes below; the extension
 is not .gz, which a server may send with Content-Encoding: gzip, so the browser would unzip it before
 pieces.js does. Version 2 indexes named the same bytes uncompressed as .bin. All little-endian; every
@@ -413,6 +420,35 @@ def cut_ice(out_dir: Path, grids=None, chunk: int = ICE_CHUNK) -> dict[str, dict
     return regions
 
 
+def cut_glaciers(out_dir: Path, shares) -> dict:
+    """Writes every block of the glacier shares (earth_glaciers.Shares) under out_dir/ice/glaciers/ and
+    returns index7.json's "glaciers"."""
+    from earth_glaciers import CELLS
+
+    folder = out_dir / "ice" / "glaciers"
+    folder.mkdir(parents=True, exist_ok=True)
+    keys = shares.block_keys()
+    names = {f"{k // 360}_{k % 360}.icez": k for k in keys}
+    size = 0
+    for name, k in names.items():
+        blob = gzip_piece(shares.window(k // 360 * CELLS, k // 360 * CELLS + CELLS - 1, k % 360 * CELLS, k % 360 * CELLS + CELLS - 1).tobytes())
+        (folder / name).write_bytes(blob)
+        size += len(blob)
+    for old in folder.glob("*.icez"):
+        if old.name not in names:
+            old.unlink()
+    print(f"glaciers: {len(keys)} blocks, {size / 1e6:.1f} MB", flush=True)
+    return {"path": "ice/glaciers", "cells": CELLS, "blocks": keys}
+
+
+def add_glaciers(out_dir: Path, glaciers: dict) -> dict:
+    """Puts the glacier blocks into an existing out_dir/index7.json, and leaves the rest of it."""
+    index = json.loads((out_dir / "index7.json").read_text())
+    index["glaciers"] = glaciers
+    write_index(out_dir, index)
+    return index
+
+
 def add_ice(out_dir: Path, regions: dict[str, dict], flags: set[tuple[int, int]]) -> dict:
     """Puts the ice regions and flags into out_dir/index7.json: every tile's `ice` from `flags`, and a
     tile flagged with no pieces of its own listed with none. Returns the whole index."""
@@ -646,14 +682,14 @@ def _tile_name(which: str, la: int, lo: int) -> str:
 
 
 def _index7(index: dict) -> dict:
-    """The root index as written: the version, whichever of tiles, ice and climateGrid `index` has, and
+    """The root index as written: the version, whichever of tiles, ice, glaciers and climateGrid `index` has, and
     always the ground sets and the depth index. Nothing else of `index` is carried."""
     import ground_pieces as gp  # imports this module, so not at the top
 
     numbers = {"chunk": gp.CHUNK, "quant": gp.QUANT_M, "offsetQ": gp.OFFSET_Q, "sea": gp.SEA_VALUE}
     return {
         "version": INDEX_VERSION,
-        **{k: index[k] for k in ("tiles", "ice", "climateGrid") if k in index},
+        **{k: index[k] for k in ("tiles", "ice", "glaciers", "climateGrid") if k in index},
         "ground": {k: {"folder": f"{folder}/", "cog": TILE_COG[k], **numbers} for k, folder in sorted(gp.GROUND_FOLDERS.items())},
         "depth": {"index": "depth/index.json"},
     }
@@ -675,6 +711,7 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--ice-chunk", type=int, default=ICE_CHUNK, help="ice chunk side in cells")
     ap.add_argument("--climate-grid", action="store_true", help="write only the CHELSA grid into an existing index7.json")
     ap.add_argument("--climate-fill", action="store_true", help="write only the climate pieces of tiles without land into an existing index7.json")
+    ap.add_argument("--glaciers", action="store_true", help="write only the glacier shares into an existing index7.json")
     ap.add_argument("--streams", action="store_true", help="write only the streams pieces into an existing index7.json")
     args = ap.parse_args(argv)
     if args.streams:
@@ -682,6 +719,11 @@ def main(argv: list[str] | None = None) -> None:
 
         only = [tuple(int(x) for x in s.split(",")) for s in args.tiles] if args.tiles else None
         cut_streams(args.out, load_streams(), only)
+        return
+    if args.glaciers:
+        from earth_glaciers import load_shares
+
+        add_glaciers(args.out, cut_glaciers(args.out, load_shares()))
         return
     if args.climate_fill:
         from earth_closeup import CACHE_DIR

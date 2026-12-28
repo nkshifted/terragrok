@@ -41,6 +41,8 @@ from earth_bake import (  # noqa: E402
 )
 import det_math  # noqa: E402
 import earth_copernicus  # noqa: E402
+import closeup_glaciers  # noqa: E402
+from earth_glaciers import load_shares  # noqa: E402
 from earth_grid import EARTH_CIRCUMFERENCE_M, MAX_LAT_DEG, WORLD_SPAN_M  # noqa: E402
 from earth_ice import apply_ice, ice_at  # noqa: E402
 import earth_source  # noqa: E402
@@ -232,7 +234,8 @@ def _snap_low(elev: np.ndarray, x: float, y: float, reach: int) -> tuple[int, in
 
 
 def entering_rivers(
-    elev: np.ndarray, u: np.ndarray, v: np.ndarray, real_m_per_unit: float, min_cms: float = RIVER_MIN_CMS, net: dict | None = None
+    elev: np.ndarray, u: np.ndarray, v: np.ndarray, real_m_per_unit: float, min_cms: float = RIVER_MIN_CMS, net: dict | None = None,
+    on_ice: closeup_glaciers.OnIce | None = None,
 ) -> list[dict]:
     """Real rivers that flow into the window from outside, as points for the solver to feed
     their real discharge in at: {r, c (0..1), q (the solver's units), cms}.
@@ -255,6 +258,10 @@ def entering_rivers(
     a next reach of -1 ends the walk (with the rule above when `net` is given); a next reach
     wholly outside the window ends it with nothing. The points then go through _snap_low with
     ENTRY_SNAP_PX, in the order they were first found.
+
+    With `on_ice` (the mapped glaciers), vertices on ice are passed over as if they were not deep enough,
+    and a reach that ends on ice with no point found yet ends the walk: the one after it starts at the
+    ice's edge (stream_starts, river_starts).
     """
     feed_at_end = net is not None
     if net is None:
@@ -284,10 +291,15 @@ def entering_rivers(
             guard += 1
             p = px(cur)
             dp = depth(p)
+            if on_ice is not None:
+                ice = on_ice(p)
+                dp = np.where(ice, -np.inf, dp)
             deep = np.nonzero(dp >= ENTRY_DEPTH_PX)[0]
             if len(deep):
                 x, y = p[deep[0]]
                 found.setdefault(cur, {"x": float(x), "y": float(y), "cms": float(net["q"][cur])})
+                break
+            if on_ice is not None and ice[-1]:
                 break
             i = int(np.argmax(dp))
             if dp[i] > best[0]:
@@ -377,7 +389,8 @@ def edge_dam(come: list, go: list, n: int, hydro_n: int, reach: float) -> list[t
 
 
 def arrivals(
-    elev: np.ndarray, u: np.ndarray, v: np.ndarray, real_m_per_unit: float, real_m_per_px: float, qm: float, streams: dict | None, hydro_n: int
+    elev: np.ndarray, u: np.ndarray, v: np.ndarray, real_m_per_unit: float, real_m_per_px: float, qm: float, streams: dict | None, hydro_n: int,
+    on_ice: closeup_glaciers.OnIce | None = None,
 ) -> tuple[list[dict], list[tuple[int, int]]]:
     """What the solver is told of the rivers from outside: where each is fed in (entering_rivers), the
     map's rivers first and then `streams` (None from 180 km), and the edge_dam that keeps them in. The
@@ -387,17 +400,37 @@ def arrivals(
     # a lake): those arrive at q_min too, or a drawn river they feed is neither fed in nor started.
     least = min(qm, RIVER_MIN_CMS)
     n = elev.shape[0]
-    arriving = entering_rivers(elev, u, v, real_m_per_unit, min_cms=least)
+    arriving = entering_rivers(elev, u, v, real_m_per_unit, min_cms=least, on_ice=on_ice)
     come, go = edge_crossings(n, u, v, least, load_rivers())
     if streams is not None:
-        arriving += entering_rivers(elev, u, v, real_m_per_unit, min_cms=qm, net=streams)
+        arriving += entering_rivers(elev, u, v, real_m_per_unit, min_cms=qm, net=streams, on_ice=on_ice)
         small_in, small_out = edge_crossings(n, u, v, qm, streams)
         come, go = come + small_in, go + small_out
     come += [(f["c"] * (n - 1), f["r"] * (n - 1), f["cms"]) for f in arriving]
     return arriving, edge_dam(come, go, n, hydro_n, max(float(DAM_PX), DAM_M / real_m_per_px))
 
 
-def stream_starts(elev: np.ndarray, u: np.ndarray, v: np.ndarray, real_m_per_px: float, min_cms: float, net: dict) -> list[dict]:
+def _start_point(p: np.ndarray, n: int, fed: bool, on_ice: closeup_glaciers.OnIce | None) -> tuple[float, float] | None:
+    """Where a reach of vertices `p` starts a river in the n-pixel window, or None. Off the ice that is its
+    head, unless another reach has `fed` it. On a mapped glacier it is where the reach comes off
+    the ice, fed or not (what feeds it is under the ice too), and nowhere when it ends on it. The head, and the
+    point, must be in the window."""
+    q = p[0]
+    if on_ice is not None and on_ice(p[:1])[0]:
+        if not (0.0 <= q[0] <= n - 1 and 0.0 <= q[1] <= n - 1):
+            return None
+        q = closeup_glaciers.leaves_ice(p, on_ice)
+        if q is None:
+            return None
+    elif fed:
+        return None
+    x, y = float(q[0]), float(q[1])
+    return (x, y) if 0.0 <= x <= n - 1 and 0.0 <= y <= n - 1 else None
+
+
+def stream_starts(
+    elev: np.ndarray, u: np.ndarray, v: np.ndarray, real_m_per_px: float, min_cms: float, net: dict, on_ice: closeup_glaciers.OnIce | None = None
+) -> list[dict]:
     """Where the real streams of `net` begin in the window, as {r, c (0..1), cms}, largest cms first.
 
     A start is the head (first vertex) of a reach r with q[r] >= min_cms that no reach s with
@@ -409,7 +442,8 @@ def stream_starts(elev: np.ndarray, u: np.ndarray, v: np.ndarray, real_m_per_px:
     within ceil(STREAM_SNAP_M / real_m_per_px) px (_snap_low: the same clipping and scan order as
     the entering rivers). Starts are then sorted by cms, largest first, with a stable sort (ties
     keep ascending reach order); cms is the reach's q as stored (float32) widened to a float.
-    Starts in lakes or the sea are left in: the solver skips them.
+    Starts in lakes or the sea are left in: the solver skips them. On mapped glaciers (`on_ice`), see
+    _start_point.
     """
     n = elev.shape[0]
     west, north = _lonlat(u[0], v[0])
@@ -419,18 +453,22 @@ def stream_starts(elev: np.ndarray, u: np.ndarray, v: np.ndarray, real_m_per_px:
     out = []
     for r in _hits(net["bbox"], (west, south, east, north)):
         r = int(r)
-        if q[r] < min_cms or (q[up_idx[up_off[r] : up_off[r + 1]]] >= min_cms).any():
+        if q[r] < min_cms:
             continue
-        x, y = _reach_px(net, r, u, v)[0]
-        if not (0.0 <= x <= n - 1 and 0.0 <= y <= n - 1):
+        fed = bool((q[up_idx[up_off[r] : up_off[r + 1]]] >= min_cms).any())
+        if fed and on_ice is None:
             continue
-        rr, cc = _snap_low(elev, float(x), float(y), reach)
+        at = _start_point(_reach_px(net, r, u, v), n, fed, on_ice)
+        if at is None:
+            continue
+        rr, cc = _snap_low(elev, *at, reach)
         out.append({"r": rr / (n - 1), "c": cc / (n - 1), "cms": float(q[r])})
     return sorted(out, key=lambda s: -s["cms"])
 
 
 def river_starts(
-    elev: np.ndarray, u: np.ndarray, v: np.ndarray, real_m_per_px: float, min_cms: float, rivers: dict, streams: dict | None = None
+    elev: np.ndarray, u: np.ndarray, v: np.ndarray, real_m_per_px: float, min_cms: float, rivers: dict, streams: dict | None = None,
+    on_ice: closeup_glaciers.OnIce | None = None,
 ) -> list[dict]:
     """Where the map's drawn rivers (`rivers`, load_rivers) begin in the window, as {r, c (0..1), cms},
     in ascending reach order (not sorted: real_starts sorts).
@@ -441,7 +479,8 @@ def river_starts(
     not a start when a stream t with q[t] >= min_cms and down[t] == -1 ends (its last vertex) exactly
     at r's head, as float32 lon and lat. That stream's own head upstream is the start already. The
     test is over the whole streams network; the browser asks it over the window's streams pieces,
-    which agree, as a stream ending at a head in the window meets the window.
+    which agree, as a stream ending at a head in the window meets the window. A head on a mapped glacier
+    (`on_ice`) is not asked this: that stream ends under the ice (_start_point).
     """
     n = elev.shape[0]
     west, north = _lonlat(u[0], v[0])
@@ -449,13 +488,21 @@ def river_starts(
     reach = math.ceil(STREAM_SNAP_M / real_m_per_px)
     q, up_off, up_idx = rivers["q"], rivers["up_off"], rivers["up_idx"]
     cand: list[tuple[int, float, float]] = []
+    under: set[int] = set()  # those whose head is on ice
     for r in _hits(rivers["bbox"], (west, south, east, north)):
         r = int(r)
-        if q[r] < min_cms or (q[up_idx[up_off[r] : up_off[r + 1]]] >= min_cms).any():
+        if q[r] < min_cms:
             continue
-        x, y = _reach_px(rivers, r, u, v)[0]
-        if 0.0 <= x <= n - 1 and 0.0 <= y <= n - 1:
-            cand.append((r, float(x), float(y)))
+        fed = bool((q[up_idx[up_off[r] : up_off[r + 1]]] >= min_cms).any())
+        if fed and on_ice is None:
+            continue
+        p = _reach_px(rivers, r, u, v)
+        at = _start_point(p, n, fed, on_ice)
+        if at is None:
+            continue
+        cand.append((r, *at))
+        if on_ice is not None and on_ice(p[:1])[0]:
+            under.add(r)
     if streams is not None and cand:
         # A float32 (lon, lat) pair as one 64-bit key; + 0 makes -0.0 the same key as 0.0, as == has it
         def key(ll: np.ndarray) -> np.ndarray:
@@ -464,7 +511,7 @@ def river_starts(
         t = np.nonzero((streams["q"] >= min_cms) & (streams["down"] < 0))[0]
         ends = key(streams["xy"][streams["off"][t + 1] - 1])
         heads = key(rivers["xy"][rivers["off"][[r for r, _, _ in cand]]])
-        cand = [c for c, joined in zip(cand, np.isin(heads, ends)) if not joined]
+        cand = [c for c, joined in zip(cand, np.isin(heads, ends)) if not joined or c[0] in under]
     out = []
     for r, x, y in cand:
         rr, cc = _snap_low(elev, x, y, reach)
@@ -473,14 +520,15 @@ def river_starts(
 
 
 def real_starts(
-    elev: np.ndarray, u: np.ndarray, v: np.ndarray, real_m_per_px: float, min_cms: float, rivers: dict, streams: dict | None = None
+    elev: np.ndarray, u: np.ndarray, v: np.ndarray, real_m_per_px: float, min_cms: float, rivers: dict, streams: dict | None = None,
+    on_ice: closeup_glaciers.OnIce | None = None,
 ) -> list[dict]:
     """Every real start in the window: stream_starts (when `streams` is given) then river_starts,
     sorted by cms, largest first, with a stable sort. On a tie the stream starts come first (in
     their own order, ascending reach), then the rivers starts (ascending reach). Never None: Earth
     invents no streams, so with q_min 8 (no streams) these are the drawn rivers' heads alone."""
-    out = stream_starts(elev, u, v, real_m_per_px, min_cms, streams) if streams is not None else []
-    out += river_starts(elev, u, v, real_m_per_px, min_cms, rivers, streams)
+    out = stream_starts(elev, u, v, real_m_per_px, min_cms, streams, on_ice) if streams is not None else []
+    out += river_starts(elev, u, v, real_m_per_px, min_cms, rivers, streams, on_ice)
     return sorted(out, key=lambda s: -s["cms"])
 
 
@@ -535,6 +583,8 @@ def bake_closeup(
         elev, np.maximum(temp_c, -2.5), precip_mm, world_span_m=WORLD_SPAN_M * pad_n / n, seed=DETAIL_SEED, origin_px=(0.0, 0.0)
     )
     elev, lake_mask, lake_level = real_lakes(elev, u, v, units_per_m)
+    glacier = closeup_glaciers.glacier_share(u, v, land, lake_mask, ice, load_shares())
+    on_ice = None if glacier is None else closeup_glaciers.on_ice(glacier, margin)
     crop = slice(margin, margin + n)
     elev, lake_mask, lake_level, temp_c, precip_mm, t_season = (
         np.ascontiguousarray(a[crop, crop]) for a in (elev, lake_mask, lake_level, temp_c, precip_mm, t_season)
@@ -548,8 +598,8 @@ def bake_closeup(
     # streams are not loaded and the starts are the drawn rivers' heads alone.
     qm = q_min_cms(km)
     streams = load_streams() if qm < RIVER_MIN_CMS else None
-    arriving, dam = arrivals(elev, u[crop], v[crop], real_m_per_unit, real_m_per_px, qm, streams, min(n, HYDRO_N))
-    starts = real_starts(elev, u[crop], v[crop], real_m_per_px, qm, load_rivers(), streams)
+    arriving, dam = arrivals(elev, u[crop], v[crop], real_m_per_unit, real_m_per_px, qm, streams, min(n, HYDRO_N), on_ice)
+    starts = real_starts(elev, u[crop], v[crop], real_m_per_px, qm, load_rivers(), streams, on_ice)
     carved, riv_u8, lak_u8, lakes_data, rivers_data, lake_grid = solve_hydrology_multires(
         elev=elev,
         world_span_m=WORLD_SPAN_M,
@@ -561,6 +611,8 @@ def bake_closeup(
         inland=inland,
         start_points=starts,
     )
+    if glacier is not None:
+        carved, riv_u8, rivers_data = closeup_glaciers.clear_ice(elev, carved, riv_u8, lak_u8, rivers_data, glacier[crop, crop], WORLD_SPAN_M)
     big = sum(1 for f in arriving if f["cms"] >= RIVER_MIN_CMS)
     print(
         f"  {big} big rivers and {len(arriving) - big} small streams arriving; "
@@ -589,6 +641,11 @@ def bake_closeup(
     (worlds_dir / f"{world_id}.height.u16z").write_bytes(pack_heights(carved, height_offset, HEIGHT_STEP))
     (worlds_dir / f"{world_id}.masks.u8z").write_bytes(pack_planes(masks))
     (worlds_dir / f"{world_id}.climate.u8z").write_bytes(pack_planes(clim_rgba))
+    codes = None if glacier is None else closeup_glaciers.ice_codes(glacier[crop, crop], ice_cover, ice_frac)
+    if codes is None:
+        (worlds_dir / f"{world_id}.ice.u8z").unlink(missing_ok=True)
+    else:
+        (worlds_dir / f"{world_id}.ice.u8z").write_bytes(pack_planes(codes[..., None]))
     for old in ("climate.u8", "height.f32", "masks.u8"):  # an earlier, unpacked bake
         (worlds_dir / f"{world_id}.{old}").unlink(missing_ok=True)
     (worlds_dir / f"{world_id}.rivers.json").write_text(json.dumps(rivers_data))
@@ -600,6 +657,8 @@ def bake_closeup(
         "subtitle": f"{where} · {km:.0f} km across, {real_m_per_px:.0f} m/px, heights x{VERTICAL_EXAGGERATION}",
         "size": n,
         "climateSize": climate_n,
+        **({} if codes is None else {"iceSize": len(codes)}),
+        "mappedIce": True,  # the glacier outlines were asked: without an ice file there are none
         "lakeGridSize": lake_grid,
         "resolution": f"{n // 1024}K",
         "biome": hydro_prof["biome"],
@@ -667,7 +726,7 @@ def create_closeup(title: str, lat: float, lon: float, km: float, red_rock: floa
 
 
 # A close-up's files: earth_closeup_<name> plus each of these (the last three from older, unpacked bakes)
-CLOSEUP_SUFFIXES = (".json", ".height.u16z", ".masks.u8z", ".climate.u8z", ".rivers.json", ".lakes.json", ".height.f32", ".masks.u8", ".climate.u8")
+CLOSEUP_SUFFIXES = (".json", ".height.u16z", ".masks.u8z", ".climate.u8z", ".ice.u8z", ".rivers.json", ".lakes.json", ".height.f32", ".masks.u8", ".climate.u8")
 
 
 def write_manifest(worlds_dir: Path = VIEWER_WORLDS_DIR) -> list[dict]:

@@ -3,8 +3,10 @@
 // discharge in at, and where the real streams and drawn rivers begin inside it. No three.js or DOM here: this runs under node for the tests.
 
 import { hits, mercToLonLat, shapeToPixels } from './geo.js';
+import { leavesIce } from './glaciers.js';
 
 /** @typedef {import('./ndimage.js').Grid} Grid */
+/** @typedef {import('./glaciers.js').OnIce} OnIce */
 
 export const RIVER_MIN_CMS = 8.0; // earth_hydro.RIVER_MIN_CMS: smaller rivers are not drawn
 // earth_hydro.Q0_CMS: the least discharge kept at 45 km across. 0.5, chosen on real places: 0.1 drew
@@ -69,6 +71,9 @@ function windowOf(u, v, net) {
  * vertex of the reaches followed from the edge (the first on a tie, in downstream order), with that
  * vertex's reach's discharge, if that vertex is at least 1 px inside.
  *
+ * With `onIce` (the mapped glaciers), vertices on ice are passed over as if they were not deep enough, and
+ * a reach that ends on ice with no point found yet ends the walk: the one after it starts at the ice's edge.
+ *
  * The discharge is compared with `minCms` in float32, as NumPy compares the stored float32 q with a
  * Python float: Math.fround(minCms).
  * @param {Grid} elev
@@ -78,9 +83,10 @@ function windowOf(u, v, net) {
  * @param {object} rivers the merged rivers (or streams) of pieces.js loadPieces
  * @param {number} [minCms]
  * @param {boolean} [fedAtEnd]
+ * @param {OnIce | null} [onIce]
  * @returns {Array<{r: number, c: number, q: number, cms: number}>} r, c in 0..1; q in the solver's units
  */
-export function enteringRivers(elev, u, v, realMPerUnit, rivers, minCms = RIVER_MIN_CMS, fedAtEnd = false) {
+export function enteringRivers(elev, u, v, realMPerUnit, rivers, minCms = RIVER_MIN_CMS, fedAtEnd = false, onIce = null) {
   const n = elev.ny;
   const { bounds, px } = windowOf(u, v, rivers);
   const min32 = Math.fround(minCms);
@@ -98,11 +104,13 @@ export function enteringRivers(elev, u, v, realMPerUnit, rivers, minCms = RIVER_
     for (let guard = 0; guard < MAX_STEPS; guard++) {
       const p = px(cur);
       const dp = depths(p);
+      if (onIce) for (let k = 0; k < dp.length; k++) if (onIce(p.x[k], p.y[k])) dp[k] = -Infinity;
       const deep = dp.findIndex((x) => x >= ENTRY_DEPTH_PX);
       if (deep >= 0) {
         keep(cur, p.x[deep], p.y[deep]);
         break;
       }
+      if (onIce && onIce(p.x[p.x.length - 1], p.y[p.y.length - 1])) break;
       let i = 0; // np.argmax: the first deepest
       for (let k = 1; k < dp.length; k++) if (dp[k] > dp[i]) i = k;
       if (dp[i] > best.depth) best = { depth: dp[i], x: p.x[i], y: p.y[i], reach: cur };
@@ -205,23 +213,41 @@ export function edgeDam(come, go, n, hydroN, reach) {
  * @param {object} rivers the merged rivers of pieces.js loadPieces
  * @param {object | null} streams
  * @param {number} hydroN
+ * @param {OnIce | null} [onIce]
  * @returns {{arriving: Array<{r: number, c: number, q: number, cms: number}>, dam: Array<[number, number]>}}
  */
-export function arrivals(elev, u, v, realMPerUnit, realMPerPx, qm, rivers, streams, hydroN) {
+export function arrivals(elev, u, v, realMPerUnit, realMPerPx, qm, rivers, streams, hydroN, onIce = null) {
   // The drawn rivers set also holds reaches under RIVER_MIN_CMS (lake-outlet chains, heads run on to a
   // lake): those arrive at qm too, or a drawn river they feed is neither fed in nor started
   const least = Math.min(qm, RIVER_MIN_CMS);
   const n = elev.ny;
-  const arriving = enteringRivers(elev, u, v, realMPerUnit, rivers, least);
+  const arriving = enteringRivers(elev, u, v, realMPerUnit, rivers, least, false, onIce);
   const { come, go } = edgeCrossings(n, u, v, rivers, least);
   if (streams) {
-    arriving.push(...enteringRivers(elev, u, v, realMPerUnit, streams, qm, true));
+    arriving.push(...enteringRivers(elev, u, v, realMPerUnit, streams, qm, true, onIce));
     const small = edgeCrossings(n, u, v, streams, qm);
     come.push(...small.come);
     go.push(...small.go);
   }
   for (const f of arriving) come.push([f.c * (n - 1), f.r * (n - 1), f.cms]);
   return { arriving, dam: edgeDam(come, go, n, hydroN, Math.max(DAM_PX, DAM_M / realMPerPx)) };
+}
+
+/**
+ * earth_closeup._start_point: where a reach (its vertices `p`) starts a river in the n-pixel window, or null.
+ * Off the ice that is its head, unless another reach has `fed` it. On a mapped glacier it is where the
+ * reach comes off the ice, fed or not (what feeds it is under the ice too), and nowhere when it ends on it.
+ * The head, and the point, must be in the window.
+ */
+function startPoint(p, n, fed, onIce) {
+  const within = ([x, y]) => x >= 0 && x <= n - 1 && y >= 0 && y <= n - 1;
+  let q = [p.x[0], p.y[0]];
+  if (onIce && onIce(q[0], q[1])) {
+    if (!within(q)) return null;
+    q = leavesIce(p, onIce);
+    if (!q) return null;
+  } else if (fed) return null;
+  return within(q) ? q : null;
 }
 
 /**
@@ -235,16 +261,17 @@ export function arrivals(elev, u, v, realMPerUnit, realMPerPx, qm, rivers, strea
  * reach flowing into r ends at r's head, which is in the window, so its bbox meets the window and the
  * window's tiles hold it. A head outside the window (0 <= x, y <= n - 1 in window pixels) is not a
  * start; the head is moved to the lowest ground within ceil(STREAM_SNAP_M / realMPerPx) px. Starts
- * in lakes or the sea are left in: the solver skips them. q is compared in float32, as NumPy does.
+ * in lakes or the sea are left in: the solver skips them. On mapped glaciers (`onIce`), see startPoint. q is compared in float32, as NumPy does.
  * @param {Grid} elev
  * @param {ArrayLike<number>} u Mercator column positions of the window
  * @param {ArrayLike<number>} v Mercator row positions
  * @param {number} realMPerPx
  * @param {number} minCms
  * @param {object} streams the merged streams of pieces.js loadPieces
+ * @param {OnIce | null} [onIce]
  * @returns {Array<{r: number, c: number, cms: number}>}
  */
-export function streamStarts(elev, u, v, realMPerPx, minCms, streams) {
+export function streamStarts(elev, u, v, realMPerPx, minCms, streams, onIce = null) {
   const n = elev.ny;
   const { bounds, px } = windowOf(u, v, streams);
   const reach = Math.ceil(STREAM_SNAP_M / realMPerPx);
@@ -257,10 +284,10 @@ export function streamStarts(elev, u, v, realMPerPx, minCms, streams) {
   }
   const out = [];
   for (const r of hits(streams.bbox, bounds)) {
-    if (streams.q[r] < min32 || fed[r]) continue;
-    const { x: [x], y: [y] } = px(r);
-    if (!(x >= 0 && x <= n - 1 && y >= 0 && y <= n - 1)) continue;
-    const [rr, cc] = snapLow(elev, x, y, reach);
+    if (streams.q[r] < min32) continue;
+    const at = startPoint(px(r), n, fed[r], onIce);
+    if (!at) continue;
+    const [rr, cc] = snapLow(elev, at[0], at[1], reach);
     out.push({ r: rr / (n - 1), c: cc / (n - 1), cms: streams.q[r] });
   }
   return out.sort((a, b) => b.cms - a.cms);
@@ -279,7 +306,8 @@ const vertexKey = (xy, p) => `${xy[2 * p]},${xy[2 * p + 1]}`;
  * start when a loaded stream t with q[t] >= minCms and down[t] < 0 ends (its last vertex) exactly at
  * r's head, as float32 lon and lat: that stream's own head upstream is the start already. Python asks
  * this over the whole streams network; a stream ending at a head in the window meets the window, so
- * the window's pieces hold it.
+ * the window's pieces hold it. A head on a mapped glacier (`onIce`) is not asked this: that stream ends
+ * under the ice (startPoint).
  * @param {Grid} elev
  * @param {ArrayLike<number>} u
  * @param {ArrayLike<number>} v
@@ -287,9 +315,10 @@ const vertexKey = (xy, p) => `${xy[2 * p]},${xy[2 * p + 1]}`;
  * @param {number} minCms
  * @param {object} rivers the merged rivers of pieces.js loadPieces
  * @param {object | null} [streams] the merged streams, or null when they are not loaded
+ * @param {OnIce | null} [onIce]
  * @returns {Array<{r: number, c: number, cms: number}>}
  */
-export function riverStarts(elev, u, v, realMPerPx, minCms, rivers, streams = null) {
+export function riverStarts(elev, u, v, realMPerPx, minCms, rivers, streams = null, onIce = null) {
   const n = elev.ny;
   const { bounds, px } = windowOf(u, v, rivers);
   const reach = Math.ceil(STREAM_SNAP_M / realMPerPx);
@@ -308,11 +337,12 @@ export function riverStarts(elev, u, v, realMPerPx, minCms, rivers, streams = nu
   }
   const out = [];
   for (const r of hits(rivers.bbox, bounds)) {
-    if (rivers.q[r] < min32 || fed[r]) continue;
-    const { x: [x], y: [y] } = px(r);
-    if (!(x >= 0 && x <= n - 1 && y >= 0 && y <= n - 1)) continue;
-    if (ends.has(vertexKey(rivers.xy, rivers.off[r]))) continue;
-    const [rr, cc] = snapLow(elev, x, y, reach);
+    if (rivers.q[r] < min32) continue;
+    const p = px(r);
+    const at = startPoint(p, n, fed[r], onIce);
+    if (!at) continue;
+    if (ends.has(vertexKey(rivers.xy, rivers.off[r])) && !(onIce && onIce(p.x[0], p.y[0]))) continue;
+    const [rr, cc] = snapLow(elev, at[0], at[1], reach);
     out.push({ r: rr / (n - 1), c: cc / (n - 1), cms: rivers.q[r] });
   }
   return out;
@@ -330,10 +360,11 @@ export function riverStarts(elev, u, v, realMPerPx, minCms, rivers, streams = nu
  * @param {number} minCms
  * @param {object} rivers
  * @param {object | null} [streams]
+ * @param {OnIce | null} [onIce]
  * @returns {Array<{r: number, c: number, cms: number}>}
  */
-export function realStarts(elev, u, v, realMPerPx, minCms, rivers, streams = null) {
-  const out = streams ? streamStarts(elev, u, v, realMPerPx, minCms, streams) : [];
-  out.push(...riverStarts(elev, u, v, realMPerPx, minCms, rivers, streams));
+export function realStarts(elev, u, v, realMPerPx, minCms, rivers, streams = null, onIce = null) {
+  const out = streams ? streamStarts(elev, u, v, realMPerPx, minCms, streams, onIce) : [];
+  out.push(...riverStarts(elev, u, v, realMPerPx, minCms, rivers, streams, onIce));
   return out.sort((a, b) => b.cms - a.cms); // Array.prototype.sort is stable
 }

@@ -151,6 +151,9 @@ under `out/earth_cache/rgi/`, then rasterise them once
 uv run --extra diffusion python experiments/earth_glaciers.py --build
 ```
 
+Close-ups draw the same glaciers, whether baked here or in the browser, which reads them from the
+close-up pieces: `experiments/closeup_pieces.py --glaciers` cuts those once the outlines are built.
+
 **The poles.** Web Mercator stops short of the poles, so each pole has its own map: a polar
 stereographic square of 35 × 35 tiles with the pole in the middle tile
 ([`experiments/earth_polar.py`](experiments/earth_polar.py); `earth_n_xII_yJJ` and

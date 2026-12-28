@@ -4,6 +4,8 @@
  "subtitle": "3.07\u00b0S 37.36\u00b0E \u00b7 60 km across, 29 m/px, heights x1.5",
  "size": 2048,
  "climateSize": 512,
+ "iceSize": 1024,
+ "mappedIce": true,
  "lakeGridSize": 1024,
  "resolution": "2K",
  "biome": "Temperate Highlands",

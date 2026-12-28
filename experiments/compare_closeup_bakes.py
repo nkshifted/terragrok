@@ -15,7 +15,8 @@ close-up says it is (a browser bake is earth_closeup_local_<slug> with the name 
 command-line bake is earth_closeup_<name> with the name title-cased).
 
 So a place PASSES when:
-  - each packed file (height.u16z, masks.u8z, climate.u8z) unzips to the same bytes;
+  - each packed file (height.u16z, masks.u8z, climate.u8z, ice.u8z) unzips to the same bytes (ice.u8z: or neither
+    side wrote one, the place having no mapped glacier);
   - rivers.json and lakes.json are equal as parsed JSON, every number compared exactly;
   - the metadata .json is equal as parsed JSON in every key but those in META_NOT_COMPARED (id, title,
     closeup.name); any other key that differs, or is on one side only, fails;
@@ -67,7 +68,7 @@ def load(dirpath: Path, stem: str):
 
 
 # The files both bakes write: (Python's suffix after earth_closeup_<name>., the JS bake's file name)
-FILES = [("height.u16z", "height.u16z"), ("masks.u8z", "masks.u8z"), ("climate.u8z", "climate.u8z"),
+FILES = [("height.u16z", "height.u16z"), ("masks.u8z", "masks.u8z"), ("climate.u8z", "climate.u8z"), ("ice.u8z", "ice.u8z"),
          ("rivers.json", "rivers.json"), ("lakes.json", "lakes.json"), ("json", "json")]
 
 
@@ -99,7 +100,12 @@ def compare_files(py_dir: Path, py_stem: str, js_dir: Path) -> dict:
 
     out = {}
     for suffix, js_name in FILES:
-        a, b = (py_dir / f"{py_stem}{suffix}").read_bytes(), (js_dir / js_name).read_bytes()
+        paths = (py_dir / f"{py_stem}{suffix}", js_dir / js_name)
+        if suffix == "ice.u8z" and not all(p.exists() for p in paths):  # only a place with glaciers has one
+            same = not any(p.exists() for p in paths)
+            out[suffix] = {"bytes_equal": same, "sizes": [p.stat().st_size if p.exists() else 0 for p in paths], "content_equal": same}
+            continue
+        a, b = (p.read_bytes() for p in paths)
         got = {"bytes_equal": a == b, "sizes": [len(a), len(b)]}
         if suffix.endswith("z"):
             got["content_equal"] = gzip.decompress(a) == gzip.decompress(b)

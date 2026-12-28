@@ -33,3 +33,23 @@ def test_the_places_file_names_its_refusals():
     sea = [p for p in ccb.PLACES.values() if "bothRefuse" in p]
     assert sea and all(p["error"] == SEA_TOO_DEEP and p["km"] <= 10 for p in sea)
     assert all("error" in p for p in ccb.PLACES.values() if "browserRefuses" in p)
+
+
+def test_the_ice_file_counts_and_neither_side_having_one_agrees(tmp_path):
+    from gzip import compress
+
+    py, js = tmp_path / "py", tmp_path / "js"
+    for d, stem in ((py, "earth_closeup_x."), (js, "")):
+        d.mkdir()
+        for f in ("height.u16z", "masks.u8z", "climate.u8z"):
+            (d / f"{stem}{f}").write_bytes(compress(b"same"))
+        for f in ("rivers.json", "lakes.json", "json"):
+            (d / f"{stem}{f}").write_text("{}")
+    ice = lambda: ccb.compare_files(py, "earth_closeup_x.", js)["ice.u8z"]["content_equal"]  # noqa: E731
+    assert ice()
+    (py / "earth_closeup_x.ice.u8z").write_bytes(compress(b"ice"))
+    assert not ice()  # one side only
+    (js / "ice.u8z").write_bytes(compress(b"other"))
+    assert not ice()
+    (js / "ice.u8z").write_bytes(compress(b"ice", 1))
+    assert ice()

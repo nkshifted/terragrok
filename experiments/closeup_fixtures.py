@@ -857,6 +857,96 @@ def _served_files(folder, entries=False):
 
 
 @section
+def write_glaciers():
+    """closeup_glaciers.py for glaciers.js: one made-up block (glacierBlock in closeupGlaciers.test.mjs makes the
+    same one), its shares and codes in a fine and a coarse window, a cleared window, and the rivers of
+    a small network with the ice and without."""
+    from types import SimpleNamespace
+
+    import closeup_glaciers as cg
+    import earth_closeup as ec
+    from earth_glaciers import CELLS, Shares
+    from earth_hydro import build_network
+
+    r, c = np.mgrid[0:CELLS, 0:CELLS]
+    block = np.where((r // 50 + c // 70) % 2 == 0, 100 + (r * r + 3 * c) % 156, 0).astype(np.uint8)
+    bj, bi = 136, 187  # 46..47 N, 7..8 E
+
+    class Made(Shares):
+        def __init__(self):
+            self._has = np.zeros((180, 360), dtype=bool)
+            self._has[bj, bi] = True
+
+        def _block(self, key):
+            return block
+
+    n, m = 64, 4
+    lat, lon = 46.02, 7.05  # the block's south-west corner: the window runs off it on two sides
+    out = {"lat": lat, "lon": lon, "n": n, "margin": m, "windows": []}
+    rng = np.random.default_rng(9)
+    for km in (6.0, 40.0):
+        cu, cv = ec.window_centre(lon, lat)
+        half = 0.5 * km * 1000.0 / (ec.EARTH_CIRCUMFERENCE_M * float(np.cos(np.radians(lat))))
+        k = (np.arange(-m, n + m) / (n - 1) - 0.5) * 2.0 * half
+        u, v = cu + k, cv + k
+        pad = n + 2 * m
+        land = np.ones((pad, pad), bool)
+        land[:9, :20] = False
+        lake = np.zeros((pad, pad), bool)
+        lake[30:40, 50:60] = True
+        cover = np.zeros((pad, pad), np.float32)
+        cover[50:, 40:] = 1.0
+        frac = np.where(cover > 0, rng.random((pad, pad), dtype=np.float32), np.float32(0.0)).astype(np.float32)
+        share = cg.glacier_share(u, v, land, lake, SimpleNamespace(cover=cover), Made())
+        inner = slice(m, m + n)
+        on = cg.on_ice(share, m)
+        iu, iv = u[inner], v[inner]
+
+        def lonlat(x, y):
+            a, b = ec._lonlat(iu[0] + x * (iu[1] - iu[0]), iv[0] + y * (iv[1] - iv[0]))
+            return a, b
+
+        # A comb of rivers across the window, each in three reaches, and a stream into every other one
+        lines, q, down = [], [], []
+        for i in range(12):
+            y = 3.0 + 5.0 * i
+            for a, b in ((-9.0, 14.0), (14.0, 37.0), (37.0, 72.0)):
+                lines.append(np.array([lonlat(x, y + 2.0 * np.sin(x / 7.0)) for x in np.linspace(a, b, 9)]))
+                q.append(9.0 + i + a / 100.0)
+                down.append(0 if b == 72.0 else len(lines) + 1)
+        rivers = build_network(lines, q, list(range(1, len(lines) + 1)), down)
+        lines, q = [], []
+        for i in range(12):
+            x = 4.0 + 5.0 * i
+            lines.append(np.array([lonlat(x + 1.5 * np.cos(y / 5.0), y) for y in np.linspace(5.0 + i, 50.0, 12)]))
+            q.append(0.6 + 0.1 * i)
+        streams = build_network(lines, q, list(range(1, 13)), [0] * 12)
+        elev = rng.random((n, n), dtype=np.float32)
+        nets = {}
+        for name, net in (("rivers", rivers), ("streams", streams)):
+            nets[name] = {key: enc(np.asarray(net[key]).astype(t)) for key, t in (("off", "int32"), ("xy", "float64"), ("bbox", "float64"), ("q", "float32"), ("down", "int32"))}
+
+        def told(on_ice):
+            return {
+                "entering": ec.entering_rivers(elev, iu, iv, 10.0, 8.0, rivers, on_ice),
+                "starts": ec.real_starts(elev, iu, iv, 600.0, 0.5, rivers, streams, on_ice),
+            }
+
+        carved = elev - np.float32(0.5)
+        river, lake8 = np.full((n, n), 200, np.uint8), np.zeros((n, n), np.uint8)
+        lake8[:, 20:26] = 255
+        line = [{"q": 1.0, "points": [[round(x, 2), round(20.0 * np.sin(x / 9.0), 2), 1.0, 2.0, 0.0] for x in np.linspace(-50, 50, 120).tolist()]}]
+        cc, cr, cl = cg.clear_ice(elev, carved, river, lake8, line, share[inner, inner], 100.0)
+        out["windows"].append({
+            "km": km, "u": enc(u), "v": enc(v), "land": enc(land.astype(np.uint8)), "lake": enc(lake.astype(np.uint8)),
+            "cover": enc(cover), "frac": enc(frac), "share": enc(share), "codes": enc(cg.ice_codes(share[inner, inner], cover[inner, inner], frac[inner, inner])),
+            **nets, "elev": enc(elev), "iced": told(on), "plain": told(None),
+            "clear": {"lake": enc(lake8), "lines": line, "carved": enc(cc), "river": enc(cr), "out": cl},
+        })  # fmt: skip
+    write_json("glaciers", out)
+
+
+@section
 def write_ground():
     """earth_source.sample (det=True) on prepared ground and depth, for the browser's reader (ground.js).
 

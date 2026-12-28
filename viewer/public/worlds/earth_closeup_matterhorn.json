@@ -4,6 +4,8 @@
  "subtitle": "45.98\u00b0N 7.66\u00b0E \u00b7 45 km across, 22 m/px, heights x1.5",
  "size": 2048,
  "climateSize": 512,
+ "iceSize": 1024,
+ "mappedIce": true,
  "lakeGridSize": 1024,
  "resolution": "2K",
  "biome": "Temperate Highlands",
@@ -26,7 +28,7 @@
   0.0,
   1800.0
  ],
- "riverCount": 33,
+ "riverCount": 35,
  "lakeCount": 1,
  "closeup": {
   "name": "Matterhorn",
@@ -51,8 +53,8 @@
    0.2433
   ],
   "river": [
-   0.6996,
-   0.299
+   0.7064,
+   0.2472
   ],
   "coast": [
    0.7518,

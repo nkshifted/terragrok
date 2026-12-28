@@ -248,7 +248,7 @@ def ground_folders(folder: Path) -> tuple[str, ...]:
     return tuple(sorted(s["folder"] for s in json.loads(path.read_text()).get("ground", {}).values()))
 
 
-INDEX7_KEYS = ("tiles", "ice", "climateGrid", "ground", "depth")
+INDEX7_KEYS = ("tiles", "ice", "glaciers", "climateGrid", "ground", "depth")
 
 
 def check_index7(folder: Path) -> None:

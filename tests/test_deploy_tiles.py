@@ -97,7 +97,7 @@ def test_piece_key_keeps_relative_path():
 
 
 def whole_index7(**changes):
-    index = {"version": 7, "tiles": {}, "ice": {}, "climateGrid": {}, "depth": {"index": "depth/index.json"},
+    index = {"version": 7, "tiles": {}, "ice": {}, "glaciers": {}, "climateGrid": {}, "depth": {"index": "depth/index.json"},
              "ground": {"30": {"folder": "ground30/", "cog": 10}, "90": {"folder": "ground90/", "cog": 30}}}
     return json.dumps({**index, **changes})
 
@@ -321,7 +321,7 @@ def test_remove_needs_closeup_pieces_and_excludes_only(monkeypatch):
             deploy_tiles.main()
 
 
-@pytest.mark.parametrize("missing", ["tiles", "ice", "climateGrid", "ground", "depth"])
+@pytest.mark.parametrize("missing", ["tiles", "ice", "glaciers", "climateGrid", "ground", "depth"])
 def test_an_incomplete_index7_is_refused_in_a_full_deploy_and_with_only(tmp_path, missing):
     _touch(tmp_path, ["ground30/x/0_0.binz"])
     index = json.loads(INDEX7)

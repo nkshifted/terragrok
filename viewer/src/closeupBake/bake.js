@@ -4,6 +4,7 @@
 import { depthSource, groundSource, sample, sampleBytes } from './ground.js';
 import { limitConcurrency, loadPieces, piecesFor } from './pieces.js';
 import { applyIce, iceAt, iceChunksFor, loadIceChunks } from './ice.js';
+import { clearIce, glacierShare, iceCodes, loadGlaciers, onIceOf } from './glaciers.js';
 import { readClimate } from './climate.js';
 import { realLakes } from './lakes.js';
 import { arrivals, qMinCms, realStarts, RIVER_MIN_CMS } from './arriving.js';
@@ -247,6 +248,9 @@ export async function bakeCloseup(req, deps, opts = {}) {
     }
   }
 
+  // The mapped glaciers: an index cut before them leaves the ice to the explorer's guess, as it was
+  const shares = index.glaciers ? await loadGlaciers(u, v, index.glaciers, getPiece) : null;
+
   await tick('elevation', 0.05);
   const src = await sample(lons, lats, realMPerPx, ground, depth);
   const ice = icePieces.length ? iceAt(u, v, icePieces) : null;
@@ -279,6 +283,8 @@ export async function bakeCloseup(req, deps, opts = {}) {
 
   await tick('lakes', 0.5);
   const lakes = realLakes(elev, u, v, unitsPerM, sources.lakes);
+  const glacier = glacierShare(u, v, land, lakes.mask.data, ice, shares);
+  const onIce = glacier && onIceOf(glacier, margin);
   const cut = (g) => crop(g, margin, n);
   elev = cut(lakes.elev);
   const lakeSeed = { mask: cut(lakes.mask), level: cut(lakes.level) };
@@ -294,13 +300,15 @@ export async function bakeCloseup(req, deps, opts = {}) {
   // streams are not loaded and the starts are the drawn rivers' heads alone
   const uIn = u.subarray(margin, margin + n), vIn = v.subarray(margin, margin + n);
   const streams = qm < RIVER_MIN_CMS ? sources.streams : null;
-  const { arriving, dam } = arrivals(elev, uIn, vIn, realMPerUnit, realMPerPx, qm, sources.rivers, streams, Math.min(n, HYDRO_N));
-  const starts = realStarts(elev, uIn, vIn, realMPerPx, qm, sources.rivers, streams);
+  const { arriving, dam } = arrivals(elev, uIn, vIn, realMPerUnit, realMPerPx, qm, sources.rivers, streams, Math.min(n, HYDRO_N), onIce);
+  const starts = realStarts(elev, uIn, vIn, realMPerPx, qm, sources.rivers, streams, onIce);
   const solved = (opts.solve ?? solveHydrologyMultires)({
     elev, worldSpanM: WORLD_SPAN_M, hydroProf, minLakeDepthM: 0.55, lakeSeed, inflowPoints: arriving, hydroN: HYDRO_N, inland,
     startPoints: starts, dam,
   });
-  const { riverU8, lakes: lakesData, rivers: riversData } = solved;
+  const { riverU8, lakes: lakesData } = solved;
+  const glacierIn = glacier && cut(glacier);
+  const riversData = glacierIn ? clearIce(elev, solved.carved, riverU8, solved.lakeU8, solved.rivers, glacierIn, WORLD_SPAN_M) : solved.rivers;
   // Tells the explorer the sea is not here (INLAND_MASK in earth_bake.py)
   const lakeU8 = solved.lakeU8;
   if (inland) for (let i = 0; i < lakeU8.data.length; i++) if (inland.data[i] && lakeU8.data[i] < INLAND_MASK) lakeU8.data[i] = INLAND_MASK;
@@ -341,6 +349,8 @@ export async function bakeCloseup(req, deps, opts = {}) {
     'rivers.json': json(riversData),
     'lakes.json': json(lakesData),
   };
+  const codes = glacierIn && iceCodes(glacierIn, ice && cut(ice.cover).data, ice && cut(ice.ice).data);
+  if (codes) files['ice.u8z'] = await packPlanes(codes.data, codes.n, 1);
   const where = `${pyFixed(Math.abs(lat), 2)}°${lat >= 0 ? 'N' : 'S'} ${pyFixed(Math.abs(lon), 2)}°${lon >= 0 ? 'E' : 'W'}`;
   const meta = {
     id,
@@ -348,6 +358,8 @@ export async function bakeCloseup(req, deps, opts = {}) {
     subtitle: `${where} · ${pyFixed(km, 0)} km across, ${pyFixed(realMPerPx, 0)} m/px, heights x${VERTICAL_EXAGGERATION}`,
     size: n,
     climateSize: CLIMATE_N,
+    ...(codes ? { iceSize: codes.n } : {}),
+    ...(index.glaciers ? { mappedIce: true } : {}), // the outlines were asked: without an ice file there are none
     lakeGridSize: solved.lakeGridSize,
     resolution: `${Math.floor(n / 1024)}K`,
     biome: hydroProf.biome,
