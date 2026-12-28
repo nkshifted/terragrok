@@ -9,6 +9,7 @@ import { explorerUrl, returnUrl } from './globeTrip.js';
 import { worldsUrl } from './worldsUrl.js';
 import { flatBox, pinchFlat, pinchGlobe, GLOBE_FAR, GLOBE_NEAR } from './mapZoom.js';
 import { createFingers } from './touchInput.js';
+import { createCloseupPins, flatSpot, globeSpot } from './closeupPins.js';
 import { deleteLocal, listLocal, mergeCloseupLists } from './localCloseups.js';
 
 const VIEW_KEY = 'terragrok.earthView';
@@ -138,9 +139,10 @@ function dirFromLatLon(lat, lon) {
 
 /**
  * The draggable globe. `onHover(place | null)` and `onPick(place)` get {lat, lon, u, v, tile}. It
- * listens to the mouse; fingers come through pan, pinch and tap.
+ * listens to the mouse; fingers come through pan, pinch and tap. `overPin(x, y)` and
+ * `clickPin(x, y)` say whether a pin took the mouse there; `onFrame()` follows each drawing.
  */
-function createGlobe(canvas, imageUrl, capUrls, { canOpen, onHover, onPick }) {
+function createGlobe(canvas, imageUrl, capUrls, { canOpen, onHover, onPick, overPin, clickPin, onFrame }) {
   const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true });
   renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
   const scene = new THREE.Scene();
@@ -204,6 +206,7 @@ function createGlobe(canvas, imageUrl, capUrls, { canOpen, onHover, onPick }) {
     // The pin keeps its size on screen as the globe is zoomed
     uniforms.uPinSize.value = 0.0065 * (view.dist - 1);
     renderer.render(scene, camera);
+    onFrame();
   }
 
   const raycaster = new THREE.Raycaster();
@@ -248,7 +251,7 @@ function createGlobe(canvas, imageUrl, capUrls, { canOpen, onHover, onPick }) {
   canvas.addEventListener('pointermove', (ev) => {
     if (ev.pointerType !== 'mouse') return;
     if (!drag) {
-      hover(placeAt(ev));
+      hover(overPin(ev.clientX, ev.clientY) ? null : placeAt(ev));
       return;
     }
     const dx = ev.clientX - drag.x;
@@ -263,12 +266,15 @@ function createGlobe(canvas, imageUrl, capUrls, { canOpen, onHover, onPick }) {
     const wasClick = drag && drag.moved < 5;
     drag = null;
     canvas.releasePointerCapture(ev.pointerId);
-    if (!wasClick) return;
+    if (!wasClick || clickPin(ev.clientX, ev.clientY)) return;
     const place = placeAt(ev);
     if (place) onPick(place);
   });
   canvas.addEventListener('pointerleave', () => {
-    if (!drag) hover(null);
+    if (!drag) {
+      overPin(-1e6, -1e6);
+      hover(null);
+    }
   });
   canvas.addEventListener(
     'wheel',
@@ -282,6 +288,7 @@ function createGlobe(canvas, imageUrl, capUrls, { canOpen, onHover, onPick }) {
   new ResizeObserver(resize).observe(canvas);
 
   return {
+    view,
     start() {
       if (running) return;
       running = true;
@@ -348,6 +355,11 @@ export function setupEarthView({ onBack = null, developerHints = true, serverClo
   const PICK = `${touch ? 'Tap' : 'Click on'} land, or ${touch ? '' : 'on '}the polar seas, to explore.`;
   let idleText = PICK;
   const describe = (place) => {
+    const closeup = pins.named();
+    if (closeup) {
+      readout.textContent = `${closeup}, a close-up · ${touch ? 'tap its name' : 'click'} to open`;
+      return;
+    }
     readout.textContent =
       place && startIdOf
         ? `${formatLatLon(place.lat, place.lon)} · ${startIdOf(place) ? touch ? 'opening…' : 'click to explore' : 'open sea'}`
@@ -365,14 +377,33 @@ export function setupEarthView({ onBack = null, developerHints = true, serverClo
   let shown = false;
   let mode = localStorage.getItem(VIEW_KEY) === 'flat' ? 'flat' : 'globe';
 
+  // ---- The close-ups' pins, on either map ----
+  let flatView = { zoom: 1, u: 0.5, v: 0.5 };
+  const pins = createCloseupPins({
+    map,
+    button: document.getElementById('earth-pins-toggle'),
+    spotOf(place) {
+      const box = { w: map.clientWidth, h: map.clientHeight };
+      if (mode === 'flat') return flatSpot(place, flatView, box);
+      return globe ? globeSpot(place, globe.view, box) : { x: 0, y: 0, seen: false };
+    },
+    onChange: () => describe(null),
+  });
+  const clickPin = (x, y) => {
+    const href = pins.click(x, y);
+    if (href) window.location.href = href;
+    return Boolean(href);
+  };
+
   function syncMap() {
+    pins.leave();
     map.classList.toggle('globe', mode === 'globe');
     document.querySelectorAll('[data-earth-view]').forEach((b) => b.classList.toggle('active', b.dataset.earthView === mode));
     describe(null);
     if (mode === 'globe' && shown && startIdOf) {
       if (!globe) {
         const caps = { n: worldsUrl('earth_overview_n.jpg'), s: worldsUrl('earth_overview_s.jpg') };
-        globe = createGlobe(canvas, overview.src, caps, { canOpen: startIdOf, onHover: describe, onPick: go });
+        globe = createGlobe(canvas, overview.src, caps, { canOpen: startIdOf, onHover: describe, onPick: go, overPin: pins.hover, clickPin, onFrame: pins.lay });
         if (pinAt) {
           globe.setPin(pinAt.lat, pinAt.lon);
           globe.lookAt(pinAt.lat, pinAt.lon);
@@ -382,6 +413,7 @@ export function setupEarthView({ onBack = null, developerHints = true, serverClo
     } else if (globe) {
       globe.stop();
     }
+    pins.lay();
   }
   document.querySelectorAll('[data-earth-view]').forEach((b) =>
     b.addEventListener('click', () => {
@@ -392,12 +424,12 @@ export function setupEarthView({ onBack = null, developerHints = true, serverClo
   );
 
   // ---- Fingers, on whichever of the two is shown, and the flat map's zoom ----
-  let flatView = { zoom: 1, u: 0.5, v: 0.5 };
   function layFlat() {
     const box = { w: map.clientWidth, h: map.clientHeight };
     if (!box.w || !box.h) return;
     const { left, top, side } = flatBox(flatView, box);
     Object.assign(flat.style, { left: `${left}px`, top: `${top}px`, width: `${side}px`, height: `${side}px`, right: 'auto', bottom: 'auto' });
+    pins.lay();
   }
   new ResizeObserver(layFlat).observe(map);
   function moveFlat(scale, { x, y, dx, dy }) {
@@ -415,6 +447,9 @@ export function setupEarthView({ onBack = null, developerHints = true, serverClo
     onDrag: (dx, dy) => (mode === 'globe' ? globe?.pan(dx, dy) : moveFlat(1, { x: 0, y: 0, dx, dy })),
     onPinch: (scale, turn, middle) => (mode === 'globe' ? globe?.pinch(scale, middle) : moveFlat(scale, middle)),
     onTap: (x, y) => {
+      const pin = pins.tap(x, y);
+      if (pin.href) window.location.href = pin.href;
+      if (pin.taken) return;
       if (mode === 'globe') {
         globe?.tap(x, y);
         return;
@@ -442,7 +477,7 @@ export function setupEarthView({ onBack = null, developerHints = true, serverClo
     open.addEventListener('click', sheet(true));
     close.addEventListener('click', sheet(false));
     shade.addEventListener('click', sheet(false));
-    bar.append(document.getElementById('earth-view-toggle'), open);
+    bar.append(document.getElementById('earth-view-toggle'), open, document.getElementById('earth-pins-toggle'));
     document.getElementById('hud-left').append(close);
     document.body.append(bar, shade);
   }
@@ -534,6 +569,10 @@ export function setupEarthView({ onBack = null, developerHints = true, serverClo
 
     // ---- Flat map ----
     flat.addEventListener('mousemove', (ev) => {
+      if (pins.hover(ev.clientX, ev.clientY)) {
+        marker.style.display = 'none';
+        return;
+      }
       const p = flatPlace(ev.clientX, ev.clientY);
       const cell = 100 / EARTH_GRID;
       marker.style.display = 'block';
@@ -544,9 +583,12 @@ export function setupEarthView({ onBack = null, developerHints = true, serverClo
     });
     flat.addEventListener('mouseleave', () => {
       marker.style.display = 'none';
+      pins.leave();
       describe(null);
     });
-    flat.addEventListener('click', (ev) => go(flatPlace(ev.clientX, ev.clientY)));
+    flat.addEventListener('click', (ev) => {
+      if (!clickPin(ev.clientX, ev.clientY)) go(flatPlace(ev.clientX, ev.clientY));
+    });
 
     for (const [name, lat, lon] of EARTH_PLACES) {
       const id = startIdOf({ lat, lon });
@@ -564,6 +606,9 @@ export function setupEarthView({ onBack = null, developerHints = true, serverClo
       .catch(() => []);
     const local = await listLocal().catch(() => []);
     const closeups = mergeCloseupLists(remote, local);
+    const hrefOf = (c) => `/index.html?world=${encodeURIComponent(c.id)}`;
+    const isOwn = (c) => Boolean(c.local || (serverCloseups && !c.kept));
+    pins.set(closeups.map((c) => ({ id: c.id, name: c.name, lat: c.lat, lon: c.lon, href: hrefOf(c), own: isOwn(c) })));
     const closeupRow = document.getElementById('earth-closeups');
     if (closeupRow && closeups.length) {
       const label = document.createElement('span');
@@ -575,8 +620,8 @@ export function setupEarthView({ onBack = null, developerHints = true, serverClo
         a.className = 'earth-place closeup';
         a.textContent = c.name;
         a.title = `${c.name}: ${Math.round(c.km)} km across, in far more detail than the map's tiles`;
-        a.href = `/index.html?world=${encodeURIComponent(c.id)}`;
-        if (!c.local && !(serverCloseups && !c.kept)) {
+        a.href = hrefOf(c);
+        if (!isOwn(c)) {
           closeupRow.appendChild(a);
           continue;
         }
@@ -597,6 +642,7 @@ export function setupEarthView({ onBack = null, developerHints = true, serverClo
               return;
             }
             entry.remove();
+            pins.remove(c.id);
             if (!closeupRow.querySelector('.earth-place')) closeupRow.replaceChildren();
           });
           const entry = document.createElement('span');
@@ -616,6 +662,7 @@ export function setupEarthView({ onBack = null, developerHints = true, serverClo
           if (!confirm(`Delete the close-up “${c.name}” from this ${touch ? 'device' : 'computer'}?`)) return;
           await deleteLocal(c.id);
           entry.remove();
+          pins.remove(c.id);
           if (!closeupRow.querySelector('.earth-place')) closeupRow.replaceChildren();
         });
         // The name, its tag and its Delete wrap as one

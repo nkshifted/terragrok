@@ -66,6 +66,25 @@ body.touch #earth-bar button {
 body.touch #earth-bar button.active {
   background-color: #2b62ab;
 }
+body.touch #earth-bar #earth-pins-toggle {
+  justify-content: center;
+  width: 44px;
+  padding: 0;
+}
+body.touch #earth-bar #earth-pins-toggle svg {
+  width: 15px;
+  height: 20px;
+}
+body.touch #earth-bar #earth-pins-toggle.active {
+  background-color: #7a5312;
+}
+body.touch #earth-pins-toggle span {
+  display: none;
+}
+body.touch #earth-closeup-name {
+  padding: 11px 15px;
+  font-size: 14px;
+}
 body.touch .help-fab {
   right: max(12px, env(safe-area-inset-right));
   bottom: max(16px, env(safe-area-inset-bottom));

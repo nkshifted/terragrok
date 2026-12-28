@@ -201,6 +201,8 @@ const LANDING_SECTIONS = [
     rows: [
       ['', 'Places baked at far finer detail, listed under the places.'],
       ['Click one', 'Open it straight away'],
+      ['Amber pins', 'Where they are: point at one for its name, click to open it. White center: made by you'],
+      ['Pins', 'Show or hide the pins'],
     ],
   },
   {
@@ -234,6 +236,8 @@ const LANDING_TOUCH_SECTIONS = [
       ['Pinch', 'Nearer or farther'],
       ['Tap land', 'Explore it: the explorer opens there. The polar seas work too'],
       ['Places', 'Famous spots, and close-ups: places in far finer detail'],
+      ['Amber pins', 'Close-ups: tap one for its name, then the name to open it. White center: made by you'],
+      ['Pin button', 'Show or hide the pins'],
       ['← Back to exploring', 'Return to where you were'],
     ],
   },
