@@ -112,3 +112,15 @@ export function dragOverGround(dx, dy, { yaw, dist, fov, pitch, height }) {
     z: -right * Math.sin(yaw) - ahead * Math.cos(yaw),
   };
 }
+
+/**
+ * Listen to the mouse alone: `handlers` is {event type: (ev) => …}. Fingers and pens are left out of
+ * every type, pointerleave too: browsers send it whenever a finger lifts, right after a tap.
+ */
+export function onMouse(el, handlers) {
+  for (const [type, act] of Object.entries(handlers)) {
+    el.addEventListener(type, (ev) => {
+      if (ev.pointerType === 'mouse') act(ev);
+    });
+  }
+}

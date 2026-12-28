@@ -8,7 +8,7 @@ import { startTileFor, switchManifestOf } from './mapSwitch.js';
 import { explorerUrl, returnUrl } from './globeTrip.js';
 import { worldsUrl } from './worldsUrl.js';
 import { flatBox, pinchFlat, pinchGlobe, GLOBE_FAR, GLOBE_NEAR } from './mapZoom.js';
-import { createFingers } from './touchInput.js';
+import { createFingers, onMouse } from './touchInput.js';
 import { createCloseupPins, flatSpot, globeSpot } from './closeupPins.js';
 import { deleteLocal, listLocal, mergeCloseupLists } from './localCloseups.js';
 
@@ -243,38 +243,36 @@ function createGlobe(canvas, imageUrl, capUrls, { canOpen, onHover, onPick, over
   }
 
   let drag = null;
-  canvas.addEventListener('pointerdown', (ev) => {
-    if (ev.pointerType !== 'mouse') return;
-    drag = { x: ev.clientX, y: ev.clientY, moved: 0 };
-    canvas.setPointerCapture(ev.pointerId);
-  });
-  canvas.addEventListener('pointermove', (ev) => {
-    if (ev.pointerType !== 'mouse') return;
-    if (!drag) {
-      hover(overPin(ev.clientX, ev.clientY) ? null : placeAt(ev));
-      return;
-    }
-    const dx = ev.clientX - drag.x;
-    const dy = ev.clientY - drag.y;
-    drag.moved += Math.abs(dx) + Math.abs(dy);
-    drag.x = ev.clientX;
-    drag.y = ev.clientY;
-    pan(dx, dy);
-  });
-  canvas.addEventListener('pointerup', (ev) => {
-    if (ev.pointerType !== 'mouse') return;
-    const wasClick = drag && drag.moved < 5;
-    drag = null;
-    canvas.releasePointerCapture(ev.pointerId);
-    if (!wasClick || clickPin(ev.clientX, ev.clientY)) return;
-    const place = placeAt(ev);
-    if (place) onPick(place);
-  });
-  canvas.addEventListener('pointerleave', () => {
-    if (!drag) {
+  onMouse(canvas, {
+    pointerdown(ev) {
+      drag = { x: ev.clientX, y: ev.clientY, moved: 0 };
+      canvas.setPointerCapture(ev.pointerId);
+    },
+    pointermove(ev) {
+      if (!drag) {
+        hover(overPin(ev.clientX, ev.clientY) ? null : placeAt(ev));
+        return;
+      }
+      const dx = ev.clientX - drag.x;
+      const dy = ev.clientY - drag.y;
+      drag.moved += Math.abs(dx) + Math.abs(dy);
+      drag.x = ev.clientX;
+      drag.y = ev.clientY;
+      pan(dx, dy);
+    },
+    pointerup(ev) {
+      const wasClick = drag && drag.moved < 5;
+      drag = null;
+      canvas.releasePointerCapture(ev.pointerId);
+      if (!wasClick || clickPin(ev.clientX, ev.clientY)) return;
+      const place = placeAt(ev);
+      if (place) onPick(place);
+    },
+    pointerleave() {
+      if (drag) return;
       overPin(-1e6, -1e6);
       hover(null);
-    }
+    },
   });
   canvas.addEventListener(
     'wheel',

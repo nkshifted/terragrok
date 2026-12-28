@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { createFingers, dragOverGround, readMove, steersByView } from '../src/touchInput.js';
+import { createFingers, dragOverGround, onMouse, readMove, steersByView } from '../src/touchInput.js';
 
 function rig() {
   const log = [];
@@ -147,4 +147,21 @@ test('a ride going ahead comes round to the view; the glider only with One hand'
   assert.equal(steersByView(1, 0.5, 'land', false), false); // steered by hand
   assert.equal(steersByView(1, 0, 'air', false), false);
   for (const forward of [-1, 0, 1]) assert.equal(steersByView(forward, 0, 'air', true), true);
+});
+
+test('mouse listeners hear no finger, not even the pointerleave that follows its lift', () => {
+  const el = new EventTarget();
+  const heard = [];
+  onMouse(el, {
+    pointerup: () => heard.push('up'),
+    pointerleave: () => heard.push('leave'),
+  });
+  const send = (type, pointerType) => el.dispatchEvent(Object.assign(new Event(type), { pointerType }));
+  send('pointerup', 'touch');
+  send('pointerleave', 'touch');
+  send('pointerleave', 'pen');
+  assert.deepEqual(heard, []);
+  send('pointerup', 'mouse');
+  send('pointerleave', 'mouse');
+  assert.deepEqual(heard, ['up', 'leave']);
 });
