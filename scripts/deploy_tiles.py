@@ -29,8 +29,8 @@ the site; open tabs must be reloaded. No purge is needed for new keys.
 folder starts with a prefix: ground90/, ground30/, depth/ or index7.json. The browser reads index7.json
 and, per ground tile, ground<N>/.entries/<tile name>.json (the cutter writes it beside the chunks); a
 full deploy carries the .entries of every ground set index7.json names, in one sync after the chunks,
-as --only does for the sets it names. Order: the chunks (aws s3 sync, one --include per prefix, so
-nothing else is sent), then the entries, then each set's index.json, then index7.json.
+as --only does for the sets it names. Order: the chunks (one aws s3 sync per folder, of that
+folder alone), then the entries, then each set's index.json, then index7.json.
 
 --regions DIR sends the natural regions (out/regions, made by experiments/earth_regions.py) under regions/:
 the tiles' files, then index.json, then the cache is purged. It refuses a folder whose index is not whole.
@@ -313,21 +313,23 @@ def piece_summary(files: list[tuple[str, int]]) -> dict[str, tuple[int, int]]:
 
 def piece_commands(bucket: str, endpoint: str, folder: Path, files: list[tuple[str, int]], only: list[str] | None = None) -> list[list[str]]:
     """The aws calls: the unchanged-skipping sync of the pieces, then the index files last, so an index
-    never names a piece that is not there yet. With `only`, the sync includes just those prefixes'
-    chunks (a prefix that is a file contributes none). Without it, the includes are the allowed set
+    never names a piece that is not there yet. With `only`, one sync for each folder
+    among them, of that folder alone (a file among them needs none). Without it, the includes are the allowed set
     piece_files picks (aws's * crosses /, so a bare *.binz would send dry.binz and copernicus/ too).
     index7.json is the very last."""
-    includes = ["earth_x*.binz", "ice/*.icez", "depth/*.binz", *[f"{g}*.binz" for g in ground_folders(folder)]] if only is None else [
-        f"{prefix}*{suffix}" for prefix in only if prefix.endswith("/") for suffix in OCTET_SUFFIXES
-    ]
+    if only is None:
+        sources = [("", ["earth_x*.binz", "ice/*.icez", "depth/*.binz", *[f"{g}*.binz" for g in ground_folders(folder)]])]
+    else:
+        sources = [(prefix, [f"*{suffix}" for suffix in OCTET_SUFFIXES]) for prefix in only if prefix.endswith("/")]
     dest = f"s3://{bucket}/{PIECES_PREFIX}"
     common = ["--endpoint-url", endpoint, "--only-show-errors"]
     # Only files selected: no chunk sync, which would list every remote key to send nothing
     commands = [
-        ["aws", "s3", "sync", str(folder), dest, *common, "--exclude", "*",
+        ["aws", "s3", "sync", str(folder / prefix), dest + prefix, *common, "--exclude", "*",
          *[a for pattern in includes for a in ("--include", pattern)],
          "--content-type", "application/octet-stream", "--cache-control", CACHE]
-    ] if includes else []  # fmt: skip
+        for prefix, includes in sources
+    ]  # fmt: skip
     def order(rel: str) -> int:
         return 2 if rel == "index7.json" else 1 if rel.endswith("index.json") else 0
 

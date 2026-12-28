@@ -171,8 +171,9 @@ def test_only_uploads_a_ground_set_with_its_entries_and_not_the_root_index(tmp_p
     cmds = piece_commands("b", "e", tmp_path, files, only=only)
     flat = [" ".join(c) for c in cmds]
     assert cmds[0][:3] == ["aws", "s3", "sync"]
-    assert flat[0].count("--include ground90/*.binz") == 1 and "dry" not in flat[0] and "ground30" not in flat[0]
-    assert "--include *.binz" not in flat[0]
+    # From the folder itself to its place: a sync of the whole store lists its half million files first
+    assert cmds[0][3:5] == [str(tmp_path / "ground90"), "s3://b/closeup_pieces/ground90/"]
+    assert flat[0].count("--include *.binz") == 1 and "--include" in flat[0] and "ground30" not in flat[0]
     assert cmds[1][:3] == ["aws", "s3", "sync"] and flat[1].count("--include ground90/.entries/*.json") == 1  # entries: one sync, after the chunks
     assert "--content-type application/json" in flat[1] and f"--cache-control {CACHE}" in flat[1] and "*.binz" not in flat[1]
     assert [c[3] for c in cmds[2:]] == [str(tmp_path / r) for r in ("ground90/index.json", "index7.json")]
