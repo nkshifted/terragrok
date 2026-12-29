@@ -139,12 +139,22 @@ live site.
 | This machine | new | | | 8.3 / 13.6 |
 | iPhone (the user) | old | 17.0 / 29.0 (1091 frames) | 17.0 / 37.0 (1018) | 17.0 / 24.0 (1093) |
 | iPhone (the user) | new | 17.0 / 33.0 (1036 frames) | 17.0 / 28.0 (1076) | 17.0 / 31.0 (1085) |
-| 2015 MacBook Pro (the user) | old | | | |
-| 2015 MacBook Pro (the user) | new | | | |
+| 2015 MacBook Pro, Simple ground (the user) | old | 41 / 90 (431 frames) | 71 / 129 (256) | 38 / 64 (504) |
+| 2015 MacBook Pro, Simple ground (the user) | new | 37 / 78 (456 frames) | 56 / 120 (332) | 31 / 73 (512) |
+| 2015 MacBook Pro, Full ground (the user) | old | | | 148 / 298 (103) |
+| 2015 MacBook Pro, Full ground (the user) | new | | | 146 / 333 (102) |
 
 iPhone, 2026-12-29, one run each: the median is the screen's 60 a second everywhere, old and new. The 95th
 percentile moves both ways (up in the Alps and Greenland, down in the Amazon), and the frames drawn in the
 three runs together are 3,202 old and 3,197 new. One 20 s run that includes the tiles loading is too noisy
 for a 10% rule on the 95th percentile; the frame count is the steadier number. The user found all six smooth,
 and the Greenland ice wall rose on both.
+
+2015 MacBook Pro, 2026-12-29, one run each. On Simple ground the new site is no slower: the median is lower
+in all three places, and the frames drawn in the three runs together are 1,191 old and 1,300 new. The 95th
+percentile is lower in the Alps and the Amazon and higher in Greenland (64 to 73). The user found the Alps
+"relatively smooth" on both, the Amazon "relatively smooth" old and "pretty smooth" new, Greenland smooth
+on both. On Full ground in Greenland the median and the frame count are the same (148 / 146 ms, 103 / 102
+frames) but the 95th percentile is 12% higher on the new site (298 to 333), and the user found the new one
+choppier ("seems worse than the old"). One run each does not settle whether that is real; not yet repeated.
 
