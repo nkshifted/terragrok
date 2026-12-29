@@ -1,7 +1,7 @@
 // The world's functions live in an Earth that games build on (src/earth/createEarth.js). They may not
 // know of the explorer or the page: they reach them through `host` and `view`.
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { test } from 'node:test';
 
 const read = (p) => readFileSync(new URL(p, import.meta.url), 'utf8').replace(/(^|\s)\/\/.*$/gm, '$1').replace(/\/\*[\s\S]*?\*\//g, '');
@@ -202,6 +202,12 @@ test('the parts a game uses know nothing of the explorer or the page', () => {
 test('main.js imports the Earth only through its entry file', () => {
   assert.match(main, /from '\.\/earth\/index\.js'/);
   assert.equal(main.match(/from '\.\/earth\/(?!index\.js)/), null);
+});
+
+test('the Earth imports nothing of the Kit, which is built on it', () => {
+  const files = readdirSync(new URL('../src/earth/', import.meta.url), { recursive: true }).filter((f) => f.endsWith('.js'));
+  assert.ok(files.includes('createEarth.js'));
+  for (const f of files) assert.equal(read(`../src/earth/${f}`).match(/(from|import)\s*\(?\s*['"][^'"]*\bkit\//), null, `${f} imports from the Kit`);
 });
 
 test('the demo page uses the Earth\'s entry file and nothing of the explorer', () => {

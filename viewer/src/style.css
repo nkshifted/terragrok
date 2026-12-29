@@ -262,6 +262,13 @@ body.hud-hidden #controls-help {
 #section-drilldown[hidden] {
   display: none !important;
 }
+/* Nor bring back what a game that runs this page has switched off (kit/hosted.js) */
+#geo-form[hidden],
+#geo-status[hidden],
+#geo-here[hidden],
+.suggest-open-btn[hidden] {
+  display: none !important;
+}
 
 .label {
   font-size: 10.5px;

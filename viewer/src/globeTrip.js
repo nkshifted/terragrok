@@ -8,7 +8,8 @@ import { pages } from './pages.js';
 /** How far out the isometric camera may stand. */
 export const ISO_DIST = { min: 160, max: 7400 };
 
-const TILE_ID = /^earth_(?:[ns]_)?x\d\d_y\d\d$/;
+/** The id of a tile of the Earth, Mercator or polar. */
+export const TILE_ID = /^earth_(?:[ns]_)?x\d\d_y\d\d$/;
 
 const isoQuery = (iso) => (iso ? `&view=iso&dist=${Math.round(iso.dist)}` : '');
 

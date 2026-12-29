@@ -1,0 +1,19 @@
+// The Kit: the explorer's own pages, for a game to run with its options. Import it from here only.
+import { EXPLORER_PAGES, setPages } from '../pages.js';
+import { adoptPage } from './adoptPage.js';
+import { setGame, whenReady } from './hosted.js';
+
+/**
+ * Runs the explorer's ground page inside the page that is open.
+ * @param {object} game  what the game wants of it: see normalizeGame in hosted.js
+ * @returns {Promise<{earth: object, where: () => ({lat: number, lon: number} | null), say: (text: string) => void}>}
+ *          the Earth, where the player is, and a short message on the screen; once the first frame has run
+ */
+export async function hostExplorer(game) {
+  setGame(game);
+  setPages(game.pages);
+  await adoptPage(EXPLORER_PAGES.ground, game.pages);
+  // main.js reads the page's elements as it loads, so it can only be loaded now
+  await import('../main.js');
+  return whenReady();
+}

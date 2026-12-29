@@ -30,7 +30,7 @@ import { Line2 } from 'three/examples/jsm/lines/Line2.js';
 import { LineGeometry } from 'three/examples/jsm/lines/LineGeometry.js';
 import { LineMaterial } from 'three/examples/jsm/lines/LineMaterial.js';
 import { aimAfterPress, boxViewDist } from './closeupAim.js';
-import { ISO_DIST, globeUrl, isoFrom } from './globeTrip.js';
+import { ISO_DIST, TILE_ID, globeUrl, isoFrom } from './globeTrip.js';
 import { aroundPoints, installTouchControls, wantsTouch } from './touchControls.js';
 import { createFingers, dragOverGround, readMove, steersByView } from './touchInput.js';
 import { headingOf, loadHeading, saveHeading, yawFor } from './heading.js';
@@ -69,6 +69,7 @@ import { createFrameMeter } from './frameMeter.js';
 import { createSlowWatch, loadDetail, pixelRatioFor, saveDetail } from './groundDetail.js';
 import { formatElevation, formatTemperature, loadChoice, saveChoice } from './units.js';
 import { pages } from './pages.js';
+import { hostedGame, isOff, ready } from './kit/hosted.js';
 
 // ---------- Canvas & Camera ----------
 const canvas = document.getElementById('scene');
@@ -596,7 +597,7 @@ function frameCloseupBox() {
 function syncCloseupSection() {
   const section = document.getElementById('section-closeup');
   if (!section) return;
-  section.hidden = !earth.world?.meta?.earth;
+  section.hidden = isOff('closeups') || !earth.world?.meta?.earth;
   if (section.hidden) closeupUi.aiming = false;
   rebuildCloseupBox();
 }
@@ -605,6 +606,7 @@ const closeupHref = (id, at) => `${pages.ground}?world=${encodeURIComponent(id)}
 
 /** Re-reads both lists and redraws what shows them. */
 async function refreshCloseups() {
+  if (isOff('closeups')) return;
   remoteCloseups = await fetch(worldsUrl('earth_closeups.json'), { cache: 'no-store' })
     .then((r) => (r.ok ? r.json() : remoteCloseups))
     .catch(() => remoteCloseups);
@@ -699,6 +701,7 @@ function bakeInWorker(req, onProgress) {
 }
 
 async function createCloseupAtPin() {
+  if (isOff('closeups')) return;
   const status = document.getElementById('closeup-status');
   const button = document.getElementById('btn-closeup-create');
   const cancelButton = document.getElementById('btn-closeup-cancel');
@@ -1573,6 +1576,7 @@ function setCameraNear(near) {
 
 document.getElementById('geo-form')?.addEventListener('submit', (e) => {
   e.preventDefault();
+  if (isOff('goTo')) return;
   const input = document.getElementById('geo-input');
   const place = parseLatLon(input.value);
   if (!place) {
@@ -2443,7 +2447,7 @@ function drawMinimap() {
 }
 
 // ---------- Names on the map (mapLabels.js): countries, cities, lakes and rivers ----------
-const labelSettings = loadLabelSettings();
+const labelSettings = hostedGame()?.names ?? loadLabelSettings();
 const labelData = {}; // file (LAYER_FILES) -> the fetch's promise, then its index
 const elMapLabels = document.getElementById('map-labels');
 let labelLoads = 0; // counts layers arriving, so the views choose again at once
@@ -2458,11 +2462,13 @@ function namesAvailable() {
 }
 
 function syncNamesSection() {
+  // A game that says which names are shown leaves the player no switch for them
+  const canSwitch = namesAvailable() && !hostedGame()?.names;
   const section = document.getElementById('section-names');
-  if (section) section.hidden = !namesAvailable();
+  if (section) section.hidden = !canSwitch;
   // The mini-help's "N Names" too: on a generated world there are no names to turn on
   const hint = document.getElementById('help-names-hint');
-  if (hint) hint.hidden = !namesAvailable();
+  if (hint) hint.hidden = !canSwitch;
   document.querySelectorAll('[data-names]').forEach((b) => b.classList.toggle('active', labelSettings[b.dataset.names] === true));
   for (const layer of LABEL_LAYERS) if (labelSettings[layer] && namesAvailable()) loadLabelFile(layer, LAYER_FILES[layer][0]);
 }
@@ -2482,6 +2488,7 @@ function loadLabelFile(layer, file) {
 }
 
 function setLabelLayers(next, announce) {
+  if (hostedGame()?.names) return; // the game's, not the player's
   Object.assign(labelSettings, next);
   saveLabelSettings(labelSettings);
   syncNamesSection();
@@ -2773,8 +2780,24 @@ function startTouchControls() {
   });
 }
 
+/** May a page that a game runs open this world? Only tiles of the Earth: no close-up, no other planet. */
+function hostedMayOpen(worldId) {
+  return TILE_ID.test(worldId ?? '');
+}
+
+/** Hide what a game has switched off and no world brings back. */
+function hideWhatIsOff() {
+  if (isOff('worldList')) document.getElementById('section-world').hidden = true;
+  if (isOff('suggestions')) for (const b of document.querySelectorAll('[data-suggest-open]')) b.hidden = true;
+}
+
 async function init() {
-  appMode = await loadAppMode();
+  if (hostedGame() && !hostedMayOpen(new URLSearchParams(window.location.search).get('world'))) {
+    window.location.replace(pages.map);
+    return;
+  }
+  // A game sees the Earth only, whatever this site offers
+  appMode = hostedGame() ? parseAppMode('{"mode":"earth"}') : await loadAppMode();
   // Without a planet generator a bare /index.html has nothing to show: go straight to Earth
   if (!appMode.has('planets') && !new URLSearchParams(window.location.search).get('world')) {
     window.location.replace(pages.map);
@@ -2822,14 +2845,17 @@ async function init() {
 
   revealAllowed(document, appMode);
   installHelpScreen(appMode, 'explorer', forTouch);
-  installSuggestionBox({
-    // Where the visitor is, kept with the note: it is often what the note is about
-    getPlace: () => {
-      const at = explorerLatLon();
-      return [earth.world?.meta?.id || '', at ? formatLatLonPrecise(at.lat, at.lon) : '', state.camMode].filter(Boolean).join(' · ');
-    },
-    onSent: showToast,
-  });
+  hideWhatIsOff();
+  if (!isOff('suggestions')) {
+    installSuggestionBox({
+      // Where the visitor is, kept with the note: it is often what the note is about
+      getPlace: () => {
+        const at = explorerLatLon();
+        return [earth.world?.meta?.id || '', at ? formatLatLonPrecise(at.lat, at.lon) : '', state.camMode].filter(Boolean).join(' · ');
+      },
+      onSent: showToast,
+    });
+  }
   if (forTouch) startTouchControls();
   // The close-up section also depends on the world (Earth only): keep it hidden until loadWorld decides
   syncCloseupSection();
@@ -2877,6 +2903,7 @@ async function init() {
   animate(performance.now());
   touchControls?.hint();
   vehicles.preload(); // once the world is up, so as not to hold up its files
+  if (hostedGame()) ready({ earth, where: () => explorerLatLon(), say: showToast });
 }
 
 /** Face the way the page was left facing, as for the globe and back. Opening a world aims the view
@@ -2910,6 +2937,13 @@ function explorerLatLon(x = player.pos.x, z = player.pos.z) {
 function syncGeoPanel() {
   const panel = document.getElementById('geo');
   if (panel) panel.hidden = !(earth.world?.meta?.earth || earth.world?.meta?.closeup);
+  const game = hostedGame();
+  if (!game) return;
+  const goTo = !isOff('goTo');
+  document.getElementById('geo-form').hidden = !goTo;
+  document.getElementById('geo-status').hidden = !goTo;
+  document.getElementById('geo-here').hidden = !game.latLon;
+  if (!goTo && !game.latLon) panel.hidden = true;
 }
 
 /** Put the pin at a latitude and longitude: here if that ground is loaded, else by opening
@@ -2957,6 +2991,10 @@ document.getElementById('closeup-link')?.addEventListener('click', (e) => {
 function updateCloseupLink() {
   const el = document.getElementById('closeup-link');
   if (!el) return;
+  if (isOff('closeups')) {
+    el.hidden = true;
+    return;
+  }
   const at = explorerLatLon();
   let href = null;
   let text = '';
