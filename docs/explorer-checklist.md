@@ -81,7 +81,7 @@ Median / 95th percentile, in milliseconds.
 | Machine | Alps | Amazon | Greenland ice edge |
 | --- | --- | --- | --- |
 | This machine | 8.3 / 16.8 | 8.3 / 18.2 | 8.3 / 14.8 |
-| iPhone (the user) | | | |
+| iPhone (the user) | 17.0 / 22.0 | | |
 | 2015 MacBook Pro (the user) | | | |
 
 This machine's screen draws 120 times a second, and 8.3 ms is that limit: its median only shows a
