@@ -197,6 +197,20 @@ them; a fixture written by the Python tests is decoded by the node tests, so cha
 sides together. The height offset and step are the same for every tile: a per-tile range
 would break the shared edge samples.
 
+## The Earth's version number
+
+`EARTH_VERSION` in `viewer/src/earth/version.js` is the Earth's release number, and
+`docs/earth-changes.md` says what each one changed. Nothing pins the number yet: everything in this repo
+runs the current Earth. When to raise it:
+
+- A bug fix or a change to how the Earth looks: leave it alone.
+- A change to what `createEarth` takes or gives back, or to anything else `viewer/src/earth/index.js`
+  exports: raise it and add an entry to `docs/earth-changes.md`. Something added raises the middle
+  number; something removed, renamed or made to behave differently raises the first.
+- A raised `TILE_GENERATION` (below): raise it too, in the same entry.
+
+`viewer/tests/worldsUrl.test.mjs` states the number, so change it there in the same commit.
+
 ## Tile generations
 
 The bucket's files are replaced in place, and every deployed version of the Earth reads the new ones at
