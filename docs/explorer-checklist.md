@@ -86,4 +86,6 @@ Median / 95th percentile, in milliseconds.
 
 This machine's screen draws 120 times a second, and 8.3 ms is that limit: its median only shows a
 slowdown large enough to miss the limit. The 95th percentile and the two slower devices are the
-sensitive numbers. Measured 2026-12-28 in the app's browser pane, with the pane in view.
+sensitive numbers. Settings are remembered per address (the minimap, names, Simple ground), and the
+minimap alone costs about 5% in the Alps: compare two runs only with the same settings, most simply in a
+private window. Measured 2026-12-28 in the app's browser pane, with the pane in view.
