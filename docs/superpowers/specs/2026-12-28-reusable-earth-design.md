@@ -1,6 +1,6 @@
 # Reusable Earth: a base world other games build on (terragrok-9b8)
 
-Status: draft, waiting for the user's approval. Written 2026-12-28.
+Approved by the user, 2026-12-28.
 
 ## Why
 
@@ -224,7 +224,7 @@ the world list, the suggestion box.
 
 **Difficulty** decides which names are drawn on the ground, that is, where names are drawn
 today: the isometric view and the minimap. The globe and flat map have no names at any level
-in version 1 (open question below).
+in version 1 (the user's decision, below).
 
 | | Country and city names | River, lake and sea names | Lat/lon readout |
 |---|---|---|---|
@@ -250,11 +250,11 @@ Done when finish-line check 2 passes.
 
 The explorer's own panels and wiring. Tidy it so it reads as one game built on Earth and Kit.
 
-**Open question for the user: names on the globe.** Working out where on Earth to go is the
+**Names on the globe: not in version 1 (decided by the user, 2026-12-28).** Working out where on Earth to go is the
 first puzzle, and the globe shows no names today, so in version 1 that puzzle is equally hard
 at every level: the player must know, or look up, where the Volga is. Names on the globe and
 flat map for Easy would be new work (laying names out on a sphere, and for touch) that no step
-here includes. Proposed: leave it out of version 1 and add it after playing.
+here includes. It is left out of version 1 and considered again after playing.
 
 ## Where things live
 
