@@ -71,7 +71,8 @@ How to run them:
 
 From a phone or another computer, `127.0.0.1` is that device itself. Run
 `npm run dev -- --host 0.0.0.0` in `viewer/` and use this computer's network address in place of
-`127.0.0.1`.
+`127.0.0.1`. While it runs, anyone on the same network can open the dev server, so stop it
+when the numbers are in.
 
 ## Baseline, before the early cut
 
@@ -79,6 +80,10 @@ Median / 95th percentile, in milliseconds.
 
 | Machine | Alps | Amazon | Greenland ice edge |
 | --- | --- | --- | --- |
-| This machine | | | |
+| This machine | 8.3 / 16.8 | 8.3 / 18.2 | 8.3 / 14.8 |
 | iPhone (the user) | | | |
 | 2015 MacBook Pro (the user) | | | |
+
+This machine's screen draws 120 times a second, and 8.3 ms is that limit: its median only shows a
+slowdown large enough to miss the limit. The 95th percentile and the two slower devices are the
+sensitive numbers. Measured 2026-12-28 in the app's browser pane, with the pane in view.
