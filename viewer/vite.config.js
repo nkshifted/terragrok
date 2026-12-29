@@ -20,6 +20,7 @@ export default defineConfig({
       input: {
         main: resolve(__dirname, 'index.html'),
         planet: resolve(__dirname, 'planet.html'),
+        earthDemo: resolve(__dirname, 'earth-demo.html'),
       },
     },
   },

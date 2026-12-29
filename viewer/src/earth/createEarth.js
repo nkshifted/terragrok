@@ -2152,7 +2152,8 @@ export function createEarth({ canvas, camera, tiles = WORLDS_BASE, simple = fals
 
   /** The canvas's size in CSS pixels, and how many drawn pixels go to one. The camera's aspect is its owner's. */
   function resize(width, height, pixelRatio) {
-    renderer.setPixelRatio(pixelRatio);
+    // setting the ratio resizes the drawing buffer by itself
+    if (renderer.getPixelRatio() !== pixelRatio) renderer.setPixelRatio(pixelRatio);
     renderer.setSize(width, height);
   }
 

@@ -186,3 +186,45 @@ test('main.js imports the Earth only through its entry file', () => {
   assert.match(main, /from '\.\/earth\/index\.js'/);
   assert.equal(main.match(/from '\.\/earth\/(?!index\.js)/), null);
 });
+
+test('the demo page uses the Earth\'s entry file and nothing of the explorer', () => {
+  const demo = read('../src/earthDemo.js');
+  const imports = [...demo.matchAll(/from '([^']+)'/g)].map((m) => m[1]);
+  assert.deepEqual(imports.sort(), ['./earth/index.js', 'three']);
+  const html = readFileSync(new URL('../earth-demo.html', import.meta.url), 'utf8');
+  assert.equal(html.match(/hud-left|style\.css|main\.js/), null);
+  assert.ok(demo.split('\n').length <= 60, 'the demo stays small');
+});
+
+test('resize sets the pixel ratio only when it changes, as setting it resizes the buffer too', () => {
+  const said = [];
+  let ratio = 1;
+  const renderer = {
+    getPixelRatio: () => ratio,
+    setPixelRatio: (r) => {
+      ratio = r;
+      said.push('ratio');
+    },
+    setSize: () => said.push('size'),
+  };
+  const resize = new Function('renderer', `${source(read('../src/earth/createEarth.js'), 'resize')}; return resize;`)(renderer);
+  resize(10, 10, 2);
+  resize(20, 20, 2);
+  assert.deepEqual(said, ['ratio', 'size', 'size']);
+});
+
+test('only a browser without 3D graphics is told to try another', () => {
+  const shownFor = (message) => {
+    const loading = { style: {} };
+    const open = new Function('createEarth', 'document', `${source(main, 'openEarth')}; return openEarth;`)(
+      () => {
+        throw new Error(message);
+      },
+      { getElementById: () => loading }
+    );
+    assert.throws(() => open({}));
+    return loading.textContent;
+  };
+  assert.match(shownFor('This browser has no 3D graphics (WebGL)'), /Firefox/);
+  assert.equal(shownFor('something else broke'), 'something else broke');
+});

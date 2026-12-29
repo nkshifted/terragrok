@@ -91,13 +91,14 @@ const state = {
 };
 
 // ---------- The Earth ----------
-/** Without 3D graphics nothing here can run: say so in place of an endless dark page. */
+/** An Earth that cannot be made leaves nothing to run: say why in place of an endless dark page. */
 function openEarth(options) {
   try {
     return createEarth(options);
   } catch (err) {
     const loading = document.getElementById('loading');
-    loading.textContent = `${err.message}. Try another browser, such as Firefox.`;
+    const noGraphics = err.message.includes('no 3D graphics');
+    loading.textContent = noGraphics ? `${err.message}. Try another browser, such as Firefox.` : err.message;
     loading.style.visibility = 'visible'; // index.html hides it until the mode is known
     throw err;
   }
