@@ -110,10 +110,17 @@ a pre-made close-up, opening a generated demo world, the globe page loading, the
 Earth-alone demo page. In the iPhone simulator with real touches: the joystick, dragging to turn, Jump, and
 the demo page.
 
-Not tried: sprinting, jumping on foot by key, horse and canoe, walking across the polar switch, making a
-close-up in the browser, a calving, riding an iceberg, names and the scale bar, go to lat/lon, Simple ground
-on and off, a generated planet streaming tiles from the terrain server, the no-3D-graphics message on a real
-page. These still need a person's pass before the work is merged.
+Tried later the same way (2026-12-29, the dev server at the branch's head, no page errors): sprinting
+(three times the walking distance in the same time), jumping by key, riding the horse, paddling the canoe on
+Lago Maggiore, go to lat/lon (45.95, 8.63 put the read-out at exactly that), Simple ground on and back to
+Full, the window made smaller and larger (the picture followed), the three kinds of names in the isometric
+view (Italy, Milan, two lakes) and the scale bar (10 km).
+
+Not tried: walking across the polar switch, making a close-up in the browser, a calving, riding an iceberg,
+a generated planet streaming tiles from the terrain server, the no-3D-graphics message on a real page. These
+still need a person's pass before the work is merged.
+
+The two preview sites below were deleted on 2026-12-29, once the readings were in.
 
 ## Speed on a phone or another computer: use preview sites, not the dev server
 
