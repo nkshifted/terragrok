@@ -241,7 +241,39 @@ const state = {
   sunElevDeg: 28,
   sunAzimDeg: 48,
   vScale: 1.0,
+  simple: false, // the simple ground (groundDetail.js); see setDetail
 };
+
+// ---------- What the world knows of the explorer ----------
+// The world's functions name no player, camera rig, panel or page. They tell the explorer what happens
+// through `host`, and read where it is looking from `view`. (earthBoundary.test.mjs checks it.)
+const host = {
+  /** A world is being opened (true), or is there (false). */
+  onBusy() {},
+  /** Something to tell the visitor. */
+  say() {},
+  /** A world's scene is there, and its tiles are about to stream. `swapped` is null for a world opened from
+   *  scratch; after a map switch it is { baked }, the new map's baked tiles as a Set of "i,j". */
+  onWorld() {},
+  /** A newly stitched atlas is on screen. */
+  onChart() {},
+  /** The ground or the sea ice came or changed: whoever stands on it must be stood on it again. */
+  onSettle() {},
+  /** The map is switched: move to the same places on the new one, and write `view`.
+   *  Returns the turn (radians) the view was carried by, 0 if none. */
+  onMapSwitch() {
+    return 0;
+  },
+  /** The ground at (x, z), outside the home tile, is about to be put there: go there, and write `view`. */
+  onStartAt() {},
+  /** ...and now it is there: stand on it. */
+  onArrive() {},
+};
+/** focus: what the view is about, the middle of the isometric view, else the explorer. overhead: is it the
+ *  isometric view? stand: where the explorer is, in any view. Written by the explorer (writeView). */
+const view = { focusX: 0, focusZ: 0, overhead: false, standX: 0, standZ: 0 };
+/** Where tiles may come from, besides Earth's static files: is there a planet server? */
+const sources = { serverTiles: () => appMode.has('planets') };
 
 // ---------- Explorer Character ----------
 const explorer = new THREE.Group();
@@ -496,6 +528,16 @@ const camRig = {
   dioramaDist: 760,
   dioramaYaw: 0.0, // North-Up so Diorama aligns 1:1 with the Stage 1 globe target square!
 };
+/** Tell the world where the explorer is and what the view is about: each frame, and wherever either is
+ *  moved, for tiles are asked for and put on screen between frames too. */
+function writeView() {
+  view.overhead = state.camMode === 'diorama';
+  const focus = view.overhead ? camRig.dioramaCenter : player.pos;
+  view.focusX = focus.x;
+  view.focusZ = focus.z;
+  view.standX = player.pos.x;
+  view.standZ = player.pos.z;
+}
 // What the ground adds to the following camera's pitch and takes from its distance (cameraSight.js)
 const sight = { lift: 0, cut: 0 };
 
@@ -505,6 +547,7 @@ const keys = new Set();
 const touchMove = { forward: 0, right: 0, sprint: false, jump: false, byView: false };
 const forTouch = wantsTouch(window.location.search, window.matchMedia('(pointer: coarse)').matches);
 let detail = loadDetail({ phone: forTouch }); // full or simple ground, and whether to watch the speed
+state.simple = detail.simple;
 document.body.classList.toggle('touch', forTouch); // at once, or the panels flash by
 let touchControls = null;
 const ISO_PITCH = 40; // degrees the isometric camera looks down
@@ -680,6 +723,7 @@ function frameCloseupBox() {
   camRig.dioramaCenter.set(player.pos.x, getDioramaPlaneY(), player.pos.z);
   const dist = boxViewDist(closeupSpanUnits(closeupUi.km), { fov: camera.fov, aspect: camera.aspect, pitch: ISO_PITCH });
   camRig.dioramaDist = THREE.MathUtils.clamp(dist, ISO_DIST.min, ISO_DIST.max);
+  writeView();
 }
 
 function syncCloseupSection() {
@@ -1076,6 +1120,7 @@ function relocateExplorerTo(x, z) {
   const { x: cx, z: cz } = clampToWalkable(x, z);
   const cy = standHeight(cx, cz);
   player.pos.set(cx, cy, cz);
+  writeView();
   player.velY = 0;
   player.grounded = true;
   explorer.position.copy(player.pos);
@@ -1124,6 +1169,7 @@ window.addEventListener('keydown', (e) => {
   }
   if (k === 'f' && state.camMode === 'diorama') {
     camRig.dioramaCenter.set(player.pos.x, getDioramaPlaneY(), player.pos.z);
+    writeView();
   }
   if (e.code === 'Space') e.preventDefault();
 });
@@ -1163,6 +1209,7 @@ const fingers = createFingers({
       const by = dragOverGround(dx, dy, view);
       camRig.dioramaCenter.x += by.x; // updateMovement keeps it on the map
       camRig.dioramaCenter.z += by.z;
+      writeView();
     } else {
       camRig.dioramaYaw -= dx * 0.006;
     }
@@ -1259,7 +1306,7 @@ function clampToWalkable(x, z) {
   const span = world.meta.worldSpan;
   if (atlas) {
     if (canWalk(x, z)) return { x, z };
-    const here = canWalk(player.pos.x, player.pos.z) ? tileAt(span, player.pos.x, player.pos.z) : { qi: 0, qj: 0 };
+    const here = canWalk(view.standX, view.standZ) ? tileAt(span, view.standX, view.standZ) : { qi: 0, qj: 0 };
     const lim = span * 0.5 - 1;
     return {
       x: THREE.MathUtils.clamp(x, here.qi * span - lim, here.qi * span + lim),
@@ -1446,7 +1493,8 @@ function restitchChart() {
   if (atlas && (!atlas.plain || iceWorkerRecord.givenUp) && sameWindow(win, atlasWin)) {
     // Only tiles further off have come: the ground on screen is up to date
     farPending = true;
-    settleOnGround();
+    host.onSettle();
+    refreshVolcanoFx();
     return;
   }
   let stitched;
@@ -1612,9 +1660,10 @@ function rebuildChart(stitched, win, { farLimit = 0, newMap = false, t0 = perfor
   if (entering) built = rebuildTileDecor(win, 2); // its river and lakes, and its props
   else decorPending = true;
   for (const d of tileDecor.values()) if (d.lake) layOnAtlas(d.lake);
-  setStyleMode(state.styleMode);
+  applyStyle(state.styleMode);
   showNewDecor();
   closeTrees.refresh();
+  host.onChart();
   console.info(
     `[seam-atlas] centre ${win.centerQi},${win.centerQj} · ${win.tiles.size} tiles · ` +
       `${built} decor jobs done · ${farDecor.size} far tiles (${farBuilt} new) · ${(performance.now() - t0).toFixed(0)} ms`
@@ -1644,13 +1693,13 @@ function showNewDecor() {
   for (const g of allProps()) g.visible = shown;
 }
 
-/** Tiles or the sea ice came or changed: stand the explorer and vehicle on them, and light their volcanoes. */
+/** Tiles or the sea ice came or changed: stand the explorer and vehicle on them. */
 function settleOnGround() {
   // (not standHeight, which is over the sea: a swimmer would jump each time that far tiles come)
   if (player.grounded) player.pos.y = footFloor(groundTerrain, player.pos.x, player.pos.z);
   vehicles.reground();
-  refreshVolcanoFx();
 }
+host.onSettle = settleOnGround;
 
 /** The atlas's ice walls: the wall itself, and where the ground stops at it and the sea begins. */
 function showIceFront() {
@@ -1706,7 +1755,8 @@ function refreshSeaIce() {
   }
   seaIceScenery.setGrid(seaIce.grid);
   syncPoleMarker(world?.meta);
-  settleOnGround();
+  host.onSettle();
+  refreshVolcanoFx();
 }
 
 /** Have the ice's shader and file under way, if the sea round (centerX, centerZ) comes near the ice. */
@@ -1885,7 +1935,7 @@ function rebuildFarTiles(limit, shown = new Set()) {
       world.meta.tempRange || [-16.0, 32.0],
       world.meta.precipRange || [0.0, 1800.0]
     );
-    setSimpleGround(mat, detail.simple);
+    setSimpleGround(mat, state.simple);
     const rTex = e.rock ? makeAtlasTexture(e.rock, cn, THREE.RGBAFormat, THREE.UnsignedByteType, true) : null;
     if (rTex) {
       mat.uniforms.uRock.value = rTex;
@@ -1980,7 +2030,7 @@ function dressFarTiles() {
 
 /** What the view is about: the middle of the isometric view, else the explorer. */
 function viewFocus() {
-  return state.camMode === 'diorama' ? camRig.dioramaCenter : player.pos;
+  return { x: view.focusX, z: view.focusZ };
 }
 
 /** A few more of the far tiles a rebuildChart left out, with the looks rebuildChart gives. */
@@ -2122,11 +2172,11 @@ function allProps() {
 
 /** Trees and rocks are built as the walking views show them; the isometric view has them larger. */
 function sizeNewProps(group) {
-  if (state.camMode === 'diorama') updatePropsTransform(group, state.vScale, true);
+  if (view.overhead) updatePropsTransform(group, state.vScale, true);
 }
 
 function updatePropsTransformAll() {
-  for (const g of allProps()) updatePropsTransform(g, state.vScale, state.camMode === 'diorama');
+  for (const g of allProps()) updatePropsTransform(g, state.vScale, view.overhead);
 }
 
 function sampleSlopeDeg(x, z) {
@@ -2436,11 +2486,9 @@ function disposeWorldScene() {
 
 // ---------- Load World ----------
 async function loadWorld(worldId) {
-  vehicles.release();
-  const loader = document.getElementById('loading');
-  loader.classList.remove('hidden');
+  host.onBusy(true);
   installWorld(worldId, await fetchWorldData(worldId));
-  loader.classList.add('hidden');
+  host.onBusy(false);
 }
 
 const regions = createRegions(); // one for the page: they share its index
@@ -2494,7 +2542,6 @@ function installWorld(worldId, data) {
   const rockN = meta.climateSize || meta.size;
   const rock = rockOf(meta, rockBuf);
   world = { meta, heights, masks, climate, rock, ice, look, splines, lakes };
-  syncWorldPanels(worldId, meta, splines, lakes);
 
   const { size, worldSpan, maxElev } = meta;
   const climateSize = meta.climateSize || size;
@@ -2552,7 +2599,7 @@ function installWorld(worldId, data) {
     terrainMat.defines.ICE_FRONT = 1;
     warmUpFarGround();
   }
-  setSimpleGround(terrainMat, detail.simple);
+  setSimpleGround(terrainMat, state.simple);
   terrainMat.uniforms.uVScale.value = state.vScale;
   terrainMat.uniforms.uFocusPos.value.set(0, 0, 0);
   terrainMesh = new THREE.Mesh(geo, terrainMat);
@@ -2569,7 +2616,7 @@ function installWorld(worldId, data) {
   showSurf(heights, masks, size, 1);
   if (canHaveFronts(meta)) waterMat.defines.ICE_FRONT = 1;
   waterMat.uniforms.uVScale.value = state.vScale;
-  waterMat.uniforms.uLandCut.value = state.camMode === 'diorama' ? 1 : 0;
+  waterMat.uniforms.uLandCut.value = view.overhead ? 1 : 0;
   waterMesh = new THREE.Mesh(waterGeo, waterMat);
   waterMesh.position.y = 0.0;
   scene.add(waterMesh);
@@ -2616,13 +2663,9 @@ function installWorld(worldId, data) {
   refreshVolcanoFx();
 
   updateSun();
-  setStyleMode(state.styleMode);
-  teleportTo('plains');
-
-  // Scale default Diorama framing cleanly to worldSpan (4.8km vs 1.2km drilled sub-regions!)
-  camRig.dioramaDist = THREE.MathUtils.clamp(worldSpan * 0.45, 420, 2200);
-
-  syncWorldLinks(worldId, meta);
+  applyStyle(state.styleMode);
+  // Before the tiles start: they are asked for round where this puts the explorer
+  host.onWorld(worldId, data, null);
 
   // Planet-synthesized worlds grow: stream the tiles around the player from the Stage 2 server.
   // (Demo worlds and drill-down children are not part of a planet chart; start() ignores them.)
@@ -2630,7 +2673,7 @@ function installWorld(worldId, data) {
     tileStream = createTileStreamController({
       regions,
       // A generated planet's neighbours come from the server (/api/tiles/stream); Earth's are static files
-      serverTiles: () => appMode.has('planets'),
+      serverTiles: () => sources.serverTiles(),
       onChange: () => {
         atlasDirty = true;
       },
@@ -2640,9 +2683,7 @@ function installWorld(worldId, data) {
       // demand, half a minute each: those still follow the pin, or a glance around the map
       // would queue up minutes of work.
       getPlayerPos: () =>
-        state.camMode === 'diorama' && world?.meta?.earth
-          ? { x: camRig.dioramaCenter.x, z: camRig.dioramaCenter.z }
-          : { x: player.pos.x, z: player.pos.z },
+        view.overhead && world?.meta?.earth ? { x: view.focusX, z: view.focusZ } : { x: view.standX, z: view.standZ },
     });
   }
   homeMeanClimate = meanClimateOf(climate);
@@ -2658,7 +2699,7 @@ function installWorld(worldId, data) {
  */
 function warmUpFarGround() {
   farWarmMat = createTerrainMaterial(null, null, 1, 1, 1);
-  setSimpleGround(farWarmMat, detail.simple);
+  setSimpleGround(farWarmMat, state.simple);
   renderer.compile(new THREE.Mesh(new THREE.BufferGeometry(), farWarmMat), camera, scene);
 }
 
@@ -2713,6 +2754,26 @@ function syncWorldPanels(worldId, meta, splines, lakes) {
   syncGeoPanel();
   syncNamesSection();
 }
+
+host.say = showToast;
+host.onBusy = (busy) => {
+  if (busy) vehicles.release();
+  document.getElementById('loading').classList.toggle('hidden', !busy);
+};
+/** Give a world its place in the page. One opened from scratch also puts the explorer at its plains. */
+host.onWorld = (worldId, data, swapped) => {
+  const { meta, splines, lakes } = data;
+  syncWorldPanels(worldId, meta, splines, lakes);
+  showSunHeight();
+  if (!swapped) {
+    showStyle();
+    teleportTo('plains');
+    // Scale default Diorama framing cleanly to worldSpan (4.8km vs 1.2km drilled sub-regions!)
+    camRig.dioramaDist = THREE.MathUtils.clamp(meta.worldSpan * 0.45, 420, 2200);
+  }
+  syncWorldLinks(worldId, meta);
+  if (swapped) linkToPlace(swapped.baked);
+};
 
 /** The average climate of a home tile, for tiles that carry none. */
 function meanClimateOf(climate) {
@@ -2791,6 +2852,17 @@ function syncWorldLinks(worldId, meta) {
   rebuildCloseupBox();
 }
 
+/** After a map switch a page reload opens the place itself: the tile underfoot if it is baked (the home
+ *  may be many tiles away, and a reload only finds `at` inside the tile it opens). */
+function linkToPlace(baked) {
+  const url = new URL(window.location.href);
+  const at = explorerLatLon();
+  const under = earthTileFor(at.lat, at.lon);
+  if (baked.has(`${under.i},${under.j}`)) url.searchParams.set('world', under.id);
+  url.searchParams.set('at', `${at.lat.toFixed(5)},${at.lon.toFixed(5)}`);
+  window.history.replaceState(null, '', `${url.pathname}?${url.searchParams.toString()}`);
+}
+
 // ---------- The automatic switch between the Mercator map and a polar map ----------
 let mapSwitchBusy = false;
 let mapSwitchRetryAt = 0;
@@ -2817,7 +2889,7 @@ function loadSwitchManifest() {
 
 /** What the switch follows: the explorer, or in the isometric view the middle of the view. */
 function switchFocus() {
-  return state.camMode === 'diorama' ? camRig.dioramaCenter : player.pos;
+  return { x: view.focusX, z: view.focusZ };
 }
 
 /** Each frame: past the switch latitude, preload the other map around the explorer and swap. */
@@ -2863,11 +2935,11 @@ async function prepareSwap(data, rock, { x, z }) {
   let timer = 0;
   try {
     const late = new Promise((resolve) => {
-      timer = window.setTimeout(resolve, PLAIN_AFTER_MS, null);
+      timer = setTimeout(resolve, PLAIN_AFTER_MS, null);
     });
     stitched = await Promise.race([iceFronts.run(win, stitched), late]);
   } finally {
-    window.clearTimeout(timer);
+    clearTimeout(timer);
     iceFronts.cancel(); // stops its worker
   }
   if (!stitched) {
@@ -2890,15 +2962,20 @@ async function startAwayFromHome({ x, z }) {
   swapWorld(data.meta.id, data, {
     ...swap,
     place: () => {
-      player.pos.x = x;
-      player.pos.z = z;
-      camRig.dioramaCenter.x = x;
-      camRig.dioramaCenter.z = z;
+      host.onStartAt(x, z);
       return 0;
     },
   });
-  relocateExplorerTo(x, z); // now that its ground is there: the height to stand or float at
+  host.onArrive(x, z); // now that its ground is there: the height to stand or float at
 }
+host.onStartAt = (x, z) => {
+  player.pos.x = x;
+  player.pos.z = z;
+  camRig.dioramaCenter.x = x;
+  camRig.dioramaCenter.z = z;
+  writeView();
+};
+host.onArrive = relocateExplorerTo;
 
 /**
  * Get everything ready off the frame the switch happens on: the new home tile, the tiles
@@ -2914,7 +2991,7 @@ async function switchMap(target) {
   const f = switchFocus();
   if (!switchTarget(fromMeta, f.x, f.z, 0, switchManifest)) return;
   const t1 = performance.now();
-  swapWorld(target.worldId, data, { ...swap, place: () => carryExplorer(fromMeta, data.meta) });
+  swapWorld(target.worldId, data, { ...swap, place: () => host.onMapSwitch(fromMeta, data.meta) });
   console.info(
     `[map-switch] ${fromMeta.id} -> ${target.worldId}: ready in ${(t1 - t0).toFixed(0)} ms, swapped in ${(performance.now() - t1).toFixed(0)} ms`
   );
@@ -2930,7 +3007,6 @@ function swapWorld(worldId, data, swap) {
   const { meta, heights, masks, climate, ice, look, splines, lakes } = data;
   world = { meta, heights, masks, climate, rock: swap.rock, ice, look, splines, lakes };
   closeTrees.clear(); // their places are the old map's
-  syncWorldPanels(worldId, meta, splines, lakes);
   // The home tile's figures that the ground and grass were made with
   terrainMat.uniforms.uMaxElev.value = meta.maxElev;
   if (grassObj) grassObj.material.uniforms.uMaxElev.value = meta.maxElev;
@@ -2941,15 +3017,7 @@ function swapWorld(worldId, data, swap) {
     state.sunAzimDeg = carryAzimuth(state.sunAzimDeg, turn);
     updateSun();
   }
-  syncWorldLinks(worldId, meta);
-  // ...but a page reload opens the place itself: the tile underfoot if it is baked (the home
-  // may be many tiles away, and a reload only finds `at` inside the tile it opens)
-  const url = new URL(window.location.href);
-  const at = explorerLatLon();
-  const under = earthTileFor(at.lat, at.lon);
-  if (swap.staged.earth.have.has(`${under.i},${under.j}`)) url.searchParams.set('world', under.id);
-  url.searchParams.set('at', `${at.lat.toFixed(5)},${at.lon.toFixed(5)}`);
-  window.history.replaceState(null, '', `${url.pathname}?${url.searchParams.toString()}`);
+  host.onWorld(worldId, data, { baked: swap.staged.earth.have });
   homeMeanClimate = swap.meanClimate;
   chartReady = null;
   chartIceFronts.cancel(); // what it is raising is the old map
@@ -2989,10 +3057,12 @@ function carryExplorer(fromMeta, toMeta) {
     if (q) vehicles.moveTo(q.x, q.z, q.turn);
     else vehicles.release();
   }
+  writeView();
   // The turn where the switch was decided: the view's middle in the isometric view
   const focus = state.camMode === 'diorama' ? c : p;
   return (focus || p || c)?.turn ?? 0;
 }
+host.onMapSwitch = carryExplorer;
 
 // ---------- Teleport & Modes ----------
 function teleportTo(landmarkKey) {
@@ -3009,6 +3079,7 @@ function teleportTo(landmarkKey) {
   player.grounded = true;
   explorer.position.copy(player.pos);
   camRig.dioramaCenter.set(x, getDioramaPlaneY(), z);
+  writeView();
   pinDropFlash = 1.0;
   rebuildDrillBoxOverlay();
   rebuildCloseupBox();
@@ -3025,15 +3096,15 @@ function teleportTo(landmarkKey) {
   }
 }
 
-function fogDensityFor(mode) {
+function fogDensityFor(overhead) {
   const span = world?.meta?.worldSpan || 2400;
   const spanFactor = Math.min(2400 / Math.max(span, 2400), 1.0);
   const baseFog = 0.00044 * (0.62 + 0.38 * spanFactor);
-  return mode === 'diorama' ? baseFog * 0.24 : baseFog;
+  return overhead ? baseFog * 0.24 : baseFog;
 }
 
 function syncFogDensity() {
-  setFogDensity(fogDensityFor(state.camMode));
+  setFogDensity(fogDensityFor(view.overhead));
 }
 
 function setFogDensity(fogVal) {
@@ -3070,6 +3141,7 @@ function setCameraMode(mode) {
   // back carries on from there. Moving the pin leaves it behind (relocateExplorerTo).
   const aboard = vehicles.riding;
   state.camMode = mode;
+  writeView();
   if (waterMat) waterMat.uniforms.uLandCut.value = mode === 'diorama' ? 1 : 0;
   iceScenery.setLook({ landCut: mode === 'diorama' ? 1 : 0 });
   if (mode !== 'diorama') setCameraNear(CAMERA_NEAR);
@@ -3109,6 +3181,7 @@ function setCameraMode(mode) {
     cursorReticle.visible = false;
   }
   camera.updateProjectionMatrix();
+  writeView();
   syncFogDensity();
   if (grassObj) grassObj.mesh.visible = state.styleMode === 0 && mode !== 'diorama';
   if (drillChildrenGroup) drillChildrenGroup.visible = mode === 'diorama';
@@ -3120,6 +3193,17 @@ function setCameraMode(mode) {
 
 function setStyleMode(styleIdx) {
   state.styleMode = styleIdx;
+  applyStyle(styleIdx);
+  showStyle();
+}
+
+/** The button of the style that is on. */
+function showStyle() {
+  document.querySelectorAll('[data-style]').forEach((b) => b.classList.toggle('active', Number(b.dataset.style) === state.styleMode));
+}
+
+/** Draw everything there is in a style. */
+function applyStyle(styleIdx) {
   if (terrainMat) terrainMat.uniforms.uStyleMode.value = styleIdx;
   for (const m of farMats()) m.uniforms.uStyleMode.value = styleIdx;
   if (waterMat) waterMat.uniforms.uStyleMode.value = styleIdx;
@@ -3133,9 +3217,8 @@ function setStyleMode(styleIdx) {
     l.material.uniforms.uStyleMode.value = styleIdx;
     l.mesh.visible = styleIdx !== 2;
   }
-  if (grassObj) grassObj.mesh.visible = styleIdx === 0 && state.camMode !== 'diorama';
+  if (grassObj) grassObj.mesh.visible = styleIdx === 0 && !view.overhead;
   for (const g of allProps()) g.visible = styleIdx !== 2;
-  document.querySelectorAll('[data-style]').forEach((b) => b.classList.toggle('active', Number(b.dataset.style) === styleIdx));
 }
 
 // ---------- Full or simple ground (groundDetail.js) ----------
@@ -3150,6 +3233,7 @@ function showDetail() {
 /** `kept` is what to remember: the visitor's choice, or 'slow'. */
 function setDetail(kept) {
   detail = { simple: kept !== 'full', watch: false };
+  state.simple = detail.simple;
   saveDetail(kept);
   showDetail();
 }
@@ -3164,6 +3248,11 @@ function watchSpeed(now) {
   showToast('Simple ground is on, for speed. To change it: menu, More, Ground Detail', 6000);
 }
 
+/** The sun's height beside its slider. */
+function showSunHeight() {
+  document.getElementById('sun-val').textContent = `${Math.round(state.sunElevDeg)}°`;
+}
+
 function updateSun() {
   const elev = THREE.MathUtils.degToRad(state.sunElevDeg);
   const azim = THREE.MathUtils.degToRad(state.sunAzimDeg);
@@ -3174,7 +3263,6 @@ function updateSun() {
   ).normalize();
 
   sunLight.userData.dir = dir;
-  document.getElementById('sun-val').textContent = `${Math.round(state.sunElevDeg)}°`;
 
   // Golden Hour -> Crisp Alpine Noon palette
   const t = THREE.MathUtils.smoothstep(state.sunElevDeg, 10, 46);
@@ -3244,6 +3332,7 @@ document.querySelectorAll('[data-vehicle]').forEach((b) =>
 document.getElementById('sun-slider').addEventListener('input', (e) => {
   state.sunElevDeg = Number(e.target.value);
   updateSun();
+  showSunHeight();
 });
 document.getElementById('vscale-slider').addEventListener('input', (e) => {
   state.vScale = Number(e.target.value);
@@ -3336,6 +3425,7 @@ document.getElementById('btn-drill-aim')?.addEventListener('click', () => {
     if (world) {
       camRig.dioramaCenter.set(player.pos.x, getDioramaPlaneY(), player.pos.z);
       camRig.dioramaDist = Math.max(camRig.dioramaDist, Math.min(world.meta.worldSpan * 0.55, 2400));
+      writeView();
     }
   }
   rebuildDrillBoxOverlay();
@@ -3440,27 +3530,28 @@ const elCompassRose = document.getElementById('compass-rose');
 const elCompassHeading = document.getElementById('compass-heading');
 
 const calvingView = new THREE.Vector3();
-const calvingCtx = { player: player.pos, viewX: 0, viewZ: 0, lines: null, active: false, now: 0 };
+const calvingCtx = { player: { x: 0, z: 0 }, viewX: 0, viewZ: 0, lines: null, active: false, now: 0 };
 const calvingLook = { lines: null, near: null, dt: 0 };
 
 /** What breaks off the ice walls, and what it leaves. Only by a front, and none in the isometric view. */
 function updateCalving(dt, t) {
   if (!atlas?.front) return;
   const { lines } = atlas.front;
-  const view = camera.getWorldDirection(calvingView);
-  const flat = Math.hypot(view.x, view.z) || 1;
-  calvingCtx.player = player.pos;
-  calvingCtx.viewX = view.x / flat;
-  calvingCtx.viewZ = view.z / flat;
+  const ahead = camera.getWorldDirection(calvingView);
+  const flat = Math.hypot(ahead.x, ahead.z) || 1;
+  calvingCtx.player.x = view.standX;
+  calvingCtx.player.z = view.standZ;
+  calvingCtx.viewX = ahead.x / flat;
+  calvingCtx.viewZ = ahead.z / flat;
   calvingCtx.lines = lines;
-  calvingCtx.active = state.camMode !== 'diorama' && state.styleMode !== 2;
+  calvingCtx.active = !view.overhead && state.styleMode !== 2;
   calvingCtx.now = t;
   for (const event of calving.step(dt, calvingCtx)) {
     // The pieces are strewn without looking: some would lie on a shore
     if (event.type === 'bergs') bergs.add(event.bergs.filter(({ x, z }) => isOpenSea(x, z)));
   }
   calvingLook.lines = lines;
-  calvingLook.near = state.camMode === 'diorama' ? camRig.dioramaCenter : player.pos;
+  calvingLook.near = viewFocus();
   calvingLook.dt = dt;
   iceScenery.setCalving(calving, calvingLook);
 }
@@ -3902,6 +3993,7 @@ function leaveVehicle(opts) {
   player.carry = out.airborne ? out.speed || 0 : 0;
   player.carryHeading = out.heading;
   explorer.visible = state.camMode !== 'first';
+  writeView();
 }
 
 /** X: sit down on the ground where you stand, or get up again. On foot only. */
@@ -4138,6 +4230,7 @@ function animate(now) {
   const dt = Math.min(clock.getDelta(), 0.05);
   const t = clock.elapsedTime;
 
+  writeView();
   // Tiles landed or the player crossed into a new tile: re-stitch before this frame draws
   if (chartReady) showReadyChart();
   else if (atlasDirty && !chartLifting && performance.now() >= chartRetryAt) restitchChart();
@@ -4147,6 +4240,7 @@ function animate(now) {
   bergs.step(dt, t);
   updateCalving(dt, t);
   updateMovement(dt);
+  writeView();
   checkMapSwitch();
   updatePoleMarker(t);
 
@@ -4270,7 +4364,7 @@ function drawMinimap() {
       closeTrees.group.visible = false;
       explorer.visible = false;
       skyDome.visible = false;
-      setFogDensity(fogDensityFor('diorama'));
+      setFogDensity(fogDensityFor(true));
       openWindow(false);
       try {
         draw();
@@ -4711,6 +4805,7 @@ async function init() {
   state.sunElevDeg = 26;
   document.getElementById('sun-slider').value = '26';
   updateSun();
+  showSunHeight();
   animate(performance.now());
   touchControls?.hint();
   vehicles.preload(); // once the world is up, so as not to hold up its files
@@ -4774,6 +4869,7 @@ async function goToLatLon(lat, lon) {
   const here = worldXZAt(lat, lon);
   if (here && canWalk(here.x, here.z) && relocateExplorerTo(here.x, here.z) !== false) {
     if (state.camMode === 'diorama') camRig.dioramaCenter.set(player.pos.x, getDioramaPlaneY(), player.pos.z);
+    writeView();
     return;
   }
   const tile = earthTileFor(lat, lon);
@@ -4873,6 +4969,7 @@ window.__terragrok = {
     setCameraMode('diorama');
     camRig.dioramaCenter.set(x, getDioramaPlaneY(), z);
     camRig.dioramaDist = dist;
+    writeView();
   },
 };
 

@@ -183,12 +183,12 @@ function decorOfMain() {
   const any = () => new Proxy(function () {}, { get: (_, k) => (k === Symbol.toPrimitive ? () => 0 : any()), apply: any, construct: any, set: () => true });
   const names = ['disposeProps', 'disposeDecor', 'disposeFar', 'undressedFar', 'rebuildFarTiles', 'rebuildTileDecor'];
   return new Function('any', 'decorSignature', 'nearestFirst', 'buildWithin', 'farTilesNow', `
-    const THREE = any(), scene = any(), renderer = any(), world = { meta: { worldSpan: 10 } }, state = { vScale: 1 };
+    const THREE = any(), scene = any(), renderer = any(), world = { meta: { worldSpan: 10 } }, state = { vScale: 1, simple: false };
     let DECOR_MS = 1e9, epoch = 0;
     const made = [], atlas = { front: null }, tileDecor = new Map(), farDecor = new Map(), far = new Map(), near = new Map();
     let atlasWin, farPending, decorPending, farGeo = 1, homeMeanClimate = [0, 0, 0], heightFloatTex, maskTex, notSea;
     const tileStream = { getFarTiles: (w) => [...far.values()].filter((e) => !w.tiles.has(e.key)) };
-    const makeAtlasTexture = any, makeIceTexture = any, makeLookTexture = any, createTerrainMaterial = any, oneCellIceTexture = any, oneCellLookTexture = any, setLook = any, setSimpleGround = any, detail = { simple: false }, isEarthIce = () => true;
+    const makeAtlasTexture = any, makeIceTexture = any, makeLookTexture = any, createTerrainMaterial = any, oneCellIceTexture = any, oneCellLookTexture = any, setLook = any, setSimpleGround = any, isEarthIce = () => true;
     const layOnAtlas = any, sizeNewProps = any, seamOffsetAt = () => 0, liftAt = () => 0, viewFocus = () => ({ x: 0, z: 0 });
     const drawn = (what) => () => { const o = { what, epoch, gone: false, material: any(), mesh: { position: any(), scale: any(), geometry: { dispose() { o.gone = true; } } } }; made.push(o); return o; };
     const buildRiverSystem = drawn('river'), buildLakeSystem = drawn('lake');
@@ -452,7 +452,7 @@ test('each window of ground gets its sea ice, and leaving a world drops it', () 
   const chart = source('rebuildChart');
   assert.match(chart, /\brefreshSeaIce\(\);/);
   assert.ok(chart.indexOf('atlas = stitched;') < chart.indexOf('refreshSeaIce();'));
-  assert.doesNotMatch(chart, /settleOnGround\(\)/, 'refreshSeaIce does that, once the ice is there');
+  assert.doesNotMatch(chart, /onSettle\(\)/, 'refreshSeaIce does that, once the ice is there');
   assert.match(source('disposeWorldScene'), /\bseaIce\.grid = null;\s*seaIceScenery\.dispose\(\);/);
   assert.match(source('installWorld'), /createWaterMaterial\([^;]*canHaveFronts\(meta\) \? seaIceScenery\.uniforms : null\);/);
 });
@@ -472,7 +472,7 @@ function seaIceOfMain(cover) {
     const createFloePattern = () => { calls.pattern++; return 'pattern'; };
     const createIceGrid = (o) => { calls.grids.push(o); return 'grid'; };
     const syncPoleMarker = (meta) => calls.after.push(meta === world.meta && 'flag', seaIce.grid);
-    const settleOnGround = () => calls.after.push('settled', seaIce.grid);
+    const host = { onSettle: () => calls.after.push('settled', seaIce.grid) }, refreshVolcanoFx = () => {};
     const renderer = 'renderer', camera = 'camera';
     const seaIceScenery = { warmUp: (...given) => calls.warm.push(...given, calls.load), setPattern: (p) => calls.given.push(p), setGround() {}, setGrid: (g) => calls.given.push(g) };
     ${source('seaSpan')}
@@ -558,7 +558,7 @@ test('after a failure the next world opened asks again, and not the next atlas',
 test('the sea ice has the light, fog, style and height of the sea', () => {
   assert.match(source('updateSun'), /seaIceScenery\.setLook\(\{ sun: dir, fogColor: fogCol \}\);/);
   assert.match(source('setFogDensity'), /seaIceScenery\.setLook\(\{ fogDensity: fogVal \}\);/);
-  assert.match(source('setStyleMode'), /seaIceScenery\.setLook\(\{ style: styleIdx \}\);/);
+  assert.match(source('applyStyle'), /seaIceScenery\.setLook\(\{ style: styleIdx \}\);/);
   assert.match(main, /waterMat\.uniforms\.uVScale\.value = state\.vScale;\s*seaIceScenery\.setLook\(\{ vScale: state\.vScale \}\);\s*iceScenery\.setLook/);
 });
 
@@ -657,8 +657,8 @@ test('a world opened near the ice has its shader compiled while it loads', () =>
 test('when tiles come the explorer is put where their feet are already: no jump for a swimmer or a wader', () => {
   const floors = [];
   const player = { grounded: true, pos: { x: 5, y: -0.4, z: 7 } };
-  const settle = new Function('player', 'footFloor', 'groundTerrain', 'vehicles', 'refreshVolcanoFx', `${source('settleOnGround')}; return settleOnGround;`)(
-    player, (...args) => floors.push(args) && -0.4, 'terrain', { reground() {} }, () => {});
+  const settle = new Function('player', 'footFloor', 'groundTerrain', 'vehicles', `${source('settleOnGround')}; return settleOnGround;`)(
+    player, (...args) => floors.push(args) && -0.4, 'terrain', { reground() {} });
   settle();
   assert.deepEqual([player.pos.y, floors], [-0.4, [['terrain', 5, 7]]]);
   // In the air they are left to fall
