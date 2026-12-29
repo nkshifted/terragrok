@@ -197,6 +197,29 @@ them; a fixture written by the Python tests is decoded by the node tests, so cha
 sides together. The height offset and step are the same for every tile: a per-tile range
 would break the shared edge samples.
 
+## Tile generations
+
+The bucket's files are replaced in place, and every deployed version of the Earth reads the new ones at
+once. That is right for a change the deployed code reads correctly (better rivers, a re-baked region, a
+new kind of file old code never asks for): upload it as above.
+
+A change the deployed code would misread or show wrongly starts a new tile generation, a folder `g2/`,
+`g3/` and so on (generation 1 is the bucket's root). Two examples:
+
+- Region files whose list of places changes (terragrok-qp8): a tile's file holds places in the list,
+  so code with the old index misreads the new files.
+- The globe pictures painted with sea ice: older code would paint the ice on them a second time.
+
+To start one, raise `TILE_GENERATION` in `viewer/src/earth/version.js`, upload with
+`scripts/deploy_tiles.py --generation N`, then deploy the site: after the upload, never before. A new
+generation starts empty, so send it everything the site reads: the tiles, `--closeup-pieces`, `--regions`
+and `--sea-ice`, each with the same `--generation N`, and from then on every upload takes it. The old
+generation's files are left alone until the user says to remove them. A raised `TILE_GENERATION` is also
+a line in `docs/earth-changes.md`.
+
+The viewer asks for the folder under `/worlds` too, so local files would have to be in
+`viewer/public/worlds/g<N>/`; settle that before the first raise.
+
 ## The explorer's land looks
 
 - A tile's look layer holds one code a cell (`LOOK` in `viewer/src/climateLooks.js`). A code never

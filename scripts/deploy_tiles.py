@@ -45,6 +45,10 @@ whole painted one.
 then purges the cache. It refuses, before any aws call, an empty prefix, index7.json, depth/, ice/, a
 ground set index7.json names, and anything inside those. Each command is printed with the endpoint
 redacted. --dry-run prints them and calls nothing.
+
+--generation N (default 1) names the tile generation: every key written, compared or removed, of every kind
+above, is then under g<N>/ in the bucket. Generation 1 is the bucket's root. It must be the TILE_GENERATION
+of viewer/src/earth/version.js that the site to be deployed reads; AGENTS.md says when to raise it.
 """
 
 from __future__ import annotations
@@ -54,6 +58,7 @@ import gzip
 import hashlib
 import json
 import os
+import re
 import shlex
 import subprocess
 import sys
@@ -81,6 +86,23 @@ def public_closeups(entries: list[dict], ids: list[str]) -> list[dict]:
         raise SystemExit(f"close-ups not in earth_closeups.json: {', '.join(missing)}")
     wanted = {f"earth_closeup_{i}" for i in ids}
     return [e for e in entries if e["id"] in wanted]
+
+
+def generation_path(generation: int) -> str:
+    """The bucket folder of a tile generation, as generationPath in viewer/src/earth/version.js."""
+    return f"g{generation}/" if generation > 1 else ""
+
+
+def generation_number(text: str) -> int:
+    """--generation's value. argparse exits with status 2 on a refusal."""
+    if not re.fullmatch(r"[0-9]+", text) or int(text) < 1:
+        raise argparse.ArgumentTypeError(f"a whole number from 1, not {text!r}")
+    return int(text)
+
+
+def bucket_url(bucket: str, generation: int = 1) -> str:
+    """Where a generation's keys go: every destination of an upload or a removal starts with this."""
+    return f"s3://{bucket}/{generation_path(generation)}"
 
 
 POLAR_TILES = ("earth_n_x", "earth_s_x")  # earth_<pole>_xII_yJJ.*; polar_sea_<pole>.json is bake bookkeeping and stays home
@@ -174,29 +196,30 @@ def file_etag(path: Path) -> str:
     return f"{hashlib.md5(b''.join(parts)).hexdigest()}-{len(parts)}"
 
 
-def bucket_etags(bucket: str, endpoint: str, env: dict[str, str]) -> dict[str, str]:
-    """{key: ETag} of the bucket's earth_ files."""
-    command = ["aws", "s3api", "list-objects-v2", "--bucket", bucket, "--prefix", "earth_", "--endpoint-url", endpoint,
+def bucket_etags(bucket: str, endpoint: str, env: dict[str, str], generation: int = 1) -> dict[str, str]:
+    """{file name: ETag} of the generation's earth_ files in the bucket."""
+    folder = generation_path(generation)
+    command = ["aws", "s3api", "list-objects-v2", "--bucket", bucket, "--prefix", f"{folder}earth_", "--endpoint-url", endpoint,
                "--query", "Contents[].{Key: Key, ETag: ETag}", "--output", "json"]  # fmt: skip
     listed = json.loads(subprocess.run(command, env=env, check=True, stdout=subprocess.PIPE, text=True).stdout) or []
-    return {o["Key"]: o["ETag"].strip('"') for o in listed}
+    return {o["Key"].removeprefix(folder): o["ETag"].strip('"') for o in listed}
 
 
-def resend_commands(bucket: str, endpoint: str, worlds: Path, selected: list[str], live: dict[str, str]) -> list[list[str]]:
+def resend_commands(bucket: str, endpoint: str, worlds: Path, selected: list[str], live: dict[str, str], generation: int = 1) -> list[list[str]]:
     """One aws s3 cp per file whose bucket copy is not the folder's, data before JSON. Not the manifest,
     which upload_commands always sends."""
     stale = [n for n in selected if n != "earth_manifest.json" and live.get(n) != file_etag(worlds / n)]
     return [
-        ["aws", "s3", "cp", str(worlds / n), f"s3://{bucket}/{n}", "--endpoint-url", endpoint, "--only-show-errors",
+        ["aws", "s3", "cp", str(worlds / n), bucket_url(bucket, generation) + n, "--endpoint-url", endpoint, "--only-show-errors",
          "--cache-control", CACHE, "--content-type", "application/json" if n.endswith(".json") else "application/octet-stream"]
         for n in sorted(stale, key=lambda n: (n.endswith(".json"), n))
     ]  # fmt: skip
 
 
-def upload_commands(bucket: str, endpoint: str, worlds: Path, ids: list[str], staged: Path) -> list[list[str]]:
+def upload_commands(bucket: str, endpoint: str, worlds: Path, ids: list[str], staged: Path, generation: int = 1) -> list[list[str]]:
     """The aws calls, one include per pattern. Later filters win, so their order matters. So does the
     calls' own: data, then the JSON that names it, then the close-up list and the manifest."""
-    dest = f"s3://{bucket}/"
+    dest = bucket_url(bucket, generation)
     common = ["--endpoint-url", endpoint, "--only-show-errors"]
 
     def sync(includes: list[str], *tail: str) -> list[str]:
@@ -311,7 +334,7 @@ def piece_summary(files: list[tuple[str, int]]) -> dict[str, tuple[int, int]]:
     return out
 
 
-def piece_commands(bucket: str, endpoint: str, folder: Path, files: list[tuple[str, int]], only: list[str] | None = None) -> list[list[str]]:
+def piece_commands(bucket: str, endpoint: str, folder: Path, files: list[tuple[str, int]], only: list[str] | None = None, generation: int = 1) -> list[list[str]]:
     """The aws calls: the unchanged-skipping sync of the pieces, then the index files last, so an index
     never names a piece that is not there yet. With `only`, one sync for each folder
     among them, of that folder alone (a file among them needs none). Without it, the includes are the allowed set
@@ -321,7 +344,7 @@ def piece_commands(bucket: str, endpoint: str, folder: Path, files: list[tuple[s
         sources = [("", ["earth_x*.binz", "ice/*.icez", "depth/*.binz", *[f"{g}*.binz" for g in ground_folders(folder)]])]
     else:
         sources = [(prefix, [f"*{suffix}" for suffix in OCTET_SUFFIXES]) for prefix in only if prefix.endswith("/")]
-    dest = f"s3://{bucket}/{PIECES_PREFIX}"
+    dest = bucket_url(bucket, generation) + PIECES_PREFIX
     common = ["--endpoint-url", endpoint, "--only-show-errors"]
     # Only files selected: no chunk sync, which would list every remote key to send nothing
     commands = [
@@ -345,32 +368,33 @@ def piece_commands(bucket: str, endpoint: str, folder: Path, files: list[tuple[s
     for rel in jsons:  # other json first, then the sets' index.json, index7.json last
         ctype, cache = piece_headers(rel)
         commands.append(
-            ["aws", "s3", "cp", str(folder / rel), f"s3://{bucket}/{piece_key(rel)}", *common,
+            ["aws", "s3", "cp", str(folder / rel), bucket_url(bucket, generation) + piece_key(rel), *common,
              "--cache-control", cache, "--content-type", ctype]
         )  # fmt: skip
     return commands
 
 
-def deploy_pieces(folder: Path, dry_run: bool, only: list[str] | None = None) -> None:
+def deploy_pieces(folder: Path, dry_run: bool, only: list[str] | None = None, generation: int = 1) -> None:
+    to = generation_path(generation) + PIECES_PREFIX
     files = piece_files(folder, only)
     total = sum(size for _, size in files)
     if dry_run:
-        print(f"close-up pieces under {PIECES_PREFIX}{' (selection: ' + ', '.join(only) + ')' if only else ''}: {len(files)} files, {total} bytes ({total / 1e9:.2f} GB)")
+        print(f"close-up pieces under {to}{' (selection: ' + ', '.join(only) + ')' if only else ''}: {len(files)} files, {total} bytes ({total / 1e9:.2f} GB)")
         for kind, (n, b) in piece_summary(files).items():
             print(f"  {kind}: {n} files, {b} bytes")
         for prefix in only or []:
             n = [size for rel, size in files if rel.startswith(prefix)]
             print(f"  {prefix}: {len(n)} files, {sum(n)} bytes ({sum(n) / 1e9:.2f} GB)")
-        for command in piece_commands("<bucket>", "<r2_endpoint>", folder, files, only):
+        for command in piece_commands("<bucket>", "<r2_endpoint>", folder, files, only, generation):
             print(shlex.join(command))
         return
-    print(f"uploading {len(files)} files, {total} bytes ({total / 1e9:.2f} GB) to {PIECES_PREFIX}")
+    print(f"uploading {len(files)} files, {total} bytes ({total / 1e9:.2f} GB) to {to}")
     bucket = tofu_output("bucket_name")
     endpoint = tofu_output("r2_endpoint")
     env = child_env(os.environ, tofu_output("r2_access_key_id"), tofu_output("r2_secret_access_key"))
-    for command in piece_commands(bucket, endpoint, folder, files, only):
+    for command in piece_commands(bucket, endpoint, folder, files, only, generation):
         subprocess.run(command, env=env, check=True)
-    print(f"uploaded the close-up pieces to {bucket}/{PIECES_PREFIX}")
+    print(f"uploaded the close-up pieces to {bucket}/{to}")
 
 
 REMOVE_FILE_SUFFIXES = (".json", ".binz", ".icez")
@@ -402,18 +426,18 @@ def check_remove(folder: Path, prefixes: list[str]) -> None:
             raise SystemExit(f"--remove {prefix}: {hit} is live (index7.json or a folder it names, ice/ or depth/)")
 
 
-def remove_commands(bucket: str, endpoint: str, prefixes: list[str]) -> list[list[str]]:
+def remove_commands(bucket: str, endpoint: str, prefixes: list[str], generation: int = 1) -> list[list[str]]:
     """One aws s3 rm per prefix: --recursive for a folder, a plain rm for a file."""
     common = ["--endpoint-url", endpoint, "--only-show-errors"]
     return [
-        ["aws", "s3", "rm", f"s3://{bucket}/{PIECES_PREFIX}{prefix}", *(["--recursive"] if prefix.endswith("/") else []), *common]
+        ["aws", "s3", "rm", f"{bucket_url(bucket, generation)}{PIECES_PREFIX}{prefix}", *(["--recursive"] if prefix.endswith("/") else []), *common]
         for prefix in prefixes
     ]
 
 
-def remove_pieces(folder: Path, prefixes: list[str], dry_run: bool) -> None:
+def remove_pieces(folder: Path, prefixes: list[str], dry_run: bool, generation: int = 1) -> None:
     check_remove(folder, prefixes)
-    shown = remove_commands("<bucket>", "<r2_endpoint>", prefixes)  # what is printed: the real endpoint has the account id in it
+    shown = remove_commands("<bucket>", "<r2_endpoint>", prefixes, generation)  # what is printed: the real endpoint has the account id in it
     if dry_run:
         for command in shown:
             print(shlex.join(command))
@@ -422,11 +446,11 @@ def remove_pieces(folder: Path, prefixes: list[str], dry_run: bool) -> None:
     bucket = tofu_output("bucket_name")
     endpoint = tofu_output("r2_endpoint")
     env = child_env(os.environ, tofu_output("r2_access_key_id"), tofu_output("r2_secret_access_key"))
-    for command, line in zip(remove_commands(bucket, endpoint, prefixes), shown):
+    for command, line in zip(remove_commands(bucket, endpoint, prefixes, generation), shown):
         print(shlex.join(line).replace("<bucket>", bucket), flush=True)
         subprocess.run(command, env=env, check=True)
     purge_cache(tofu_output("zone_id"), tofu_output("deploy_token"))
-    print(f"removed {', '.join(prefixes)} under {PIECES_PREFIX} and purged the cache")
+    print(f"removed {', '.join(prefixes)} under {generation_path(generation)}{PIECES_PREFIX} and purged the cache")
 
 
 REGIONS_PREFIX = "regions/"
@@ -454,10 +478,10 @@ def check_regions(folder: Path) -> dict[str, list[int]]:
     return tiles
 
 
-def region_commands(bucket: str, endpoint: str, folder: Path) -> list[list[str]]:
+def region_commands(bucket: str, endpoint: str, folder: Path, generation: int = 1) -> list[list[str]]:
     """The aws calls: the tiles' files, then the index that names them. The index by cp: sync can pass
     over a changed file of the same size."""
-    dest = f"s3://{bucket}/{REGIONS_PREFIX}"
+    dest = bucket_url(bucket, generation) + REGIONS_PREFIX
     common = ["--endpoint-url", endpoint, "--only-show-errors"]
     return [
         ["aws", "s3", "sync", str(folder), dest, *common, "--exclude", "*", "--include", "earth_*.u8z",
@@ -467,22 +491,23 @@ def region_commands(bucket: str, endpoint: str, folder: Path) -> list[list[str]]
     ]  # fmt: skip
 
 
-def deploy_regions(folder: Path, dry_run: bool) -> None:
+def deploy_regions(folder: Path, dry_run: bool, generation: int = 1) -> None:
+    to = generation_path(generation) + REGIONS_PREFIX
     tiles = check_regions(folder)
     sizes = [p.stat().st_size for p in folder.glob("earth_*.u8z")]
-    print(f"regions under {REGIONS_PREFIX}: {len(sizes)} tile files, {sum(sizes)} bytes, and an index of {len(tiles)} tiles")
+    print(f"regions under {to}: {len(sizes)} tile files, {sum(sizes)} bytes, and an index of {len(tiles)} tiles")
     if dry_run:
-        for command in region_commands("<bucket>", "<r2_endpoint>", folder):
+        for command in region_commands("<bucket>", "<r2_endpoint>", folder, generation):
             print(shlex.join(command))
         print("then: purge the zone cache (purge_everything)")
         return
     bucket = tofu_output("bucket_name")
     endpoint = tofu_output("r2_endpoint")
     env = child_env(os.environ, tofu_output("r2_access_key_id"), tofu_output("r2_secret_access_key"))
-    for command in region_commands(bucket, endpoint, folder):
+    for command in region_commands(bucket, endpoint, folder, generation):
         subprocess.run(command, env=env, check=True)
     purge_cache(tofu_output("zone_id"), tofu_output("deploy_token"))
-    print(f"uploaded the regions to {bucket}/{REGIONS_PREFIX} and purged the cache")
+    print(f"uploaded the regions to {bucket}/{to} and purged the cache")
 
 
 SEA_ICE_FILE = "earth_sea_ice.u8z"
@@ -515,31 +540,31 @@ def check_sea_ice(folder: Path) -> list[Path]:
     return files
 
 
-def sea_ice_commands(bucket: str, endpoint: str, files: list[Path]) -> list[list[str]]:
+def sea_ice_commands(bucket: str, endpoint: str, files: list[Path], generation: int = 1) -> list[list[str]]:
     """The aws calls. By cp: sync can pass over a changed file of the same size."""
     common = ["--endpoint-url", endpoint, "--only-show-errors"]
     return [
-        ["aws", "s3", "cp", str(path), f"s3://{bucket}/{path.name}", *common,
+        ["aws", "s3", "cp", str(path), bucket_url(bucket, generation) + path.name, *common,
          "--cache-control", CACHE, "--content-type", "image/jpeg" if path.suffix == ".jpg" else "application/octet-stream"]
         for path in files
     ]  # fmt: skip
 
 
-def deploy_sea_ice(folder: Path, dry_run: bool) -> None:
+def deploy_sea_ice(folder: Path, dry_run: bool, generation: int = 1) -> None:
     files = check_sea_ice(folder)
     print(f"sea ice: {len(files)} files, {sum(p.stat().st_size for p in files)} bytes")
     if dry_run:
-        for command in sea_ice_commands("<bucket>", "<r2_endpoint>", files):
+        for command in sea_ice_commands("<bucket>", "<r2_endpoint>", files, generation):
             print(shlex.join(command))
         print("then: purge the zone cache (purge_everything)")
         return
     bucket = tofu_output("bucket_name")
     endpoint = tofu_output("r2_endpoint")
     env = child_env(os.environ, tofu_output("r2_access_key_id"), tofu_output("r2_secret_access_key"))
-    for command in sea_ice_commands(bucket, endpoint, files):
+    for command in sea_ice_commands(bucket, endpoint, files, generation):
         subprocess.run(command, env=env, check=True)
     purge_cache(tofu_output("zone_id"), tofu_output("deploy_token"))
-    print(f"uploaded the sea ice to {bucket} and purged the cache")
+    print(f"uploaded the sea ice to {(bucket + '/' + generation_path(generation)).rstrip('/')} and purged the cache")
 
 
 def child_env(base: dict[str, str], access_key_id: str, secret_access_key: str) -> dict[str, str]:
@@ -587,26 +612,27 @@ def main() -> None:
     parser.add_argument("--remove", action="append", metavar="PREFIX", help="with --closeup-pieces: delete closeup_pieces/PREFIX from the bucket (a folder ending in /, or one file), then purge the cache; repeatable")
     parser.add_argument("--regions", type=Path, metavar="DIR", help="upload this folder (out/regions) under regions/ instead of the tiles, then purge the cache")
     parser.add_argument("--sea-ice", type=Path, metavar="DIR", help="upload the sea ice file and the painted overviews of this folder (out/sea_ice), then purge the cache")
+    parser.add_argument("--generation", type=generation_number, default=1, metavar="N", help="the tile generation to write to: from 2 on, under g<N>/ in the bucket (default 1, the root)")
     args = parser.parse_args()
     if args.sea_ice and (args.regions or args.closeup_pieces or args.only or args.remove):
         parser.error("--sea-ice goes alone")
     if args.sea_ice:
-        deploy_sea_ice(args.sea_ice, args.dry_run)
+        deploy_sea_ice(args.sea_ice, args.dry_run, args.generation)
         return
     if args.regions and (args.closeup_pieces or args.only or args.remove):
         parser.error("--regions goes alone")
     if args.regions:
-        deploy_regions(args.regions, args.dry_run)
+        deploy_regions(args.regions, args.dry_run, args.generation)
         return
     if (args.only or args.remove) and not args.closeup_pieces:
         parser.error("--only and --remove need --closeup-pieces")
     if args.only and args.remove:
         parser.error("--only and --remove do not go together")
     if args.remove:
-        remove_pieces(args.closeup_pieces, args.remove, args.dry_run)
+        remove_pieces(args.closeup_pieces, args.remove, args.dry_run, args.generation)
         return
     if args.closeup_pieces:
-        deploy_pieces(args.closeup_pieces, args.dry_run, args.only)
+        deploy_pieces(args.closeup_pieces, args.dry_run, args.only, args.generation)
         return
     worlds: Path = args.worlds
 
@@ -634,7 +660,7 @@ def main() -> None:
             print(f"manifest: 1 ({len(manifest['tiles'])} Mercator tiles; polar tiles {polar_tiles or 'none'})")
             print(f"close-up files: {len(closeup_files)} ({len(ids)} close-ups)")
             print(f"earth_closeups.json: {len(entries)} entries: {', '.join(e['id'] for e in entries)}")
-            *syncs, closeup_list, manifest_cp = upload_commands("<bucket>", "<r2_endpoint>", worlds, ids, staged)
+            *syncs, closeup_list, manifest_cp = upload_commands("<bucket>", "<r2_endpoint>", worlds, ids, staged, args.generation)
             for command in syncs:
                 print(shlex.join(command))
             print("then: compare the bucket's checksums with the folder's and send the files that differ")
@@ -646,16 +672,16 @@ def main() -> None:
         bucket = tofu_output("bucket_name")
         endpoint = tofu_output("r2_endpoint")
         env = child_env(os.environ, tofu_output("r2_access_key_id"), tofu_output("r2_secret_access_key"))
-        *syncs, closeup_list, manifest_cp = upload_commands(bucket, endpoint, worlds, ids, staged)
+        *syncs, closeup_list, manifest_cp = upload_commands(bucket, endpoint, worlds, ids, staged, args.generation)
         for command in syncs:
             subprocess.run(command, env=env, check=True)
-        resend = resend_commands(bucket, endpoint, worlds, selected, bucket_etags(bucket, endpoint, env))
+        resend = resend_commands(bucket, endpoint, worlds, selected, bucket_etags(bucket, endpoint, env, args.generation), args.generation)
         print(f"the sync passed over {len(resend)} files that differ from the bucket's; sending them")
         for command in (*resend, closeup_list, manifest_cp):
             subprocess.run(command, env=env, check=True)
 
     purge_cache(tofu_output("zone_id"), tofu_output("deploy_token"))
-    print(f"uploaded {len(selected) + 1} files to {bucket} and purged the cache")
+    print(f"uploaded {len(selected) + 1} files to {(bucket + '/' + generation_path(args.generation)).rstrip('/')} and purged the cache")
 
 
 if __name__ == "__main__":

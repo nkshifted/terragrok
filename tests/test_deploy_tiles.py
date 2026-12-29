@@ -844,3 +844,96 @@ def test_what_the_sync_passed_over_is_sent_data_first_then_json(tmp_path, monkey
         ("earth_manifest.json", "application/json", "no-cache"),
     ]
     assert "3 files" in capsys.readouterr().out
+
+
+def _destinations(out):
+    """Every s3:// address in the commands a run printed."""
+    return [a for line in out.splitlines() if line.startswith("aws ") for a in shlex.split(line) if a.startswith("s3://")]
+
+
+def _dry_run(monkeypatch, capsys, *argv):
+    """main() with --dry-run; any aws or tofu call fails the test."""
+    import deploy_tiles
+
+    def boom(*a, **k):
+        raise AssertionError("aws or tofu was called")
+
+    monkeypatch.setattr(deploy_tiles.subprocess, "run", boom)
+    monkeypatch.setattr(sys, "argv", ["deploy_tiles.py", *argv, "--dry-run"])
+    deploy_tiles.main()
+    return _destinations(capsys.readouterr().out)
+
+
+def _each_upload(tmp_path, monkeypatch):
+    """For each kind of run, its arguments and the keys it writes or removes in generation 1."""
+    import deploy_tiles
+
+    ids = tmp_path / "ids.txt"
+    ids.write_text("# none\n")
+    monkeypatch.setattr(deploy_tiles, "CLOSEUP_LIST", ids)
+    worlds = _worlds(tmp_path, MERC)
+    pieces = tmp_path / "pieces"
+    _touch(pieces, ["ground30/index.json", "ground30/T/1_2.binz", "ground30/.entries/T.json", "earth_x00_y00.lakes.binz"])
+    (pieces / "index7.json").write_text(INDEX7)
+    regions = _regions(tmp_path, REGION_TILES, REGION_FILES)
+    sea_ice = _sea_ice(tmp_path)
+    return [
+        (["--worlds", str(worlds)], ["", "", "earth_closeups.json", "earth_manifest.json"]),
+        (["--closeup-pieces", str(pieces)], ["closeup_pieces/", "closeup_pieces/", "closeup_pieces/ground30/index.json", "closeup_pieces/index7.json"]),
+        (["--closeup-pieces", str(pieces), "--only", "ground30/"], ["closeup_pieces/ground30/", "closeup_pieces/", "closeup_pieces/ground30/index.json"]),
+        (["--closeup-pieces", str(pieces), "--remove", "copernicus/", "--remove", "dry.binz"], ["closeup_pieces/copernicus/", "closeup_pieces/dry.binz"]),
+        (["--regions", str(regions)], ["regions/", "regions/index.json"]),
+        (["--sea-ice", str(sea_ice)], list(SEA_ICE_FILES)),
+    ]
+
+
+@pytest.mark.parametrize("generation", [[], ["--generation", "1"]])
+def test_generation_1_is_the_root_as_before(tmp_path, monkeypatch, capsys, generation):
+    for argv, keys in _each_upload(tmp_path, monkeypatch):
+        assert _dry_run(monkeypatch, capsys, *argv, *generation) == [f"s3://<bucket>/{k}" for k in keys], argv
+
+
+def test_generation_2_goes_to_its_own_folder(tmp_path, monkeypatch, capsys):
+    for argv, keys in _each_upload(tmp_path, monkeypatch):
+        assert _dry_run(monkeypatch, capsys, *argv, "--generation", "2") == [f"s3://<bucket>/g2/{k}" for k in keys], argv
+
+
+@pytest.mark.parametrize("value", ["0", "-1", "1.5", "x", ""])
+def test_generation_must_be_a_whole_number_from_1(tmp_path, monkeypatch, capsys, value):
+    with pytest.raises(SystemExit) as stopped:
+        _dry_run(monkeypatch, capsys, "--worlds", str(_worlds(tmp_path, MERC)), f"--generation={value}")
+    assert stopped.value.code == 2
+    assert "--generation: a whole number from 1" in capsys.readouterr().err
+
+
+def test_a_new_generation_is_compared_with_its_own_folder_and_then_purged(tmp_path, monkeypatch):
+    import hashlib
+    import subprocess
+
+    import deploy_tiles
+
+    folder = _worlds(tmp_path, MERC, ["earth_x40_y30.height.u16z"])
+    same = hashlib.md5(b"{}").hexdigest()
+    live = [{"Key": "g2/earth_x40_y30.height.u16z", "ETag": f'"{same}"'}]  # the JSON is not there yet
+    calls = []
+
+    def run(command, **kwargs):
+        calls.append(command)
+        return subprocess.CompletedProcess(command, 0, stdout=json.dumps(live), stderr="")
+
+    ids = tmp_path / "ids.txt"
+    ids.write_text("# none\n")
+    monkeypatch.setattr(deploy_tiles, "CLOSEUP_LIST", ids)
+    monkeypatch.setattr(deploy_tiles, "tofu_output", lambda name: name)
+    monkeypatch.setattr(deploy_tiles, "purge_cache", lambda *a: calls.append(["purge", *a]))
+    monkeypatch.setattr(deploy_tiles.subprocess, "run", run)
+    monkeypatch.setattr(sys, "argv", ["deploy_tiles.py", "--worlds", str(folder), "--generation", "2"])
+    deploy_tiles.main()
+
+    listing = next(c for c in calls if c[2:3] == ["list-objects-v2"])
+    assert listing[listing.index("--bucket") + 1] == "bucket_name"
+    assert listing[listing.index("--prefix") + 1] == "g2/earth_"
+    assert [c[4] for c in calls if c[2:3] == ["cp"]] == [
+        f"s3://bucket_name/g2/{n}" for n in ("earth_x40_y30.json", "earth_closeups.json", "earth_manifest.json")
+    ]
+    assert calls[-1] == ["purge", "zone_id", "deploy_token"]
