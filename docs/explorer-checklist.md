@@ -116,9 +116,20 @@ Lago Maggiore, go to lat/lon (45.95, 8.63 put the read-out at exactly that), Sim
 Full, the window made smaller and larger (the picture followed), the three kinds of names in the isometric
 view (Italy, Milan, two lakes) and the scale bar (10 km).
 
-Not tried: walking across the polar switch, making a close-up in the browser, a calving, riding an iceberg,
-a generated planet streaming tiles from the terrain server, the no-3D-graphics message on a real page. These
-still need a person's pass before the work is merged.
+The user's own pass, 2026-12-29, on the dev server at the branch's head with the terrain server running:
+driving a car north from 83.5 N to past 85 N, across the polar switch, with no jump in the ground and no
+change of heading; a generated planet synthesized at 4K (about two minutes) and its neighbours streaming in
+as he moved (slowly: that is the model's speed); a calving at 80.8855, -76.5410 and standing on the berg.
+Making a close-up failed at first for a reason outside the code: the terrain server ran from this worktree,
+whose `out/earth_cache` had none of the main checkout's data, and answered with an error. With the cache
+linked, a close-up bakes, opens and deletes. The page's error line was easy to miss: the user saw "nothing
+happens".
+
+Two things he noticed there are the rules as they were before the cut (iceCalving.js is unchanged): a slab
+breaks into 3 to 7 pieces, and a splash's swell spreads by distance alone for 30 s, so it passes headlands
+and can arrive from a calving that is out of sight.
+
+Not tried: the no-3D-graphics message on a real page.
 
 The two preview sites below were deleted on 2026-12-29, once the readings were in.
 
