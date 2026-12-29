@@ -17,7 +17,11 @@ function choice(group, value, chosen, words) {
 }
 
 function render() {
-  const { questId, level, found } = loadState(browserStorage());
+  const storage = browserStorage();
+  // The map page learns the choice from the storage alone: without one it could only send the player back here
+  document.getElementById('no-storage').hidden = storage !== null;
+  form.querySelector('button').disabled = storage === null;
+  const { questId, level, found } = loadState(storage);
   // The quest being played; if it is done or there is none, the next one to find
   const next = QUESTS.find((quest) => !found.includes(quest.id)) ?? QUESTS[0];
   const chosen = questId && !found.includes(questId) ? questId : next.id;

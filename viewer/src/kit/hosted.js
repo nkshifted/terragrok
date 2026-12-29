@@ -5,7 +5,7 @@
 import { LABEL_LAYERS } from '../mapLabels.js';
 
 /** The parts of the explorer a game can switch off. */
-export const OFF = ['goTo', 'closeups', 'places', 'worldList', 'suggestions'];
+export const OFF = ['goTo', 'closeups', 'places', 'landmarks', 'worldList', 'suggestions'];
 
 /**
  * A game's options with everything it left out filled in. Throws an Error naming what is wrong with them.
@@ -54,6 +54,11 @@ export const hostedGame = () => hosted;
 
 /** Has the game switched off this part of the explorer (a name from OFF)? */
 export const isOff = (name) => hosted?.off.has(name) ?? false;
+
+/** The names of all that the help need not tell of: what is off, and `names` or `latLon` where the player
+ *  can do nothing with them. */
+export const hiddenParts = () =>
+  new Set(hosted ? [...hosted.off, ...(hosted.names ? ['names'] : []), ...(hosted.latLon ? [] : ['latLon'])] : []);
 
 /** The page is up: `api` is what the game gets to work with. */
 export const ready = (api) => started(api);

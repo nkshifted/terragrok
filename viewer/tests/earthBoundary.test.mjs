@@ -21,11 +21,11 @@ export const WORLD_FUNCTIONS = [
   'topUpFarTiles', 'topUpTileDecor', 'farMats', 'rebuildTileDecor', 'allRivers', 'allLakes', 'allProps',
   'sceneryHolder', 'showProps', 'showGrass',
   'sizeNewProps', 'updatePropsTransformAll', 'sampleSlopeDeg', 'lakeIndexFor', 'lakeLevelAt', 'sampleMasks',
-  'sampleIceCode', 'sampleLook', 'sampleClimate', 'groundAt', 'onYoungGround', 'snowyAt', 'coldRockAt', 'treeWetAt',
+  'sampleIceCode', 'sampleLook', 'sampleClimate', 'groundInFull', 'groundAt', 'onYoungGround', 'snowyAt', 'coldRockAt', 'treeWetAt',
   'closeGround', 'disposeWorldScene', 'loadWorld', 'fetchWorldData', 'rockOf', 'installWorld',
   'warmUpFarGround', 'syncPoleMarker', 'updatePoleMarker', 'loadSwitchManifest', 'switchFocus',
   'checkMapSwitch', 'prepareSwap', 'startAwayFromHome', 'switchMap', 'swapWorld', 'fogDensityFor',
-  'syncFogDensity', 'setFogDensity', 'applyStyle', 'updateSun', 'updateCalving', 'worldXZAt',
+  'syncFogDensity', 'setFogDensity', 'applyStyle', 'updateSun', 'updateCalving', 'worldXZAt', 'placedXZAt',
   'meanClimateOf', 'latLonAt', 'applyVScale', 'applySimple', 'set', 'setFocus', 'setOverhead', 'workOnChart',
   'dispose', 'frame', 'afterMove', 'render', 'resize',
 ];

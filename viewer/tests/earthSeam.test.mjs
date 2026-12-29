@@ -9,8 +9,11 @@ import { createCloseTrees } from '../src/closeTrees.js';
 import { createFrameCalls } from '../src/earth/frameCalls.js';
 import { distanceMetres } from '../src/earth/geo.js';
 import { createPlaced } from '../src/earth/placed.js';
+import { frameOf } from '../src/earthFrame.js';
+import { mercToLonLat } from '../src/earthGrid.js';
 import { footFloor } from '../src/vehiclePhysics.js';
 import { createVolcanoFx } from '../src/volcanoFx.js';
+import { tileAt } from '../src/seamAtlas.js';
 import { isSeaCell, LAKE_ZONE_MASK } from '../src/zones.js';
 
 const near = (value, expected, within) => assert.ok(Math.abs(value - expected) <= within, `${value} is not within ${within} of ${expected}`);
@@ -183,6 +186,22 @@ test('a frame call that throws is logged, and the next still runs', (t) => {
   assert.ok(logged.mock.calls[0].arguments.includes(err));
 });
 
+test('a frame call that always throws is logged once and called every time, and so for each', (t) => {
+  const logged = t.mock.method(console, 'error', () => {});
+  const calls = createFrameCalls();
+  let n = 0;
+  const fail = () => {
+    n += 1;
+    throw new Error('broken');
+  };
+  calls.add(fail);
+  for (let i = 0; i < 3; i++) calls.run(0, 0);
+  assert.deepEqual([n, logged.mock.callCount()], [3, 1]);
+  calls.add(fail);
+  for (let i = 0; i < 3; i++) calls.run(0, 0);
+  assert.deepEqual([n, logged.mock.callCount()], [9, 2]);
+});
+
 // ---------- In the Earth itself ----------
 // createEarth needs a GPU, so its functions are lifted out and run on stand-ins (as in earthBoundary)
 const earthCode = readFileSync(new URL('../src/earth/createEarth.js', import.meta.url), 'utf8');
@@ -191,7 +210,7 @@ const lifted = (name) => earthCode.match(new RegExp(`^( *)function ${name}\\([\\
 test('ground.at tells what is at a point: loaded or not, height, water, climate and slope', () => {
   const at = ({ height = 5, lake = 0, river = 0, floe = false, loaded = true }) =>
     new Function(
-      'groundKnown', 'sampleHeight', 'sampleMasks', 'sampleClimate', 'sampleSlopeDeg', 'seaIceUnder', 'isSeaCell', 'LAKE_ZONE_MASK',
+      'groundInFull', 'sampleHeight', 'sampleMasks', 'sampleClimate', 'sampleSlopeDeg', 'seaIceUnder', 'isSeaCell', 'LAKE_ZONE_MASK',
       `const RIVER_WATER_MASK = ${earthCode.match(/const RIVER_WATER_MASK = ([\d.]+);/)[1]}; ${lifted('groundAt')}; return groundAt;`
     )(() => loaded, () => height, () => ({ lake, river }), () => null, () => 12, () => floe, isSeaCell, LAKE_ZONE_MASK)(1, 2);
   assert.deepEqual(at({}), { loaded: true, height: 5, water: null, climate: null, slopeDeg: 12 });
@@ -205,6 +224,23 @@ test('ground.at tells what is at a point: loaded or not, height, water, climate 
   assert.equal(at({ river: 0.9, floe: true }).water, null); // on the sea ice over a river's mouth
 });
 
+test('ground.at calls ground loaded only where it is there in full detail, not on the low-detail tiles around it', () => {
+  const fullAt = (atlas) => {
+    const make = new Function('atlas', 'tileAt', `
+      const world = { meta: { worldSpan: 10 } }, atlasWin = { centerQi: 1, centerQj: 0 };
+      const tileStream = { farRing: 3, sampleFarHeight: (x) => (x < 25 ? 7 : null) };
+      ${lifted('groundKnown')}
+      ${lifted('groundInFull')}
+      return { groundKnown, groundInFull };`);
+    return make(atlas, tileAt);
+  };
+  const { groundKnown, groundInFull } = fullAt({ meta: { worldSpan: 10 }, slots: new Map([['1,0', {}]]) });
+  assert.deepEqual([10, 20, 30].map((x) => groundInFull(x, 0)), [true, false, false]);
+  assert.equal(groundKnown(20, 0), true); // a low-detail tile: ground enough for vehicles
+  const home = fullAt(null);
+  assert.deepEqual([home.groundInFull(4, -4), home.groundInFull(6, 0)], [true, false]);
+});
+
 test("the river mark of ground.at is the explorer's own", () => {
   const [, mark] = earthCode.match(/const RIVER_WATER_MASK = ([\d.]+);/);
   const main = readFileSync(new URL('../src/main.js', import.meta.url), 'utf8');
@@ -215,9 +251,35 @@ test("the river mark of ground.at is the explorer's own", () => {
 test("the Earth stands placed things where the explorer's feet would rest, and drops them when disposed of", () => {
   const [, setup] = earthCode.match(/const placed = createPlaced\((\{[\s\S]*?\})\);/);
   const terrain = { height: () => 6, lake: () => 0, lakeLevel: () => null, river: () => 0, seaMetresPerUnit: () => 20, ice: () => false };
-  const { heightAt } = new Function('worldXZAt', 'footFloor', 'groundTerrain', 'scene', `return ${setup};`)(null, footFloor, terrain, null);
+  const { heightAt } = new Function('placedXZAt', 'footFloor', 'groundTerrain', 'scene', `return ${setup};`)(null, footFloor, terrain, null);
   assert.equal(heightAt(1, 2), 6);
   assert.match(lifted('dispose'), /placed\.clear\(\);/);
+});
+
+test('a placed thing past the end of the Mercator map is not on it, and on a polar map it is', () => {
+  const [, limit] = earthCode.match(/^const MERCATOR_LIMIT_DEG = (.*);$/m);
+  const on = (meta) =>
+    new Function('world', 'frameOf', 'mercToLonLat', `const MERCATOR_LIMIT_DEG = ${limit}; ${lifted('worldXZAt')}; ${lifted('placedXZAt')}; return placedXZAt;`)(
+      meta && { meta }, frameOf, mercToLonLat);
+  const mercator = on({ earth: { gi: 41, gj: 5 } });
+  for (const lat of [89, -89, 85.06]) assert.equal(mercator(lat, 10), null, `${lat}`);
+  for (const lat of [60, -60, 85.05]) {
+    assert.deepEqual(mercator(lat, 10), frameOf({ earth: { gi: 41, gj: 5 } }).toXZ(lat, 10));
+    assert.ok(Number.isFinite(mercator(lat, 10).z), `${lat}`);
+  }
+  const polar = on({ earth: { polar: 'n', pi: 17, pj: 17 } });
+  for (const lat of [89, 60]) assert.ok(Number.isFinite(polar(lat, 10).x), `${lat}`);
+  assert.equal(polar(-89, 10), null);
+  assert.equal(on(null)(60, 10), null); // no world yet
+});
+
+test('createEarth gives what a game asks of it, and has placed things found by placedXZAt', () => {
+  const given = earthCode.match(/^  return \{[\s\S]*?^  \};/gm).at(-1);
+  assert.match(given, /^    place: placed\.place,$/m);
+  assert.match(given, /^    onFrame: frameCalls\.add,$/m);
+  assert.match(given, /^    distanceMetres,$/m);
+  assert.match(given, /^    ground: \{[\s\S]*?^      at: groundAt,$[\s\S]*?^    \},$/m);
+  assert.match(earthCode, /const placed = createPlaced\(\{\s*positionAt: placedXZAt,/);
 });
 
 // ---------- Switches for optional scenery ----------

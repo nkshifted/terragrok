@@ -8,8 +8,10 @@ const CREATE_CLOSEUP_HELP = {
   server: 'Name it, pick a size, Show box, then Create (needs the terrain server: just dev)',
 };
 
-/** One section: rows of [keys, what they do, need?]; keys '' for a line of text alone. A section
- *  or a row with a need (appMode.js) shows only in the modes that have it. */
+/** One section: rows of [keys, what they do, part?]; keys '' for a line of text alone. A section with
+ *  `needs` (appMode.js) shows only in the modes that have it. A section's `part`, or a row's, is a part
+ *  of the explorer that a game can hide (hiddenParts in kit/hosted.js): it is left out then. What a row
+ *  does may be a function of `has(part)`, for words that depend on it; the row is left out if it gives null. */
 const EXPLORER_SECTIONS = [
   {
     title: 'Getting around',
@@ -31,7 +33,7 @@ const EXPLORER_SECTIONS = [
       ['3', 'Isometric map: drag turns it, scroll zooms'],
       ['T / double-click', 'Isometric: move the explorer to the pointer'],
       ['F', 'Isometric: find the explorer again'],
-      ['Teleport buttons', 'Jump to plains, a lake, a river, a peak or the coast'],
+      ['Teleport buttons', 'Jump to plains, a lake, a river, a peak or the coast', 'landmarks'],
     ],
   },
   {
@@ -69,14 +71,15 @@ const EXPLORER_SECTIONS = [
     rows: [
       ['', 'The ground is the real Earth, mountains drawn about three times their true height.'],
       ['Walk on', 'The land beyond loads as you near it: no edge to the world'],
-      ['Go to box', 'Type a latitude and longitude, like 45.98, 7.66 or 33.9S 18.4E'],
-      ['Coordinates', 'Where you stand (isometric: under the pointer); click to copy'],
-      ['N / Names on the Map', 'Countries, major cities, and seas, lakes and rivers, on the isometric map and the minimap: turn each on with its button, or all with N. Zoom in for more'],
+      ['Go to box', 'Type a latitude and longitude, like 45.98, 7.66 or 33.9S 18.4E', 'goTo'],
+      ['Coordinates', 'Where you stand (isometric: under the pointer); click to copy', 'latLon'],
+      ['N / Names on the Map', 'Countries, major cities, and seas, lakes and rivers, on the isometric map and the minimap: turn each on with its button, or all with N. Zoom in for more', 'names'],
       ['← Earth', 'Back to the globe, to pick somewhere else'],
     ],
   },
   {
     title: 'Close-ups',
+    part: 'closeups',
     rows: [
       ['', 'Some places are baked again at far finer detail.'],
       ['Enter close-up', 'Shown at the bottom while you stand in one'],
@@ -137,7 +140,13 @@ const TOUCH_SECTIONS = [
       ['Explorer', 'The next explorer'],
       ['One hand / Two thumbs', 'Change the controls: for one thumb, or for both. Sideways they are always for both'],
       ['Sit', 'Sit down; Stand gets you up'],
-      ['More', 'Minimap, full screen, how the land is drawn, names, landmarks, close-ups, the sun'],
+      [
+        'More',
+        (has) =>
+          ['Minimap', 'full screen', 'how the land is drawn', has('names') && 'names', has('landmarks') && 'landmarks', has('closeups') && 'close-ups', 'the sun']
+            .filter(Boolean)
+            .join(', '),
+      ],
     ],
   },
   {
@@ -165,11 +174,12 @@ const TOUCH_SECTIONS = [
     rows: [
       ['', 'The ground is the real Earth, mountains drawn about three times their true height.'],
       ['Walk on', 'The land beyond loads as you near it: no edge to the world'],
-      ['Coordinates', 'Top left, where you stand: tap them to copy, or to go to others, like 45.98, 7.66 or 33.9S 18.4E'],
+      ['Coordinates', (has) => `Top left, where you stand: tap them to copy${has('goTo') ? ', or to go to others, like 45.98, 7.66 or 33.9S 18.4E' : ''}`, 'latLon'],
     ],
   },
   {
     title: 'Close-ups',
+    part: 'closeups',
     rows: [
       ['', 'Some places are baked again at far finer detail.'],
       ['Enter close-up', 'Shown at the top while you stand in one'],
@@ -179,7 +189,11 @@ const TOUCH_SECTIONS = [
   {
     title: 'Without the address bar',
     rows: [
-      ['iPhone', 'In Safari: Share, then Add to Home Screen. Opened from its icon, the whole screen is the world. Close-ups made in Safari stay in Safari'],
+      [
+        'iPhone',
+        (has) =>
+          `In Safari: Share, then Add to Home Screen. Opened from its icon, the whole screen is the world${has('closeups') ? '. Close-ups made in Safari stay in Safari' : ''}`,
+      ],
       ['Other phones, tablets', 'More, then Full screen'],
     ],
   },
@@ -192,12 +206,13 @@ const LANDING_SECTIONS = [
       ['Globe / Flat map', 'Two ways to look at the Earth'],
       ['Drag / scroll', 'Turn the globe / zoom in'],
       ['Click on land', 'Explore it: the explorer opens there'],
-      ['Places', 'Famous spots, one click away'],
+      ['Places', 'Famous spots, one click away', 'places'],
       ['← Back to exploring', 'Return to where you were'],
     ],
   },
   {
     title: 'Close-ups',
+    part: 'closeups',
     rows: [
       ['', 'Places baked at far finer detail, listed under the places.'],
       ['Click one', 'Open it straight away'],
@@ -235,9 +250,16 @@ const LANDING_TOUCH_SECTIONS = [
       ['One finger', 'Turn the globe, or move the flat map'],
       ['Pinch', 'Nearer or farther'],
       ['Tap land', 'Explore it: the explorer opens there. The polar seas work too'],
-      ['Places', 'Famous spots, and close-ups: places in far finer detail'],
-      ['Amber pins', 'Close-ups: tap one for its name, then the name to open it. White center: made by you'],
-      ['Pin button', 'Show or hide the pins'],
+      [
+        'Places',
+        (has) => {
+          const closeups = 'lose-ups: places in far finer detail';
+          if (!has('places')) return has('closeups') ? `C${closeups}` : null;
+          return has('closeups') ? `Famous spots, and c${closeups}` : 'Famous spots';
+        },
+      ],
+      ['Amber pins', 'Close-ups: tap one for its name, then the name to open it. White center: made by you', 'closeups'],
+      ['Pin button', 'Show or hide the pins', 'closeups'],
       ['← Back to exploring', 'Return to where you were'],
     ],
   },
@@ -355,22 +377,25 @@ const MODE_NAMES = {
 
 /**
  * What the help screen shows for `appMode` (from appMode.js) on `page`: 'explorer' or 'landing'.
- * `touch`: the page has its touch controls.
+ * `touch`: the page has its touch controls. `hidden`: the parts a game has hidden, as a Set of names.
  * @returns {{title: string, subtitle: string, sections: {title: string, rows: string[][]}[],
  *   credits: {what: string, text: string, url: string}[], creditsSummary: string}}
  */
-export function helpContent(appMode, page, touch = false) {
+export function helpContent(appMode, page, touch = false, hidden = new Set()) {
+  const has = (part) => !hidden.has(part);
   const all = page === 'landing' ? (touch ? LANDING_TOUCH_SECTIONS : LANDING_SECTIONS) : touch ? TOUCH_SECTIONS : EXPLORER_SECTIONS;
   return {
     title: page === 'landing' ? 'TerraGrok · choosing where to go' : 'TerraGrok · exploring',
     subtitle: `This copy of TerraGrok shows ${MODE_NAMES[appMode.mode] ?? MODE_NAMES.earth}.`,
     sections: all
-      .filter((s) => !s.needs || appMode.has(s.needs))
+      .filter((s) => (!s.needs || appMode.has(s.needs)) && has(s.part))
       .map(({ title, rows }) => ({
         title,
         rows: rows
-          .filter((r) => !r[2] || appMode.has(r[2]))
-          .map((r) => (r[1] === CREATE_CLOSEUP_HELP.earth && appMode.mode !== 'earth' ? [r[0], CREATE_CLOSEUP_HELP.server] : r.slice(0, 2))),
+          .filter((r) => has(r[2]))
+          .map(([keys, what]) => [keys, typeof what === 'function' ? what(has) : what])
+          .filter((r) => r[1] !== null)
+          .map((r) => (r[1] === CREATE_CLOSEUP_HELP.earth && appMode.mode !== 'earth' ? [r[0], CREATE_CLOSEUP_HELP.server] : r)),
       })),
     credits: CREDITS,
     creditsSummary: CREDITS_SUMMARY,
@@ -437,8 +462,8 @@ function build(content, touch) {
  * Put the help screen on the page. `?` toggles it; Esc closes it; any element marked
  * data-help-open opens it. While it is open, keys go to it and not to the app behind.
  */
-export function installHelpScreen(appMode, page, touch = false) {
-  const { root, close } = build(helpContent(appMode, page, touch), touch);
+export function installHelpScreen(appMode, page, touch = false, hidden = new Set()) {
+  const { root, close } = build(helpContent(appMode, page, touch, hidden), touch);
   document.body.append(root);
   let lastFocus = null;
   const isOpen = () => !root.hidden;

@@ -7,7 +7,9 @@ import { setGame, whenReady } from './hosted.js';
  * Runs the explorer's ground page inside the page that is open.
  * @param {object} game  what the game wants of it: see normalizeGame in hosted.js
  * @returns {Promise<{earth: object, where: () => ({lat: number, lon: number} | null), say: (text: string) => void}>}
- *          the Earth, where the player is, and a short message on the screen; once the first frame has run
+ *          the Earth, where the player is, and a short message on the screen; once the first frame has run.
+ *          It stays pending if the first world cannot be opened (the loading screen says so) or the page is
+ *          sent to the map, as when its address names no tile of the Earth
  */
 export async function hostExplorer(game) {
   setGame(game);

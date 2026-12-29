@@ -49,7 +49,7 @@ test('stored text that makes no sense is left out', () => {
   assert.deepEqual(loadState(standInStorage('{"found":["agulhas","agulhas"]}')).found, ['agulhas']);
 });
 
-test('a browser that refuses storage still plays', () => {
+test('a browser that refuses storage reads as a first visit, and saving to it does no harm', () => {
   assert.deepEqual(loadState({ getItem: refuse }), DEFAULTS);
   assert.deepEqual(loadState(null), DEFAULTS);
   assert.doesNotThrow(() => saveState(DEFAULTS, { setItem: refuse }));
@@ -88,7 +88,7 @@ test('the quests can all be played', () => {
 test('the Kit is told what a level leaves off', () => {
   assert.deepEqual(gameFor('hard'), {
     pages: { ground: '/quest/ground.html', map: '/quest/map.html' },
-    off: ['goTo', 'closeups', 'places', 'worldList', 'suggestions'],
+    off: ['goTo', 'closeups', 'places', 'landmarks', 'worldList', 'suggestions'],
     names: { countries: false, cities: false, water: false },
     latLon: false,
   });

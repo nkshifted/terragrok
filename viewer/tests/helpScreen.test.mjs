@@ -137,3 +137,25 @@ test('the globe page help tells of fingers on a touch screen, and not of the mou
   assert.doesNotMatch(text(c), /[Cc]lick|[Ss]croll|Esc|Hide or show/);
   assert.match(text(helpContent(mode('earth'), 'landing')), /scroll/);
 });
+
+test('the help leaves out what a game has hidden', () => {
+  const help = (page, touch, ...hidden) => text(helpContent(mode('earth'), page, touch, new Set(hidden)).sections);
+  const all = ['goTo', 'closeups', 'places', 'landmarks', 'names', 'latLon'];
+  for (const [page, touch, part, words] of [
+    ['explorer', false, 'goTo', /Go to box/], ['explorer', false, 'closeups', /[Cc]lose-up/], ['explorer', false, 'landmarks', /Teleport/],
+    ['explorer', false, 'names', /Names on the Map/], ['explorer', false, 'latLon', /Coordinates/],
+    ['explorer', true, 'goTo', /go to others/], ['explorer', true, 'closeups', /[Cc]lose-up/], ['explorer', true, 'landmarks', /landmarks/],
+    ['explorer', true, 'names', /names/], ['explorer', true, 'latLon', /Coordinates/],
+    ['landing', false, 'places', /Famous spots/], ['landing', false, 'closeups', /[Cc]lose-up|[Pp]ins/],
+    ['landing', true, 'places', /Famous spots/], ['landing', true, 'closeups', /[Cc]lose-up|[Pp]in button|pins/],
+  ]) {
+    const where = `${page} ${touch ? 'touch ' : ''}${part}`;
+    assert.match(help(page, touch), words, where);
+    assert.doesNotMatch(help(page, touch, part), words, where);
+    // Under fingers the way to go to others is a tap on the coordinates
+    const needed = touch && part === 'goTo' ? [part, 'latLon'] : [part];
+    for (const other of all.filter((p) => !needed.includes(p))) assert.match(help(page, touch, other), words, `${where}, without ${other}`);
+  }
+  assert.doesNotMatch(help('landing', true, 'places', 'closeups'), /"Places"/);
+  for (const touch of [false, true]) assert.match(help('explorer', touch, ...all), /Walk/);
+});

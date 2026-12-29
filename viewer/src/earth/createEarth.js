@@ -23,7 +23,7 @@ import { createSeaIceGround } from '../seaIceGround.js';
 import { createSeaIceScenery, reachesSeaIce } from '../seaIceScenery.js';
 import { WORLDS_BASE } from '../worldsUrl.js';
 import { isSeaCell, isSnowy, LAKE_ZONE_MASK, landMetresPerUnit, seaMetresPerUnit } from '../zones.js';
-import { closeupLatLon, closeupXZ } from '../earthGrid.js';
+import { closeupLatLon, closeupXZ, mercToLonLat } from '../earthGrid.js';
 import { SURF_CELLS, surfRaster } from '../surf.js';
 import { footFloor, NOT_SEA_MASK, underSea } from '../vehiclePhysics.js';
 import { createBergField } from '../icebergs.js';
@@ -53,6 +53,8 @@ import { createPlaced } from './placed.js';
 
 // The river mask above which a point is in the river, not on its bank: as for whoever walks there
 const RIVER_WATER_MASK = 0.42;
+/** The latitude at which the Mercator map ends, north and south. */
+const MERCATOR_LIMIT_DEG = mercToLonLat(0, 0).lat;
 
 /** What the Earth looks at until it is told (setFocus): the middle of the home tile, where its map has 0, 0. */
 export function startFocus(_meta) {
@@ -282,7 +284,7 @@ export function createEarth({ canvas, camera, tiles = WORLDS_BASE, simple = fals
   // ---------- What a game adds ----------
   /** The things it placed, each where feet would rest: on the ground, or in deep water just under the surface. */
   const placed = createPlaced({
-    positionAt: worldXZAt,
+    positionAt: placedXZAt,
     heightAt: (x, z) => footFloor(groundTerrain, x, z),
     add: (object) => scene.add(object),
     remove: (object) => scene.remove(object),
@@ -1353,7 +1355,17 @@ export function createEarth({ canvas, camera, tiles = WORLDS_BASE, simple = fals
     return rock !== null && isYoung(rock[0], rock[1], rock[2]);
   }
 
-  /** What is at (x, z), all in one. Where `loaded` is false the ground is not there yet, and the rest is made up. */
+  /** Is the ground at (x, z) there in full detail? The tiles farther out (groundKnown has them too) are heights
+   *  alone: water and climate are made up on them. */
+  function groundInFull(x, z) {
+    if (!groundKnown(x, z)) return false;
+    if (!atlas) return true;
+    const t = tileAt(atlas.meta.worldSpan, x, z);
+    return atlas.slots.has(`${t.qi},${t.qj}`);
+  }
+
+  /** What is at (x, z), all in one. `loaded`: is the ground there in full detail? Where it is not, the rest is
+   *  made up, but for the height of a tile that is there in low detail. */
   function groundAt(x, z) {
     const height = sampleHeight(x, z);
     const masks = sampleMasks(x, z);
@@ -1361,7 +1373,7 @@ export function createEarth({ canvas, camera, tiles = WORLDS_BASE, simple = fals
     if (isSeaCell(height, masks.lake)) water = 'sea';
     else if (masks.lake >= LAKE_ZONE_MASK) water = 'lake';
     else if (masks.river > RIVER_WATER_MASK && !seaIceUnder(x, z)) water = 'river'; // sea ice may cover its mouth
-    return { loaded: groundKnown(x, z), height, water, climate: sampleClimate(x, z), slopeDeg: sampleSlopeDeg(x, z) };
+    return { loaded: groundInFull(x, z), height, water, climate: sampleClimate(x, z), slopeDeg: sampleSlopeDeg(x, z) };
   }
 
   /** Is snow drawn at world XZ? The height is the ground's unscaled, and `clim` sampleClimate's there. */
@@ -2071,6 +2083,13 @@ export function createEarth({ canvas, camera, tiles = WORLDS_BASE, simple = fals
     return null;
   }
 
+  /** worldXZAt for placed things: null also for a place past the end of the Mercator map, which worldXZAt puts
+   *  at the map's edge. */
+  function placedXZAt(lat, lon) {
+    if (frameOf(world?.meta)?.kind === 'merc' && Math.abs(lat) > MERCATOR_LIMIT_DEG) return null;
+    return worldXZAt(lat, lon);
+  }
+
   /** The latitude and longitude of a point of the world, or
    *  null on a world that is not Earth. Exact, not estimated: Earth's tiles and close-ups are
    *  cut from the Mercator or a polar map (earthFrame.js), so position in one is position on the globe. */
@@ -2253,7 +2272,12 @@ export function createEarth({ canvas, camera, tiles = WORLDS_BASE, simple = fals
     resize,
     /** Questions about the ground, each (x, z, …). */
     ground: {
-      /** { loaded, height, water: 'sea' | 'lake' | 'river' | null, climate (may be null), slopeDeg } */
+      /** What is at a point of the world, by its x and z (`place` takes a latitude and longitude; positionAt
+       *  turns one into the other): { loaded, height, water, climate, slopeDeg }.
+       *  loaded: is the ground there in full detail? Until it is, take the rest as made up.
+       *  height: in world units, not metres, and with the vertical scale in it.
+       *  water: 'sea' | 'lake' | 'river' | null. Sea is asked first: a river's bed below sea level is 'sea'.
+       *  climate: may be null. */
       at: groundAt,
       height: sampleHeight,
       bed: sampleBed,
@@ -2280,10 +2304,15 @@ export function createEarth({ canvas, camera, tiles = WORLDS_BASE, simple = fals
     calving,
     seaIce: seaIceGround,
     latLonAt,
+    /** { x, z } of a latitude and longitude, or null if this map does not have it. The Mercator map ends at
+     *  about 85.05 degrees: a place past that is given at the map's edge. */
     positionAt: worldXZAt,
     /** Metres between two { lat, lon }. */
     distanceMetres,
-    /** Put a three.js object at { lat, lon }, { lift } units over the ground: placed.js. Gives { object, moveTo, remove }. */
+    /** Put a three.js object at { lat, lon } (not x and z), { lift } units over the ground: placed.js. Gives
+     *  { object, moveTo, remove }. It is hidden while the map does not have its place, and stands at the height
+     *  of the sea until its ground has loaded. All placed things are stood on the ground again each frame:
+     *  this is for tens of them, or a few hundred. */
     place: placed.place,
     /** Run fn(dt, t) each frame, after the user's own movement. Gives the function that ends it. */
     onFrame: frameCalls.add,

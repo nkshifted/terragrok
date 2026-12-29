@@ -41,7 +41,7 @@ export function saveState(state, storage) {
   try {
     storage.setItem(STORE_KEY, JSON.stringify(state));
   } catch {
-    // no storage: the game goes on, and forgets
+    // not kept: the next page will not know of it. Where there is no storage at all, the start page says so
   }
 }
 

@@ -115,6 +115,16 @@ body {
   background: #3d8ae6;
 }
 
+#start button:disabled {
+  background: #2a3a4f;
+  color: #a9bccf;
+  cursor: default;
+}
+
+#no-storage {
+  color: #fde68a;
+}
+
 /* ---------- The bar on the map and ground pages: the clue, over the explorer ---------- */
 /* Over the explorer's loading screen, and under its sheets and its help. Fingers and the mouse go
    through it to the map, but for the link. */
@@ -159,6 +169,15 @@ body {
 .map-page #quest-bar {
   top: 44px;
   right: 14px;
+}
+
+/* On a narrow screen there is no room between the panel and the minimap */
+@media (max-width: 640px) {
+  #quest-bar,
+  .map-page #quest-bar {
+    left: 12px;
+    right: 12px;
+  }
 }
 
 /* Under fingers (body.touch, and its --top, are the explorer's) the panel is away, and the top of the

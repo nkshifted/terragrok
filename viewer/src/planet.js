@@ -16,7 +16,7 @@ import { landingView } from './landingMode.js';
 import { installHelpScreen } from './helpScreen.js';
 import { installSuggestionBox } from './suggestionBox.js';
 import { pages } from './pages.js';
-import { hostedGame, isOff, ready } from './kit/hosted.js';
+import { hiddenParts, hostedGame, isOff, ready } from './kit/hosted.js';
 
 const CUBE_FACES = TEC_FACES.map((f) => ({
   name: f.name,
@@ -2267,7 +2267,7 @@ async function boot() {
   // Before anything is revealed, so the view not chosen never shows
   document.body.classList.toggle('earth-view', view === 'earth');
   revealAllowed(document, appMode);
-  installHelpScreen(appMode, 'landing', touch);
+  installHelpScreen(appMode, 'landing', touch, hiddenParts());
   if (isOff('suggestions')) {
     for (const b of document.querySelectorAll('[data-suggest-open]')) b.hidden = true;
   } else {

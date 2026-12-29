@@ -8,7 +8,7 @@ import { placeText } from '../src/earthPicker.js';
 import { TILE_ID } from '../src/globeTrip.js';
 import { landingView } from '../src/landingMode.js';
 import { adoptPage, splitPage } from '../src/kit/adoptPage.js';
-import { clearGame, hostedGame, isOff, normalizeGame, OFF, ready, setGame, whenReady } from '../src/kit/hosted.js';
+import { clearGame, hiddenParts, hostedGame, isOff, normalizeGame, OFF, ready, setGame, whenReady } from '../src/kit/hosted.js';
 
 const read = (p) => readFileSync(new URL(p, import.meta.url), 'utf8').replace(/(^|\s)\/\/.*$/gm, '$1').replace(/\/\*[\s\S]*?\*\//g, '');
 const main = read('../src/main.js');
@@ -35,7 +35,7 @@ test('a game that says little gets the whole explorer', () => {
 
 test("a game's options are kept", () => {
   const game = normalizeGame({ pages: gamePages, off: OFF, names: { cities: true }, latLon: false });
-  assert.deepEqual(game.off, new Set(['goTo', 'closeups', 'places', 'worldList', 'suggestions']));
+  assert.deepEqual(game.off, new Set(['goTo', 'closeups', 'places', 'landmarks', 'worldList', 'suggestions']));
   assert.deepEqual(game.names, { countries: false, cities: true, water: false });
   assert.equal(game.latLon, false);
 });
@@ -55,6 +55,15 @@ test('nothing is off until a game says so', () => {
   assert.equal(isOff('goTo'), true);
   assert.equal(isOff('closeups'), false);
   assert.deepEqual(hostedGame().pages, gamePages);
+});
+
+test('the help is told of all that a game hides, the names and the coordinates too', () => {
+  assert.deepEqual(hiddenParts(), new Set());
+  host();
+  assert.deepEqual(hiddenParts(), new Set());
+  host({ off: ['goTo', 'landmarks'], names: { cities: true }, latLon: false });
+  assert.deepEqual(hiddenParts(), new Set(['goTo', 'landmarks', 'names', 'latLon']));
+  assert.match(source('init'), /installHelpScreen\(appMode, 'explorer', forTouch, hiddenParts\(\)\);/);
 });
 
 test('whenReady gives what ready was given, whichever comes first', async () => {
@@ -297,6 +306,40 @@ test('the world list and the suggestion buttons go when the game says so', () =>
   assert.match(source('init'), /^ {2}hideWhatIsOff\(\);$/m);
 });
 
+test('the landmark buttons go when the game says so, from the side panel that is also the touch sheet', () => {
+  const run = () => {
+    const document = standInPage();
+    lift('hideWhatIsOff', { document, isOff })();
+    return document.getElementById('section-landmarks').hidden;
+  };
+  assert.equal(run(), false);
+  host({ off: ['landmarks'] });
+  assert.equal(run(), true);
+  // The section has all of the buttons, and is in #hud-left, which "More" shows under fingers
+  const html = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+  const [panel] = html.match(/<aside id="hud-left"[\s\S]*?<\/aside>/);
+  const [section] = panel.match(/<div class="section" id="section-landmarks">[\s\S]*?<\/div>\s*<\/div>/);
+  assert.equal(section.match(/data-tp=/g).length, 5);
+  assert.equal(html.match(/data-tp=/g).length, 5);
+  assert.match(readFileSync(new URL('../src/style.css', import.meta.url), 'utf8'), /\.section\[hidden\][^{}]*\{\s*display: none !important;/);
+});
+
+test('a landmark button takes nobody there when landmarks are off, and a world still opens at its plains', () => {
+  const [, each] = main.match(/querySelectorAll\('\[data-tp\]'\)\.forEach\((\(b\) =>[\s\S]*?^)\);/m);
+  const went = [];
+  const click = () => {
+    let handler;
+    new Function('isOff', 'teleportTo', `return ${each};`)(isOff, (to) => went.push(to))({ dataset: { tp: 'peak' }, addEventListener: (_, fn) => { handler = fn; } });
+    handler();
+  };
+  click();
+  assert.deepEqual(went, ['peak']);
+  host({ off: ['landmarks'] });
+  click();
+  assert.deepEqual(went, ['peak']);
+  assert.doesNotMatch(source('teleportTo'), /isOff/); // onWorld calls it
+});
+
 test('the suggestion box is put up only where suggestions are not off', () => {
   assert.equal(main.match(/installSuggestionBox\(/g).length, 1);
   assert.match(source('init'), /if \(!isOff\('suggestions'\)\) \{\s*installSuggestionBox\(/);
@@ -348,6 +391,7 @@ const bootMap = async (siteMode = 'full') => {
   const note = (what) => () => { said.push(what); };
   const buttons = [{ hidden: false }];
   let handed;
+  let help;
   const document = {
     title: '', body: { classList: { toggle() {} } },
     getElementById: () => ({}), querySelectorAll: () => buttons,
@@ -359,13 +403,13 @@ const bootMap = async (siteMode = 'full') => {
     window: { location: { search: '' }, matchMedia: () => ({ matches: false }), setInterval: note('poll') },
     wantsTouch: () => false,
     revealAllowed: (root, appMode) => said.push(appMode.mode),
-    installHelpScreen() {},
+    installHelpScreen: (...given) => { help = given; }, hiddenParts,
     installSuggestionBox: note('suggestions'),
     setupEarthView: (options) => { handed = options; return { show: note('earth') }; },
     buildExplorerAndBeacon() {}, generatePlanetFromState: note('planet'), genState: {},
     pollStage2Health: note('terrain server'), startAnimating: note('animate'),
   }, planet)();
-  return { said, handed, buttons };
+  return { said, handed, buttons, help };
 };
 
 test('a hosted map shows the Earth only, asks the site nothing, and then says it is ready', async () => {
@@ -381,6 +425,12 @@ test('the ordinary map page starts as before', async () => {
   assert.deepEqual(said, ['app-config', 'full', 'suggestions', 'planet', 'terrain server', 'poll', 'animate']);
   assert.equal(buttons[0].hidden, false);
   assert.deepEqual((await bootMap('earth')).said, ['app-config', 'earth', 'suggestions', 'earth']);
+});
+
+test('the help of the map page is told what a game hides', async () => {
+  assert.deepEqual((await bootMap()).help.slice(1), ['landing', false, new Set()]);
+  host({ off: ['places'] });
+  assert.deepEqual((await bootMap()).help.slice(1), ['landing', false, new Set(['places'])]);
 });
 
 test('the map page has no suggestion box or button when a game switches them off', async () => {

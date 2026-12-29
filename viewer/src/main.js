@@ -69,7 +69,7 @@ import { createFrameMeter } from './frameMeter.js';
 import { createSlowWatch, loadDetail, pixelRatioFor, saveDetail } from './groundDetail.js';
 import { formatElevation, formatTemperature, loadChoice, saveChoice } from './units.js';
 import { pages } from './pages.js';
-import { hostedGame, isOff, ready } from './kit/hosted.js';
+import { hiddenParts, hostedGame, isOff, ready } from './kit/hosted.js';
 
 // ---------- Canvas & Camera ----------
 const canvas = document.getElementById('scene');
@@ -1457,7 +1457,10 @@ document.querySelectorAll('[data-detail]').forEach((b) =>
 );
 showDetail();
 document.querySelectorAll('[data-tp]').forEach((b) =>
-  b.addEventListener('click', () => teleportTo(b.dataset.tp))
+  b.addEventListener('click', () => {
+    if (isOff('landmarks')) return;
+    teleportTo(b.dataset.tp);
+  })
 );
 document.querySelectorAll('[data-char]').forEach((b) =>
   b.addEventListener('click', () => setCharacter(Number(b.dataset.char)))
@@ -2788,6 +2791,7 @@ function hostedMayOpen(worldId) {
 /** Hide what a game has switched off and no world brings back. */
 function hideWhatIsOff() {
   if (isOff('worldList')) document.getElementById('section-world').hidden = true;
+  if (isOff('landmarks')) document.getElementById('section-landmarks').hidden = true;
   if (isOff('suggestions')) for (const b of document.querySelectorAll('[data-suggest-open]')) b.hidden = true;
 }
 
@@ -2844,7 +2848,7 @@ async function init() {
   select.value = startId;
 
   revealAllowed(document, appMode);
-  installHelpScreen(appMode, 'explorer', forTouch);
+  installHelpScreen(appMode, 'explorer', forTouch, hiddenParts());
   hideWhatIsOff();
   if (!isOff('suggestions')) {
     installSuggestionBox({

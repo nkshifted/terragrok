@@ -13,15 +13,16 @@ export function createFrameCalls() {
         calls.delete(call);
       };
     },
-    /** Call those that are there now, in the order added. One removed meanwhile is skipped, and one that
-     *  throws is logged: the rest still run, and the frame goes on. */
+    /** Call those that are there now, in the order added. One removed meanwhile is skipped. One that
+     *  throws is logged the first time only, and called again next frame: the rest still run, and the frame goes on. */
     run(dt, t) {
       for (const call of [...calls]) {
         if (!calls.has(call)) continue;
         try {
           call.fn(dt, t);
         } catch (err) {
-          console.error('A per-frame callback failed:', err);
+          if (!call.failed) console.error('A per-frame callback failed (told once):', err);
+          call.failed = true;
         }
       }
     },
