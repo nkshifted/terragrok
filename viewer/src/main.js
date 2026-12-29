@@ -100,6 +100,7 @@ import { earthTileFor, frameOf } from './earthFrame.js';
 import { createPoleMarker, disposePoleMarker, poleMarkerPlacement } from './poleMarker.js';
 import { atPole, carryAcross, carryAzimuth, startTileFor, switchManifestOf, switchTarget, trueNorthYaw } from './mapSwitch.js';
 import { groundMetresPerUnit, loadScaleUnits, niceScale, saveScaleUnits } from './scaleBar.js';
+import { createFrameMeter } from './frameMeter.js';
 import { createSlowWatch, loadDetail, pixelRatioFor, saveDetail } from './groundDetail.js';
 import { formatElevation, formatTemperature, loadChoice, saveChoice } from './units.js';
 
@@ -4122,8 +4123,17 @@ function updateTelemetry() {
 
 const explorerMiddle = new THREE.Vector3(); // which trees must not hide
 
+// ?frames: after 20 s, say how long frames took (a phone has no console, hence the toast)
+const frameMeter = new URLSearchParams(window.location.search).has('frames') ? createFrameMeter() : null;
+
 function animate(now) {
   requestAnimationFrame(animate);
+  const frames = frameMeter?.tick();
+  if (frames) {
+    const text = `Frame time: median ${frames.medianMs.toFixed(1)} ms, 95th percentile ${frames.p95Ms.toFixed(1)} ms (${frames.frames} frames)`;
+    console.log(text);
+    showToast(text, 60000);
+  }
   watchSpeed(now);
   const dt = Math.min(clock.getDelta(), 0.05);
   const t = clock.elapsedTime;
