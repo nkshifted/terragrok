@@ -89,3 +89,29 @@ slowdown large enough to miss the limit. The 95th percentile and the two slower 
 sensitive numbers. Settings are remembered per address (the minimap, names, Simple ground), and the
 minimap alone costs about 5% in the Alps: compare two runs only with the same settings, most simply in a
 private window. Measured 2026-12-28 in the app's browser pane, with the pane in view.
+
+## After the early cut
+
+Median / 95th percentile, in milliseconds. Same places, same settings, a fresh address.
+
+| Machine | Alps | Amazon | Greenland ice edge |
+| --- | --- | --- | --- |
+| This machine | 8.3 / 17.8 | 8.3 / 18.5 | 8.3 / 13.7 |
+| iPhone (the user) | | | |
+| 2015 MacBook Pro (the user) | | | |
+
+This machine: no change (two baseline runs of the same place differ by as much). Measured 2026-12-29.
+
+What was tried after the early cut, and how. In the app's browser pane, with key presses sent by script and
+the page's read-outs and a few screenshots read back: walking (it ends at the same place as before the cut),
+the three camera modes, the car, the glider, a boat, swimming, panning the isometric view, starting over
+open sea, the Greenland ice wall and sea ice in view, the polar map switch by an address past 84 N, opening
+a pre-made close-up, opening a generated demo world, the globe page loading, the minimap showing, and the
+Earth-alone demo page. In the iPhone simulator with real touches: the joystick, dragging to turn, Jump, and
+the demo page.
+
+Not tried: sprinting, jumping on foot by key, horse and canoe, walking across the polar switch, making a
+close-up in the browser, a calving, riding an iceberg, names and the scale bar, go to lat/lon, Simple ground
+on and off, a generated planet streaming tiles from the terrain server, the no-3D-graphics message on a real
+page. These still need a person's pass before the work is merged.
+
