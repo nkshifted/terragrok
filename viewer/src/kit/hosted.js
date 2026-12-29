@@ -5,7 +5,7 @@
 import { LABEL_LAYERS } from '../mapLabels.js';
 
 /** The parts of the explorer a game can switch off. */
-export const OFF = ['goTo', 'closeups', 'worldList', 'suggestions'];
+export const OFF = ['goTo', 'closeups', 'places', 'worldList', 'suggestions'];
 
 /**
  * A game's options with everything it left out filled in. Throws an Error naming what is wrong with them.

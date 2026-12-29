@@ -7,6 +7,15 @@ import { QUESTS } from './quests.js';
 
 export const STORE_KEY = 'terragrok-quest';
 
+/** The browser's storage, or null where it is refused: even naming it can throw. */
+export function browserStorage() {
+  try {
+    return window.localStorage;
+  } catch {
+    return null;
+  }
+}
+
 const isQuest = (id) => QUESTS.some((quest) => quest.id === id);
 
 /**

@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import { LEVELS, LEVEL_TITLES, settingsFor } from '../difficulty.js';
 import { gameFor } from '../gameOptions.js';
 import { QUESTS } from '../quests.js';
-import { STORE_KEY, chooseQuest, loadState, markFound, saveState } from '../state.js';
+import { STORE_KEY, browserStorage, chooseQuest, loadState, markFound, saveState } from '../state.js';
 
 const DEFAULTS = { questId: null, level: 'medium', found: [] };
 
@@ -56,6 +56,15 @@ test('a browser that refuses storage still plays', () => {
   assert.doesNotThrow(() => saveState(DEFAULTS, null));
 });
 
+test("the browser's storage is null where even naming it is refused", (t) => {
+  t.after(() => delete globalThis.window);
+  const storage = standInStorage();
+  globalThis.window = { localStorage: storage };
+  assert.equal(browserStorage(), storage);
+  globalThis.window = { get localStorage() { return refuse(); } };
+  assert.equal(browserStorage(), null);
+});
+
 test('the harder the level, the less the map says', () => {
   assert.deepEqual(LEVELS, ['easy', 'medium', 'hard']);
   assert.deepEqual(LEVELS.map((level) => LEVEL_TITLES[level]), ['Easy', 'Medium', 'Hard']);
@@ -79,7 +88,7 @@ test('the quests can all be played', () => {
 test('the Kit is told what a level leaves off', () => {
   assert.deepEqual(gameFor('hard'), {
     pages: { ground: '/quest/ground.html', map: '/quest/map.html' },
-    off: ['goTo', 'closeups', 'worldList', 'suggestions'],
+    off: ['goTo', 'closeups', 'places', 'worldList', 'suggestions'],
     names: { countries: false, cities: false, water: false },
     latLon: false,
   });

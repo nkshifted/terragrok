@@ -484,6 +484,7 @@ export function setupEarthView({ onBack = null, developerHints = true, serverClo
     close.addEventListener('click', sheet(false));
     shade.addEventListener('click', sheet(false));
     bar.append(document.getElementById('earth-view-toggle'), open, document.getElementById('earth-pins-toggle'));
+    if (isOff('places') && isOff('closeups')) open.remove(); // the sheet would have no places in it
     document.getElementById('hud-left').append(close);
     document.body.append(bar, shade);
   }
@@ -596,7 +597,7 @@ export function setupEarthView({ onBack = null, developerHints = true, serverClo
       if (!clickPin(ev.clientX, ev.clientY)) go(flatPlace(ev.clientX, ev.clientY));
     });
 
-    for (const [name, lat, lon] of EARTH_PLACES) {
+    for (const [name, lat, lon] of isOff('places') ? [] : EARTH_PLACES) {
       const id = startIdOf({ lat, lon });
       if (!id) continue;
       const a = document.createElement('a');

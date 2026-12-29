@@ -35,7 +35,7 @@ test('a game that says little gets the whole explorer', () => {
 
 test("a game's options are kept", () => {
   const game = normalizeGame({ pages: gamePages, off: OFF, names: { cities: true }, latLon: false });
-  assert.deepEqual(game.off, new Set(['goTo', 'closeups', 'worldList', 'suggestions']));
+  assert.deepEqual(game.off, new Set(['goTo', 'closeups', 'places', 'worldList', 'suggestions']));
   assert.deepEqual(game.names, { countries: false, cities: true, water: false });
   assert.equal(game.latLon, false);
 });
@@ -390,7 +390,7 @@ test('the map page has no suggestion box or button when a game switches them off
   assert.equal(buttons[0].hidden, true);
 });
 
-/** Runs the picker's loadEarth on stand-ins, as far as the pins: the files asked for, and the pins set. */
+/** Runs the picker's loadEarth on stand-ins, as far as the pins: the files asked for, the places listed, and the pins set. */
 const loadPicker = async () => {
   const said = [];
   const stop = new Error('far enough');
@@ -399,9 +399,10 @@ const loadPicker = async () => {
       said.push(url);
       return { ok: true, json: async () => (url === 'earth_manifest.json' ? { tiles: [{}] } : []) };
     },
-    worldsUrl: (name) => name, switchManifestOf: () => ({}), startTileFor: () => null, startIdOf: null, syncMap() {},
-    document: { getElementById: () => null }, returnUrl: () => null, window: { location: { search: '' } },
-    flat: { addEventListener() {} }, EARTH_PLACES: [], isOff, pages: gamePages, serverCloseups: false,
+    worldsUrl: (name) => name, switchManifestOf: () => ({}), startTileFor: () => 'earth_x41_y28', startIdOf: null, syncMap() {},
+    document: { getElementById: () => null, createElement: () => ({}) }, explorerUrl: (id) => id,
+    places: { appendChild: (a) => said.push(`place ${a.textContent}`) }, returnUrl: () => null, window: { location: { search: '' } },
+    flat: { addEventListener() {} }, EARTH_PLACES: [['Lake Baikal', 53.5, 108]], isOff, pages: gamePages, serverCloseups: false,
     listLocal: async () => { said.push('local'); return []; }, mergeCloseupLists: () => [],
     pins: { set: () => { said.push('pins'); throw stop; } },
   }, picker)().catch((err) => assert.equal(err, stop));
@@ -409,8 +410,15 @@ const loadPicker = async () => {
 };
 
 test('with close-ups off the map neither fetches nor pins them', async () => {
-  assert.deepEqual(await loadPicker(), ['earth_manifest.json', 'earth_closeups.json', 'local', 'pins']);
+  assert.deepEqual(await loadPicker(), ['earth_manifest.json', 'place Lake Baikal', 'earth_closeups.json', 'local', 'pins']);
   host({ off: ['closeups'] });
+  assert.deepEqual(await loadPicker(), ['earth_manifest.json', 'place Lake Baikal']);
+});
+
+test('with places off the map lists none, and the close-ups are as they were', async () => {
+  host({ off: ['places'] });
+  assert.deepEqual(await loadPicker(), ['earth_manifest.json', 'earth_closeups.json', 'local', 'pins']);
+  host({ off: ['places', 'closeups'] });
   assert.deepEqual(await loadPicker(), ['earth_manifest.json']);
 });
 

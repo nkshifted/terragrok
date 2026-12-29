@@ -2,18 +2,9 @@
 import { LEVELS, LEVEL_TITLES } from './difficulty.js';
 import { gameFor } from './gameOptions.js';
 import { QUESTS } from './quests.js';
-import { chooseQuest, loadState, saveState } from './state.js';
+import { browserStorage, chooseQuest, loadState, saveState } from './state.js';
 
 const form = document.getElementById('start');
-
-/** The browser's storage, or null where it is refused: even naming it can throw. */
-function browserStorage() {
-  try {
-    return window.localStorage;
-  } catch {
-    return null;
-  }
-}
 
 /** One choice of several: a radio button with its words. */
 function choice(group, value, chosen, words) {
