@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { STICK_PX, aroundPoints, buttonsFor, createClimb, fullScreenWay, createThumb, inStickArea, layoutFor, menuItems, menuPlaces, paceLabels, paceMove, stickMove, wantsTouch } from '../src/touchControls.js';
+import { STICK_PX, aroundPoints, buttonsFor, createClimb, fullScreenWay, createThumb, inStickArea, layoutFor, menuItems, menuPlaces, noClickAfter, paceLabels, paceMove, stickMove, wantsTouch } from '../src/touchControls.js';
 
 const near = (a, b, msg) => assert.ok(Math.abs(a - b) < 1e-6, `${msg ?? ''} ${a} is not ${b}`);
 
@@ -224,4 +224,12 @@ test('the round menu groups the rides, the view and the layout, and leaves the r
   assert.equal(groups.view, 'view');
   assert.equal(groups.layout, 'layout');
   for (const id of ['more', 'sit', 'explorer', 'globe']) assert.equal(groups[id], undefined, id);
+});
+
+test('a touch that acts at once sends no click after it, which would press what opened under the finger', () => {
+  const el = new EventTarget();
+  noClickAfter(el);
+  const lift = new Event('touchend', { cancelable: true });
+  el.dispatchEvent(lift);
+  assert.equal(lift.defaultPrevented, true);
 });

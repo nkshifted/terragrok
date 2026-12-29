@@ -188,7 +188,7 @@ function decorOfMain() {
     const made = [], atlas = { front: null }, tileDecor = new Map(), farDecor = new Map(), far = new Map(), near = new Map();
     let atlasWin, farPending, decorPending, farGeo = 1, homeMeanClimate = [0, 0, 0], heightFloatTex, maskTex, notSea;
     const tileStream = { getFarTiles: (w) => [...far.values()].filter((e) => !w.tiles.has(e.key)) };
-    const makeAtlasTexture = any, makeIceTexture = any, makeLookTexture = any, createTerrainMaterial = any, oneCellIceTexture = any, oneCellLookTexture = any, setLook = any, isEarthIce = () => true;
+    const makeAtlasTexture = any, makeIceTexture = any, makeLookTexture = any, createTerrainMaterial = any, oneCellIceTexture = any, oneCellLookTexture = any, setLook = any, setSimpleGround = any, detail = { simple: false }, isEarthIce = () => true;
     const layOnAtlas = any, sizeNewProps = any, seamOffsetAt = () => 0, liftAt = () => 0, viewFocus = () => ({ x: 0, z: 0 });
     const drawn = (what) => () => { const o = { what, epoch, gone: false, material: any(), mesh: { position: any(), scale: any(), geometry: { dispose() { o.gone = true; } } } }; made.push(o); return o; };
     const buildRiverSystem = drawn('river'), buildLakeSystem = drawn('lake');

@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import './style.css';
 import './touchControls.css';
-import { blankEdgeTexture, createSkyDome, createTerrainMaterial, createWaterMaterial, oneCellIceTexture, oneCellLookTexture, swellHeight } from './terrainShader.js';
+import { blankEdgeTexture, createSkyDome, createTerrainMaterial, createWaterMaterial, oneCellIceTexture, oneCellLookTexture, setSimpleGround, swellHeight } from './terrainShader.js';
 import { buildLakeSystem, buildRiverSystem } from './rivers.js';
 import { createGrassField } from './grass.js';
 import { buildWorldProps, updatePropsTransform, trunksNear } from './props.js';
@@ -100,12 +100,12 @@ import { earthTileFor, frameOf } from './earthFrame.js';
 import { createPoleMarker, disposePoleMarker, poleMarkerPlacement } from './poleMarker.js';
 import { atPole, carryAcross, carryAzimuth, startTileFor, switchManifestOf, switchTarget, trueNorthYaw } from './mapSwitch.js';
 import { groundMetresPerUnit, loadScaleUnits, niceScale, saveScaleUnits } from './scaleBar.js';
+import { createSlowWatch, loadDetail, pixelRatioFor, saveDetail } from './groundDetail.js';
 import { formatElevation, formatTemperature, loadChoice, saveChoice } from './units.js';
 
 // ---------- Renderer & Scene ----------
 const canvas = document.getElementById('scene');
 const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
-renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
 renderer.setSize(window.innerWidth, window.innerHeight);
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
 renderer.toneMappingExposure = 1.06;
@@ -503,6 +503,7 @@ const keys = new Set();
 // What the touch controls ask for: amounts in -1..1 (touchControls.js)
 const touchMove = { forward: 0, right: 0, sprint: false, jump: false, byView: false };
 const forTouch = wantsTouch(window.location.search, window.matchMedia('(pointer: coarse)').matches);
+let detail = loadDetail({ phone: forTouch }); // full or simple ground, and whether to watch the speed
 document.body.classList.toggle('touch', forTouch); // at once, or the panels flash by
 let touchControls = null;
 const ISO_PITCH = 40; // degrees the isometric camera looks down
@@ -1883,6 +1884,7 @@ function rebuildFarTiles(limit, shown = new Set()) {
       world.meta.tempRange || [-16.0, 32.0],
       world.meta.precipRange || [0.0, 1800.0]
     );
+    setSimpleGround(mat, detail.simple);
     const rTex = e.rock ? makeAtlasTexture(e.rock, cn, THREE.RGBAFormat, THREE.UnsignedByteType, true) : null;
     if (rTex) {
       mat.uniforms.uRock.value = rTex;
@@ -2549,6 +2551,7 @@ function installWorld(worldId, data) {
     terrainMat.defines.ICE_FRONT = 1;
     warmUpFarGround();
   }
+  setSimpleGround(terrainMat, detail.simple);
   terrainMat.uniforms.uVScale.value = state.vScale;
   terrainMat.uniforms.uFocusPos.value.set(0, 0, 0);
   terrainMesh = new THREE.Mesh(geo, terrainMat);
@@ -2654,6 +2657,7 @@ function installWorld(worldId, data) {
  */
 function warmUpFarGround() {
   farWarmMat = createTerrainMaterial(null, null, 1, 1, 1);
+  setSimpleGround(farWarmMat, detail.simple);
   renderer.compile(new THREE.Mesh(new THREE.BufferGeometry(), farWarmMat), camera, scene);
 }
 
@@ -3133,6 +3137,32 @@ function setStyleMode(styleIdx) {
   document.querySelectorAll('[data-style]').forEach((b) => b.classList.toggle('active', Number(b.dataset.style) === styleIdx));
 }
 
+// ---------- Full or simple ground (groundDetail.js) ----------
+function showDetail() {
+  renderer.setPixelRatio(pixelRatioFor(detail.simple, window.devicePixelRatio));
+  sunLight.castShadow = !detail.simple;
+  for (const m of [terrainMat, farWarmMat, ...farMats()]) if (m) setSimpleGround(m, detail.simple);
+  iceScenery.matchGround();
+  document.querySelectorAll('[data-detail]').forEach((b) => b.classList.toggle('active', (b.dataset.detail === 'simple') === detail.simple));
+}
+
+/** `kept` is what to remember: the visitor's choice, or 'slow'. */
+function setDetail(kept) {
+  detail = { simple: kept !== 'full', watch: false };
+  saveDetail(kept);
+  showDetail();
+}
+
+const slowWatch = createSlowWatch();
+document.addEventListener('visibilitychange', slowWatch.reset);
+
+/** Each frame: a phone too slow for the full ground gets the simple one. */
+function watchSpeed(now) {
+  if (!detail.watch || !world || !slowWatch.frame(now)) return;
+  setDetail('slow');
+  showToast('Simple ground is on, for speed. To change it: menu, More, Ground Detail', 6000);
+}
+
 function updateSun() {
   const elev = THREE.MathUtils.degToRad(state.sunElevDeg);
   const azim = THREE.MathUtils.degToRad(state.sunAzimDeg);
@@ -3187,6 +3217,10 @@ document.querySelectorAll('[data-cam]').forEach((b) =>
 document.querySelectorAll('[data-style]').forEach((b) =>
   b.addEventListener('click', () => setStyleMode(Number(b.dataset.style)))
 );
+document.querySelectorAll('[data-detail]').forEach((b) =>
+  b.addEventListener('click', () => setDetail(b.dataset.detail))
+);
+showDetail();
 document.querySelectorAll('[data-tp]').forEach((b) =>
   b.addEventListener('click', () => teleportTo(b.dataset.tp))
 );
@@ -4088,8 +4122,9 @@ function updateTelemetry() {
 
 const explorerMiddle = new THREE.Vector3(); // which trees must not hide
 
-function animate() {
+function animate(now) {
   requestAnimationFrame(animate);
+  watchSpeed(now);
   const dt = Math.min(clock.getDelta(), 0.05);
   const t = clock.elapsedTime;
 
@@ -4666,7 +4701,7 @@ async function init() {
   state.sunElevDeg = 26;
   document.getElementById('sun-slider').value = '26';
   updateSun();
-  animate();
+  animate(performance.now());
   touchControls?.hint();
   vehicles.preload(); // once the world is up, so as not to hold up its files
 }

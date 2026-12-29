@@ -14,6 +14,14 @@ const SLID_PX = 20; // a held finger that has moved less chooses nothing
 const HINT_KEY = 'terragrok.menuFound';
 const LAYOUT_KEY = 'terragrok.touchLayout';
 
+/**
+ * For what acts as soon as it is touched and opens or closes something: Android sends the tap's click to
+ * whatever is under the finger by then (a tap on More pressed a teleport button in the panel it opened).
+ */
+export function noClickAfter(el) {
+  el.addEventListener('touchend', (e) => e.preventDefault());
+}
+
 /** Is this a page for fingers? `coarse`: the device's main pointer is one. ?touch=1 or 0 overrides. */
 export function wantsTouch(search, coarse) {
   const asked = new URLSearchParams(search).get('touch');
@@ -365,6 +373,7 @@ export function installTouchControls({ canvas, move, status, act, ride, toast })
     e.preventDefault();
     choose(id);
   });
+  noClickAfter(wheel);
 
   for (const [button, which] of [[mainButton, 'main'], [nearButton, 'near']]) {
     const thumb = createThumb({
@@ -415,6 +424,7 @@ export function installTouchControls({ canvas, move, status, act, ride, toast })
     e.preventDefault();
     openPlace();
   });
+  noClickAfter(place);
   place.addEventListener('click', (e) => {
     if (e.detail === 0) openPlace();
   });
@@ -445,6 +455,7 @@ export function installTouchControls({ canvas, move, status, act, ride, toast })
     shade.hidden = true;
   }
   shade.addEventListener('pointerdown', closeSheets);
+  noClickAfter(shade);
   // It goes away on a choice, but for making a close-up, which reports there
   const STAYS = '#btn-closeup-create, #btn-closeup-cancel';
   sheet.addEventListener('click', (e) => {

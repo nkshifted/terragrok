@@ -77,6 +77,14 @@ function calmTexture() {
   return calm;
 }
 
+/** Draw a ground (createTerrainMaterial) with the simple shader, for slow phones, or with the full one. */
+export function setSimpleGround(mat, on) {
+  if (Boolean(mat.defines.SIMPLE_GROUND) === on) return;
+  if (on) mat.defines.SIMPLE_GROUND = 1;
+  else delete mat.defines.SIMPLE_GROUND;
+  mat.needsUpdate = true;
+}
+
 /**
  * High-Detail Stylized-Realistic GLSL Terrain Shader:
  *   - Real heightmap ray-marched mountain self-shadowing across valleys (soft penumbra)
@@ -470,6 +478,55 @@ ${ICE_GLSL}${LOOK_GLSL}${SNOW_GLSL}
         return shadow;
       }
 
+      // Crisp Faceted Diorama mode
+      vec3 facetedLook(vec3 albedo, float NdotL, float mtnShadow, vec3 sunColor, float curvAO) {
+        float diff = NdotL * mix(0.45, 1.0, mtnShadow);
+        float stepped = floor(diff * 4.0 + 0.5) / 4.0;
+        float lit = mix(diff, stepped, 0.40);
+        vec3 light = mix(vec3(0.44, 0.54, 0.72), sunColor * 1.15, lit);
+        float lum = dot(albedo, vec3(0.299, 0.587, 0.114));
+        vec3 satAlbedo = mix(vec3(lum), albedo, 1.16);
+        return satAlbedo * light * mix(0.85, 1.08, curvAO);
+      }
+
+      // Topographic / Geomorphology Atlas mode
+      vec3 topoLook(vec3 albedo, float NdotL, float baseSlope, float elev, float water) {
+        float diff = 0.42 + 0.58 * NdotL;
+        vec3 topoBase = mix(albedo, vec3(0.86, 0.88, 0.84), 0.35) * diff;
+        float cliffWarn = smoothstep(0.14, 0.24, baseSlope) * smoothstep(2.0, 6.0, elev);
+        topoBase = mix(topoBase, vec3(0.92, 0.34, 0.24), cliffWarn * 0.58);
+        float elevScaled = vWorldPos.y;
+        if (elev > 0.5) {
+          float minor = abs(fract(elevScaled / 10.0 - 0.5) - 0.5) / max(fwidth(elevScaled / 10.0), 0.0001);
+          float major = abs(fract(elevScaled / 50.0 - 0.5) - 0.5) / max(fwidth(elevScaled / 50.0), 0.0001);
+          topoBase = mix(topoBase, vec3(0.14, 0.18, 0.22), (1.0 - smoothstep(0.6, 1.5, minor)) * 0.30);
+          topoBase = mix(topoBase, vec3(0.06, 0.08, 0.12), (1.0 - smoothstep(0.8, 1.8, major)) * 0.70);
+        }
+        topoBase = mix(topoBase, vec3(0.06, 0.62, 0.98), smoothstep(0.18, 0.45, water) * 0.88);
+        return topoBase;
+      }
+
+      // Height-Based Valley Mist + Aerial Perspective
+      vec3 haze(vec3 color) {
+        float dist = length(cameraPosition - vWorldPos);
+        if (uStyleMode == 0) {
+          // Valley mist settles gently in lowlands & fades with altitude so peaks pop
+          float heightFactor = exp(-max(vWorldPos.y, 0.0) * 0.014);
+          float valleyMist = (1.0 - exp(-dist * 0.00065)) * heightFactor * 0.48;
+          color = mix(color, uMistColor, clamp(valleyMist, 0.0, 0.55));
+
+          // Distant aerial perspective (cool blue shift with distance)
+          float aerial = 1.0 - exp(-pow(dist * uFogDensity, 1.5));
+          color = mix(color, uFogColor, clamp(aerial, 0.0, 0.90));
+        } else {
+          float density = (uStyleMode == 1) ? uFogDensity * 0.34 : uFogDensity * 0.22;
+          float fogFactor = 1.0 - exp(-pow(dist * density, 1.5));
+          color = mix(color, uFogColor, clamp(fogFactor, 0.0, 0.88));
+        }
+        return color;
+      }
+
+#ifndef SIMPLE_GROUND
       void main() {
         // By an ice wall the ground ends at the front line: the grid's triangles go on down to the
         // sea bed, and would stand before the wall as ramps. iceScenery.js draws the wall, and the
@@ -880,46 +937,12 @@ ${ICE_GLSL}${LOOK_GLSL}${SNOW_GLSL}
         } else if (uStyleMode == 1) {
           // Crisp Faceted Diorama mode
           float mtnShadow = computeMountainShadow(vWorldPos, sunDir);
-          float diff = NdotL * mix(0.45, 1.0, mtnShadow);
-          float stepped = floor(diff * 4.0 + 0.5) / 4.0;
-          float lit = mix(diff, stepped, 0.40);
-          vec3 light = mix(vec3(0.44, 0.54, 0.72), sunColor * 1.15, lit);
-          float lum = dot(albedo, vec3(0.299, 0.587, 0.114));
-          vec3 satAlbedo = mix(vec3(lum), albedo, 1.16);
-          color = satAlbedo * light * mix(0.85, 1.08, curvAO);
+          color = facetedLook(albedo, NdotL, mtnShadow, sunColor, curvAO);
         } else {
-          // Topographic / Geomorphology Atlas mode
-          float diff = 0.42 + 0.58 * NdotL;
-          vec3 topoBase = mix(albedo, vec3(0.86, 0.88, 0.84), 0.35) * diff;
-          float cliffWarn = smoothstep(0.14, 0.24, baseSlope) * smoothstep(2.0, 6.0, elev);
-          topoBase = mix(topoBase, vec3(0.92, 0.34, 0.24), cliffWarn * 0.58);
-          float elevScaled = vWorldPos.y;
-          if (elev > 0.5) {
-            float minor = abs(fract(elevScaled / 10.0 - 0.5) - 0.5) / max(fwidth(elevScaled / 10.0), 0.0001);
-            float major = abs(fract(elevScaled / 50.0 - 0.5) - 0.5) / max(fwidth(elevScaled / 50.0), 0.0001);
-            topoBase = mix(topoBase, vec3(0.14, 0.18, 0.22), (1.0 - smoothstep(0.6, 1.5, minor)) * 0.30);
-            topoBase = mix(topoBase, vec3(0.06, 0.08, 0.12), (1.0 - smoothstep(0.8, 1.8, major)) * 0.70);
-          }
-          topoBase = mix(topoBase, vec3(0.06, 0.62, 0.98), smoothstep(0.18, 0.45, max(riverWet, lake)) * 0.88);
-          color = topoBase;
+          color = topoLook(albedo, NdotL, baseSlope, elev, max(riverWet, lake));
         }
 
-        // --- Height-Based Valley Mist + Aerial Perspective ---
-        float dist = length(cameraPosition - vWorldPos);
-        if (uStyleMode == 0) {
-          // Valley mist settles gently in lowlands & fades with altitude so peaks pop
-          float heightFactor = exp(-max(vWorldPos.y, 0.0) * 0.014);
-          float valleyMist = (1.0 - exp(-dist * 0.00065)) * heightFactor * 0.48;
-          color = mix(color, uMistColor, clamp(valleyMist, 0.0, 0.55));
-
-          // Distant aerial perspective (cool blue shift with distance)
-          float aerial = 1.0 - exp(-pow(dist * uFogDensity, 1.5));
-          color = mix(color, uFogColor, clamp(aerial, 0.0, 0.90));
-        } else {
-          float density = (uStyleMode == 1) ? uFogDensity * 0.34 : uFogDensity * 0.22;
-          float fogFactor = 1.0 - exp(-pow(dist * density, 1.5));
-          color = mix(color, uFogColor, clamp(fogFactor, 0.0, 0.88));
-        }
+        color = haze(color);
 
         // Not-yet-synthesized "ghost" tiles (climate alpha 0) read as hazy, washed-out terrain.
         // (On Earth the alpha is the ice class, and Earth has no ghosts.)
@@ -932,6 +955,158 @@ ${ICE_GLSL}${LOOK_GLSL}${SNOW_GLSL}
         }
         gl_FragColor = vec4(color, 1.0);
       }
+#else // the simple ground
+      // The ground for a slow phone (groundDetail.js): the full one's colours, by the same rules, from
+      // two noises instead of dozens. No relief finer than the height map, no mountain shadows, no
+      // cracks in the ice, no moraine, and rock types only by climate.
+      void main() {
+        float byWall = 0.0;
+        float atEdge = 0.0;
+#if defined(ICE_FRONT) || defined(ICE_CAP)
+        if (uHasEdge == 1) {
+          vec2 edge = texture2D(uEdge, vUv).rg;
+#ifndef ICE_CAP
+          if (edge.g > 0.5 && edge.r < 0.5 && vWorldPos.y > 0.0) discard;
+#endif
+          byWall = step(0.5, edge.g);
+          atEdge = byWall * (1.0 - smoothstep(0.94, 1.0, edge.r));
+        }
+#endif
+        vec4 m = texture2D(uMasks, vUv);
+        float riverWet = m.r;
+        float lake = m.g;
+        float curvAO = m.b;
+        float moisture = m.a;
+
+        vec3 N = (uStyleMode == 1)
+          ? normalize(cross(dFdx(vWorldPos), dFdy(vWorldPos)))
+          : normalize(mix(normalize(vNormalW), computeHeightTexNormal(vWorldPos.xz), 0.88));
+        if (atEdge > 0.0) N = normalize(mix(N, vec3(0.0, 1.0, 0.0), atEdge));
+        float slope = 1.0 - clamp(N.y, 0.0, 1.0);
+        float elev = vElevRaw;
+        float hNorm = clamp(elev / max(uMaxElev, 1.0), 0.0, 1.0);
+        if (lake > 0.05 && lake < 0.35) elev = max(elev, 9.0);
+        float realElev = uHasClimate == 1 ? elev * uMetresPerUnit : elev;
+        float rockMask = smoothstep(0.08, 0.22, slope) * smoothstep(1.2, 6.5, elev);
+
+        // As fbm3's range, 0 to 0.875
+        float macroNoise = 0.875 * vnoise(vWorldPos.xz * 0.012);
+        float midNoise = 0.875 * vnoise(vWorldPos.xz * 0.07);
+
+        vec3 snowCol = vec3(0.95, 0.97, 1.00);
+        vec3 glacierIce = vec3(0.73, 0.88, 0.96);
+        float tempC = 14.0 - hNorm * 18.0;
+        float precipNorm = moisture;
+        vec4 cl = vec4(0.0);
+        if (uHasClimate == 1) {
+          cl = texture2D(uClimate, vUv);
+          tempC = mix(uTempRange.x, uTempRange.y, cl.r);
+          precipNorm = clamp(mix(uPrecipRange.x, uPrecipRange.y, cl.g) / 650.0, 0.0, 1.0);
+        }
+        float effMoist = clamp(mix(moisture, precipNorm, uHasClimate == 1 ? 0.55 : 0.0) + riverWet * 0.45, 0.0, 1.0);
+
+        // What grows
+        vec3 warmGround = mix(vec3(0.71, 0.62, 0.38), vec3(0.56, 0.55, 0.30), smoothstep(0.18, 0.48, effMoist));
+        vec3 lushGround = mix(vec3(0.30, 0.51, 0.22), vec3(0.16, 0.37, 0.18), smoothstep(0.52, 0.88, effMoist));
+        vec3 grassCol = mix(warmGround, lushGround, smoothstep(0.30, 0.65, effMoist));
+        float desertMask = 0.0;
+        float lowShore = 0.0;
+        float iceMask = 0.0;
+        float whiteMask = 0.0; // ice, or ground that summer never frees of snow
+        float bareRock = 0.0;
+        float snowMask = 0.0;
+        if (uHasClimate == 1) {
+          vec4 lookGround = vec4(0.0);
+          vec3 lookKnown = vec3(0.0);
+          if (uStyleMode != 2 && lowShoreShare(realElev) > 0.0) {
+            blendLooks(vUv, midNoise, lookGround, lookKnown);
+            if (realElev <= 1.0 && lookKnown.z == 0.0) {
+              lookGround = vec4(0.0);
+              lookKnown = vec3(0.0);
+            }
+            lowShore = lookKnown.z;
+          }
+          desertMask = smoothstep(12.0, 20.0, tempC) * (1.0 - smoothstep(0.16, 0.46, precipNorm));
+          desertMask = desertMask * (1.0 - lookKnown.x) + lookKnown.y;
+          grassCol = mix(grassCol, mix(vec3(0.79, 0.59, 0.34), vec3(0.87, 0.72, 0.46), 0.25 + midNoise * 0.5), desertMask * 0.95);
+          grassCol = mix(grassCol, vec3(0.19, 0.31, 0.19), (1.0 - smoothstep(2.0, 9.5, tempC)) * smoothstep(0.25, 0.65, effMoist) * 0.62);
+          grassCol = mix(grassCol, mix(vec3(0.46, 0.43, 0.29), vec3(0.42, 0.44, 0.32), midNoise), (1.0 - smoothstep(-1.5, 4.2, tempC)) * 0.85);
+          grassCol = grassCol * (1.0 - lookGround.a) + lookGround.rgb;
+
+          float summerC = iceSummerC(tempC, uSeasonFixed >= 0.0 ? uSeasonFixed : cl.b);
+          float wobble = iceEdgeWobble(macroNoise, midNoise);
+          float bareGround = 0.0;
+          if (uEarthIce == 1) {
+            float iceSummer = iceSummerC(tempC, cl.b);
+            float iceCode = texture2D(uIceLayer, vUv).r;
+            iceMask = earthIceMask(cl.a, iceCode, iceSummer, wobble);
+            if (byWall > 0.0) iceMask = max(iceMask, smoothstep(0.0, 0.1, iceShareAt(cl.a, iceCode)));
+#ifdef ICE_CAP
+            iceMask = max(iceMask, vRim);
+#endif
+            whiteMask = iceMask + coldGroundSnow(cl.a, iceCode, iceSummer, wobble, iceMask);
+            bareGround = earthBareGround(cl.a, iceMask);
+            bareRock = bareGround * (1.0 - smoothstep(1.0, 5.0, iceSummer));
+          } else {
+            whiteMask = summerGuess(summerC, wobble);
+            iceMask = whiteMask;
+          }
+          grassCol = mix(grassCol, mix(snowCol * 0.94, glacierIce, midNoise * 0.35), whiteMask * 0.96);
+          float alpineSnow = snowShare(summerC, realElev, uSnowShiftC, macroNoise) * smoothstep(0.4, 3.5, elev) * mix(1.0, 0.25, bareGround);
+          snowMask = max(alpineSnow, whiteMask * smoothstep(0.4, 3.5, elev)) * (1.0 - smoothstep(0.22, 0.44, slope));
+        } else {
+          grassCol = mix(grassCol, vec3(0.42, 0.44, 0.32), smoothstep(0.42, 0.72, hNorm));
+          float snowLine = 0.62 + (macroNoise - 0.5) * 0.10 + (1.0 - moisture) * 0.06;
+          snowMask = smoothstep(snowLine, snowLine + 0.13, hNorm) * (1.0 - smoothstep(0.18, 0.36, slope));
+        }
+        grassCol *= 0.88 + macroNoise * 0.17 + midNoise * 0.12;
+
+        // From the sea bed over the beach to the land
+        vec3 sandCol = mix(vec3(0.55, 0.49, 0.36), vec3(0.82, 0.75, 0.56), smoothstep(0.3, 2.8, realElev));
+        sandCol = mix(sandCol, glacierIce * 0.95, whiteMask * 0.85);
+        vec3 albedo = mix(vec3(0.08, 0.19, 0.28), sandCol, smoothstep(-5.0, 0.8, elev));
+        float inland = mix(smoothstep(2.0, 7.5, realElev), lowShoreShare(realElev), lowShore);
+        albedo = mix(albedo, grassCol, inland);
+
+        // Rock, in beds
+        float coldRockT = (uHasClimate == 1) ? (1.0 - smoothstep(0.0, 14.0, tempC)) : smoothstep(0.30, 0.78, hNorm);
+        vec3 redMesa = vec3(0.64, 0.33, 0.21);
+        vec3 rockCol = mix(vec3(0.52, 0.43, 0.33), vec3(0.37, 0.41, 0.46), coldRockT);
+        rockCol = mix(rockCol, redMesa, max(desertMask * 0.78, uRedRock));
+        float beds = 0.38 + 0.22 * sin(vWorldPos.y * 0.36 + midNoise * 5.0);
+        rockCol = mix(vec3(0.24, 0.24, 0.27), rockCol * 1.16, beds) * (0.72 + 0.42 * curvAO);
+        rockCol = mix(rockCol, mix(glacierIce, rockCol, smoothstep(0.28, 0.52, slope)), iceMask * 0.82);
+        float scree = clamp(rockMask * (1.0 - desertMask * 0.45) + smoothstep(0.58, 0.82, hNorm) * 0.65 * (1.0 - desertMask * 0.6), 0.0, 1.0);
+        albedo = mix(albedo, mix(albedo, redMesa * 1.08, 0.45), uRedRock * (1.0 - smoothstep(0.25, 0.7, effMoist)));
+        albedo = mix(albedo, rockCol, max(scree, bareRock * inland * 0.92));
+        albedo = mix(albedo, snowCol, snowMask);
+
+        // Glaciers, but for the steepest rock in them
+        float iceShown = iceMask * smoothstep(-0.3, 0.6, elev) * (1.0 - smoothstep(0.60, 0.72, slope)) * (1.0 - smoothstep(0.35, 0.6, lake));
+        albedo = mix(albedo, mix(snowCol * 0.97, glacierIce, 0.15 + midNoise * 0.35), iceShown);
+
+        // Wet river banks, and the beds of lakes
+        if (elev > -1.0) albedo = mix(albedo, vec3(0.31, 0.29, 0.25), smoothstep(0.06, 0.45, riverWet) * 0.82);
+        if (elev > 0.0) albedo = mix(albedo, vec3(0.17, 0.20, 0.20), smoothstep(0.35, 0.7, lake) * 0.85);
+
+        vec3 sunDir = normalize(uSunDir);
+        float NdotL = max(dot(N, sunDir), 0.0);
+        float high = smoothstep(0.10, 0.52, sunDir.y);
+        vec3 sunColor = mix(vec3(1.0, 0.72, 0.46), vec3(1.0, 0.96, 0.89), high);
+        vec3 color;
+        if (uStyleMode == 0) {
+          vec3 skyAmbient = mix(vec3(0.28, 0.36, 0.52), vec3(0.42, 0.58, 0.80), high);
+          vec3 bounceLight = vec3(0.26, 0.24, 0.18) * (0.5 - 0.5 * N.y);
+          vec3 ambient = (skyAmbient * (0.42 + 0.58 * max(N.y, 0.0)) + bounceLight) * mix(0.66, 1.12, curvAO) * 0.68;
+          color = albedo * (ambient + sunColor * NdotL * 1.2); // 1.38 in the full one, less its clouds' shadows
+        } else if (uStyleMode == 1) {
+          color = facetedLook(albedo, NdotL, 1.0, sunColor, curvAO);
+        } else {
+          color = topoLook(albedo, NdotL, slope, elev, max(riverWet, lake));
+        }
+        gl_FragColor = vec4(haze(color), 1.0);
+      }
+#endif
     `,
     extensions: {
       derivatives: true,

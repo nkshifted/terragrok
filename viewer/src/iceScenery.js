@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { setSimpleGround } from './terrainShader.js';
 import { BERG_KINDS, bergKind, bergPose } from './icebergs.js';
 import { buildBergShape } from './icebergShape.js';
 import { createCalvingScenery } from './calvingScenery.js';
@@ -255,6 +256,7 @@ export function createIceScenery(scene) {
       });
       capMat.userData.groundMat = groundMat;
     }
+    setSimpleGround(capMat, Boolean(groundMat.defines.SIMPLE_GROUND));
     return [faceMat, capMat];
   }
 
@@ -266,6 +268,11 @@ export function createIceScenery(scene) {
   }
 
   return {
+    /** The ground changed between full and simple (setSimpleGround): so does its edge at the walls. */
+    matchGround() {
+      if (capMat) materialsFor(capMat.userData.groundMat);
+    },
+
     /**
      * Have the graphics driver compile the shaders in the background, when a wall may be on its way:
      * left to the first frame with a wall, that frame would take a third of a second longer.
