@@ -47,6 +47,9 @@ export function buildRiverSystem(riversData, sampleMeshHeight = null, notSea = n
     const steps = 8;
     const minChannelHalf = Math.min(2.4, maxHalfW);
     let openDist = minChannelHalf;
+    // Ground below this has dropped away. The river's own bed has not, however deep it lies: near
+    // the coast the water is held up at sea level, well above a bed cut below it
+    const dropped = Math.min(waterY - EDGE_TUCK, sampleMeshHeight(x, z) - 0.05);
     for (let s = 1; s <= steps; s++) {
       const d = (s / steps) * maxHalfW;
       if (d <= minChannelHalf) {
@@ -60,7 +63,7 @@ export function buildRiverSystem(riversData, sampleMeshHeight = null, notSea = n
       }
       // ...and where the ground falls away further below the water than its edge can tuck
       // down: level water carried on out over the drop would hang in the air
-      if (h < waterY - EDGE_TUCK) return openDist;
+      if (h < dropped) return openDist;
       openDist = d;
     }
     return maxHalfW;
