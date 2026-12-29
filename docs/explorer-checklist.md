@@ -115,3 +115,30 @@ close-up in the browser, a calving, riding an iceberg, names and the scale bar, 
 on and off, a generated planet streaming tiles from the terrain server, the no-3D-graphics message on a real
 page. These still need a person's pass before the work is merged.
 
+## Speed on a phone or another computer: use preview sites, not the dev server
+
+The dev server is not a fair test away from this machine: the code arrives as hundreds of small files and
+every tile comes over Wi-Fi from this computer. On the user's iPhone it stuttered and the Greenland ice wall
+never rose, with the old code. The iPhone numbers in the baseline table above were taken that way and
+should not be compared with anything.
+
+Since 2026-12-29 the comparison uses two Cloudflare Pages previews of the `terragrok` project, each a
+normal build reading the real tiles. They are public to anyone who has the address, and linked from nowhere:
+
+- before the early cut (commit af60c68): `https://speed-old.terragrok.pages.dev`
+- after it (commit 11943a0): `https://speed-new.terragrok.pages.dev`
+
+Add the same path as in the three addresses above, for example
+`/index.html?world=earth_x41_y28&at=46.5,8.0&frames`. A preview is made from `viewer/` with
+`wrangler pages deploy dist --project-name terragrok --branch <name>`, never `--branch main`, which is the
+live site.
+
+| Device | Site | Alps | Amazon | Greenland ice edge |
+| --- | --- | --- | --- | --- |
+| This machine | old | | | 8.3 / 12.6 |
+| This machine | new | | | 8.3 / 13.6 |
+| iPhone (the user) | old | | | |
+| iPhone (the user) | new | | | |
+| 2015 MacBook Pro (the user) | old | | | |
+| 2015 MacBook Pro (the user) | new | | | |
+
