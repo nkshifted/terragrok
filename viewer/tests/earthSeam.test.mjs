@@ -1,0 +1,218 @@
+// What a game asks of the Earth (src/earth/): things placed on it, code run each frame, distances and
+// what the ground is like at a point.
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { test } from 'node:test';
+
+import { createFrameCalls } from '../src/earth/frameCalls.js';
+import { distanceMetres } from '../src/earth/geo.js';
+import { createPlaced } from '../src/earth/placed.js';
+import { footFloor } from '../src/vehiclePhysics.js';
+import { isSeaCell, LAKE_ZONE_MASK } from '../src/zones.js';
+
+const near = (value, expected, within) => assert.ok(Math.abs(value - expected) <= within, `${value} is not within ${within} of ${expected}`);
+
+// ---------- Distance ----------
+test('distanceMetres is the great circle, the short way round', () => {
+  near(distanceMetres({ lat: 0, lon: 0 }, { lat: 0, lon: 1 }), 111195, 1);
+  assert.equal(distanceMetres({ lat: 47.3, lon: 8.5 }, { lat: 47.3, lon: 8.5 }), 0);
+  near(distanceMetres({ lat: 89, lon: 0 }, { lat: 89, lon: 180 }), 222390, 1000);
+  assert.ok(distanceMetres({ lat: 10, lon: 179.5 }, { lat: 10, lon: -179.5 }) < 120000);
+});
+
+test('distanceMetres to the other side of the Earth is half its girth, not NaN', () => {
+  for (const lat of [0, 12.3, 45, 89.9]) near(distanceMetres({ lat, lon: 20 }, { lat: -lat, lon: -160 }), Math.PI * 6371008.8, 1);
+});
+
+// ---------- Placed things ----------
+/** A stand-in for a three.js object; `at` is where it was last put. */
+function newThing() {
+  const object = { visible: true, at: null };
+  object.position = {
+    set(x, y, z) {
+      object.at = [x, y, z];
+    },
+  };
+  return object;
+}
+
+/** Things placed on a stand-in map, which holds every place or (`map.here` false) none. */
+function onMap(here = true) {
+  const map = { here, added: [], removed: [] };
+  const placed = createPlaced({
+    positionAt: (lat, lon) => (map.here ? { x: lon * 10, z: lat * -10 } : null),
+    heightAt: (x, z) => x + z,
+    add: (object) => map.added.push(object),
+    remove: (object) => map.removed.push(object),
+  });
+  return { map, placed };
+}
+
+test('a placed thing stands at its place at once', () => {
+  const { map, placed } = onMap();
+  const object = newThing();
+  assert.equal(placed.size, 0);
+  const handle = placed.place(object, { lat: 1, lon: 5 });
+  assert.equal(handle.object, object);
+  assert.deepEqual(map.added, [object]);
+  assert.deepEqual(object.at, [50, 40, -10]);
+  assert.equal(object.visible, true);
+  assert.equal(placed.size, 1);
+});
+
+test('a thing whose place is not on the map is hidden until it is', () => {
+  const { map, placed } = onMap(false);
+  const object = newThing();
+  placed.place(object, { lat: 1, lon: 5 }, { lift: 2 });
+  assert.deepEqual(map.added, [object]);
+  assert.equal(object.visible, false);
+  assert.equal(object.at, null);
+  map.here = true;
+  placed.settle();
+  assert.equal(object.visible, true);
+  assert.deepEqual(object.at, [50, 42, -10]);
+  map.here = false;
+  placed.settle();
+  assert.equal(object.visible, false);
+});
+
+test('moveTo moves a thing the next time they are settled, and keeps its lift', () => {
+  const { placed } = onMap();
+  const object = newThing();
+  const handle = placed.place(object, { lat: 1, lon: 5 }, { lift: 2 });
+  handle.moveTo({ lat: 2, lon: 7 });
+  placed.settle();
+  assert.deepEqual(object.at, [70, 52, -20]);
+});
+
+test('a removed thing is taken away once and not touched again', () => {
+  const { map, placed } = onMap();
+  const object = newThing();
+  const handle = placed.place(object, { lat: 1, lon: 5 });
+  handle.remove();
+  handle.remove();
+  assert.deepEqual(map.removed, [object]);
+  assert.equal(placed.size, 0);
+  object.at = null;
+  placed.settle();
+  assert.equal(object.at, null);
+});
+
+test('clear takes every placed thing away, and their handles are harmless after it', () => {
+  const { map, placed } = onMap();
+  const [a, b] = [newThing(), newThing()];
+  const handle = placed.place(a, { lat: 1, lon: 5 });
+  placed.place(b, { lat: 2, lon: 5 });
+  placed.clear();
+  handle.remove();
+  assert.deepEqual(map.removed, [a, b]);
+  assert.equal(placed.size, 0);
+});
+
+test('a place that is no number is refused by name, and nothing is added or moved', () => {
+  const { map, placed } = onMap();
+  assert.throws(() => placed.place(newThing(), { lat: NaN, lon: 0 }), { name: 'TypeError', message: /\blat\b/ });
+  assert.throws(() => placed.place(newThing(), { lat: 0, lon: '7' }), { name: 'TypeError', message: /\blon\b/ });
+  assert.deepEqual(map.added, []);
+  const object = newThing();
+  const handle = placed.place(object, { lat: 1, lon: 5 });
+  assert.throws(() => handle.moveTo({ lat: 1 }), { name: 'TypeError', message: /\blon\b/ });
+  placed.settle();
+  assert.deepEqual(object.at, [50, 40, -10]);
+});
+
+// ---------- Code run each frame ----------
+test('frame calls run in the order added, with the frame time and the clock', () => {
+  const calls = createFrameCalls();
+  const said = [];
+  calls.add((dt, t) => said.push(['a', dt, t]));
+  const off = calls.add((dt, t) => said.push(['b', dt, t]));
+  calls.run(0.016, 3);
+  assert.deepEqual(said.splice(0), [['a', 0.016, 3], ['b', 0.016, 3]]);
+  off();
+  off();
+  calls.run(0.02, 4);
+  assert.deepEqual(said, [['a', 0.02, 4]]);
+});
+
+test('a frame call may remove itself or a later one, or add one, during a run', () => {
+  const calls = createFrameCalls();
+  const said = [];
+  const offSelf = calls.add(() => {
+    said.push('once');
+    offSelf();
+    offLater();
+    calls.add(() => said.push('new'));
+  });
+  calls.add(() => said.push('next'));
+  const offLater = calls.add(() => said.push('later'));
+  calls.run(0, 0);
+  assert.deepEqual(said.splice(0), ['once', 'next']);
+  calls.run(0, 0);
+  assert.deepEqual(said, ['next', 'new']);
+});
+
+test('the same function added twice runs twice, and each removal takes one away', () => {
+  const calls = createFrameCalls();
+  let n = 0;
+  const count = () => n++;
+  const off = calls.add(count);
+  calls.add(count);
+  calls.run(0, 0);
+  assert.equal(n, 2);
+  off();
+  calls.run(0, 0);
+  assert.equal(n, 3);
+});
+
+test('a frame call that throws is logged, and the next still runs', (t) => {
+  const logged = t.mock.method(console, 'error', () => {});
+  const calls = createFrameCalls();
+  const said = [];
+  const err = new Error('broken');
+  calls.add(() => {
+    throw err;
+  });
+  calls.add(() => said.push('next'));
+  calls.run(0, 0);
+  assert.deepEqual(said, ['next']);
+  assert.equal(logged.mock.callCount(), 1);
+  assert.ok(logged.mock.calls[0].arguments.includes(err));
+});
+
+// ---------- In the Earth itself ----------
+// createEarth needs a GPU, so its functions are lifted out and run on stand-ins (as in earthBoundary)
+const earthCode = readFileSync(new URL('../src/earth/createEarth.js', import.meta.url), 'utf8');
+const lifted = (name) => earthCode.match(new RegExp(`^( *)function ${name}\\([\\s\\S]*?^\\1}`, 'm'))[0];
+
+test('ground.at tells what is at a point: loaded or not, height, water, climate and slope', () => {
+  const at = ({ height = 5, lake = 0, river = 0, floe = false, loaded = true }) =>
+    new Function(
+      'groundKnown', 'sampleHeight', 'sampleMasks', 'sampleClimate', 'sampleSlopeDeg', 'seaIceUnder', 'isSeaCell', 'LAKE_ZONE_MASK',
+      `const RIVER_WATER_MASK = ${earthCode.match(/const RIVER_WATER_MASK = ([\d.]+);/)[1]}; ${lifted('groundAt')}; return groundAt;`
+    )(() => loaded, () => height, () => ({ lake, river }), () => null, () => 12, () => floe, isSeaCell, LAKE_ZONE_MASK)(1, 2);
+  assert.deepEqual(at({}), { loaded: true, height: 5, water: null, climate: null, slopeDeg: 12 });
+  assert.equal(at({ loaded: false }).loaded, false);
+  assert.equal(at({ height: -1 }).water, 'sea');
+  assert.equal(at({ height: -1, lake: 0.3 }).water, null); // a dry basin below sea level
+  assert.equal(at({ lake: LAKE_ZONE_MASK }).water, 'lake');
+  assert.equal(at({ height: -1, lake: 1 }).water, 'lake');
+  assert.equal(at({ river: 0.43 }).water, 'river');
+  assert.equal(at({ river: 0.42 }).water, null); // its bank
+  assert.equal(at({ river: 0.9, floe: true }).water, null); // on the sea ice over a river's mouth
+});
+
+test("the river mark of ground.at is the explorer's own", () => {
+  const [, mark] = earthCode.match(/const RIVER_WATER_MASK = ([\d.]+);/);
+  const main = readFileSync(new URL('../src/main.js', import.meta.url), 'utf8');
+  const [, inWater] = main.match(/const inWater = .*m\.river > ([\d.]+)/);
+  assert.equal(mark, inWater);
+});
+
+test("the Earth stands placed things where the explorer's feet would rest, and drops them when disposed of", () => {
+  const [, setup] = earthCode.match(/const placed = createPlaced\((\{[\s\S]*?\})\);/);
+  const terrain = { height: () => 6, lake: () => 0, lakeLevel: () => null, river: () => 0, seaMetresPerUnit: () => 20, ice: () => false };
+  const { heightAt } = new Function('worldXZAt', 'footFloor', 'groundTerrain', 'scene', `return ${setup};`)(null, footFloor, terrain, null);
+  assert.equal(heightAt(1, 2), 6);
+  assert.match(lifted('dispose'), /placed\.clear\(\);/);
+});

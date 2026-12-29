@@ -22,10 +22,10 @@ import { createFloePattern, createIceGrid, createSeaIceMap } from '../seaIce.js'
 import { createSeaIceGround } from '../seaIceGround.js';
 import { createSeaIceScenery, reachesSeaIce } from '../seaIceScenery.js';
 import { WORLDS_BASE } from '../worldsUrl.js';
-import { isSnowy, landMetresPerUnit, seaMetresPerUnit } from '../zones.js';
+import { isSeaCell, isSnowy, LAKE_ZONE_MASK, landMetresPerUnit, seaMetresPerUnit } from '../zones.js';
 import { closeupLatLon, closeupXZ } from '../earthGrid.js';
 import { SURF_CELLS, surfRaster } from '../surf.js';
-import { NOT_SEA_MASK, underSea } from '../vehiclePhysics.js';
+import { footFloor, NOT_SEA_MASK, underSea } from '../vehiclePhysics.js';
 import { createBergField } from '../icebergs.js';
 import { createCalving } from '../iceCalving.js';
 import { wallBetween, wallDepth } from '../iceFront.js';
@@ -47,6 +47,12 @@ import { frameOf } from '../earthFrame.js';
 import { createPoleMarker, disposePoleMarker, poleMarkerPlacement } from '../poleMarker.js';
 import { carryAzimuth, switchManifestOf, switchTarget } from '../mapSwitch.js';
 import { makeFetchFile } from './fetchFile.js';
+import { createFrameCalls } from './frameCalls.js';
+import { distanceMetres } from './geo.js';
+import { createPlaced } from './placed.js';
+
+// The river mask above which a point is in the river, not on its bank: as for whoever walks there
+const RIVER_WATER_MASK = 0.42;
 
 /** What the Earth looks at until it is told (setFocus): the middle of the home tile, where its map has 0, 0. */
 export function startFocus(_meta) {
@@ -263,6 +269,17 @@ export function createEarth({ canvas, camera, tiles = WORLDS_BASE, simple = fals
     footing: (x, z, fromX, fromZ) =>
       wallBetween(atlas, x, z, fromX, fromZ) ? sampleHeight(fromX, fromZ) : seaIceGround.footing(x, z, fromX, fromZ),
   };
+
+  // ---------- What a game adds ----------
+  /** The things it placed, each where feet would rest: on the ground, or in deep water just under the surface. */
+  const placed = createPlaced({
+    positionAt: worldXZAt,
+    heightAt: (x, z) => footFloor(groundTerrain, x, z),
+    add: (object) => scene.add(object),
+    remove: (object) => scene.remove(object),
+  });
+  /** What it has run each frame. */
+  const frameCalls = createFrameCalls();
 
   // ---------- Terrain Sampling / Walk Bounds ----------
   /** Extent of everything drawn: the home tile, or the 3×3 seam atlas around the player. */
@@ -1315,6 +1332,17 @@ export function createEarth({ canvas, camera, tiles = WORLDS_BASE, simple = fals
     return rock !== null && isYoung(rock[0], rock[1], rock[2]);
   }
 
+  /** What is at (x, z), all in one. Where `loaded` is false the ground is not there yet, and the rest is made up. */
+  function groundAt(x, z) {
+    const height = sampleHeight(x, z);
+    const masks = sampleMasks(x, z);
+    let water = null;
+    if (isSeaCell(height, masks.lake)) water = 'sea';
+    else if (masks.lake >= LAKE_ZONE_MASK) water = 'lake';
+    else if (masks.river > RIVER_WATER_MASK && !seaIceUnder(x, z)) water = 'river'; // sea ice may cover its mouth
+    return { loaded: groundKnown(x, z), height, water, climate: sampleClimate(x, z), slopeDeg: sampleSlopeDeg(x, z) };
+  }
+
   /** Is snow drawn at world XZ? The height is the ground's unscaled, and `clim` sampleClimate's there. */
   function snowyAt(x, z, heightUnits, slopeDeg, clim) {
     return isSnowy({
@@ -2105,9 +2133,12 @@ export function createEarth({ canvas, camera, tiles = WORLDS_BASE, simple = fals
   }
 
   /** The second part, once the focus and the camera are where this frame shows them. */
-  function afterMove(_dt, t) {
+  function afterMove(dt, t) {
     checkMapSwitch();
     updatePoleMarker(t);
+    // After the map switch, so that they see the new map; and what they move is settled in this same frame
+    frameCalls.run(dt, t);
+    placed.settle();
 
     // The shadows and the 48K GPU grass ring follow the focus
     const { focusX, focusZ, standX, standZ } = view;
@@ -2158,6 +2189,7 @@ export function createEarth({ canvas, camera, tiles = WORLDS_BASE, simple = fals
   }
 
   function dispose() {
+    placed.clear();
     disposeWorldScene();
     renderer.dispose();
   }
@@ -2181,6 +2213,8 @@ export function createEarth({ canvas, camera, tiles = WORLDS_BASE, simple = fals
     resize,
     /** Questions about the ground, each (x, z, …). */
     ground: {
+      /** { loaded, height, water: 'sea' | 'lake' | 'river' | null, climate (may be null), slopeDeg } */
+      at: groundAt,
       height: sampleHeight,
       bed: sampleBed,
       masks: sampleMasks,
@@ -2207,6 +2241,12 @@ export function createEarth({ canvas, camera, tiles = WORLDS_BASE, simple = fals
     seaIce: seaIceGround,
     latLonAt,
     positionAt: worldXZAt,
+    /** Metres between two { lat, lon }. */
+    distanceMetres,
+    /** Put a three.js object at { lat, lon }, { lift } units over the ground: placed.js. Gives { object, moveTo, remove }. */
+    place: placed.place,
+    /** Run fn(dt, t) each frame, after the user's own movement. Gives the function that ends it. */
+    onFrame: frameCalls.add,
     startAwayFromHome,
     loadSwitchManifest,
     dispose,

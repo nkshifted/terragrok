@@ -20,7 +20,7 @@ export const WORLD_FUNCTIONS = [
   'clearTileDecor', 'disposeFar', 'rebuildFarTiles', 'undressedFar', 'dressFarTiles', 'viewFocus',
   'topUpFarTiles', 'topUpTileDecor', 'farMats', 'rebuildTileDecor', 'allRivers', 'allLakes', 'allProps',
   'sizeNewProps', 'updatePropsTransformAll', 'sampleSlopeDeg', 'lakeIndexFor', 'lakeLevelAt', 'sampleMasks',
-  'sampleIceCode', 'sampleLook', 'sampleClimate', 'onYoungGround', 'snowyAt', 'coldRockAt', 'treeWetAt',
+  'sampleIceCode', 'sampleLook', 'sampleClimate', 'groundAt', 'onYoungGround', 'snowyAt', 'coldRockAt', 'treeWetAt',
   'closeGround', 'disposeWorldScene', 'loadWorld', 'fetchWorldData', 'rockOf', 'installWorld',
   'warmUpFarGround', 'syncPoleMarker', 'updatePoleMarker', 'loadSwitchManifest', 'switchFocus',
   'checkMapSwitch', 'prepareSwap', 'startAwayFromHome', 'switchMap', 'swapWorld', 'fogDensityFor',
@@ -109,6 +109,7 @@ test("the Earth's own steps of a frame keep their order", () => {
   });
   const given = {
     workOnChart: say('chart'), updateCalving: say('calving'), checkMapSwitch: say('switch'), updatePoleMarker: say('pole'),
+    frameCalls: { run: say('calls') }, placed: { settle: say('placed') },
     bergs: { step: say('bergs'), list: say('list') },
     view: { focusX: 1, focusZ: 3, focusY: 2, standX: 4, standZ: 5 },
     standHeight: () => 7,
@@ -125,7 +126,7 @@ test("the Earth's own steps of a frame keep their order", () => {
   frame(0.016, 1);
   assert.deepEqual(said.splice(0), ['chart', 'bergs', 'calving']);
   afterMove(0.016, 1);
-  assert.deepEqual(said, ['switch', 'pole', 'terrain', 'volcano', 'far', 'water', 'ice', 'list', 'setBergs', 'river', 'lake', 'grass', 'sky']);
+  assert.deepEqual(said, ['switch', 'pole', 'calls', 'placed', 'terrain', 'volcano', 'far', 'water', 'ice', 'list', 'setBergs', 'river', 'lake', 'grass', 'sky']);
   assert.deepEqual(sunAt, { target: [1, 2, 3], sun: [1, 2, 3] });
   given.view.focusY = null; // no height given: the ground's
   afterMove(0.016, 1);
@@ -180,6 +181,21 @@ test('a load that fails says so through host, ends the loading screen and reject
   assert.equal(failed.told.length, 3);
   assert.match(failed.err.message, /HTTP 404/);
   assert.deepEqual(await run(async () => ({})), { told: [true, 'installed', false], err: null });
+});
+
+test("the entry file gives what the Earth's users import", async () => {
+  const earth = await import('../src/earth/index.js');
+  assert.deepEqual(Object.keys(earth).sort(), ['EARTH_VERSION', 'TILE_GENERATION', 'createEarth', 'distanceMetres']);
+});
+
+test('the parts a game uses know nothing of the explorer or the page', () => {
+  for (const name of ['geo.js', 'placed.js', 'frameCalls.js']) {
+    const hit = read(`../src/earth/${name}`).match(FORBIDDEN);
+    assert.equal(hit, null, `${name} mentions ${hit?.[0]}`);
+  }
+  for (const name of ['placed.js', 'frameCalls.js']) {
+    assert.equal(read(`../src/earth/${name}`).match(/\bimport\b/), null, `${name} imports something`);
+  }
 });
 
 test('main.js imports the Earth only through its entry file', () => {
