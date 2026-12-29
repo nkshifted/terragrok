@@ -339,3 +339,34 @@ def test_a_failed_background_upload_deletes_nothing_of_its_row(cut_row61, monkey
     assert (cut_row61 / "ground30" / N61 / "0_0.binz").exists() and (cut_row61 / "ground30" / N61 / "1_1.binz").exists()
     assert not (cut_row61 / "ground30" / ".uploaded" / "61.json").exists()
     assert [la for what, la in p.events if what == "cut start"] == [60]  # 60's cut finished, 59's never began
+
+
+def test_the_tile_generation_is_read_from_the_sites_version_file():
+    assert g.tile_generation(g.VERSION_FILE) == 1
+
+
+def test_a_version_file_without_the_constant_is_refused(tmp_path):
+    path = tmp_path / "version.js"
+    path.write_text("export const EARTH_VERSION = '1.0.0';\n")
+    with pytest.raises(SystemExit, match="TILE_GENERATION"):
+        g.tile_generation(path)
+
+
+@pytest.mark.parametrize("dry_run", [True, False])
+def test_a_second_tile_generation_is_refused_before_any_aws_call(tmp_path, monkeypatch, dry_run):
+    path = tmp_path / "version.js"
+    path.write_text("export const TILE_GENERATION = 2;\n")
+
+    def boom(*a, **k):
+        raise AssertionError("aws or tofu was called")
+
+    monkeypatch.setattr(g, "VERSION_FILE", path)
+    monkeypatch.setattr(g, "tofu_output", boom)
+    monkeypatch.setattr(g.subprocess, "run", boom)
+    monkeypatch.setattr(g, "_run", boom)
+    monkeypatch.setattr(g.gp, "known_tiles", boom)
+    stage = tmp_path / "stage"
+    monkeypatch.setattr(sys, "argv", ["ground30_release.py", "--stage", str(stage), *(["--dry-run"] if dry_run else [])])
+    with pytest.raises(SystemExit, match="terragrok-33y"):
+        g.main()
+    assert not stage.exists()

@@ -32,6 +32,9 @@ out/closeup_pieces, which holds the on-demand cuts. --dry-run runs no tofu, no n
 deletion: it prints each row's segments, the keys it would upload from what DIR already holds, and the aws
 commands with <bucket> and <r2_endpoint> in place of the real ones. The R2 keys come from `tofu output` at
 run time and are never printed or written.
+
+It does not know tile generations: it writes to the bucket's root, and refuses to run, --dry-run included,
+when the site reads a generation above 1 (TILE_GENERATION in viewer/src/earth/version.js; terragrok-33y).
 """
 
 from __future__ import annotations
@@ -39,6 +42,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import shlex
 import shutil
 import subprocess
@@ -70,6 +74,23 @@ AWS_MAX_ATTEMPTS = 10  # per request, the first included
 UPLOAD_RETRIES = 3  # a failed upload step (some PutObjects still failing) is run again this many times
 UPLOAD_PAUSE_S = 30  # before each such retry
 AWS_CONFIG_NAME = ".aws_upload_config"  # in the stage folder, beside ground30/; holds no credentials
+VERSION_FILE = ROOT / "viewer/src/earth/version.js"
+
+
+def tile_generation(path: Path) -> int:
+    """TILE_GENERATION as `path` (the site's version.js) states it. SystemExit if it does not."""
+    found = re.search(r"^export const TILE_GENERATION = (\d+);", path.read_text(), re.MULTILINE)
+    if found is None:
+        raise SystemExit(f"{path}: no TILE_GENERATION to read")
+    return int(found[1])
+
+
+def refuse_generation() -> None:
+    """SystemExit when the site reads a tile generation this script cannot write to: every key here is at the
+    bucket's root, and a row's local chunks are deleted once they are there."""
+    generation = tile_generation(VERSION_FILE)
+    if generation > 1:
+        raise SystemExit(f"the site reads tile generation {generation}, and this script only writes generation 1: see issue terragrok-33y")
 
 
 def row_prefix(la: int) -> str:
@@ -457,6 +478,7 @@ def main() -> None:
     ap.add_argument("--dry-run", action="store_true", help="print the plan; no tofu, no network, no cut, no deletion")
     args = ap.parse_args()
     refuse_stage(args.stage)
+    refuse_generation()
     rows = parse_rows(args.rows)
     segments(args.workers)  # refuses fewer than one
     stage: Path = args.stage.resolve()

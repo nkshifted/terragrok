@@ -217,8 +217,11 @@ and `--sea-ice`, each with the same `--generation N`, and from then on every upl
 generation's files are left alone until the user says to remove them. A raised `TILE_GENERATION` is also
 a line in `docs/earth-changes.md`.
 
-The viewer asks for the folder under `/worlds` too, so local files would have to be in
-`viewer/public/worlds/g<N>/`; settle that before the first raise.
+`scripts/ground30_release.py` (the fine ground of `--closeup-pieces`) does not know generations yet: it
+writes to the root, and refuses to run when `TILE_GENERATION` is above 1. Before `TILE_GENERATION` is
+raised, the three things in issue terragrok-33y must be settled: that script; `deploy_tiles.py`'s default
+of 1, which is not checked against `viewer/src/earth/version.js`; and the local `/worlds`, where the
+viewer would ask for `g<N>/` but the bakes and the terrain server write at the root.
 
 ## The explorer's land looks
 
