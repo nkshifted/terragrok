@@ -141,8 +141,8 @@ live site.
 | iPhone (the user) | new | 17.0 / 33.0 (1036 frames) | 17.0 / 28.0 (1076) | 17.0 / 31.0 (1085) |
 | 2015 MacBook Pro, Simple ground (the user) | old | 41 / 90 (431 frames) | 71 / 129 (256) | 38 / 64 (504) |
 | 2015 MacBook Pro, Simple ground (the user) | new | 37 / 78 (456 frames) | 56 / 120 (332) | 31 / 73 (512) |
-| 2015 MacBook Pro, Full ground (the user) | old | | | 148 / 298 (103) |
-| 2015 MacBook Pro, Full ground (the user) | new | | | 146 / 333 (102) |
+| 2015 MacBook Pro, Full ground (the user) | old | | | 148 / 298 (103), 146 / 292 (103), 147 / 306 (103) |
+| 2015 MacBook Pro, Full ground (the user) | new | | | 146 / 333 (102), 154 / 321 (103), 147 / 343 (103) |
 
 iPhone, 2026-12-29, one run each: the median is the screen's 60 a second everywhere, old and new. The 95th
 percentile moves both ways (up in the Alps and Greenland, down in the Amazon), and the frames drawn in the
@@ -156,5 +156,10 @@ percentile is lower in the Alps and the Amazon and higher in Greenland (64 to 73
 "relatively smooth" on both, the Amazon "relatively smooth" old and "pretty smooth" new, Greenland smooth
 on both. On Full ground in Greenland the median and the frame count are the same (148 / 146 ms, 103 / 102
 frames) but the 95th percentile is 12% higher on the new site (298 to 333), and the user found the new one
-choppier ("seems worse than the old"). One run each does not settle whether that is real; not yet repeated.
+choppier ("seems worse than the old"). Repeated twice more, alternating old and new, a new private window each time: the 95th percentile on the new
+site is higher in all three runs and the two sets do not overlap (292-306 old, 321-343 new, about 11%). The
+median and the frame count stay the same, and on the repeats the user could not tell the two apart in play.
+Greenland's 95th percentile is also higher on the new site in every other pair taken (this machine 12.6 to
+13.6, the iPhone 24 to 31, this MacBook on Simple 64 to 73), which the Alps and the Amazon are not. So the
+slowest frames near the ice edge are a little slower after the early cut. Cause not yet found.
 
