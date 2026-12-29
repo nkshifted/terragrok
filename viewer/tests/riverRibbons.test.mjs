@@ -33,6 +33,17 @@ test('a wide river along a ridge does not hang out over the drop beside it', () 
   assert.ok(worst < 1, `a ribbon point hangs ${worst.toFixed(2)} over the ground`);
 });
 
+test('a river near the sea fills its channel, though its own bed lies deep under the water', () => {
+  // The Tiber at Rome: held up at sea level, in a rounded bed that reaches 0.75 below it
+  const bed = (x, z) => (Math.abs(z) < 11.4 ? -0.75 + 0.6 * (z / 11.4) ** 2 : 1);
+  const tiber = { source: 'inflow', dest: 'edge', points: Array.from({ length: 20 }, (_, i) => [i * 2.4, 0, 0.1, 22, 0]) };
+  const pos = buildRiverSystem([tiber], bed, () => false).mesh.geometry.getAttribute('position');
+  for (let i = 0; i < 20; i++) {
+    const across = Math.abs(pos.getZ(i * 4 + 3) - pos.getZ(i * 4));
+    assert.ok(across > 20, `only ${across.toFixed(1)} of 22 across at point ${i}`);
+  }
+});
+
 // How strongly each point of a river shows (0..1), and whether anything is drawn there
 const shown = (sys, n) => {
   const fade = sys.mesh.geometry.getAttribute('aHeadFade').array;
