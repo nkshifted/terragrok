@@ -3,6 +3,8 @@
  * in the isometric view that view and its zoom. All in the pages' addresses. Pure: runs under node.
  */
 
+import { pages } from './pages.js';
+
 /** How far out the isometric camera may stand. */
 export const ISO_DIST = { min: 160, max: 7400 };
 
@@ -12,12 +14,12 @@ const isoQuery = (iso) => (iso ? `&view=iso&dist=${Math.round(iso.dist)}` : '');
 
 /** The globe page, for an explorer at a place: `iso` ({ dist }) if they were in the isometric view. */
 export function globeUrl({ lat, lon, home, iso = null }) {
-  return `/planet.html?earth=${lat.toFixed(4)},${lon.toFixed(4)}&home=${encodeURIComponent(home)}${isoQuery(iso)}`;
+  return `${pages.map}?earth=${lat.toFixed(4)},${lon.toFixed(4)}&home=${encodeURIComponent(home)}${isoQuery(iso)}`;
 }
 
 /** The explorer page, at a place, on the map of tile `id`. */
 export function explorerUrl(id, lat, lon, iso = null) {
-  return `/index.html?world=${id}&at=${lat.toFixed(4)},${lon.toFixed(4)}${isoQuery(iso)}`;
+  return `${pages.ground}?world=${id}&at=${lat.toFixed(4)},${lon.toFixed(4)}${isoQuery(iso)}`;
 }
 
 /** The isometric view an address asks for: null if it does not, `dist` null if it names no zoom. */

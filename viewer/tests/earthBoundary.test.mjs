@@ -262,6 +262,6 @@ test('a message on the loading screen is seen, even after the screen was put awa
 test('a first world that cannot be opened is explained, logged, and no frame is run', () => {
   assert.match(
     source(main, 'init'),
-    /try \{\s*await loadWorld\(startId\);\s*\} catch \(err\) \{\s*console\.error\([^;]*err\);\s*showOnLoadingScreen\([^;]*could not be opened[^;]*\/planet\.html[^;]*\);\s*return;\s*\}/
+    /try \{\s*await loadWorld\(startId\);\s*\} catch \(err\) \{\s*console\.error\([^;]*err\);\s*showOnLoadingScreen\([^;]*could not be opened[^;]*\$\{pages\.map\}[^;]*\);\s*return;\s*\}/
   );
 });

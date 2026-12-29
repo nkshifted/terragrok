@@ -68,6 +68,7 @@ import { groundMetresPerUnit, loadScaleUnits, niceScale, saveScaleUnits } from '
 import { createFrameMeter } from './frameMeter.js';
 import { createSlowWatch, loadDetail, pixelRatioFor, saveDetail } from './groundDetail.js';
 import { formatElevation, formatTemperature, loadChoice, saveChoice } from './units.js';
+import { pages } from './pages.js';
 
 // ---------- Canvas & Camera ----------
 const canvas = document.getElementById('scene');
@@ -600,7 +601,7 @@ function syncCloseupSection() {
   rebuildCloseupBox();
 }
 
-const closeupHref = (id, at) => `/index.html?world=${encodeURIComponent(id)}&at=${at.lat.toFixed(5)},${at.lon.toFixed(5)}`;
+const closeupHref = (id, at) => `${pages.ground}?world=${encodeURIComponent(id)}&at=${at.lat.toFixed(5)},${at.lon.toFixed(5)}`;
 
 /** Re-reads both lists and redraws what shows them. */
 async function refreshCloseups() {
@@ -658,7 +659,7 @@ async function openLocalCloseup(id, at) {
     const p = closeupXZ({ lat: c.latDeg, lon: c.lonDeg, km: c.km }, at.lat, at.lon);
     if (p.inside) relocateExplorerTo(p.x, p.z);
   }
-  history.replaceState(null, '', `/index.html?world=${encodeURIComponent(id)}`);
+  history.replaceState(null, '', `${pages.ground}?world=${encodeURIComponent(id)}`);
 }
 
 let closeupWorker = null; // made when Create is first pressed; dropped after a Cancel
@@ -813,7 +814,7 @@ function rebuildDrillChildrenOverlay() {
         const d = ch.drillOrigin;
         const a = document.createElement('a');
         a.className = 'drill-chip';
-        a.href = `/index.html?world=${encodeURIComponent(ch.id)}`;
+        a.href = `${pages.ground}?world=${encodeURIComponent(ch.id)}`;
         a.textContent = `★ ${d.zoomFactor}× (${d.pixelM.toFixed(1)}m/px) ⚡`;
         a.title = `Instant open cached ${d.zoomFactor}× sub-region (${ch.lakeCount ?? 0} lakes, ${ch.riverCount ?? 0} rivers)`;
         list.appendChild(a);
@@ -1203,7 +1204,7 @@ function syncWorldLinks(worldId, meta) {
       // Earth was picked from the globe page's map, so that is where "back" goes; the link is
       // filled in when clicked, with wherever the explorer has walked to since, or the middle of
       // the isometric view, which the pin does not follow
-      planetLink.href = '/planet.html?earth=1';
+      planetLink.href = `${pages.map}?earth=1`;
       planetLink.textContent = appMode.has('planets') ? '← Earth Map' : '← Earth';
       planetLink.onclick = () => {
         const map = state.camMode === 'diorama';
@@ -1212,23 +1213,23 @@ function syncWorldLinks(worldId, meta) {
       };
     } else if (meta.closeup) {
       // A close-up of a place on Earth: back to the Earth map, pinned there
-      planetLink.href = `/planet.html?earth=${meta.closeup.latDeg.toFixed(4)},${meta.closeup.lonDeg.toFixed(4)}`;
+      planetLink.href = `${pages.map}?earth=${meta.closeup.latDeg.toFixed(4)},${meta.closeup.lonDeg.toFixed(4)}`;
       planetLink.textContent = appMode.has('planets') ? '← Earth Map' : '← Earth';
     } else if (meta.planetOrigin) {
       const { seed, archetype, geoTimeMyr } = meta.planetOrigin;
       // Back to the same moment of the planet's history this world was cut from
       const time = Number(geoTimeMyr) ? `&time=${encodeURIComponent(Math.round(geoTimeMyr))}` : '';
-      planetLink.href = `/planet.html?seed=${encodeURIComponent(seed)}&archetype=${encodeURIComponent(archetype || 'earth')}${time}`;
+      planetLink.href = `${pages.map}?seed=${encodeURIComponent(seed)}&archetype=${encodeURIComponent(archetype || 'earth')}${time}`;
       planetLink.textContent = `← Planet #${seed}`;
     } else {
-      planetLink.href = '/planet.html';
+      planetLink.href = pages.map;
       planetLink.textContent = appMode.has('planets') ? 'Spherical Planet Mode →' : '← Earth';
     }
   }
   const parentLink = document.getElementById('link-parent');
   if (parentLink) {
     if (meta.drillOrigin?.parentWorldId) {
-      parentLink.href = `/index.html?world=${encodeURIComponent(meta.drillOrigin.parentWorldId)}`;
+      parentLink.href = `${pages.ground}?world=${encodeURIComponent(meta.drillOrigin.parentWorldId)}`;
       parentLink.textContent = `↑ Back to Parent`;
       parentLink.title = meta.drillOrigin.parentTitle || meta.drillOrigin.parentWorldId;
       parentLink.style.display = 'inline-block';
@@ -2776,7 +2777,7 @@ async function init() {
   appMode = await loadAppMode();
   // Without a planet generator a bare /index.html has nothing to show: go straight to Earth
   if (!appMode.has('planets') && !new URLSearchParams(window.location.search).get('world')) {
-    window.location.replace('/planet.html');
+    window.location.replace(pages.map);
     return;
   }
   if (appMode.has('planets')) {
@@ -2810,7 +2811,7 @@ async function init() {
   const start = startWorld(reqWorld, catalog, appMode);
   if (start.landing) {
     // This mode doesn't offer that world (or none was asked for): Earth's landing page instead
-    window.location.replace('/planet.html');
+    window.location.replace(pages.map);
     return;
   }
   const startId = start.worldId;
@@ -2834,7 +2835,7 @@ async function init() {
   syncCloseupSection();
   if (!appMode.has('planets')) {
     const planetLink = document.getElementById('link-planet');
-    planetLink.href = '/planet.html';
+    planetLink.href = pages.map;
     planetLink.textContent = '← Earth';
   }
 
@@ -2843,7 +2844,7 @@ async function init() {
   } catch (err) {
     // With no world there is nothing to draw, and the Earth's own word of it is soon gone
     console.error('[start] could not open', startId, err);
-    showOnLoadingScreen(document.getElementById('loading'), 'This world could not be opened. Reload the page to try again, or go back to the Earth map at /planet.html.');
+    showOnLoadingScreen(document.getElementById('loading'), `This world could not be opened. Reload the page to try again, or go back to the Earth map at ${pages.map}.`);
     return;
   }
   // An Earth link can name the place inside the tile to start at: &at=lat,lon
@@ -2941,7 +2942,7 @@ async function goToLatLon(lat, lon) {
     return;
   }
   const view = state.camMode === 'diorama' ? '&view=iso' : '';
-  window.location.href = `/index.html?world=${id}&at=${lat.toFixed(5)},${lon.toFixed(5)}${view}`;
+  window.location.href = `${pages.ground}?world=${id}&at=${lat.toFixed(5)},${lon.toFixed(5)}${view}`;
 }
 
 // On Earth, offer the close-up of where the explorer stands, if there is one; inside a
@@ -2969,7 +2970,7 @@ function updateCloseupLink() {
     }
   } else if (at && earth.world.meta.closeup) {
     const m = lonLatToMerc(at.lon, at.lat);
-    href = `/index.html?world=${earthTileAt(m.u, m.v).id}&at=${at.lat.toFixed(5)},${at.lon.toFixed(5)}`;
+    href = `${pages.ground}?world=${earthTileAt(m.u, m.v).id}&at=${at.lat.toFixed(5)},${at.lon.toFixed(5)}`;
     text = '← Back to the planet here';
   }
   if (!href) {

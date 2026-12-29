@@ -15,6 +15,7 @@ import { loadAppMode, revealAllowed } from './appMode.js';
 import { landingView } from './landingMode.js';
 import { installHelpScreen } from './helpScreen.js';
 import { installSuggestionBox } from './suggestionBox.js';
+import { pages } from './pages.js';
 
 const CUBE_FACES = TEC_FACES.map((f) => ({
   name: f.name,
@@ -947,7 +948,7 @@ function syncStage2ActionUI() {
       `Coastline IoU <strong>${d.iouPct}%</strong> · Elev r=<strong>${d.elevCorr}</strong><br/>` +
       `<strong>${d.lakeCount}</strong> alpine lakes · <strong>${d.riverCount}</strong> rivers`;
     enterLink.textContent = 'Explore Synthesized 3D World →';
-    enterLink.href = d.openUrl || `/index.html?world=${encodeURIComponent(hit.id)}`;
+    enterLink.href = d.openUrl || `${pages.ground}?world=${encodeURIComponent(hit.id)}`;
   } else {
     card.className = 'stage2-action-card explored';
     const biomeTag = hit.biome ? ` · ${hit.biome}` : '';
@@ -955,7 +956,7 @@ function syncStage2ActionUI() {
       `<strong>★ Explored Zone: ${latStr} ${lonStr}</strong> (${o.spanDeg || 46}°${biomeTag})<br/>` +
       `<strong>${hit.lakeCount ?? 0}</strong> alpine lakes · <strong>${hit.riverCount ?? 0}</strong> rivers · ready instantly`;
     enterLink.textContent = '⚡ Enter Explored 3D World →';
-    enterLink.href = `/index.html?world=${encodeURIComponent(hit.id)}`;
+    enterLink.href = `${pages.ground}?world=${encodeURIComponent(hit.id)}`;
   }
 
   card.style.display = 'block';

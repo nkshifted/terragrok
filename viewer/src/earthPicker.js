@@ -11,6 +11,7 @@ import { flatBox, pinchFlat, pinchGlobe, GLOBE_FAR, GLOBE_NEAR } from './mapZoom
 import { createFingers, onMouse } from './touchInput.js';
 import { createCloseupPins, flatSpot, globeSpot } from './closeupPins.js';
 import { deleteLocal, listLocal, mergeCloseupLists } from './localCloseups.js';
+import { pages } from './pages.js';
 
 const VIEW_KEY = 'terragrok.earthView';
 const DEG = Math.PI / 180;
@@ -604,7 +605,7 @@ export function setupEarthView({ onBack = null, developerHints = true, serverClo
       .catch(() => []);
     const local = await listLocal().catch(() => []);
     const closeups = mergeCloseupLists(remote, local);
-    const hrefOf = (c) => `/index.html?world=${encodeURIComponent(c.id)}`;
+    const hrefOf = (c) => `${pages.ground}?world=${encodeURIComponent(c.id)}`;
     const isOwn = (c) => Boolean(c.local || (serverCloseups && !c.kept));
     pins.set(closeups.map((c) => ({ id: c.id, name: c.name, lat: c.lat, lon: c.lon, href: hrefOf(c), own: isOwn(c) })));
     const closeupRow = document.getElementById('earth-closeups');
