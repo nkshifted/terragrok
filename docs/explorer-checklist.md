@@ -181,3 +181,30 @@ Greenland's 95th percentile is also higher on the new site in every other pair t
 13.6, the iPhone 24 to 31, this MacBook on Simple 64 to 73), which the Alps and the Amazon are not. So the
 slowest frames near the ice edge are a little slower after the early cut. Cause not yet found.
 
+
+## The quest game (steps 2 and 3, terragrok-fti)
+
+2026-12-29, on the dev server at `/quest/`, at commit adff8ef.
+
+In the app's browser pane:
+
+- The start page lists the five clues and the three difficulties, and "Choose where to land" opens the
+  game's map page with the clue in a bar across the top. The map shows no quick places and no close-up pins.
+- A click on the globe opens the game's ground page on that tile, with the clue bar.
+- Each quest's spot, asked through `earth.ground.at`: Volga and Kama, Agulhas and Kilimanjaro were dry
+  ground. The two Niles and the Angara were in water and were moved to the nearest dry ground; the Angara's
+  new spot was checked again, the two Niles' was not.
+- The beacon is seen from 19 km in the isometric view (Kilimanjaro) and from 4 km (Angara). Moving the pin
+  to its foot gave "You found the chest!" in the bar and as a toast, and the quest was saved as found.
+- Easy shows names in the isometric view; Medium shows the lat/lon read-out and no go-to box; Hard shows
+  neither. Go-to, close-ups, the suggestion button and Teleport to Landmark are gone at every level.
+- The ordinary `/planet.html` still shows its quick places, close-ups and pins. Its three failed requests
+  are `/api/health` and `/api/worlds` with no terrain server running, as before.
+
+In the iPhone simulator, with real touches: the start page, picking a clue, the globe, a tap on East Africa,
+landing, and walking with the stick all worked.
+
+Seen and left: on the phone the clue bar lies about a third of the way down the ground view; after a long
+press on the stick the page showed text-selection handles at its corners (not compared with the ordinary
+explorer). Not tried: walking all the way to a chest on the phone, a real phone, speed, a found quest
+reopened, the flat map, a quest near a pole.
