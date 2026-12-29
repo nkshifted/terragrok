@@ -4,10 +4,13 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 
+import * as THREE from 'three';
+import { createCloseTrees } from '../src/closeTrees.js';
 import { createFrameCalls } from '../src/earth/frameCalls.js';
 import { distanceMetres } from '../src/earth/geo.js';
 import { createPlaced } from '../src/earth/placed.js';
 import { footFloor } from '../src/vehiclePhysics.js';
+import { createVolcanoFx } from '../src/volcanoFx.js';
 import { isSeaCell, LAKE_ZONE_MASK } from '../src/zones.js';
 
 const near = (value, expected, within) => assert.ok(Math.abs(value - expected) <= within, `${value} is not within ${within} of ${expected}`);
@@ -215,4 +218,166 @@ test("the Earth stands placed things where the explorer's feet would rest, and d
   const { heightAt } = new Function('worldXZAt', 'footFloor', 'groundTerrain', 'scene', `return ${setup};`)(null, footFloor, terrain, null);
   assert.equal(heightAt(1, 2), 6);
   assert.match(lifted('dispose'), /placed\.clear\(\);/);
+});
+
+// ---------- Switches for optional scenery ----------
+/** The part of the Earth that shows and hides scenery, made with the options given: its own signature, holders,
+ *  settings and functions, on a stand-in ground. `tile()` has a tile's trees arrive. */
+function sceneryOf(options = {}) {
+  const [, signature] = earthCode.match(/export function createEarth\((\{.*\})\) \{/);
+  const [holders] = earthCode.match(/const volcanoHolder = [\s\S]*?const closeTrees = .*;/);
+  const [settings] = earthCode.match(/^  const state = \{[\s\S]*?^  \};/m);
+  const [table] = earthCode.match(/^  const applySetting = \{[\s\S]*?^  \};/m);
+  const names = ['sceneryHolder', 'allProps', 'showProps', 'showGrass', 'sizeNewProps', 'applyStyle', 'setOverhead', 'set'];
+  const make = new Function('THREE', 'createVolcanoFx', 'createCloseTrees', 'WORLDS_BASE', `return (${signature}) => {
+    const closeGround = () => null, scene = new THREE.Scene();
+    const nothing = () => {}, none = () => [];
+    const [applyVScale, updateSun, applySimple, syncFogDensity, updatePropsTransformAll, updatePropsTransform] = Array(6).fill(nothing);
+    const [farMats, allRivers, allLakes] = [none, none, none];
+    const iceScenery = { setLook: nothing }, seaIceScenery = iceScenery, terrainMat = null, waterMat = null;
+    const tileDecor = new Map(), farDecor = new Map(), view = { overhead: false };
+    const propsGroup = new THREE.Group(), grassObj = { mesh: new THREE.Group() };
+    ${holders}
+    ${settings}
+    ${table}
+    ${names.map(lifted).join('\n')}
+    const tile = (decor = tileDecor) => {
+      const props = new THREE.Group();
+      sizeNewProps(props);
+      decor.set(decor.size, { props });
+      return props;
+    };
+    return { scene, state, set, setOverhead, applyStyle, showGrass, allProps, tile, farDecor, propsGroup, grass: grassObj.mesh, closeTrees, volcanoFx };
+  };`)(THREE, createVolcanoFx, createCloseTrees, '');
+  return make(options);
+}
+
+/** Is it drawn: itself and all it is in? */
+function drawn(object) {
+  for (let o = object; o; o = o.parent) if (!o.visible) return false;
+  return true;
+}
+
+const volcano = (id) => ({ id, kind: 'stratovolcano', x: id, z: 0, y: 10, radiusM: 100 });
+/** The smoke that is in the scene now. */
+function smokeOf(scene) {
+  let smoke = null;
+  scene.traverse((o) => {
+    if (o.isPoints) smoke ??= o;
+  });
+  return smoke;
+}
+const byTheTrees = { x: 0, z: 0, vScale: 1, isometric: false, topographic: false, height: 0 };
+
+test('all scenery is shown unless an option or a switch says otherwise', () => {
+  const { state, closeTrees, volcanoFx, scene, tile, grass, showGrass } = sceneryOf();
+  assert.deepEqual([state.trees, state.grass, state.volcanoes], [true, true, true]);
+  closeTrees.update(byTheTrees);
+  volcanoFx.set([volcano(1)]);
+  showGrass();
+  for (const o of [closeTrees.group, smokeOf(scene), tile(), grass]) assert.equal(drawn(o), true);
+});
+
+test("the trees switch hides every tile's trees and the close trees, and shows them again", () => {
+  const { set, allProps, tile, farDecor, closeTrees } = sceneryOf();
+  tile();
+  tile(farDecor);
+  closeTrees.update(byTheTrees);
+  set('trees', false);
+  assert.deepEqual(allProps().map((g) => g.visible), [false, false, false]);
+  assert.equal(drawn(closeTrees.group), false);
+  closeTrees.update(byTheTrees); // which shows its own group, each frame
+  assert.equal(drawn(closeTrees.group), false);
+  set('trees', true);
+  assert.deepEqual(allProps().map((g) => g.visible), [true, true, true]);
+  assert.equal(drawn(closeTrees.group), true);
+});
+
+test('trees that arrive while they are switched off are hidden, and no change of style shows them', () => {
+  const { set, tile, applyStyle } = sceneryOf();
+  set('trees', false);
+  const props = tile();
+  assert.equal(props.visible, false);
+  applyStyle(0);
+  assert.equal(props.visible, false);
+  set('trees', true);
+  assert.equal(props.visible, true);
+  // Every place that builds a tile's trees has them made ready so, and the finish of new tiles asks too
+  for (const name of ['installWorld', 'rebuildTileDecor', 'dressFarTiles']) {
+    assert.match(lifted(name), /buildWorldProps\([\s\S]*?sizeNewProps\((propsGroup|d\.props)\);\s*scene\.add\(\1\);/);
+  }
+  assert.match(lifted('showNewDecor'), /\bshowProps\(\);/);
+});
+
+test('trees switched on stay hidden in the topographic style', () => {
+  const { set, tile } = sceneryOf();
+  const props = tile();
+  set('styleMode', 2);
+  set('trees', false);
+  set('trees', true);
+  assert.equal(props.visible, false);
+  assert.equal(tile().visible, false);
+  set('styleMode', 0);
+  assert.equal(props.visible, true);
+});
+
+test('grass switched off is not shown by the view or the style; switched on, it goes by them', () => {
+  const { set, setOverhead, applyStyle, grass } = sceneryOf();
+  set('grass', false);
+  assert.equal(grass.visible, false);
+  setOverhead(true);
+  setOverhead(false);
+  assert.equal(grass.visible, false);
+  applyStyle(0);
+  assert.equal(grass.visible, false);
+  set('grass', true);
+  assert.equal(grass.visible, true);
+  setOverhead(true);
+  assert.equal(grass.visible, false);
+  set('grass', true);
+  assert.equal(grass.visible, false);
+  setOverhead(false);
+  assert.equal(grass.visible, true);
+  set('styleMode', 1);
+  assert.equal(grass.visible, false);
+});
+
+test('the volcanoes switch hides their smoke, and that of volcanoes that come later', () => {
+  const { set, scene, volcanoFx } = sceneryOf();
+  volcanoFx.set([volcano(1)]);
+  set('volcanoes', false);
+  assert.equal(drawn(smokeOf(scene)), false);
+  volcanoFx.set([volcano(1), volcano(2)]);
+  assert.equal(drawn(smokeOf(scene)), false);
+  set('volcanoes', true);
+  assert.equal(drawn(smokeOf(scene)), true);
+});
+
+test('scenery left out by the options is hidden from the first', () => {
+  const { state, scene, propsGroup, tile, showGrass, grass, closeTrees, volcanoFx, applyStyle } = sceneryOf({ trees: false, grass: false, volcanoes: false });
+  assert.deepEqual([state.trees, state.grass, state.volcanoes], [false, false, false]);
+  closeTrees.update(byTheTrees);
+  volcanoFx.set([volcano(1)]);
+  assert.equal(tile().visible, false);
+  showGrass();
+  assert.equal(grass.visible, false);
+  applyStyle(0);
+  for (const o of [propsGroup, grass, closeTrees.group, smokeOf(scene)]) assert.equal(drawn(o), false);
+  assert.match(lifted('installWorld'), /scene\.add\(grassObj\.mesh\);\s*showGrass\(\);/);
+});
+
+test('a setting there is not is refused', () => {
+  const { set, state } = sceneryOf();
+  assert.throws(() => set('nope', true), /no setting nope/);
+  assert.equal('nope' in state, false);
+});
+
+test('no trunk stops a walker while the trees are switched off', () => {
+  const [code] = readFileSync(new URL('../src/main.js', import.meta.url), 'utf8').match(/^function trunksHere\([\s\S]*?^}/m);
+  const settings = { vScale: 1, trees: false };
+  const trunksHere = new Function('player', 'settings', 'closeTrees', 'allProps', 'trunksNear', 'TRUNK_REACH', `${code}; return trunksHere;`)(
+    { pos: { x: 0, y: 0, z: 0 } }, settings, { trunksNear: (...args) => args[5].push('close') }, () => [{ visible: true }], (...args) => args[6].push('tile'), 8);
+  assert.deepEqual(trunksHere(), []);
+  settings.trees = true;
+  assert.deepEqual(trunksHere(), ['close', 'tile']);
 });

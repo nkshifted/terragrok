@@ -419,7 +419,7 @@ test('one on foot walks round the trunks of the trees that are drawn', () => {
   const asked = [];
   const groups = [{ visible: true, id: 'shown' }, { visible: false, id: 'hidden' }];
   const trunksHere = new Function('player', 'settings', 'closeTrees', 'allProps', 'trunksNear', 'TRUNK_REACH', `${source('trunksHere')}; return trunksHere;`)(
-    { pos: { x: 1, y: 2, z: 3 } }, { vScale: 4 },
+    { pos: { x: 1, y: 2, z: 3 } }, { vScale: 4, trees: true },
     { trunksNear: (...args) => (asked.push(['ring', ...args.slice(0, 5)]), args[5].push('a')) },
     () => groups, (g, ...args) => (asked.push([g.id, ...args.slice(0, 5)]), args[5].push('b')), 8);
   assert.deepEqual(trunksHere(), ['a', 'b']);

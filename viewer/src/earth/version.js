@@ -1,5 +1,5 @@
 // The Earth's release number; docs/earth-changes.md says what each one changed.
-export const EARTH_VERSION = '1.0.0';
+export const EARTH_VERSION = '1.1.0';
 
 // The tile generation this Earth reads: a folder in the tiles' bucket. Raised only for a change to the
 // files that deployed code would misread or show wrongly (AGENTS.md, "Tile generations").

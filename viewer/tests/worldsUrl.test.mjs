@@ -28,8 +28,8 @@ test('the folder of a generation', () => {
   assert.equal(generationPath(2), 'g2/');
   assert.equal(generationPath(12), 'g12/');
 });
-test('this Earth is 1.0.0 and reads generation 1', () => {
-  assert.equal(EARTH_VERSION, '1.0.0');
+test('this Earth is 1.1.0 and reads generation 1', () => {
+  assert.equal(EARTH_VERSION, '1.1.0');
   assert.equal(TILE_GENERATION, 1);
 });
 test('the Earth\'s entry says its version and generation', async () => {

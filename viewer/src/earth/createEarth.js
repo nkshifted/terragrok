@@ -76,6 +76,10 @@ function makeRenderer(canvas) {
  * @param {HTMLCanvasElement} options.canvas
  * @param {THREE.PerspectiveCamera} options.camera  the caller's own
  * @param {boolean} [options.simple]  the simple ground (groundDetail.js)
+ * @param {boolean} [options.trees]  false: no trees, bushes and rocks. This and the next two are settings too:
+ *        `set` changes them later
+ * @param {boolean} [options.grass]  false: no grass
+ * @param {boolean} [options.volcanoes]  false: no smoke, glow and lava at the volcanoes
  * @param {string} [options.tiles]  the address of the folder its files are in
  * @param {object} [options.sources]  what does not come from there, all optional
  * @param {(worldId: string) => boolean} [options.sources.isLocal]  is it a world the caller has the files of?
@@ -86,7 +90,7 @@ function makeRenderer(canvas) {
  * @param {object} [options.host]  callbacks, all optional: see `host` below
  * @throws {Error} if the browser has no 3D graphics
  */
-export function createEarth({ canvas, camera, tiles = WORLDS_BASE, simple = false, sources = {}, host: givenHost = {} }) {
+export function createEarth({ canvas, camera, tiles = WORLDS_BASE, simple = false, trees = true, grass = true, volcanoes = true, sources = {}, host: givenHost = {} }) {
   /** Every file of the worlds folder that the Earth reads comes through here. */
   const fetchFile = makeFetchFile({ tiles, sources });
   /** The same, for the files it can do without: regions and sea ice. */
@@ -100,9 +104,11 @@ export function createEarth({ canvas, camera, tiles = WORLDS_BASE, simple = fals
 
   const scene = new THREE.Scene();
   // Smoke, glow and lava for the active volcanoes in view (see refreshVolcanoFx)
-  const volcanoFx = createVolcanoFx(scene);
+  const volcanoHolder = sceneryHolder(volcanoes);
+  const volcanoFx = createVolcanoFx(volcanoHolder);
   // The trees and plants round the explorer
-  const closeTrees = createCloseTrees(scene, closeGround);
+  const closeTreeHolder = sceneryHolder(trees);
+  const closeTrees = createCloseTrees(closeTreeHolder, closeGround);
   // The walls at the ice fronts (iceFront.js), when the atlas has any
   const iceScenery = createIceScenery(scene);
   // The ice on the polar seas (seaIce.js). The pattern and the cover are kept for good, the grid is
@@ -216,6 +222,9 @@ export function createEarth({ canvas, camera, tiles = WORLDS_BASE, simple = fals
     sunAzimDeg: 48,
     vScale: 1.0,
     simple, // the simple ground (groundDetail.js)
+    trees, // the trees, bushes and rocks of every tile, and the close trees
+    grass,
+    volcanoes, // their smoke, glow and lava
   };
 
   // ---------- What the world knows of its user ----------
@@ -703,7 +712,7 @@ export function createEarth({ canvas, camera, tiles = WORLDS_BASE, simple = fals
       o.material.uniforms.uStyleMode.value = state.styleMode;
       o.mesh.visible = shown;
     }
-    for (const g of allProps()) g.visible = shown;
+    showProps();
   }
 
   /** The atlas's ice walls: the wall itself, and where the ground stops at it and the sea begins. */
@@ -1175,9 +1184,21 @@ export function createEarth({ canvas, camera, tiles = WORLDS_BASE, simple = fals
     return out;
   }
 
-  /** Trees and rocks are built as the walking views show them; the isometric view has them larger. */
+  /** Show the trees and rocks of all tiles, or hide them: the topographic style has none. */
+  function showProps(styleIdx = state.styleMode) {
+    for (const g of allProps()) g.visible = state.trees && styleIdx !== 2;
+  }
+
+  /** Show the grass, or hide it: only the high-detail style has any, and not from above. */
+  function showGrass(styleIdx = state.styleMode) {
+    if (grassObj) grassObj.mesh.visible = state.grass && styleIdx === 0 && !view.overhead;
+  }
+
+  /** Trees and rocks are built as the walking views show them; the isometric view has them larger. Those
+   *  that arrive while there are to be none are hidden. */
   function sizeNewProps(group) {
     if (view.overhead) updatePropsTransform(group, state.vScale, true);
+    group.visible = state.trees && state.styleMode !== 2;
   }
 
   function updatePropsTransformAll() {
@@ -1409,6 +1430,16 @@ export function createEarth({ canvas, camera, tiles = WORLDS_BASE, simple = fals
     here.moisture = masks.moisture;
     here.hNorm = here.elevUnits / Math.max(meta.maxElev, 1);
     return here;
+  }
+
+  // ---------- Optional scenery ----------
+  /** A group in the scene for scenery that shows and hides, or builds anew, its own group: hidden, it hides
+   *  that whatever it does. */
+  function sceneryHolder(shown) {
+    const holder = new THREE.Group();
+    holder.visible = shown;
+    scene.add(holder);
+    return holder;
   }
 
   // ---------- Dispose Helper ----------
@@ -1658,6 +1689,7 @@ export function createEarth({ canvas, camera, tiles = WORLDS_BASE, simple = fals
     grassObj.material.uniforms.uIceLayer.value = terrainMat.uniforms.uIceLayer.value;
     setLook(grassObj.material.uniforms, terrainMat.uniforms.uLook.value);
     scene.add(grassObj.mesh);
+    showGrass();
 
     // 5. Multi-Tier Conifers, Broadleaf Valley Trees & Craggy Cliff/River Boulders
     propsGroup = buildWorldProps(world, state.vScale);
@@ -1948,8 +1980,8 @@ export function createEarth({ canvas, camera, tiles = WORLDS_BASE, simple = fals
       l.material.uniforms.uStyleMode.value = styleIdx;
       l.mesh.visible = styleIdx !== 2;
     }
-    if (grassObj) grassObj.mesh.visible = styleIdx === 0 && !view.overhead;
-    for (const g of allProps()) g.visible = styleIdx !== 2;
+    showGrass(styleIdx);
+    showProps(styleIdx);
   }
 
   function updateSun() {
@@ -2082,6 +2114,14 @@ export function createEarth({ canvas, camera, tiles = WORLDS_BASE, simple = fals
     sunElevDeg: updateSun,
     sunAzimDeg: updateSun,
     simple: applySimple,
+    trees: () => {
+      closeTreeHolder.visible = state.trees;
+      showProps();
+    },
+    grass: () => showGrass(),
+    volcanoes: () => {
+      volcanoHolder.visible = state.volcanoes;
+    },
   };
 
   /** Change one of the settings, and what is drawn with it. */
@@ -2109,7 +2149,7 @@ export function createEarth({ canvas, camera, tiles = WORLDS_BASE, simple = fals
     view.overhead = overhead;
     if (waterMat) waterMat.uniforms.uLandCut.value = overhead ? 1 : 0;
     iceScenery.setLook({ landCut: overhead ? 1 : 0 });
-    if (grassObj) grassObj.mesh.visible = state.styleMode === 0 && !overhead;
+    showGrass();
     syncFogDensity();
     updatePropsTransformAll();
   }

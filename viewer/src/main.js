@@ -1846,6 +1846,7 @@ function meetBergs(dt, moving) {
 function trunksHere() {
   const { x, y, z } = player.pos;
   const trunks = [];
+  if (!settings.trees) return trunks; // none are drawn
   closeTrees.trunksNear(x, z, TRUNK_REACH, y, settings.vScale, trunks);
   for (const g of allProps()) if (g.visible) trunksNear(g, x, z, TRUNK_REACH, y, settings.vScale, trunks);
   return trunks;

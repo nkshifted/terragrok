@@ -19,6 +19,7 @@ export const WORLD_FUNCTIONS = [
   'askForSeaIce', 'loadSeaIce', 'refreshVolcanoFx', 'disposeProps', 'disposeDecor', 'disposeHomeDecor',
   'clearTileDecor', 'disposeFar', 'rebuildFarTiles', 'undressedFar', 'dressFarTiles', 'viewFocus',
   'topUpFarTiles', 'topUpTileDecor', 'farMats', 'rebuildTileDecor', 'allRivers', 'allLakes', 'allProps',
+  'sceneryHolder', 'showProps', 'showGrass',
   'sizeNewProps', 'updatePropsTransformAll', 'sampleSlopeDeg', 'lakeIndexFor', 'lakeLevelAt', 'sampleMasks',
   'sampleIceCode', 'sampleLook', 'sampleClimate', 'groundAt', 'onYoungGround', 'snowyAt', 'coldRockAt', 'treeWetAt',
   'closeGround', 'disposeWorldScene', 'loadWorld', 'fetchWorldData', 'rockOf', 'installWorld',
@@ -133,19 +134,19 @@ test("the Earth's own steps of a frame keep their order", () => {
   assert.deepEqual(sunAt.target, [1, 7, 3]);
 });
 
-test('a view from above brings its fog and its larger trees with it, once', () => {
+test('a view from above hides the grass and brings its fog and its larger trees with it, once', () => {
   const said = [];
   const view = { overhead: false };
   const say = (name) => () => said.push(`${name} ${view.overhead}`);
   const setOverhead = new Function(
-    'view', 'waterMat', 'iceScenery', 'grassObj', 'state', 'syncFogDensity', 'updatePropsTransformAll',
+    'view', 'waterMat', 'iceScenery', 'showGrass', 'syncFogDensity', 'updatePropsTransformAll',
     `${source(read('../src/earth/createEarth.js'), 'setOverhead')}; return setOverhead;`
-  )(view, null, { setLook() {} }, null, {}, say('fog'), say('trees'));
+  )(view, null, { setLook() {} }, say('grass'), say('fog'), say('trees'));
   setOverhead(false);
   assert.deepEqual(said, []);
   setOverhead(true);
   setOverhead(true);
-  assert.deepEqual(said, ['fog true', 'trees true']);
+  assert.deepEqual(said, ['grass true', 'fog true', 'trees true']);
 });
 
 test('an opened world is looked at from its middle until host.onWorld or its user says otherwise', () => {
