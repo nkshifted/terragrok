@@ -137,8 +137,14 @@ live site.
 | --- | --- | --- | --- | --- |
 | This machine | old | | | 8.3 / 12.6 |
 | This machine | new | | | 8.3 / 13.6 |
-| iPhone (the user) | old | | | |
-| iPhone (the user) | new | | | |
+| iPhone (the user) | old | 17.0 / 29.0 (1091 frames) | 17.0 / 37.0 (1018) | 17.0 / 24.0 (1093) |
+| iPhone (the user) | new | 17.0 / 33.0 (1036 frames) | 17.0 / 28.0 (1076) | 17.0 / 31.0 (1085) |
 | 2015 MacBook Pro (the user) | old | | | |
 | 2015 MacBook Pro (the user) | new | | | |
+
+iPhone, 2026-12-29, one run each: the median is the screen's 60 a second everywhere, old and new. The 95th
+percentile moves both ways (up in the Alps and Greenland, down in the Amazon), and the frames drawn in the
+three runs together are 3,202 old and 3,197 new. One 20 s run that includes the tiles loading is too noisy
+for a 10% rule on the 95th percentile; the frame count is the steadier number. The user found all six smooth,
+and the Greenland ice wall rose on both.
 
