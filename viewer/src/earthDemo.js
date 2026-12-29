@@ -15,7 +15,7 @@ const middle = { x: 0, z: 0 };
 let latLon = null; // where the middle is on the globe, to find it again on another map
 let earth;
 try {
-  const onMapSwitch = () => (Object.assign(middle, earth.positionAt(latLon.lat, latLon.lon)), 0); // near a pole
+  const onMapSwitch = () => (Object.assign(middle, earth.positionAt(latLon.lat, latLon.lon)), earth.setFocus(middle.x, middle.z), 0); // near a pole; 0: not turned, so the heading jumps
   earth = createEarth({ canvas: document.getElementById('scene'), camera, host: { say, onMapSwitch, onBusy: (busy) => say(busy ? 'Loading…' : 'Arrow keys move the view') } });
 } catch (err) {
   say(err.message);

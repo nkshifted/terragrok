@@ -91,6 +91,13 @@ const state = {
 };
 
 // ---------- The Earth ----------
+/** A message that stays on the loading screen, over the page, when there is nothing to show under it. */
+function showOnLoadingScreen(loading, text) {
+  loading.textContent = text;
+  loading.style.visibility = 'visible'; // index.html hides it until the mode is known
+  loading.classList.remove('hidden'); // and a load that has ended has put it away
+}
+
 /** An Earth that cannot be made leaves nothing to run: say why in place of an endless dark page. */
 function openEarth(options) {
   try {
@@ -98,8 +105,7 @@ function openEarth(options) {
   } catch (err) {
     const loading = document.getElementById('loading');
     const noGraphics = err.message.includes('no 3D graphics');
-    loading.textContent = noGraphics ? `${err.message}. Try another browser, such as Firefox.` : err.message;
-    loading.style.visibility = 'visible'; // index.html hides it until the mode is known
+    showOnLoadingScreen(loading, noGraphics ? `${err.message}. Try another browser, such as Firefox.` : err.message);
     throw err;
   }
 }
@@ -2831,7 +2837,14 @@ async function init() {
     planetLink.textContent = '← Earth';
   }
 
-  await loadWorld(startId);
+  try {
+    await loadWorld(startId);
+  } catch (err) {
+    // With no world there is nothing to draw, and the Earth's own word of it is soon gone
+    console.error('[start] could not open', startId, err);
+    showOnLoadingScreen(document.getElementById('loading'), 'This world could not be opened. Reload the page to try again, or go back to the Earth map at /planet.html.');
+    return;
+  }
   // An Earth link can name the place inside the tile to start at: &at=lat,lon
   const at = (new URLSearchParams(window.location.search).get('at') || '').split(',').map(Number);
   if (earth.world?.meta?.earth && at.length === 2 && at.every(Number.isFinite)) {

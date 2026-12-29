@@ -194,6 +194,8 @@ test('the demo page uses the Earth\'s entry file and nothing of the explorer', (
   const html = readFileSync(new URL('../earth-demo.html', import.meta.url), 'utf8');
   assert.equal(html.match(/hud-left|style\.css|main\.js/), null);
   assert.ok(demo.split('\n').length <= 60, 'the demo stays small');
+  const [onMapSwitch] = demo.match(/const onMapSwitch = [\s\S]*?(?=earth = createEarth)/);
+  assert.match(onMapSwitch, /earth\.setFocus\(/, 'the demo moves the focus to the new map');
 });
 
 test('resize sets the pixel ratio only when it changes, as setting it resizes the buffer too', () => {
@@ -215,8 +217,9 @@ test('resize sets the pixel ratio only when it changes, as setting it resizes th
 
 test('only a browser without 3D graphics is told to try another', () => {
   const shownFor = (message) => {
-    const loading = { style: {} };
-    const open = new Function('createEarth', 'document', `${source(main, 'openEarth')}; return openEarth;`)(
+    const loading = { style: {}, classList: { remove() {} } };
+    const code = `${source(main, 'showOnLoadingScreen')}; ${source(main, 'openEarth')}; return openEarth;`;
+    const open = new Function('createEarth', 'document', code)(
       () => {
         throw new Error(message);
       },
@@ -227,4 +230,21 @@ test('only a browser without 3D graphics is told to try another', () => {
   };
   assert.match(shownFor('This browser has no 3D graphics (WebGL)'), /Firefox/);
   assert.equal(shownFor('something else broke'), 'something else broke');
+});
+
+test('a message on the loading screen is seen, even after the screen was put away', () => {
+  const classes = new Set(['hidden']);
+  const loading = { style: {}, classList: { remove: (name) => classes.delete(name) } };
+  const show = new Function(`${source(main, 'showOnLoadingScreen')}; return showOnLoadingScreen;`)();
+  show(loading, 'why');
+  assert.equal(loading.textContent, 'why');
+  assert.equal(loading.style.visibility, 'visible');
+  assert.deepEqual([...classes], []);
+});
+
+test('a first world that cannot be opened is explained, logged, and no frame is run', () => {
+  assert.match(
+    source(main, 'init'),
+    /try \{\s*await loadWorld\(startId\);\s*\} catch \(err\) \{\s*console\.error\([^;]*err\);\s*showOnLoadingScreen\([^;]*could not be opened[^;]*\/planet\.html[^;]*\);\s*return;\s*\}/
+  );
 });
