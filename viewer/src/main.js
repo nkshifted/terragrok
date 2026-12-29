@@ -91,9 +91,21 @@ const state = {
 };
 
 // ---------- The Earth ----------
+/** Without 3D graphics nothing here can run: say so in place of an endless dark page. */
+function openEarth(options) {
+  try {
+    return createEarth(options);
+  } catch (err) {
+    const loading = document.getElementById('loading');
+    loading.textContent = `${err.message}. Try another browser, such as Firefox.`;
+    loading.style.visibility = 'visible'; // index.html hides it until the mode is known
+    throw err;
+  }
+}
+
 // The world, its ground and its sky (earth/createEarth.js). It names nothing of the explorer or the
 // page: it tells of what happens through `host`, and is told where the explorer is by writeView.
-const earth = createEarth({
+const earth = openEarth({
   canvas,
   camera,
   sources: {
@@ -119,10 +131,8 @@ const earth = createEarth({
     onArrive: relocateExplorerTo,
   },
 });
-const { renderer, scene, sunLight, skyDome, settings, bergs, calving, closeTrees, volcanoFx, iceScenery } = earth;
-const { farMats, allRivers, allLakes, allProps, updatePropsTransformAll } = earth;
-const { fogDensityFor, syncFogDensity, setFogDensity } = earth;
-const { workOnChart, updateCalving, checkMapSwitch, updatePoleMarker } = earth;
+const { renderer, scene, skyDome, settings, bergs, calving, closeTrees } = earth;
+const { allProps, fogDensityFor, syncFogDensity, setFogDensity } = earth;
 const { load: loadWorld, startAwayFromHome, loadSwitchManifest, positionAt: worldXZAt } = earth;
 const {
   height: sampleHeight,
@@ -146,7 +156,6 @@ const {
 const groundTerrain = earth.terrain;
 const seaIceUnder = earth.seaIce.under;
 
-renderer.setSize(window.innerWidth, window.innerHeight);
 if (import.meta.env.DEV) window.__calveNow = () => calving.breakSoon();
 
 // ---------- Explorer Character ----------
@@ -387,7 +396,7 @@ function writeView() {
   const overhead = state.camMode === 'diorama';
   const focus = overhead ? camRig.dioramaCenter : player.pos;
   earth.setOverhead(overhead);
-  earth.setFocus(focus.x, focus.z, player.pos.x, player.pos.z);
+  earth.setFocus(focus.x, focus.z, player.pos.x, player.pos.z, focus.y);
 }
 // What the ground adds to the following camera's pitch and takes from its distance (cameraSight.js)
 const sight = { lift: 0, cut: 0 };
@@ -1375,11 +1384,9 @@ function setCameraMode(mode) {
   }
   camera.updateProjectionMatrix();
   writeView();
-  syncFogDensity();
   if (drillChildrenGroup) drillChildrenGroup.visible = mode === 'diorama';
   rebuildDrillBoxOverlay();
   rebuildCloseupBox();
-  updatePropsTransformAll();
   syncMinimapUi();
 }
 
@@ -1394,8 +1401,13 @@ function showStyle() {
 }
 
 // ---------- Full or simple ground (groundDetail.js) ----------
+/** The Earth fills the window, with as many pixels as the ground's detail allows. */
+function fillWindow() {
+  earth.resize(window.innerWidth, window.innerHeight, pixelRatioFor(detail.simple, window.devicePixelRatio));
+}
+
 function showDetail() {
-  renderer.setPixelRatio(pixelRatioFor(detail.simple, window.devicePixelRatio));
+  fillWindow();
   earth.set('simple', detail.simple);
   document.querySelectorAll('[data-detail]').forEach((b) => b.classList.toggle('active', (b.dataset.detail === 'simple') === detail.simple));
 }
@@ -1591,7 +1603,7 @@ for (const type of ['keydown', 'keyup']) {
 window.addEventListener('resize', () => {
   camera.aspect = window.innerWidth / window.innerHeight;
   camera.updateProjectionMatrix();
-  renderer.setSize(window.innerWidth, window.innerHeight);
+  fillWindow();
 });
 
 // ---------- Main Loop ----------
@@ -2313,46 +2325,10 @@ function animate(now) {
   const t = clock.elapsedTime;
 
   writeView();
-  workOnChart();
-  bergs.step(dt, t);
-  updateCalving(dt, t);
+  earth.frame(dt, t);
   updateMovement(dt);
   writeView();
-  checkMapSwitch();
-  updatePoleMarker(t);
-
-  // Follow player with directional shadow frustum & 48K GPU grass ring
-  const focus = state.camMode === 'diorama' ? camRig.dioramaCenter : player.pos;
-  if (sunLight.userData.dir) {
-    sunLight.target.position.copy(focus);
-    sunLight.position.copy(focus).addScaledVector(sunLight.userData.dir, 360);
-  }
-
-  if (earth.terrainMat) {
-    earth.terrainMat.uniforms.uTime.value = t;
-    earth.terrainMat.uniforms.uFocusPos.value.copy(focus);
-  }
-  if (sunLight.userData.dir) volcanoFx.update(t, camera, renderer.domElement.height, sunLight.userData.dir, settings.vScale);
-  for (const m of farMats()) {
-    m.uniforms.uTime.value = t;
-    // A far tile's finest rings follow the player too, so what is drawn next to (or briefly
-    // under) them is the same 256² surface that sampleFarHeight stands them on
-    m.uniforms.uFocusPos.value.copy(focus);
-  }
-  if (earth.waterMat) earth.waterMat.uniforms.uTime.value = t;
-  iceScenery.update(t);
-  iceScenery.setBergs(bergs.list(t), t);
-  for (const r of allRivers()) r.material.uniforms.uTime.value = t;
-  for (const l of allLakes()) l.material.uniforms.uTime.value = t;
-  if (earth.grassObj) {
-    earth.grassObj.material.uniforms.uTime.value = t;
-    earth.grassObj.material.uniforms.uFocusPos.value.copy(focus);
-    earth.grassObj.material.uniforms.uPlayerPos.value.copy(player.pos);
-  }
-
-  // The sky is a finite dome: keep it centred on the camera so walking (or flying the
-  // isometric view) several tiles from home never leaves it and shows black space instead.
-  skyDome.position.copy(camera.position);
+  earth.afterMove(dt, t);
 
   explorerMiddle.set(player.pos.x, player.pos.y + (vehicles.riding ? 2.5 : 1.65), player.pos.z);
   const aloft = vehicles.riding ? VEHICLES[vehicles.kind].medium === 'air' : !player.grounded;
@@ -2373,7 +2349,7 @@ function animate(now) {
   });
 
   updateTelemetry();
-  renderer.render(scene, camera);
+  earth.render();
   if (earth.world && minimapShowing()) drawMinimap();
   if (earth.world) updateMapLabels();
   updateScaleBar();

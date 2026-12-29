@@ -48,10 +48,24 @@ import { createPoleMarker, disposePoleMarker, poleMarkerPlacement } from '../pol
 import { carryAzimuth, switchManifestOf, switchTarget } from '../mapSwitch.js';
 import { makeFetchFile } from './fetchFile.js';
 
+/** What the Earth looks at until it is told (setFocus): the middle of the home tile, where its map has 0, 0. */
+export function startFocus(_meta) {
+  return { x: 0, z: 0 };
+}
+
+function makeRenderer(canvas) {
+  try {
+    return new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
+  } catch (cause) {
+    throw new Error('This browser has no 3D graphics (WebGL)', { cause });
+  }
+}
+
 /**
  * The Earth: its ground, sea, ice, trees and sky, the tiles that stream in, and what can be asked of
  * the ground. It knows nothing of who uses it: it is told where they look (setFocus, setOverhead), and
- * tells them what happens through `host`.
+ * tells them what happens through `host`. Its user runs the frames: each one is setFocus, `frame`, the
+ * user's own movement, setFocus again, `afterMove`, `render`.
  * @param {object} options
  * @param {HTMLCanvasElement} options.canvas
  * @param {THREE.PerspectiveCamera} options.camera  the caller's own
@@ -64,6 +78,7 @@ import { makeFetchFile } from './fetchFile.js';
  * @param {(body: {homeWorldId: string, x: number, z: number}) => Promise<Response>} [options.sources.streamTiles]
  *        asks it for the tiles round (x, z)
  * @param {object} [options.host]  callbacks, all optional: see `host` below
+ * @throws {Error} if the browser has no 3D graphics
  */
 export function createEarth({ canvas, camera, tiles = WORLDS_BASE, simple = false, sources = {}, host: givenHost = {} }) {
   /** Every file of the worlds folder that the Earth reads comes through here. */
@@ -71,7 +86,7 @@ export function createEarth({ canvas, camera, tiles = WORLDS_BASE, simple = fals
   /** The same, for the files it can do without: regions and sea ice. */
   const fetchExtra = (name) => fetchFile(name, { giveUpMs: GIVE_UP_MS });
 
-  const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
+  const renderer = makeRenderer(canvas);
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
   renderer.toneMappingExposure = 1.06;
   renderer.shadowMap.enabled = true;
@@ -225,7 +240,7 @@ export function createEarth({ canvas, camera, tiles = WORLDS_BASE, simple = fals
   };
   /** focus: what the view is about, the middle of the isometric view, else the explorer. overhead: is it the
    *  isometric view? stand: where the explorer is, in any view. See setFocus and setOverhead. */
-  const view = { focusX: 0, focusZ: 0, overhead: false, standX: 0, standZ: 0 };
+  const view = { focusX: 0, focusZ: 0, focusY: null, overhead: false, standX: 0, standZ: 0 };
 
   // ---------- The ground as movement feels it ----------
   // The ground as vehicles and whoever is on foot feel it. The sea floor is drawn to a scale
@@ -1500,6 +1515,8 @@ export function createEarth({ canvas, camera, tiles = WORLDS_BASE, simple = fals
     const rockN = meta.climateSize || meta.size;
     const rock = rockOf(meta, rockBuf);
     world = { meta, heights, masks, climate, rock, ice, look, splines, lakes };
+    const start = startFocus(meta);
+    setFocus(start.x, start.z);
 
     const { size, worldSpan, maxElev } = meta;
     const climateSize = meta.climateSize || size;
@@ -2046,21 +2063,27 @@ export function createEarth({ canvas, camera, tiles = WORLDS_BASE, simple = fals
     applySetting[name]();
   }
 
-  /** What the view is about, and where the one who walks there stands, if that is elsewhere. */
-  function setFocus(x, z, standX = x, standZ = z) {
+  /** What the view is about, and where the one who walks there stands, if that is elsewhere. `y` is the
+   *  height of the first, which the shadows are cast round: the ground's, if not given. A world that is
+   *  loaded sets it to its middle (startFocus), before host.onWorld. */
+  function setFocus(x, z, standX = x, standZ = z, y = null) {
     view.focusX = x;
     view.focusZ = z;
+    view.focusY = y;
     view.standX = standX;
     view.standZ = standZ;
   }
 
-  /** Is it a view from above? The sea lies still there, and there is no grass. */
+  /** Is it a view from above? The sea lies still there, there is no grass, the fog is thin and the trees are
+   *  larger. */
   function setOverhead(overhead) {
     if (view.overhead === overhead) return;
     view.overhead = overhead;
     if (waterMat) waterMat.uniforms.uLandCut.value = overhead ? 1 : 0;
     iceScenery.setLook({ landCut: overhead ? 1 : 0 });
     if (grassObj) grassObj.mesh.visible = state.styleMode === 0 && !overhead;
+    syncFogDensity();
+    updatePropsTransformAll();
   }
 
   /** Each frame, before it is drawn: one step of the work on the chart. Tiles landed or the view
@@ -2071,6 +2094,66 @@ export function createEarth({ canvas, camera, tiles = WORLDS_BASE, simple = fals
     else if (chartLifting && !atlas?.front && performance.now() >= chartLifting.plainAt && (atlasDirty || !chartLifting.plainShown)) showPlainChart();
     else if (decorPending) topUpTileDecor();
     else if (farPending) topUpFarTiles();
+  }
+
+  /** The first part of a frame, before its user moves anything: the ground and the icebergs they will move on.
+   *  dt: seconds since the last frame; t: seconds on the clock that the sea and all else move by. */
+  function frame(dt, t) {
+    workOnChart();
+    bergs.step(dt, t);
+    updateCalving(dt, t);
+  }
+
+  /** The second part, once the focus and the camera are where this frame shows them. */
+  function afterMove(_dt, t) {
+    checkMapSwitch();
+    updatePoleMarker(t);
+
+    // The shadows and the 48K GPU grass ring follow the focus
+    const { focusX, focusZ, standX, standZ } = view;
+    const sunDir = sunLight.userData.dir;
+    if (sunDir) {
+      const y = view.focusY ?? standHeight(focusX, focusZ);
+      sunLight.target.position.set(focusX, y, focusZ);
+      sunLight.position.set(focusX, y, focusZ).addScaledVector(sunDir, 360);
+    }
+
+    if (terrainMat) {
+      terrainMat.uniforms.uTime.value = t;
+      terrainMat.uniforms.uFocusPos.value.set(focusX, 0, focusZ);
+    }
+    if (sunDir) volcanoFx.update(t, camera, renderer.domElement.height, sunDir, state.vScale);
+    for (const m of farMats()) {
+      m.uniforms.uTime.value = t;
+      // A far tile's finest rings follow the focus too, so what is drawn next to (or briefly
+      // under) them is the same 256² surface that sampleFarHeight stands the explorer on
+      m.uniforms.uFocusPos.value.set(focusX, 0, focusZ);
+    }
+    if (waterMat) waterMat.uniforms.uTime.value = t;
+    iceScenery.update(t);
+    iceScenery.setBergs(bergs.list(t), t);
+    for (const r of allRivers()) r.material.uniforms.uTime.value = t;
+    for (const l of allLakes()) l.material.uniforms.uTime.value = t;
+    if (grassObj) {
+      grassObj.material.uniforms.uTime.value = t;
+      grassObj.material.uniforms.uFocusPos.value.set(focusX, 0, focusZ);
+      grassObj.material.uniforms.uPlayerPos.value.set(standX, 0, standZ);
+    }
+
+    // The sky is a finite dome: keep it centred on the camera so walking (or flying the
+    // isometric view) several tiles from home never leaves it and shows black space instead.
+    skyDome.position.copy(camera.position);
+  }
+
+  /** Draw it all, through the caller's camera. */
+  function render() {
+    renderer.render(scene, camera);
+  }
+
+  /** The canvas's size in CSS pixels, and how many drawn pixels go to one. The camera's aspect is its owner's. */
+  function resize(width, height, pixelRatio) {
+    renderer.setPixelRatio(pixelRatio);
+    renderer.setSize(width, height);
   }
 
   function dispose() {
@@ -2091,6 +2174,10 @@ export function createEarth({ canvas, camera, tiles = WORLDS_BASE, simple = fals
     setFocus,
     setOverhead,
     load: loadWorld,
+    frame,
+    afterMove,
+    render,
+    resize,
     /** Questions about the ground, each (x, z, …). */
     ground: {
       height: sampleHeight,
@@ -2123,22 +2210,15 @@ export function createEarth({ canvas, camera, tiles = WORLDS_BASE, simple = fals
     loadSwitchManifest,
     dispose,
 
-    // The parts that the explorer's own frame and minimap still draw with
+    // The parts that the explorer still reaches into: its minimap hides or thins some of them, it
+    // tells the close trees of itself, and it moves among the tiles, the trunks and the waves
     skyDome,
-    volcanoFx,
     closeTrees,
-    iceScenery,
     get atlas() {
       return atlas;
     },
     get tileStream() {
       return tileStream;
-    },
-    get terrainMat() {
-      return terrainMat;
-    },
-    get waterMat() {
-      return waterMat;
     },
     get waterMesh() {
       return waterMesh;
@@ -2146,17 +2226,9 @@ export function createEarth({ canvas, camera, tiles = WORLDS_BASE, simple = fals
     get grassObj() {
       return grassObj;
     },
-    farMats,
-    allRivers,
-    allLakes,
     allProps,
-    updatePropsTransformAll,
     fogDensityFor,
     syncFogDensity,
     setFogDensity,
-    workOnChart,
-    updateCalving,
-    checkMapSwitch,
-    updatePoleMarker,
   };
 }

@@ -26,7 +26,7 @@ export const WORLD_FUNCTIONS = [
   'checkMapSwitch', 'prepareSwap', 'startAwayFromHome', 'switchMap', 'swapWorld', 'fogDensityFor',
   'syncFogDensity', 'setFogDensity', 'applyStyle', 'updateSun', 'updateCalving', 'worldXZAt',
   'meanClimateOf', 'latLonAt', 'applyVScale', 'applySimple', 'set', 'setFocus', 'setOverhead', 'workOnChart',
-  'dispose',
+  'dispose', 'frame', 'afterMove', 'render', 'resize',
 ];
 
 /** Names the Earth layer may not mention. */
@@ -72,6 +72,96 @@ test('the Earth layer calls no server, keeps nothing in the browser, and fetches
 
 test('the simple option holds from the start: no shadows are cast', () => {
   assert.match(read('../src/earth/createEarth.js'), /sunLight\.castShadow = !simple;/);
+});
+
+test('the Earth draws and sizes itself, when its user says: main.js does neither', () => {
+  assert.equal(main.match(/renderer\.(render|setSize|setPixelRatio)\(/), null);
+  assert.equal(read('../src/earth/createEarth.js').match(/requestAnimationFrame/), null);
+});
+
+test("the explorer moves between the Earth's two parts of a frame, and draws after both", () => {
+  const steps = [...source(main, 'animate').matchAll(/\b(writeView|updateMovement|earth\.frame|earth\.afterMove|aimTrees|closeTrees\.update|updateTelemetry|earth\.render|drawMinimap)\(/g)];
+  assert.deepEqual(steps.map((m) => m[1]), [
+    'writeView', 'earth.frame', 'updateMovement', 'writeView', 'earth.afterMove', 'aimTrees', 'closeTrees.update',
+    'updateTelemetry', 'earth.render', 'drawMinimap',
+  ]);
+});
+
+// The functions of the frame, lifted out and run on stand-ins that write down who was called
+test("the Earth's own steps of a frame keep their order", () => {
+  const code = read('../src/earth/createEarth.js');
+  const said = [];
+  const say = (name) => () => said.push(name);
+  const mat = (name) => ({
+    uniforms: {
+      uTime: { set value(_) { said.push(name); } },
+      uFocusPos: { value: { set() {} } },
+      uPlayerPos: { value: { set() {} } },
+    },
+  });
+  const sunAt = {};
+  const vector = (name) => ({
+    set(x, y, z) {
+      sunAt[name] = [x, y, z];
+      return this;
+    },
+    addScaledVector() {},
+  });
+  const given = {
+    workOnChart: say('chart'), updateCalving: say('calving'), checkMapSwitch: say('switch'), updatePoleMarker: say('pole'),
+    bergs: { step: say('bergs'), list: say('list') },
+    view: { focusX: 1, focusZ: 3, focusY: 2, standX: 4, standZ: 5 },
+    standHeight: () => 7,
+    sunLight: { userData: { dir: {} }, target: { position: vector('target') }, position: vector('sun') },
+    terrainMat: mat('terrain'), waterMat: mat('water'), grassObj: { material: mat('grass') },
+    farMats: () => [mat('far')],
+    allRivers: () => [{ material: mat('river') }], allLakes: () => [{ material: mat('lake') }],
+    volcanoFx: { update: say('volcano') }, iceScenery: { update: say('ice'), setBergs: say('setBergs') },
+    skyDome: { position: { copy: say('sky') } },
+    camera: {}, renderer: { domElement: {} }, state: { vScale: 1 },
+  };
+  const make = new Function(...Object.keys(given), `${source(code, 'frame')}; ${source(code, 'afterMove')}; return { frame, afterMove };`);
+  const { frame, afterMove } = make(...Object.values(given));
+  frame(0.016, 1);
+  assert.deepEqual(said.splice(0), ['chart', 'bergs', 'calving']);
+  afterMove(0.016, 1);
+  assert.deepEqual(said, ['switch', 'pole', 'terrain', 'volcano', 'far', 'water', 'ice', 'list', 'setBergs', 'river', 'lake', 'grass', 'sky']);
+  assert.deepEqual(sunAt, { target: [1, 2, 3], sun: [1, 2, 3] });
+  given.view.focusY = null; // no height given: the ground's
+  afterMove(0.016, 1);
+  assert.deepEqual(sunAt.target, [1, 7, 3]);
+});
+
+test('a view from above brings its fog and its larger trees with it, once', () => {
+  const said = [];
+  const view = { overhead: false };
+  const say = (name) => () => said.push(`${name} ${view.overhead}`);
+  const setOverhead = new Function(
+    'view', 'waterMat', 'iceScenery', 'grassObj', 'state', 'syncFogDensity', 'updatePropsTransformAll',
+    `${source(read('../src/earth/createEarth.js'), 'setOverhead')}; return setOverhead;`
+  )(view, null, { setLook() {} }, null, {}, say('fog'), say('trees'));
+  setOverhead(false);
+  assert.deepEqual(said, []);
+  setOverhead(true);
+  setOverhead(true);
+  assert.deepEqual(said, ['fog true', 'trees true']);
+});
+
+test('an opened world is looked at from its middle until host.onWorld or its user says otherwise', () => {
+  const code = source(read('../src/earth/createEarth.js'), 'installWorld');
+  const at = code.search(/const start = startFocus\(meta\);\s*setFocus\(start\.x, start\.z\);/);
+  assert.ok(at > 0 && at < code.indexOf('host.onWorld('));
+});
+
+test('createEarth passes on where its files come from', () => {
+  const code = read('../src/earth/createEarth.js');
+  assert.match(code, /const fetchFile = makeFetchFile\(\{ tiles, sources \}\);/);
+  const [stream] = code.match(/createTileStreamController\(\{[\s\S]*?getPlayerPos/);
+  assert.match(stream, /^\s*fetchFile,$/m);
+  assert.match(stream, /\bpostStream: sources\.streamTiles \?\? null,/);
+  assert.match(code, /const fetchExtra = \(name\) => fetchFile\(name, \{ giveUpMs: GIVE_UP_MS \}\);/);
+  assert.match(code, /createRegions\(\{ file: fetchExtra \}\)/);
+  assert.match(code, /createSeaIceMap\(\{ file: fetchExtra \}\)/);
 });
 
 // createEarth needs a GPU, so its loadWorld is lifted out and run on stand-ins
