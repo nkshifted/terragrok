@@ -473,15 +473,15 @@ export function createFloePattern() {
 /**
  * The page's one reader of the ice file. load() never rejects: a file that is missing or bad gives
  * null, and the sea is open. What it has read it keeps; after a failure the next load() tries again.
- * @param {{get?: (url: string) => Promise<ArrayBuffer>, base?: string}} [from]  `get` rejects when the
- *        file is missing; `base` is the worlds folder
+ * @param {{get?: (url: string) => Promise<ArrayBuffer>, base?: string, file?: (name: string) => Promise<ArrayBuffer>}} [from]
+ *        `get` rejects when the file is missing; `base` is the worlds folder; `file` takes the place of both
  * @returns {{load: () => Promise<Cover | null>}}
  */
-export function createSeaIceMap({ get = fetchBuffer, base = WORLDS_BASE } = {}) {
+export function createSeaIceMap({ get = fetchBuffer, base = WORLDS_BASE, file = (name) => get(worldsUrl(name, base)) } = {}) {
   let cover = null;
 
   async function read() {
-    const raw = await gunzip(await get(worldsUrl(FILE_NAME, base)));
+    const raw = await gunzip(await file(FILE_NAME));
     const count = FILE_N * FILE_N;
     if (raw.length !== count * 2) throw new Error(`expected ${count * 2} bytes, got ${raw.length}`);
     return {

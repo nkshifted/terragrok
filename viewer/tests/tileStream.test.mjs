@@ -235,6 +235,68 @@ test('a far copy is made anew only when its tile has changed', async (t) => {
   assert.notDeepEqual(farCopy().heights, second.heights);
 });
 
+/** A generated planet's stream, started, and every address it fetched. */
+function planetStream(t, options) {
+  const asked = [];
+  t.mock.method(globalThis, 'fetch', async (url) => (asked.push(url), new Response(null, { status: 404 })));
+  globalThis.window = { setInterval: () => 1, clearInterval() {} };
+  const stream = createTileStreamController({ onChange() {}, getPlayerPos: () => ({ x: 5, z: 7 }), ...options });
+  t.after(() => {
+    stream.stop();
+    delete globalThis.window;
+  });
+  stream.start({ id: 'home', size: SIZE, planetOrigin: {} }, { heights: new Float32Array(SIZE * SIZE), masks: null, climate: null, rock: null, ice: oneCellIce(0), rivers: [], lakes: [] });
+  return { stream, asked };
+}
+const beats = async (stream) => {
+  for (let i = 0; i < 5; i++) {
+    stream.poke();
+    await new Promise((r) => setTimeout(r, 5));
+  }
+};
+
+test('with no postStream, the tile stream never calls the server', async (t) => {
+  const { stream, asked } = planetStream(t, { postStream: null });
+  await beats(stream);
+  assert.deepEqual(asked, []);
+  assert.equal(stream.isLive(), false);
+});
+
+test('a postStream is handed where the player is, and is the only way to the server', async (t) => {
+  const posted = [];
+  const postStream = async (body) => (posted.push(body), Response.json({ ok: true, homeRev: 0, tiles: [], active: null }));
+  const { stream, asked } = planetStream(t, { postStream });
+  await beats(stream);
+  assert.deepEqual(posted[0], { homeWorldId: 'home', x: 5, z: 7 });
+  assert.equal(stream.isLive(), true);
+  assert.deepEqual(asked, []);
+});
+
+test('an Earth stream asks only the fetchFile it is given, and what is not baked is open sea', async (t) => {
+  t.mock.method(globalThis, 'fetch', () => assert.fail('fetched by itself'));
+  const warn = t.mock.method(console, 'warn', () => {}).mock;
+  const asked = [];
+  const fetchFile = async (name, { json = false, optional = false, cache = 'no-cache' } = {}) => {
+    asked.push([name, cache, optional]);
+    if (name === 'earth_manifest.json') return { polar: { n: { tiles: [[0, 0], [1, 0], [0, 1]] } } };
+    if (name === 'earth_n_x01_y00.json') return tileMeta('earth_n_x01_y00', { polar: 'n', pi: 1, pj: 0, grid: 2 });
+    if (name === 'earth_n_x01_y00.height.u16z') return gzipSync(new Uint8Array(SIZE * SIZE * 2));
+    if (name === 'earth_n_x01_y00.masks.u8z') return packedPlane(SIZE, 0, 4);
+    if (optional) return null;
+    throw new Error(`${name}: HTTP 404${json ? '' : ' (bytes)'}`);
+  };
+  const stream = createTileStreamController({ fetchFile, onChange() {}, getPlayerPos: () => ({ x: 0, z: 0 }) });
+  const rasters = { heights: new Float32Array(SIZE * SIZE), masks: null, climate: null, rock: null, rivers: [], lakes: [] };
+  const { window: win } = await stream.prepare(tileMeta('earth_n_x00_y00', { polar: 'n', pi: 0, pj: 0, grid: 2 }), rasters, { x: 0, z: 0 });
+  assert.deepEqual(win.map((e) => e.tileId).sort(), ['earth_n_x01_y00', 'earth_sea_n_1_1'], 'a baked tile whose files are missing is left out');
+  const east = win.find((e) => e.tileId === 'earth_n_x01_y00');
+  assert.deepEqual([east.rivers, east.lakes], [[], []], 'without its files, no rivers and no lakes');
+  assert.match(warn.calls[0].arguments.join(' '), /earth_n_x00_y01/);
+  assert.deepEqual(asked[0], ['earth_manifest.json', 'no-store', false]);
+  assert.ok(asked.slice(1).every(([, cache]) => cache === 'no-cache'));
+  assert.deepEqual(asked.filter(([, , optional]) => optional).map(([name]) => name).sort(), ['earth_n_x01_y00.lakes.json', 'earth_n_x01_y00.rivers.json']);
+});
+
 test('a capped build of far tiles leaves no hole where ground was shown', () => {
   const at = (qi, qj) => ({ key: `${qi},${qj}`, qi, qj });
   const win = { centerQi: 0, centerQj: 0 };

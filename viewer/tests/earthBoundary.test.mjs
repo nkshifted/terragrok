@@ -26,6 +26,7 @@ export const WORLD_FUNCTIONS = [
   'checkMapSwitch', 'prepareSwap', 'startAwayFromHome', 'switchMap', 'swapWorld', 'fogDensityFor',
   'syncFogDensity', 'setFogDensity', 'applyStyle', 'updateSun', 'updateCalving', 'worldXZAt',
   'meanClimateOf', 'latLonAt', 'applyVScale', 'applySimple', 'set', 'setFocus', 'setOverhead', 'workOnChart',
+  'dispose',
 ];
 
 /** Names the Earth layer may not mention. */
@@ -53,6 +54,42 @@ test('createEarth.js keeps no state outside createEarth', () => {
   const code = read('../src/earth/createEarth.js');
   assert.equal(code.match(/^(let|var) /m), null, 'a top-level let or var');
   assert.equal(code.match(/^const \w+ = (new |\[|\{|create[A-Z])/m), null, 'a top-level object or instance');
+});
+
+test('nothing in createEarth.js, inside a function or out, names a global of the page', () => {
+  const hit = read('../src/earth/createEarth.js').match(/(?<![\w.$])(document|window|localStorage|indexedDB|location)\b.*/);
+  assert.equal(hit, null, `createEarth.js mentions ${hit?.[0]}`);
+});
+
+test('the Earth layer calls no server, keeps nothing in the browser, and fetches in one place', () => {
+  const code = read('../src/earth/createEarth.js');
+  const fetches = (c) => [...c.matchAll(/(?<![\w.])fetch\(/g)].length;
+  assert.equal(code.match(/\/api\//), null);
+  assert.equal(code.match(/localCloseups\.js|appMode\.js/), null);
+  assert.equal(fetches(code), 0, 'createEarth.js fetches by itself');
+  assert.equal(fetches(read('../src/earth/fetchFile.js')), 1, 'fetch( appears once, in fetchFile');
+});
+
+test('the simple option holds from the start: no shadows are cast', () => {
+  assert.match(read('../src/earth/createEarth.js'), /sunLight\.castShadow = !simple;/);
+});
+
+// createEarth needs a GPU, so its loadWorld is lifted out and run on stand-ins
+test('a load that fails says so through host, ends the loading screen and rejects', async () => {
+  const code = source(read('../src/earth/createEarth.js'), 'loadWorld');
+  const run = async (fetchWorldData) => {
+    const told = [];
+    const host = { onBusy: (busy) => told.push(busy), say: (message) => told.push(message) };
+    const loadWorld = new Function('host', 'fetchWorldData', 'installWorld', `${code}; return loadWorld;`)(host, fetchWorldData, () => told.push('installed'));
+    const err = await loadWorld('earth_x01_y02').then(() => null, (e) => e);
+    return { told, err };
+  };
+  const failed = await run(async () => { throw new Error('/worlds/earth_x01_y02.json: HTTP 404'); });
+  assert.deepEqual(failed.told.slice(0, 2), [true, false]);
+  assert.match(failed.told[2], /earth_x01_y02\.json/);
+  assert.equal(failed.told.length, 3);
+  assert.match(failed.err.message, /HTTP 404/);
+  assert.deepEqual(await run(async () => ({})), { told: [true, 'installed', false], err: null });
 });
 
 test('main.js imports the Earth only through its entry file', () => {

@@ -22,7 +22,7 @@ export function inTime(promise, ms = REGIONS_WAIT_MS) {
 }
 
 // A request that hangs has failed after this long, or every tile would wait for a stalled index
-const GIVE_UP_MS = 10_000;
+export const GIVE_UP_MS = 10_000;
 
 // no-cache: the browser keeps the file, and asks each time whether it is still the same
 export async function fetchBuffer(url) {
@@ -81,14 +81,14 @@ function closeupCells({ latDeg, lonDeg, km }) {
 /**
  * The page's one reader of regions. forTile(meta, tileId) and forCloseup(meta) each give what tileLook
  * takes, {codes, biomes}, or null; they never reject. A world that is not of the Earth asks for nothing.
- * @param {{get?: (url: string) => Promise<ArrayBuffer>, base?: string}} [from]  `get` rejects when a file
- *        is missing; `base` is the worlds folder
+ * @param {{get?: (url: string) => Promise<ArrayBuffer>, base?: string, file?: (name: string) => Promise<ArrayBuffer>}} [from]
+ *        `get` rejects when a file is missing; `base` is the worlds folder; `file` takes the place of both
  */
-export function createRegions({ get = fetchBuffer, base = WORLDS_BASE } = {}) {
+export function createRegions({ get = fetchBuffer, base = WORLDS_BASE, file = (name) => get(worldsUrl(name, base)) } = {}) {
   let index = null;
 
   async function readIndex() {
-    const read = JSON.parse(new TextDecoder().decode(await get(worldsUrl('regions/index.json', base))));
+    const read = JSON.parse(new TextDecoder().decode(await file('regions/index.json')));
     if (read?.version !== 1 || read.n !== N || !read.tiles || !Array.isArray(read.biomes)) throw new Error('not an index this page can read');
     return read;
   }
@@ -97,7 +97,7 @@ export function createRegions({ get = fetchBuffer, base = WORLDS_BASE } = {}) {
   const loadIndex = () => (index ??= orNull(readIndex(), 'none, so looks are by climate'));
 
   async function readCodes(tileId, list) {
-    const places = decodePlanes(await gunzip(await get(worldsUrl(`regions/${tileId}.u8z`, base))), N, 1);
+    const places = decodePlanes(await gunzip(await file(`regions/${tileId}.u8z`)), N, 1);
     return Uint16Array.from(places, (at) => {
       if (at >= list.length) throw new Error(`place ${at} in a list of ${list.length}`);
       return list[at];

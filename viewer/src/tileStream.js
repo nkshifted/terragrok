@@ -1,10 +1,10 @@
+import { makeFetchFile } from './earth/fetchFile.js';
 import { farIce, oneCellIce, tileIce } from './iceLayer.js';
 import { tileLook } from './landLooks.js';
 import { nextTask } from './nextTask.js';
 import { inTime } from './regionFiles.js';
 import { prepareTileSlot, tileAt, tileKey } from './seamAtlas.js';
 import { loadTileRasters } from './tilePack.js';
-import { worldsUrl } from './worldsUrl.js';
 
 const HEARTBEAT_MS = 2000;
 const ATLAS_TILE_N = 1024;
@@ -128,6 +128,13 @@ export function farTilesNow(missing, { centerQi, centerQj }, limit, shown = new 
   return [...must, ...rest.slice(0, Math.max(0, limit - must.length))];
 }
 
+const postToServer = (body) =>
+  fetch('/api/tiles/stream', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+
 /**
  * Tile stream client.
  *
@@ -136,13 +143,22 @@ export function farTilesNow(missing, { centerQi, centerQj }, limit, shown = new 
  * exists; this module loads those tiles and maintains the 3×3 window the explorer stitches.
  *
  * Earth's tiles are static files and never touch the server; a generated planet's are only
- * streamed when `serverTiles()` says the app's mode has the planet server.
+ * streamed when `serverTiles()` says the app's mode has the planet server, and there is a `postStream`.
  *
  * @param {{ onChange: () => void, getPlayerPos: () => {x: number, z: number}, serverTiles?: () => boolean,
- *   regions?: { forTile: (meta: object, tileId: string) => Promise<object | null> } }} deps
+ *   postStream?: ((body: {homeWorldId: string, x: number, z: number}) => Promise<Response>) | null,
+ *   fetchFile?: ReturnType<typeof makeFetchFile>, regions?: { forTile: (meta: object, tileId: string) => Promise<object | null> } }} deps
+ *   `postStream` asks the server; null: it is never called. `fetchFile` reads the tiles' files.
  *   `regions` is the page's reader of natural regions (regionFiles.js); without it looks are by climate
  */
-export function createTileStreamController({ onChange, getPlayerPos, serverTiles = () => true, regions = null }) {
+export function createTileStreamController({
+  onChange,
+  getPlayerPos,
+  serverTiles = () => true,
+  postStream = postToServer,
+  fetchFile = makeFetchFile(),
+  regions = null,
+}) {
   let homeWorldId = null;
   let worldSpan = 4800;
   let timer = null;
@@ -176,15 +192,9 @@ export function createTileStreamController({ onChange, getPlayerPos, serverTiles
     if (!have || !sameFarCopy(have, copy)) far.set(entry.key, copy);
   }
 
-  // A tile's files are fetched with no-cache: the browser keeps them, so coming back to a place does
-  // not download them again, but asks each time whether they are still the same (a tile may be baked again)
-  async function fetchBytes(url, Type, expected) {
-    const resp = await fetch(url, { cache: 'no-cache' });
-    if (!resp.ok) throw new Error(`${url}: HTTP ${resp.status}`);
-    const arr = new Type(await resp.arrayBuffer());
-    if (expected != null && arr.length !== expected) {
-      throw new Error(`${url}: expected ${expected} values, got ${arr.length}`);
-    }
+  async function fetchValues(name, Type, expected) {
+    const arr = new Type(await fetchFile(name));
+    if (arr.length !== expected) throw new Error(`${name}: expected ${expected} values, got ${arr.length}`);
     return arr;
   }
 
@@ -249,11 +259,8 @@ export function createTileStreamController({ onChange, getPlayerPos, serverTiles
 
   async function loadTile(st) {
     if (st.ocean) return oceanTile(st);
-    const base = worldsUrl(encodeURIComponent(st.tileId));
-    const meta = await fetch(`${base}.json`, { cache: 'no-cache' }).then((r) => {
-      if (!r.ok) throw new Error(`${base}.json: HTTP ${r.status}`);
-      return r.json();
-    });
+    const base = encodeURIComponent(st.tileId);
+    const meta = await fetchFile(`${base}.json`, { json: true });
     const ghost = meta.quality === 'ghost';
     const size = meta.size;
     const entry = {
@@ -271,21 +278,21 @@ export function createTileStreamController({ onChange, getPlayerPos, serverTiles
       version: ++version,
     };
     if (ghost) {
-      const heights = await fetchBytes(`${base}.ghost.height.f32`, Float32Array, size * size);
+      const heights = await fetchValues(`${base}.ghost.height.f32`, Float32Array, size * size);
       entry.slot = prepareTileSlot({ heights, size }, ATLAS_TILE_N, ATLAS_CLIM_N);
       return entry;
     }
     const climateSize = meta.climateSize || size;
     const regionsComing = regions?.forTile(meta, st.tileId) ?? null;
     const [{ heights, masks, climate, ice }, rivers, lakes, rock] = await Promise.all([
-      loadTileRasters(base, meta, async (url) => (await fetchBytes(url, Uint8Array, null)).buffer).then((r) => {
+      loadTileRasters(base, meta, fetchFile).then((r) => {
         if (r.heights.length !== size * size || r.masks.length !== size * size * 4) throw new Error(`${base}: wrong raster size`);
         if (r.climate && r.climate.length !== climateSize * climateSize * 4) throw new Error(`${base}: wrong climate size`);
         return r;
       }),
-      fetch(`${base}.rivers.json`, { cache: 'no-cache' }).then((r) => (r.ok ? r.json() : [])),
-      fetch(`${base}.lakes.json`, { cache: 'no-cache' }).then((r) => (r.ok ? r.json() : [])),
-      meta.hasRock ? fetchBytes(`${base}.rock.u8`, Uint8Array, climateSize * climateSize * 4) : null,
+      fetchFile(`${base}.rivers.json`, { json: true, optional: true }).then((r) => r ?? []),
+      fetchFile(`${base}.lakes.json`, { json: true, optional: true }).then((l) => l ?? []),
+      meta.hasRock ? fetchValues(`${base}.rock.u8`, Uint8Array, climateSize * climateSize * 4) : null,
     ]);
     const raw = { heights, size, masks, climate, climateSize, rock, ice: tileIce(meta, ice) };
     const tileRegions = await inTime(regionsComing);
@@ -322,11 +329,7 @@ export function createTileStreamController({ onChange, getPlayerPos, serverTiles
         if (!earth.have) return; // manifest still loading
         st = earthStatus();
       } else {
-        const resp = await fetch('/api/tiles/stream', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ homeWorldId, x: pos.x, z: pos.z }),
-        });
+        const resp = await postStream({ homeWorldId, x: pos.x, z: pos.z });
         st = await resp.json().catch(() => null);
         if (gen !== generation) return;
         if (!resp.ok || !st?.ok) {
@@ -419,8 +422,7 @@ export function createTileStreamController({ onChange, getPlayerPos, serverTiles
 
   /** The manifest's baked tiles of a home's map (Mercator or one pole's), as a Set of "i,j". */
   function bakedOf(e) {
-    return fetch(worldsUrl('earth_manifest.json'), { cache: 'no-store' })
-      .then((r) => r.json())
+    return fetchFile('earth_manifest.json', { json: true, cache: 'no-store' })
       .then((m) => {
         const list = e.polar ? m.polar?.[e.polar]?.tiles : m.tiles;
         return new Set((list || []).map(([i, j]) => `${i},${j}`));
@@ -544,7 +546,7 @@ export function createTileStreamController({ onChange, getPlayerPos, serverTiles
       bakedOf(e).then((have) => {
         e.have = have;
       });
-    } else if (!serverTiles() || !homeMeta?.planetOrigin || homeMeta.drillOrigin || homeMeta.tileOrigin) return;
+    } else if (!postStream || !serverTiles() || !homeMeta?.planetOrigin || homeMeta.drillOrigin || homeMeta.tileOrigin) return;
     homeWorldId = homeMeta.id;
     worldSpan = homeMeta.worldSpan || 4800;
     if (staged) {

@@ -5,10 +5,12 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { buildWithin, decorSignature, nearestFirst } from '../src/chartWork.js';
 import { cellItems } from '../src/closeTreeCells.js';
+import { makeFetchFile } from '../src/earth/fetchFile.js';
 import { iceCoverFromAlpha } from '../src/iceShading.js';
 import { LOOK, LOOKS, seasonOf } from '../src/landLooks.js';
 import { isColdRock } from '../src/snowLine.js';
 import { canGrow, LOW_SHORE_M } from '../src/treeRules.js';
+import { loadTileRasters } from '../src/tilePack.js';
 import { farTilesNow } from '../src/tileStream.js';
 import { landMetresPerUnit } from '../src/zones.js';
 
@@ -146,10 +148,27 @@ test('all the ground and the grass are given the look, and the figures that go w
   assert.deepEqual(given({ worldSpan: 1200 }), ['texture', 1200, 1, 0.4]);
 });
 
-test("every file of the home tile is checked with the server, not taken from the browser's cache", () => {
-  const fetches = [...source('fetchWorldData').matchAll(/\bfetch\(.*/g)].map(([line]) => line);
-  assert.equal(fetches.length, 3); // the JSON files, the rasters, the rock
-  for (const line of fetches) assert.match(line, /, \{ cache: 'no-cache' \}\)/);
+test("every file of the home tile is checked with the server, not taken from the browser's cache", async () => {
+  /** The home tile as fetchWorldData gives it, and [address, cache mode] of all it asked for. */
+  const load = async (missing) => {
+    const asked = [];
+    const fetchFile = makeFetchFile({
+      tiles: '/w',
+      fetch: async (url, { cache }) => {
+        asked.push([url, cache]);
+        if (url.endsWith(missing)) return new Response('', { status: 404 });
+        return new Response(url === '/w/t.json' ? JSON.stringify({ size: 2, hasClimate: true, hasRock: true }) : url.endsWith('.json') ? '[]' : new Uint8Array(16));
+      },
+    });
+    const given = { fetchFile, loadTileRasters, regions: { forTile: () => null }, tileIce: () => null, tileLook: () => null, inTime: (r) => r };
+    const fetchWorldData = new Function(...Object.keys(given), `${source('fetchWorldData')}; return fetchWorldData;`)(...Object.values(given));
+    return { data: await fetchWorldData('t'), asked };
+  };
+  const { data, asked } = await load('.rock.u8');
+  assert.equal(data.rockBuf, null, 'it does without its rock');
+  const files = ['json', 'height.f32', 'masks.u8', 'climate.u8', 'rivers.json', 'lakes.json', 'rock.u8'];
+  assert.deepEqual(asked, files.map((suffix) => [`/w/t.${suffix}`, 'no-cache']));
+  for (const needed of ['t.json', '.masks.u8', '.rivers.json', '.lakes.json']) await assert.rejects(load(needed), /t\.[\w.]+: HTTP 404/);
 });
 
 test('a rebuild draws the far ground that was on screen at once, so a move leaves no holes', () => {

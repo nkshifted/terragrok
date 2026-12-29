@@ -96,8 +96,19 @@ const state = {
 const earth = createEarth({
   canvas,
   camera,
-  // Where tiles may come from, besides Earth's static files: is there a planet server?
-  sources: { serverTiles: () => appMode.has('planets') },
+  sources: {
+    // A close-up made in this browser is read from IndexedDB (or this page's memory)
+    isLocal: isLocalId,
+    localFile: getLocalFile,
+    // A generated planet's tiles are made by the planet server, if there is one
+    serverTiles: () => appMode.has('planets'),
+    streamTiles: (body) =>
+      fetch('/api/tiles/stream', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      }),
+  },
   host: {
     onBusy,
     say: showToast,

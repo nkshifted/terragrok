@@ -13,7 +13,7 @@ import { nextTask } from '../nextTask.js';
 import { iceCodeAt, isMountainIce, tileIce } from '../iceLayer.js';
 import { iceCoverFromAlpha } from '../iceShading.js';
 import { fbm3, lookCodeAt, LOOKS, lookShift, seasonOf, tileLook } from '../landLooks.js';
-import { createRegions, inTime } from '../regionFiles.js';
+import { createRegions, GIVE_UP_MS, inTime } from '../regionFiles.js';
 import { loadTileRasters } from '../tilePack.js';
 import { isColdRock } from '../snowLine.js';
 import { createIceFrontClient, createWorkerRecord } from '../iceFrontClient.js';
@@ -21,9 +21,8 @@ import { createIceScenery } from '../iceScenery.js';
 import { createFloePattern, createIceGrid, createSeaIceMap } from '../seaIce.js';
 import { createSeaIceGround } from '../seaIceGround.js';
 import { createSeaIceScenery, reachesSeaIce } from '../seaIceScenery.js';
-import { worldsUrl } from '../worldsUrl.js';
+import { WORLDS_BASE } from '../worldsUrl.js';
 import { isSnowy, landMetresPerUnit, seaMetresPerUnit } from '../zones.js';
-import { getLocalFile, isLocalId } from '../localCloseups.js';
 import { closeupLatLon, closeupXZ } from '../earthGrid.js';
 import { SURF_CELLS, surfRaster } from '../surf.js';
 import { NOT_SEA_MASK, underSea } from '../vehiclePhysics.js';
@@ -47,6 +46,7 @@ import {
 import { frameOf } from '../earthFrame.js';
 import { createPoleMarker, disposePoleMarker, poleMarkerPlacement } from '../poleMarker.js';
 import { carryAzimuth, switchManifestOf, switchTarget } from '../mapSwitch.js';
+import { makeFetchFile } from './fetchFile.js';
 
 /**
  * The Earth: its ground, sea, ice, trees and sky, the tiles that stream in, and what can be asked of
@@ -56,10 +56,21 @@ import { carryAzimuth, switchManifestOf, switchTarget } from '../mapSwitch.js';
  * @param {HTMLCanvasElement} options.canvas
  * @param {THREE.PerspectiveCamera} options.camera  the caller's own
  * @param {boolean} [options.simple]  the simple ground (groundDetail.js)
- * @param {{serverTiles?: () => boolean}} [options.sources]
+ * @param {string} [options.tiles]  the address of the folder its files are in
+ * @param {object} [options.sources]  what does not come from there, all optional
+ * @param {(worldId: string) => boolean} [options.sources.isLocal]  is it a world the caller has the files of?
+ * @param {(worldId: string, suffix: string) => Promise<ArrayBuffer | null>} [options.sources.localFile]  one of them
+ * @param {() => boolean} [options.sources.serverTiles]  is there a server that makes a generated planet's tiles?
+ * @param {(body: {homeWorldId: string, x: number, z: number}) => Promise<Response>} [options.sources.streamTiles]
+ *        asks it for the tiles round (x, z)
  * @param {object} [options.host]  callbacks, all optional: see `host` below
  */
-export function createEarth({ canvas, camera, simple = false, sources: givenSources = {}, host: givenHost = {} }) {
+export function createEarth({ canvas, camera, tiles = WORLDS_BASE, simple = false, sources = {}, host: givenHost = {} }) {
+  /** Every file of the worlds folder that the Earth reads comes through here. */
+  const fetchFile = makeFetchFile({ tiles, sources });
+  /** The same, for the files it can do without: regions and sea ice. */
+  const fetchExtra = (name) => fetchFile(name, { giveUpMs: GIVE_UP_MS });
+
   const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
   renderer.toneMappingExposure = 1.06;
@@ -76,7 +87,7 @@ export function createEarth({ canvas, camera, simple = false, sources: givenSour
   // The ice on the polar seas (seaIce.js). The pattern and the cover are kept for good, the grid is
   // that of the sea on screen; null where there is no ice. See refreshSeaIce
   const seaIceScenery = createSeaIceScenery(scene);
-  const seaIceMap = createSeaIceMap();
+  const seaIceMap = createSeaIceMap({ file: fetchExtra });
   const seaIce = { pattern: null, cover: null, grid: null };
   /** The ice file: 'none' asked for yet, 'asked' for (and perhaps here), or 'failed'. */
   let seaIceFile = 'none';
@@ -136,7 +147,7 @@ export function createEarth({ canvas, camera, simple = false, sources: givenSour
   const hemiLight = new THREE.HemisphereLight('#b9dcff', '#4b5a40', 0.92);
   scene.add(hemiLight);
   const sunLight = new THREE.DirectionalLight('#fff3dc', 1.85);
-  sunLight.castShadow = true;
+  sunLight.castShadow = !simple;
   sunLight.shadow.mapSize.set(2048, 2048);
   sunLight.shadow.camera.near = 20;
   sunLight.shadow.camera.far = 900;
@@ -215,8 +226,6 @@ export function createEarth({ canvas, camera, simple = false, sources: givenSour
   /** focus: what the view is about, the middle of the isometric view, else the explorer. overhead: is it the
    *  isometric view? stand: where the explorer is, in any view. See setFocus and setOverhead. */
   const view = { focusX: 0, focusZ: 0, overhead: false, standX: 0, standZ: 0 };
-  /** Where tiles may come from, besides Earth's static files: is there a planet server? */
-  const sources = { serverTiles: () => false, ...givenSources };
 
   // ---------- The ground as movement feels it ----------
   // The ground as vehicles and whoever is on foot feel it. The sea floor is drawn to a scale
@@ -1451,43 +1460,28 @@ export function createEarth({ canvas, camera, simple = false, sources: givenSour
   // ---------- Load World ----------
   async function loadWorld(worldId) {
     host.onBusy(true);
-    installWorld(worldId, await fetchWorldData(worldId));
-    host.onBusy(false);
+    try {
+      installWorld(worldId, await fetchWorldData(worldId));
+      host.onBusy(false);
+    } catch (err) {
+      host.onBusy(false);
+      host.say(`Could not open this world (${err.message})`);
+      throw err;
+    }
   }
 
-  const regions = createRegions(); // one for the Earth: they share its index
+  const regions = createRegions({ file: fetchExtra }); // one for the Earth: they share its index
 
   /** A world's home tile: its meta and rasters, ice and look layers, rivers and lakes. */
   async function fetchWorldData(worldId) {
-    // A close-up made in this browser is read from IndexedDB (or this page's memory), the rest from /worlds
-    const local = isLocalId(worldId);
-    const getLocal = async (suffix) => {
-      const buf = await getLocalFile(worldId, suffix);
-      if (!buf) throw new Error(`${worldId}.${suffix}: not on this computer`);
-      return buf;
-    };
-    const readJson = (suffix) =>
-      local
-        ? getLocal(suffix).then((b) => JSON.parse(new TextDecoder().decode(b)))
-        : // no-cache: after a new bake the browser's copy, good for an hour, would hide a tile's new files
-          fetch(worldsUrl(`${worldId}.${suffix}`), { cache: 'no-cache' }).then((r) => r.json());
-    const meta = await readJson('json');
-    const getBuffer = (url) =>
-      local
-        ? getLocal(url.slice(worldId.length + 1))
-        : fetch(url, { cache: 'no-cache' }).then((r) => {
-            if (!r.ok) throw new Error(`${url}: HTTP ${r.status}`);
-            return r.arrayBuffer();
-          });
+    const meta = await fetchFile(`${worldId}.json`, { json: true });
     const regionsComing = meta.closeup ? regions.forCloseup(meta) : regions.forTile(meta, worldId);
     const fetches = [
-      loadTileRasters(local ? worldId : worldsUrl(worldId), meta, getBuffer),
-      readJson('rivers.json'),
-      readJson('lakes.json'),
+      loadTileRasters(worldId, meta, fetchFile),
+      fetchFile(`${worldId}.rivers.json`, { json: true }),
+      fetchFile(`${worldId}.lakes.json`, { json: true }),
     ];
-    if (meta.hasRock) {
-      fetches.push(fetch(worldsUrl(`${worldId}.rock.u8`), { cache: 'no-cache' }).then((r) => (r.ok ? r.arrayBuffer() : null)));
-    }
+    if (meta.hasRock) fetches.push(fetchFile(`${worldId}.rock.u8`, { optional: true }));
     const [{ heights, masks, climate, ice }, splines, lakes, rockBuf] = await Promise.all(fetches);
     return { meta, heights, masks, climate, ice: tileIce(meta, ice), look: tileLook(meta, climate, await inTime(regionsComing)), splines, lakes, rockBuf };
   }
@@ -1636,8 +1630,10 @@ export function createEarth({ canvas, camera, simple = false, sources: givenSour
     if (!tileStream) {
       tileStream = createTileStreamController({
         regions,
-        // A generated planet's neighbours come from the server (/api/tiles/stream); Earth's are static files
-        serverTiles: () => sources.serverTiles(),
+        fetchFile,
+        // A generated planet's neighbours come from the caller's server; Earth's are static files
+        serverTiles: () => sources.serverTiles?.() ?? false,
+        postStream: sources.streamTiles ?? null,
         onChange: () => {
           atlasDirty = true;
         },
@@ -1728,11 +1724,7 @@ export function createEarth({ canvas, camera, simple = false, sources: givenSour
   /** switchManifest, loaded if it is not here yet. Rejects if it cannot be; a later call tries again. */
   function loadSwitchManifest() {
     if (switchManifest) return Promise.resolve(switchManifest);
-    switchManifestLoading ??= fetch(worldsUrl('earth_manifest.json'), { cache: 'no-store' })
-      .then((r) => {
-        if (!r.ok) throw new Error(`HTTP ${r.status}`);
-        return r.json();
-      })
+    switchManifestLoading ??= fetchFile('earth_manifest.json', { json: true, cache: 'no-store' })
       .then((m) => (switchManifest = switchManifestOf(m)))
       .finally(() => {
         switchManifestLoading = null;
