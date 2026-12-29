@@ -2,8 +2,16 @@ import { resolve } from 'path';
 import { defineConfig } from 'vite';
 import { copyPublicPlugin } from './build/copyPublic.js';
 import { devSuggestionsPlugin } from './build/devSuggestions.js';
+import { gamePagesPlugin } from './build/gamePages.js';
 
 export default defineConfig({
+  resolve: {
+    // The names a game imports the Earth and the Kit by. Whole names only: one starts with the other
+    alias: [
+      { find: /^terragrok\/kit$/, replacement: resolve(__dirname, 'src/kit/index.js') },
+      { find: /^terragrok$/, replacement: resolve(__dirname, 'src/earth/index.js') },
+    ],
+  },
   server: {
     proxy: {
       '/api': {
@@ -13,7 +21,7 @@ export default defineConfig({
       },
     },
   },
-  plugins: [copyPublicPlugin(), devSuggestionsPlugin()],
+  plugins: [copyPublicPlugin(), devSuggestionsPlugin(), gamePagesPlugin()],
   build: {
     copyPublicDir: false,
     rollupOptions: {

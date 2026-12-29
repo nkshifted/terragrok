@@ -12,6 +12,7 @@ import { createFingers, onMouse } from './touchInput.js';
 import { createCloseupPins, flatSpot, globeSpot } from './closeupPins.js';
 import { deleteLocal, listLocal, mergeCloseupLists } from './localCloseups.js';
 import { pages } from './pages.js';
+import { hostedGame, isOff } from './kit/hosted.js';
 
 const VIEW_KEY = 'terragrok.earthView';
 const DEG = Math.PI / 180;
@@ -329,6 +330,15 @@ function createGlobe(canvas, imageUrl, capUrls, { canOpen, onHover, onPick, over
   };
 }
 
+/** May latitudes and longitudes be shown? Yes, unless a game that runs this page says not. */
+const showsLatLon = () => hostedGame()?.latLon ?? true;
+
+/** The words under the map for a place pointed at; `canStart`: there is ground (or ice) to land on. */
+export function placeText(place, canStart, touch) {
+  const what = canStart ? (touch ? 'opening…' : 'click to explore') : 'open sea';
+  return showsLatLon() ? `${formatLatLon(place.lat, place.lon)} · ${what}` : what;
+}
+
 /**
  * The Earth view: the main view of the landing page in place of the generated planet (see
  * #earth-view and the REAL PLANET section in planet.html). Showing it sets body.earth-view, which
@@ -359,10 +369,7 @@ export function setupEarthView({ onBack = null, developerHints = true, serverClo
       readout.textContent = `${closeup}, a close-up · ${touch ? 'tap its name' : 'click'} to open`;
       return;
     }
-    readout.textContent =
-      place && startIdOf
-        ? `${formatLatLon(place.lat, place.lon)} · ${startIdOf(place) ? touch ? 'opening…' : 'click to explore' : 'open sea'}`
-        : idleText;
+    readout.textContent = place && startIdOf ? placeText(place, Boolean(startIdOf(place)), touch) : idleText;
   };
   const go = (place) => {
     const id = startIdOf?.(place);
@@ -532,7 +539,7 @@ export function setupEarthView({ onBack = null, developerHints = true, serverClo
       pin.style.left = `${u * 100}%`;
       pin.style.top = `${v * 100}%`;
       pin.style.display = 'block';
-      idleText = `You were at ${formatLatLon(lat, lon)}. ${PICK}`;
+      if (showsLatLon()) idleText = `You were at ${formatLatLon(lat, lon)}. ${PICK}`;
     }
   }
   describe(null);
@@ -598,6 +605,9 @@ export function setupEarthView({ onBack = null, developerHints = true, serverClo
       a.href = explorerUrl(id, lat, lon);
       places.appendChild(a);
     }
+
+    // Nothing below this but the close-ups: with them off there are no links, no pins and no button for pins
+    if (isOff('closeups')) return;
 
     // Close-ups: single places baked far finer than the planet's tiles (earth_closeup.py)
     const remote = await fetch(worldsUrl('earth_closeups.json'), { cache: 'no-store' })

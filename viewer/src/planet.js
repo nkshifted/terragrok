@@ -11,11 +11,12 @@ import { setupEarthView } from './earthPicker.js';
 import { wantsTouch } from './touchControls.js';
 import './touchMap.css';
 import { worldsUrl } from './worldsUrl.js';
-import { loadAppMode, revealAllowed } from './appMode.js';
+import { loadAppMode, parseAppMode, revealAllowed } from './appMode.js';
 import { landingView } from './landingMode.js';
 import { installHelpScreen } from './helpScreen.js';
 import { installSuggestionBox } from './suggestionBox.js';
 import { pages } from './pages.js';
+import { hostedGame, isOff, ready } from './kit/hosted.js';
 
 const CUBE_FACES = TEC_FACES.map((f) => ({
   name: f.name,
@@ -2251,7 +2252,8 @@ document.getElementById('sel-archetype').value = genState.archetype;
 const selClimInit = document.getElementById('sel-climate');
 if (selClimInit) selClimInit.value = genState.climateMode;
 async function boot() {
-  const appMode = await loadAppMode();
+  // A game sees the Earth only, whatever this site offers
+  const appMode = hostedGame() ? parseAppMode('{"mode":"earth"}') : await loadAppMode();
   const view = landingView(appMode, window.location.search);
   const planets = appMode.has('planets');
   const touch = wantsTouch(window.location.search, window.matchMedia('(pointer: coarse)').matches);
@@ -2266,7 +2268,11 @@ async function boot() {
   document.body.classList.toggle('earth-view', view === 'earth');
   revealAllowed(document, appMode);
   installHelpScreen(appMode, 'landing', touch);
-  installSuggestionBox({ getPlace: () => 'landing page' });
+  if (isOff('suggestions')) {
+    for (const b of document.querySelectorAll('[data-suggest-open]')) b.hidden = true;
+  } else {
+    installSuggestionBox({ getPlace: () => 'landing page' });
+  }
   // Set up and shown first, so Earth's manifest and globe don't wait for planet generation
   const earthView = setupEarthView({
     onBack: planets ? startAnimating : null, developerHints: planets, serverCloseups: appMode.has('closeups'), touch,
@@ -2279,5 +2285,6 @@ async function boot() {
     window.setInterval(pollStage2Health, 4000);
     startAnimating();
   }
+  if (hostedGame()) ready();
 }
 boot();

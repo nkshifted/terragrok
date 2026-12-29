@@ -4,19 +4,24 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { afterEach, test } from 'node:test';
 import { parseAppMode } from '../src/appMode.js';
+import { placeText } from '../src/earthPicker.js';
 import { TILE_ID } from '../src/globeTrip.js';
+import { landingView } from '../src/landingMode.js';
 import { adoptPage, splitPage } from '../src/kit/adoptPage.js';
 import { clearGame, hostedGame, isOff, normalizeGame, OFF, ready, setGame, whenReady } from '../src/kit/hosted.js';
 
 const read = (p) => readFileSync(new URL(p, import.meta.url), 'utf8').replace(/(^|\s)\/\/.*$/gm, '$1').replace(/\/\*[\s\S]*?\*\//g, '');
 const main = read('../src/main.js');
-const source = (name) => {
-  const found = main.match(new RegExp(`^( *)(async )?function ${name}\\([\\s\\S]*?^\\1}`, 'm'))?.[0];
-  assert.ok(found, `main.js has no function ${name}`);
+const planet = read('../src/planet.js');
+const picker = read('../src/earthPicker.js');
+const source = (name, code = main) => {
+  const found = code.match(new RegExp(`^( *)(async )?function ${name}\\([\\s\\S]*?^\\1}`, 'm'))?.[0];
+  assert.ok(found, `there is no function ${name}`);
   return found;
 };
-/** main.js's function `name`, with `given` as everything it reaches outside itself. */
-const lift = (name, given) => new Function(...Object.keys(given), `${source(name)}; return ${name};`)(...Object.values(given));
+/** The function `name` of main.js (or of `code`), with `given` as everything it reaches outside itself. */
+const lift = (name, given, code = main) =>
+  new Function(...Object.keys(given), `${source(name, code)}; return ${name};`)(...Object.values(given));
 
 const gamePages = { ground: '/quest/ground.html', map: '/quest/map.html' };
 const host = (options = {}) => setGame({ pages: gamePages, ...options });
@@ -319,5 +324,106 @@ test('the Kit loads main.js only once its page is there', () => {
 });
 
 test('the Kit gives a game only what it needs', async () => {
-  assert.deepEqual(Object.keys(await import('../src/kit/index.js')), ['hostExplorer']);
+  assert.deepEqual(Object.keys(await import('../src/kit/index.js')).sort(), ['hostExplorer', 'hostMap']);
+});
+
+// ---------- planet.js and earthPicker.js ----------
+test("the map page's own skeleton comes over whole", () => {
+  const { body } = splitPage(readFileSync(new URL('../planet.html', import.meta.url), 'utf8'), gamePages);
+  for (const id of ['scene', 'hud-left', 'earth-map', 'earth-readout', 'earth-closeups', 'earth-pins-toggle']) assert.ok(body.includes(`id="${id}"`), id);
+  assert.equal(body.match(/<script|"\/(index|planet)\.html/), null);
+});
+
+test('the Kit loads planet.js only once its page is there, over the styles that page links to', () => {
+  const hostMap = source('hostMap', read('../src/kit/index.js').replace(/^export /gm, ''));
+  assert.match(
+    hostMap,
+    /setGame\([\s\S]*setPages\([\s\S]*await import\('\.\.\/style\.css'\)[\s\S]*await adoptPage\(EXPLORER_PAGES\.map,[\s\S]*await import\('\.\.\/planet\.js'\)/
+  );
+});
+
+/** Runs the map page's boot on stand-ins: what it did, in order, and what it handed the picker. */
+const bootMap = async (siteMode = 'full') => {
+  const said = [];
+  const note = (what) => () => { said.push(what); };
+  const buttons = [{ hidden: false }];
+  let handed;
+  const document = {
+    title: '', body: { classList: { toggle() {} } },
+    getElementById: () => ({}), querySelectorAll: () => buttons,
+  };
+  await lift('boot', {
+    hostedGame, isOff, parseAppMode, landingView, document,
+    ready: (...given) => { said.push('ready'); assert.deepEqual(given, []); },
+    loadAppMode: async () => { said.push('app-config'); return parseAppMode(JSON.stringify({ mode: siteMode })); },
+    window: { location: { search: '' }, matchMedia: () => ({ matches: false }), setInterval: note('poll') },
+    wantsTouch: () => false,
+    revealAllowed: (root, appMode) => said.push(appMode.mode),
+    installHelpScreen() {},
+    installSuggestionBox: note('suggestions'),
+    setupEarthView: (options) => { handed = options; return { show: note('earth') }; },
+    buildExplorerAndBeacon() {}, generatePlanetFromState: note('planet'), genState: {},
+    pollStage2Health: note('terrain server'), startAnimating: note('animate'),
+  }, planet)();
+  return { said, handed, buttons };
+};
+
+test('a hosted map shows the Earth only, asks the site nothing, and then says it is ready', async () => {
+  host();
+  const { said, handed } = await bootMap();
+  assert.deepEqual(said, ['earth', 'suggestions', 'earth', 'ready']);
+  assert.equal(handed.serverCloseups, false);
+  assert.equal(handed.onBack, null);
+});
+
+test('the ordinary map page starts as before', async () => {
+  const { said, buttons } = await bootMap();
+  assert.deepEqual(said, ['app-config', 'full', 'suggestions', 'planet', 'terrain server', 'poll', 'animate']);
+  assert.equal(buttons[0].hidden, false);
+  assert.deepEqual((await bootMap('earth')).said, ['app-config', 'earth', 'suggestions', 'earth']);
+});
+
+test('the map page has no suggestion box or button when a game switches them off', async () => {
+  host({ off: ['suggestions'] });
+  const { said, buttons } = await bootMap();
+  assert.deepEqual(said, ['earth', 'earth', 'ready']);
+  assert.equal(buttons[0].hidden, true);
+});
+
+/** Runs the picker's loadEarth on stand-ins, as far as the pins: the files asked for, and the pins set. */
+const loadPicker = async () => {
+  const said = [];
+  const stop = new Error('far enough');
+  await lift('loadEarth', {
+    fetch: async (url) => {
+      said.push(url);
+      return { ok: true, json: async () => (url === 'earth_manifest.json' ? { tiles: [{}] } : []) };
+    },
+    worldsUrl: (name) => name, switchManifestOf: () => ({}), startTileFor: () => null, startIdOf: null, syncMap() {},
+    document: { getElementById: () => null }, returnUrl: () => null, window: { location: { search: '' } },
+    flat: { addEventListener() {} }, EARTH_PLACES: [], isOff, pages: gamePages, serverCloseups: false,
+    listLocal: async () => { said.push('local'); return []; }, mergeCloseupLists: () => [],
+    pins: { set: () => { said.push('pins'); throw stop; } },
+  }, picker)().catch((err) => assert.equal(err, stop));
+  return said;
+};
+
+test('with close-ups off the map neither fetches nor pins them', async () => {
+  assert.deepEqual(await loadPicker(), ['earth_manifest.json', 'earth_closeups.json', 'local', 'pins']);
+  host({ off: ['closeups'] });
+  assert.deepEqual(await loadPicker(), ['earth_manifest.json']);
+});
+
+test('the words under the map leave out where a place is when the game says so', () => {
+  const place = { lat: 46, lon: 7.7 };
+  const words = (land, touch) => placeText(place, land, touch);
+  const where = words(true, false).replace(/click to explore$/, '');
+  assert.match(where, /46.*7\.7.* · $/);
+  assert.equal(words(false, false), `${where}open sea`);
+  assert.equal(words(true, true), `${where}opening…`);
+  host({ latLon: false });
+  assert.deepEqual([words(true, false), words(false, false), words(true, true)], ['click to explore', 'open sea', 'opening…']);
+  // The one other place that writes a latitude: where the player has just been
+  assert.equal(picker.match(/formatLatLon\(/g).length, 2);
+  assert.match(picker, /if \(showsLatLon\(\)\) idleText = `You were at \$\{formatLatLon\(lat, lon\)\}/);
 });

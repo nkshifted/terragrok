@@ -22,6 +22,9 @@ which means the model: Apple Silicon, ~30 s per 2K tile. `window.__terragrok` in
 exposes `relocateExplorer(x, z)`, `focusDiorama(x, z, dist)`, `setCameraMode(mode)`,
 `summonVehicle(kind)` and `getVehicle()` for driving it from a console.
 
+The quest game (`games/quest/`) is at `/quest/` on the viewer's dev server. It is not built or deployed.
+Its tests: `node --test 'games/quest/tests/*.test.mjs'` from the repo root (`just test` runs them too).
+
 A browser tab that is hidden has its timers throttled, so the explorer's heartbeat slows to
 about one a minute. If tiles stop synthesizing while you test headlessly, post the heartbeat
 yourself:

@@ -67,6 +67,7 @@ dev:
 test:
     uv run --with pytest pytest tests/ -q
     cd viewer && node --test "tests/*.test.mjs"
+    node --test "games/quest/tests/*.test.mjs"
 
 # Remove generated outputs
 clean:

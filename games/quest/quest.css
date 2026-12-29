@@ -1,0 +1,115 @@
+* {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+}
+
+body {
+  min-height: 100vh;
+  background: #0d1520;
+  color: #eef4fa;
+  font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, sans-serif;
+  line-height: 1.45;
+}
+
+#start {
+  display: grid;
+  gap: 24px;
+  max-width: 640px;
+  margin: 0 auto;
+  padding: 32px 18px calc(32px + env(safe-area-inset-bottom));
+}
+
+h1 {
+  margin-bottom: 6px;
+  font-size: 26px;
+}
+
+header p {
+  color: #a9bccf;
+}
+
+fieldset {
+  min-width: 0;
+  border: 0;
+}
+
+legend {
+  margin-bottom: 8px;
+  color: #a9bccf;
+  font-size: 14px;
+}
+
+#quests {
+  display: grid;
+  gap: 10px;
+}
+
+#levels {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 10px;
+}
+
+label {
+  position: relative; /* holds the radio button, which is there for the keyboard but not drawn */
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 14px 16px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 12px;
+  background: rgba(24, 36, 54, 0.78);
+  cursor: pointer;
+}
+
+label:hover {
+  border-color: rgba(124, 196, 255, 0.45);
+}
+
+label:has(input:checked) {
+  border-color: #7cc4ff;
+  background: rgba(56, 132, 224, 0.26);
+}
+
+label:has(input:focus-visible),
+button:focus-visible {
+  outline: 2px solid #7cc4ff;
+  outline-offset: 2px;
+}
+
+label input {
+  position: absolute;
+  opacity: 0;
+}
+
+#quests span {
+  flex: 1;
+  font-size: 18px;
+}
+
+#levels label {
+  justify-content: center;
+  padding: 12px 8px;
+}
+
+.found {
+  color: #fde68a;
+  font-size: 14px;
+}
+
+button {
+  padding: 15px;
+  border: 0;
+  border-radius: 12px;
+  background: #2f7bd6;
+  color: #fff;
+  font: inherit;
+  font-size: 17px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+button:hover {
+  background: #3d8ae6;
+}
