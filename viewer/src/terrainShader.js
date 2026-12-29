@@ -45,7 +45,7 @@ export function lookPaletteTexture() {
   return lookPalette;
 }
 
-/** The uniforms of the looks and the snow line, the ground's and the grass's; main.js sets them (setLook). */
+/** The uniforms of the looks and the snow line, the ground's and the grass's; createEarth.js sets them (setLook). */
 export function lookUniforms(tileSpan) {
   return {
     uLook: { value: oneCellLookTexture() }, // the look layer (landLooks.js)
@@ -531,7 +531,7 @@ ${ICE_GLSL}${LOOK_GLSL}${SNOW_GLSL}
         // By an ice wall the ground ends at the front line: the grid's triangles go on down to the
         // sea bed, and would stand before the wall as ramps. iceScenery.js draws the wall, and the
         // ground at its top with this same shader (ICE_CAP), which reaches out over the line.
-        // Only ground that may have a front is given this (ICE_FRONT, set in main.js): on a phone a
+        // Only ground that may have a front is given this (ICE_FRONT, set in createEarth.js): on a phone a
         // discard costs time even where it is never reached.
         float byWall = 0.0; // 1 within a few cells of a wall
         float atEdge = 0.0; // 1 on the last cells of ice, where the height map falls to the sea bed

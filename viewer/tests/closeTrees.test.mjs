@@ -319,11 +319,13 @@ test('growing frees the old buffers on the graphics card, and never the shared c
   for (const one of freed) assert.deepEqual(one, [null, ['aFade'], 100]);
 });
 
-// main.js needs a page and a GPU, so its source is read instead (as in mainIce.test.mjs)
+// main.js and createEarth.js need a page and a GPU, so their source is read instead (as in mainIce.test.mjs)
 const main = readFileSync(new URL('../src/main.js', import.meta.url), 'utf8');
+const earth = readFileSync(new URL('../src/earth/createEarth.js', import.meta.url), 'utf8');
 const source = (name) => {
-  const [found] = main.match(new RegExp(`^function ${name}\\([\\s\\S]*?^}`, 'm')) ?? [];
-  assert.ok(found, `main.js has no function ${name}`);
+  const pattern = new RegExp(`^( *)function ${name}\\([\\s\\S]*?^\\1}`, 'm');
+  const [found] = earth.match(pattern) ?? main.match(pattern) ?? [];
+  assert.ok(found, `neither createEarth.js nor main.js has a function ${name}`);
   return found;
 };
 
@@ -332,10 +334,10 @@ test('the page makes the ring again with the ground, and drops it with the world
   assert.match(source('installWorld'), /disposeWorldScene\(\);/);
   for (const name of ['disposeWorldScene', 'swapWorld', 'teleportTo']) assert.match(source(name), /closeTrees\.clear\(\);/, name);
   assert.match(source('drawMinimap'), /closeTrees\.group\.visible = false;/);
-  assert.match(source('animate'), /if \(world\) closeTrees\.update\(\{/);
+  assert.match(source('animate'), /if \(earth\.world\) closeTrees\.update\(\{/);
 });
 
-/** main.js's closeGround on made-up ground. */
+/** The Earth's closeGround on made-up ground. */
 function closeGround(over = {}) {
   const asked = [];
   const given = {
@@ -403,20 +405,20 @@ test("the page's ground goes down to the lowest shore of a look", () => {
 });
 
 test('the readout and the close trees ask one place whether snow lies', () => {
-  assert.equal(main.match(/\bisSnowy\(/g).length, 1);
+  assert.equal((earth + main).match(/\bisSnowy\(/g).length, 1);
   assert.match(source('snowyAt'), /\bisSnowy\(/);
   for (const name of ['closeGround', 'updateTelemetry']) assert.match(source(name), /\bsnowyAt\(/);
 });
 
 test('one on foot walks round the trunks of the trees that are drawn', () => {
-  const footStep = new Function('player', 'state', 'atlas', 'walkPast', 'trunksHere', 'stopsAtBerg', 'stopsAtWall', 'resolveWalk', `${source('footStep')}; return footStep;`)(
-    { pos: { x: 1, y: 2, z: 3 } }, { vScale: 4 }, null,
+  const footStep = new Function('player', 'settings', 'earth', 'walkPast', 'trunksHere', 'stopsAtBerg', 'stopsAtWall', 'resolveWalk', `${source('footStep')}; return footStep;`)(
+    { pos: { x: 1, y: 2, z: 3 } }, { vScale: 4 }, { atlas: null },
     (x, z, nx, nz, trunks) => (assert.deepEqual([x, z, nx, nz, trunks], [1, 3, 5, 6, ['oak']]), { x: 2, z: 4 }),
     () => ['oak'], () => false, () => false, (x, z, nx, nz) => ({ x: nx, z: nz, blocked: false }));
   assert.deepEqual(footStep(5, 6), { x: 2, z: 4, blocked: false });
   const asked = [];
   const groups = [{ visible: true, id: 'shown' }, { visible: false, id: 'hidden' }];
-  const trunksHere = new Function('player', 'state', 'closeTrees', 'allProps', 'trunksNear', 'TRUNK_REACH', `${source('trunksHere')}; return trunksHere;`)(
+  const trunksHere = new Function('player', 'settings', 'closeTrees', 'allProps', 'trunksNear', 'TRUNK_REACH', `${source('trunksHere')}; return trunksHere;`)(
     { pos: { x: 1, y: 2, z: 3 } }, { vScale: 4 },
     { trunksNear: (...args) => (asked.push(['ring', ...args.slice(0, 5)]), args[5].push('a')) },
     () => groups, (g, ...args) => (asked.push([g.id, ...args.slice(0, 5)]), args[5].push('b')), 8);

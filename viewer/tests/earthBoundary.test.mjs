@@ -1,5 +1,5 @@
-// The world's functions are to move out of main.js into an Earth that games build on. Until they have,
-// and after, they may not know of the explorer or the page: they reach them through `host` and `view`.
+// The world's functions live in an Earth that games build on (src/earth/createEarth.js). They may not
+// know of the explorer or the page: they reach them through `host` and `view`.
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
 import { test } from 'node:test';
@@ -9,7 +9,7 @@ const earthFile = new URL('../src/earth/createEarth.js', import.meta.url);
 const moved = existsSync(earthFile);
 const main = read('../src/main.js');
 
-/** The world's functions: these move to createEarth.js. */
+/** The world's functions: createEarth.js has them. */
 export const WORLD_FUNCTIONS = [
   'worldBounds', 'notSea', 'standHeight', 'canWalk', 'clampToWalkable', 'resolveWalk', 'worldToGrid',
   'sampleHeight', 'groundKnown', 'sampleBed', 'makeAtlasTexture', 'makeIceTexture', 'makeLookTexture',
@@ -25,6 +25,7 @@ export const WORLD_FUNCTIONS = [
   'warmUpFarGround', 'syncPoleMarker', 'updatePoleMarker', 'loadSwitchManifest', 'switchFocus',
   'checkMapSwitch', 'prepareSwap', 'startAwayFromHome', 'switchMap', 'swapWorld', 'fogDensityFor',
   'syncFogDensity', 'setFogDensity', 'applyStyle', 'updateSun', 'updateCalving', 'worldXZAt',
+  'meanClimateOf', 'latLonAt', 'applyVScale', 'applySimple', 'set', 'setFocus', 'setOverhead', 'workOnChart',
 ];
 
 /** Names the Earth layer may not mention. */
@@ -41,4 +42,20 @@ test("the world's functions mention nothing of the explorer or the page", () => 
     const hit = body.match(FORBIDDEN);
     assert.equal(hit, null, `${name} mentions ${hit?.[0]}`);
   }
+});
+
+test('the world lives in createEarth.js and main.js no longer has it', () => {
+  assert.ok(moved, 'src/earth/createEarth.js does not exist');
+  for (const name of WORLD_FUNCTIONS) assert.equal(source(main, name), undefined, `main.js still has ${name}`);
+});
+
+test('createEarth.js keeps no state outside createEarth', () => {
+  const code = read('../src/earth/createEarth.js');
+  assert.equal(code.match(/^(let|var) /m), null, 'a top-level let or var');
+  assert.equal(code.match(/^const \w+ = (new |\[|\{|create[A-Z])/m), null, 'a top-level object or instance');
+});
+
+test('main.js imports the Earth only through its entry file', () => {
+  assert.match(main, /from '\.\/earth\/index\.js'/);
+  assert.equal(main.match(/from '\.\/earth\/(?!index\.js)/), null);
 });

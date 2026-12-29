@@ -1,4 +1,4 @@
-// main.js needs a page and a GPU, so no test runs it. These read its source instead: the ground, the
+// main.js and createEarth.js need a page and a GPU, so no test runs them. These read their source instead: the ground, the
 // props and the stream must each be handed the mapped ice (iceLayer.js), or the page draws without it.
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -12,12 +12,16 @@ import { canGrow, LOW_SHORE_M } from '../src/treeRules.js';
 import { farTilesNow } from '../src/tileStream.js';
 import { landMetresPerUnit } from '../src/zones.js';
 
-const main = readFileSync(new URL('../src/main.js', import.meta.url), 'utf8').replace(/(^|\s)\/\/.*$/gm, '$1');
+const read = (file) => readFileSync(new URL(file, import.meta.url), 'utf8').replace(/(^|\s)\/\/.*$/gm, '$1');
+const main = read('../src/main.js');
+const earth = read('../src/earth/createEarth.js');
 
-/** The source of one of main.js's functions, without its // comments. */
+/** The source of one of the Earth's functions or main.js's (none is in both), without its // comments:
+ *  up to the brace that stands as far in as the function does. */
 function source(name) {
-  const [found] = main.match(new RegExp(`^(async )?function ${name}\\([\\s\\S]*?^}`, 'm')) ?? [];
-  assert.ok(found, `main.js has no function ${name}`);
+  const pattern = new RegExp(`^( *)(async )?function ${name}\\([\\s\\S]*?^\\1}`, 'm');
+  const [found] = earth.match(pattern) ?? main.match(pattern) ?? [];
+  assert.ok(found, `neither createEarth.js nor main.js has a function ${name}`);
   return found;
 }
 
@@ -56,7 +60,7 @@ test("a far tile's ground and trees have its ice", () => {
 });
 
 test("the trees near the player have their tile's ice and look", () => {
-  const props = objectsGivenTo('buildWorldProps', main).filter((given) => given.includes('e.slot.'));
+  const props = objectsGivenTo('buildWorldProps', earth).filter((given) => given.includes('e.slot.'));
   assert.equal(props.length, 1);
   assert.match(props[0], /\bice: e\.slot\.ice,/);
   assert.match(props[0], /\blook: e\.slot\.look,/);
@@ -73,7 +77,7 @@ test('trees and rocks give back their instances, not the shapes and materials th
 });
 
 test('all trees and rocks are sized for the view they are built in', () => {
-  const built = main.match(/\b(\S+) = buildWorldProps\(/g).map((m) => m.split(' ')[0]);
+  const built = earth.match(/\b(\S+) = buildWorldProps\(/g).map((m) => m.split(' ')[0]);
   assert.deepEqual(built, ['d.props', 'd.props', 'propsGroup']);
   assert.match(source('dressFarTiles'), /\bsizeNewProps\(d\.props\);/);
   assert.match(source('rebuildTileDecor'), /\bsizeNewProps\(d\.props\);/);
@@ -91,8 +95,8 @@ test("the home tile's ice is read, drawn, and given to the props and the stream"
 });
 
 test("a map switch brings the new home tile's ice", () => {
-  assert.match(main, /const \{ heights, masks, climate, ice\b[^}]*\} = data;\s*const home = \{[^}]*\bice\b[^}]*\};/);
-  assert.match(main, /const \{[^}]*\bice\b[^}]*\} = data;\s*world = \{[^}]*\brock: swap\.rock, ice\b[^}]*\};/);
+  assert.match(earth, /const \{ heights, masks, climate, ice\b[^}]*\} = data;\s*const home = \{[^}]*\bice\b[^}]*\};/);
+  assert.match(earth, /const \{[^}]*\bice\b[^}]*\} = data;\s*world = \{[^}]*\brock: swap\.rock, ice\b[^}]*\};/);
 });
 
 test("the home tile's look is worked out and given to the stream", () => {
@@ -151,7 +155,7 @@ test("every file of the home tile is checked with the server, not taken from the
 test('a rebuild draws the far ground that was on screen at once, so a move leaves no holes', () => {
   assert.match(source('rebuildChart'), /\brebuildFarTiles\(farLimit, shown\);/);
   assert.match(source('rebuildFarTiles'), /disposeFar\(d\);\s*farDecor\.delete\(key\);\s*shown\?\.add\(key\);/);
-  assert.match(main, /\brebuildChart\(swap\.stitched, swap\.win, \{[^}]*\bnewMap: true\b[^}]*\}\);/);
+  assert.match(earth, /\brebuildChart\(swap\.stitched, swap\.win, \{[^}]*\bnewMap: true\b[^}]*\}\);/);
 });
 
 test('ground whose own tiles did not change is not stitched again', () => {
@@ -175,10 +179,10 @@ test('the decor a rebuild leaves out is built in the frames after it', () => {
   assert.match(source('rebuildFarTiles'), /farPending = missing\.length > now\.length \|\| undressedFar\(\)\.length > 0;/);
   assert.match(source('topUpFarTiles'), /rebuildFarTiles\(FAR_TILES_PER_FRAME\) \|\| dressFarTiles\(\)/);
   assert.match(source('topUpTileDecor'), /if \(rebuildTileDecor\(atlasWin\)\) showNewDecor\(\);/);
-  assert.match(source('animate'), /else if \(decorPending\) topUpTileDecor\(\);\s*else if \(farPending\) topUpFarTiles\(\);/);
+  assert.match(source('workOnChart'), /else if \(decorPending\) topUpTileDecor\(\);\s*else if \(farPending\) topUpFarTiles\(\);/);
 });
 
-/** main.js's own far and window decor, with stand-ins for what draws. A lake and trees are {of, gone}. */
+/** The Earth's own far and window decor, with stand-ins for what draws. A lake and trees are {of, gone}. */
 function decorOfMain() {
   const any = () => new Proxy(function () {}, { get: (_, k) => (k === Symbol.toPrimitive ? () => 0 : any()), apply: any, construct: any, set: () => true });
   const names = ['disposeProps', 'disposeDecor', 'disposeFar', 'undressedFar', 'rebuildFarTiles', 'rebuildTileDecor'];
@@ -384,7 +388,7 @@ test('a far tile that is loaded again keeps its lakes and trees until its new on
 });
 
 test('an atlas waiting for its frame is dropped with the world, or the map, it is of', () => {
-  assert.match(source('animate'), /if \(chartReady\) showReadyChart\(\);\s*else if \(atlasDirty/);
+  assert.match(source('workOnChart'), /if \(chartReady\) showReadyChart\(\);\s*else if \(atlasDirty/);
   for (const fn of ['disposeWorldScene', 'swapWorld']) assert.match(source(fn), /chartReady = null;\s*chartIceFronts\.cancel\(\);/);
 });
 
@@ -406,7 +410,7 @@ test("the climate at a point says its season, as the look rules have it", () => 
 
 test('the name shown goes by the look at the point and by the snow drawn there', () => {
   const code = source('updateTelemetry');
-  assert.match(code, /const snowy = snowyAt\(pt\.x, pt\.z, elev \/ \(state\.vScale \|\| 1\), slope, clim\);/);
+  assert.match(code, /const snowy = snowyAt\(pt\.x, pt\.z, elev \/ \(settings\.vScale \|\| 1\), slope, clim\);/);
   const [given] = objectsGivenTo('isSnowy', source('snowyAt'));
   assert.match(given, /\.\.\.clim,/);
   assert.match(given, /elevRealM: heightUnits \* landMetresPerUnit\(world\.meta\),/);
@@ -457,7 +461,7 @@ test('each window of ground gets its sea ice, and leaving a world drops it', () 
   assert.match(source('installWorld'), /createWaterMaterial\([^;]*canHaveFronts\(meta\) \? seaIceScenery\.uniforms : null\);/);
 });
 
-/** main.js's own refreshSeaIce, with stand-ins for what it calls. */
+/** The Earth's own refreshSeaIce, with stand-ins for what it calls. */
 function seaIceOfMain(cover) {
   const calls = { load: 0, pattern: 0, grids: [], given: [], after: [], warm: [] };
   const make = new Function('calls', 'cover', `
@@ -559,7 +563,7 @@ test('the sea ice has the light, fog, style and height of the sea', () => {
   assert.match(source('updateSun'), /seaIceScenery\.setLook\(\{ sun: dir, fogColor: fogCol \}\);/);
   assert.match(source('setFogDensity'), /seaIceScenery\.setLook\(\{ fogDensity: fogVal \}\);/);
   assert.match(source('applyStyle'), /seaIceScenery\.setLook\(\{ style: styleIdx \}\);/);
-  assert.match(main, /waterMat\.uniforms\.uVScale\.value = state\.vScale;\s*seaIceScenery\.setLook\(\{ vScale: state\.vScale \}\);\s*iceScenery\.setLook/);
+  assert.match(earth, /waterMat\.uniforms\.uVScale\.value = state\.vScale;\s*seaIceScenery\.setLook\(\{ vScale: state\.vScale \}\);\s*iceScenery\.setLook/);
 });
 
 test('when the ice comes or goes, everyone and the flag are put where they can be', async () => {
@@ -575,8 +579,8 @@ test('when the ice comes or goes, everyone and the flag are put where they can b
 });
 
 test('bergs keep off floes: the sea they know is the one with the ice on it', () => {
-  assert.match(main, /const isOpenSea = \(x, z\) => underSea\(groundTerrain, x, z\);/);
-  const terrain = main.match(/const groundTerrain = \{[\s\S]*?\n\};/)[0];
+  assert.match(earth, /const isOpenSea = \(x, z\) => underSea\(groundTerrain, x, z\);/);
+  const terrain = earth.match(/const groundTerrain = \{[\s\S]*?\n *\};/)[0];
   assert.match(terrain, /height: \(x, z\) => sampleHeight\(x, z\),/);
   assert.match(terrain, /\bice: seaIceUnder,/);
   assert.match(terrain, /obstacle: [^\n]*seaIceGround\.depth\(x, z\)/);
@@ -642,7 +646,7 @@ test('ground is known on the loaded tiles that the ice grid reaches, and on the 
   assert.deepEqual([10, 30, 40, 50, 20].map((x) => chart(x, 0)), [true, true, true, false, false]);
   const home = ask(null);
   assert.deepEqual([home(4, -4), home(6, 0)], [true, false]);
-  assert.match(main, /const groundTerrain = \{[\s\S]*?\bknown: groundKnown,[\s\S]*?\n\};/);
+  assert.match(earth, /const groundTerrain = \{[\s\S]*?\bknown: groundKnown,[\s\S]*?\n *\};/);
 });
 
 test('the vertical scale stands the vehicle on its ground too, not only the explorer', () => {

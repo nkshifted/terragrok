@@ -85,7 +85,7 @@ test('ground is young where any of three rock channels is over 214', () => {
 });
 
 test('that rule is written once', () => {
-  for (const file of ['props', 'main']) {
+  for (const file of ['props', 'earth/createEarth']) {
     const code = readFileSync(new URL(`../src/${file}.js`, import.meta.url), 'utf8');
     assert.match(code, /\bisYoung\(/);
     assert.doesNotMatch(code, /> 214/);

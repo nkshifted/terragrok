@@ -254,13 +254,13 @@ test('regions change the looks the climate gives', async () => {
   assert.notDeepEqual(tileLook(meta, climate, got), tileLook(meta, climate));
 });
 
-// main.js needs a page and a GPU, so its source is read instead (as in mainIce.test.mjs)
+// createEarth.js needs a page and a GPU, so its source is read instead (as in mainIce.test.mjs)
 test("a page's own tile and close-ups get regions from the instance the stream has", () => {
-  const main = readFileSync(new URL('../src/main.js', import.meta.url), 'utf8');
-  assert.equal(main.match(/createRegions\(/g).length, 1);
-  const [load] = main.match(/^async function fetchWorldData\([\s\S]*?^}/m);
+  const earth = readFileSync(new URL('../src/earth/createEarth.js', import.meta.url), 'utf8');
+  assert.equal(earth.match(/createRegions\(/g).length, 1);
+  const [load] = earth.match(/^( *)async function fetchWorldData\([\s\S]*?^\1}/m);
   const asked = load.indexOf('meta.closeup ? regions.forCloseup(meta) : regions.forTile(meta, worldId)');
   assert.ok(asked > 0 && asked < load.indexOf('await Promise.all(fetches)'), 'asked for beside the other files');
   assert.match(load, /tileLook\(meta, climate, await inTime\(\w+\)\)/);
-  assert.match(main, /createTileStreamController\(\{\s*regions,/);
+  assert.match(earth, /createTileStreamController\(\{\s*regions,/);
 });
