@@ -224,3 +224,12 @@ page with six quests; the map page shows the clue and the globe; the ground page
 range lights the beacon; Pages' redirects (`map.html` to `map`, `ground.html` to `ground`) keep the query.
 The base address still opens the planet view and the ordinary ground page has all its panels, no clue bar,
 and no errors in the console. Not checked: a phone, and finishing a quest by walking on the live site.
+
+### The clue strip on a phone (2026-12-29)
+
+iPhone 17 Pro simulator, real touches, dev server: on the ground page the bar is a strip under the readout,
+clear of the middle of the screen; the clue shows for 8 s on arrival and folds away; a tap on Dig here gave
+"Cool!" and 4/5 and showed the clue for 5 s; a tap on Clue opened it again; on its side the strip sits at
+the top between the readout and the compass; a dig at the chest showed the gold star and the card.
+Not checked with touches: the lit and out-of-digs states (their rules were checked in the desktop browser
+with the phone's class set), the map page (unchanged), and a real phone.

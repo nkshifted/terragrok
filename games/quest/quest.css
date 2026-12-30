@@ -290,6 +290,90 @@ body {
   }
 }
 
+/* On the ground, under fingers, the bar is a strip at the left under the readout: the way back, Clue, what
+   the last dig told, the digs left and Dig. The words open under it for a few seconds when they change, or
+   when Clue is tapped, so the middle of the screen stays clear. */
+#quest-clue,
+#quest-star {
+  display: none;
+}
+
+.touch.ground-page #quest-bar {
+  top: calc(var(--top) + 104px);
+  right: auto;
+  max-width: calc(100vw - 24px);
+  margin: 0;
+  gap: 8px;
+  row-gap: 6px;
+  padding: 6px 10px;
+  align-items: center;
+}
+
+.touch.ground-page #quest-row {
+  display: flex;
+  flex: 0 1 auto;
+  align-items: center;
+  gap: 8px;
+}
+
+.touch.ground-page #quest-text {
+  display: none;
+  order: 3;
+  flex: 1 1 100%;
+  max-width: 300px;
+}
+
+.touch.ground-page #quest-bar.open #quest-text {
+  display: block;
+}
+
+.touch.ground-page #quest-clue {
+  display: inline-block;
+  background: #22344a;
+  color: #cfe3f7;
+}
+
+.touch.ground-page #quest-bar.open #quest-clue {
+  background: #2f7bd6;
+  color: #fff;
+}
+
+.touch.ground-page #quest-star:not([hidden]) {
+  display: inline;
+  color: #fde68a;
+  font-size: 22px;
+  line-height: 1;
+  text-shadow: 0 0 10px rgba(253, 200, 80, 0.9);
+}
+
+.touch.ground-page #quest-last {
+  font-size: 14px;
+}
+
+/* The count alone: the words for it are in the clue */
+.touch.ground-page #quest-digs {
+  font-size: 0;
+}
+
+.touch.ground-page #quest-digs::before {
+  content: '\26CF\FE0E  ' attr(data-short);
+  font-size: 13px;
+}
+
+@media (orientation: landscape) {
+  .touch.ground-page #quest-bar {
+    top: calc(var(--top) + 48px);
+    left: 50%;
+    transform: translateX(-50%);
+    max-width: calc(100vw - 440px);
+  }
+
+  .touch.ground-page #quest-bar.dug,
+  .touch.ground-page #quest-bar.struck {
+    animation: none; /* the flash would move it off its centre */
+  }
+}
+
 /* How hard a clue is, and what became of it, on the start page */
 #start .level,
 #start .spent {
@@ -391,7 +475,8 @@ body {
   gap: 12px;
 }
 
-#quest-row:not(:has(> :not([hidden]))) {
+/* (the Clue button is a phone's, and never among what shows here) */
+body:not(.touch) #quest-row:not(:has(> :not([hidden]):not(#quest-clue))) {
   display: none;
 }
 
