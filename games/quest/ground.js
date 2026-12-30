@@ -3,6 +3,7 @@
 import { distanceMetres } from 'terragrok';
 import { hostExplorer } from 'terragrok/kit';
 import { createBeacon } from './beacon.js';
+import { createChest } from './chest.js';
 import { gameFor } from './gameOptions.js';
 import { QUESTS } from './quests.js';
 import { MAX_DIGS, createRound } from './round.js';
@@ -24,6 +25,7 @@ function showCard() {
   $('quest-card-title').textContent = quest.card.title;
   $('quest-card-text').textContent = quest.card.text;
   $('quest-card').hidden = false;
+  $('quest-about').hidden = true; // it is open
 }
 
 async function play() {
@@ -34,6 +36,7 @@ async function play() {
   const lastWord = $('quest-last');
   $('quest-card-close').addEventListener('click', () => {
     $('quest-card').hidden = true;
+    $('quest-about').hidden = false;
   });
   $('quest-about').addEventListener('click', showCard);
 
@@ -45,6 +48,8 @@ async function play() {
     const round = createRound(quest, { distance: distanceMetres, found: foundBefore, ...digsOf(stored, quest.id) });
     const beacon = createBeacon();
     earth.place(beacon.group, quest);
+    const chest = createChest();
+    earth.place(chest.group, quest);
 
     let shown = '';
     let lastDig = ''; // how near the last dig was, in a word: it stays in the bar after the short message goes
@@ -59,7 +64,7 @@ async function play() {
       bar.classList.toggle('failed', now.failed);
       text.textContent = { found: FOUND_TEXT, failed: FAILED_TEXT, lit: LIT_TEXT }[state] ?? quest.clue;
       digButton.hidden = state !== 'dig';
-      $('quest-about').hidden = state !== 'found';
+      $('quest-about').hidden = state !== 'found' || !$('quest-card').hidden;
       $('quest-again').hidden = state !== 'failed';
       digsLeft.hidden = state === 'found' || state === 'lit' || state === 'failed';
       // The word for the last dig stays beside a failed quest too: it is what the player takes to the next try
@@ -85,6 +90,10 @@ async function play() {
     earth.onFrame(() => {
       const now = round.step(where(), view() === 'ground');
       beacon.show(now.beacon);
+      chest.show(now.beacon);
+      // Where the chest's place is water, it rides in a tube; until the ground there is known, it does not
+      const under = earth.ground.at(chest.group.position.x, chest.group.position.z);
+      if (under.loaded) chest.float(under.water !== null);
       show(now);
       if (!now.justFound) return;
       saveState(markFound(loadState(storage), quest.id), storage);

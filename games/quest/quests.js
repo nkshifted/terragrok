@@ -3,7 +3,7 @@
  *   id           a short name of its own, never changed afterwards (what was found is remembered by it)
  *   level        how hard the clue is: 'easy', 'medium' or 'hard'
  *   clue         what the player is told
- *   lat, lon     where the chest is; on dry ground
+ *   lat, lon     where the chest is; where that is water, it floats in a tube
  *   digMetres    a dig this near lights the beacon over the chest
  *   foundMetres  walking this near the lit beacon finds the chest
  *   card         shown once it is found: a title and a few sentences about the place
@@ -41,8 +41,8 @@ export const QUESTS = [
     id: 'two-niles',
     level: 'medium',
     clue: 'The chest lies where the Blue Nile and the White Nile become one river.',
-    lat: 15.602,
-    lon: 32.51,
+    lat: 15.612,
+    lon: 32.5,
     digMetres: 50000,
     foundMetres: 1500,
     card: {
