@@ -216,3 +216,11 @@ there and leaves 4 of 5; the isometric view has no Dig button and says to leave 
 kept across pages; a dig 19 km from the chest lights the beacon; standing at the chest then shows the card
 and marks the quest found; with five digs spent the bar says so and the start page offers the quest again.
 Not checked: a phone (the bar now holds a button and a count), and walking the whole way to a beacon.
+
+### The game on the live site (terragrok-29x, 2026-12-29)
+
+Deployed from main at a19f4f5. Checked on the live address in the Browser pane: `/geoquest` opens the start
+page with six quests; the map page shows the clue and the globe; the ground page loads tiles, and a dig in
+range lights the beacon; Pages' redirects (`map.html` to `map`, `ground.html` to `ground`) keep the query.
+The base address still opens the planet view and the ordinary ground page has all its panels, no clue bar,
+and no errors in the console. Not checked: a phone, and finishing a quest by walking on the live site.
