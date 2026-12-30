@@ -1,8 +1,10 @@
 import * as THREE from 'three';
+import { BEACON_BRIGHT as BRIGHT, beaconStrength as strengthAt } from './round.js';
 
 // World units, of about 100 m of ground each: seen over the hills from 30 km away
 const HEIGHT = 600;
 const WIDTH = 6;
+
 
 /**
  * The column of light over the chest. `group` is what is placed on the Earth, which sets its `visible`
@@ -15,7 +17,7 @@ export function createBeacon() {
       color: '#ff8a1c', // deep, as the sky behind is added to it
       blending: THREE.AdditiveBlending,
       transparent: true,
-      opacity: 0.8,
+      opacity: BRIGHT,
       depthWrite: false,
       fog: false, // it shows through the haze
     })
@@ -29,6 +31,10 @@ export function createBeacon() {
     group,
     show(on) {
       column.visible = on;
+    },
+    /** Dim for a player standing in the light, `metres` from the chest; null for full strength. */
+    seenFrom(metres) {
+      column.material.opacity = metres === null ? BRIGHT : strengthAt(metres);
     },
   };
 }

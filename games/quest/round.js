@@ -56,3 +56,15 @@ export function createRound(quest, { distance, found = false, used = 0, lit = fa
     },
   };
 }
+
+export const BEACON_BRIGHT = 0.8;
+const BEACON_DIM = 0.1;
+// Metres from the chest: inside the first the player and the camera are in the light, past the second they are out
+const INSIDE = 450;
+const OUTSIDE = 900;
+
+/** How strong the beacon's light is for a player this far from the chest: dim inside it, so as not to wash the view out. */
+export function beaconStrength(metres) {
+  const t = Math.min(1, Math.max(0, (metres - INSIDE) / (OUTSIDE - INSIDE)));
+  return BEACON_DIM + (BEACON_BRIGHT - BEACON_DIM) * t * t * (3 - 2 * t);
+}

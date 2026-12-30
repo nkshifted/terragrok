@@ -116,3 +116,12 @@ test('a dig that lights no beacon says how near it was', () => {
   const near = createRound({ lat: 0, lon: 0, digMetres: 30000, foundMetres: 1500 }, { distance: () => 40000 });
   assert.deepEqual(near.dig({ lat: 1, lon: 1 }), { dug: true, hit: false, used: 1, lit: false, warmth: 'Very hot' });
 });
+
+test('the beacon is dim for a player standing in it, and bright again outside', async () => {
+  const { beaconStrength: strengthAt } = await import('../round.js');
+  assert.equal(strengthAt(0), 0.1);
+  assert.equal(strengthAt(450), 0.1);
+  assert.ok(strengthAt(600) > 0.1 && strengthAt(600) < strengthAt(800));
+  assert.equal(strengthAt(900), 0.8);
+  assert.equal(strengthAt(30000), 0.8);
+});

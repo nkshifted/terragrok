@@ -90,6 +90,8 @@ async function play() {
     earth.onFrame(() => {
       const now = round.step(where(), view() === 'ground');
       beacon.show(now.beacon);
+      // From over the map the light is looked down on, never stood in
+      beacon.seenFrom(view() === 'ground' ? now.metres : null);
       chest.show(now.beacon);
       // Where the chest's place is water, it rides in a tube; until the ground there is known, it does not
       const under = earth.ground.at(chest.group.position.x, chest.group.position.z);
