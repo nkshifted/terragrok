@@ -66,7 +66,7 @@ export const QUESTS = [
   {
     id: 'st-helens',
     level: 'medium',
-    clue: 'In 1980 a volcano in the north-west of the United States blew away its own top. Stand on the rim of what is left.',
+    clue: 'In 1980 a volcano in the United States blew away its own top. Stand on the rim of what is left.',
     lat: 46.191,
     lon: -122.195,
     digMetres: 50000,
