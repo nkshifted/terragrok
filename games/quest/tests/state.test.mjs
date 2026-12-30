@@ -3,10 +3,10 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { LEVELS, LEVEL_TITLES, settingsFor } from '../difficulty.js';
 import { gameFor } from '../gameOptions.js';
-import { QUESTS } from '../quests.js';
-import { STORE_KEY, browserStorage, chooseQuest, digsOf, forgetDigs, loadState, markDigs, markFound, saveState } from '../state.js';
+import { QUESTS, REGIONS, questsIn } from '../quests.js';
+import { STORE_KEY, browserStorage, chooseFocus, chooseQuest, digsOf, forgetDigs, loadState, markDigs, markFound, saveState } from '../state.js';
 
-const DEFAULTS = { questId: null, level: 'medium', found: [], digs: {} };
+const DEFAULTS = { questId: null, level: 'medium', focus: null, found: [], digs: {} };
 
 const standInStorage = (text) => {
   const kept = new Map(text === undefined ? [] : [[STORE_KEY, text]]);
@@ -25,7 +25,7 @@ test('a chosen quest is there on the next page', () => {
   const storage = standInStorage();
   const before = loadState(storage);
   saveState(chooseQuest(before, 'agulhas', 'hard'), storage);
-  assert.deepEqual(loadState(storage), { questId: 'agulhas', level: 'hard', found: [], digs: {} });
+  assert.deepEqual(loadState(storage), { questId: 'agulhas', level: 'hard', focus: null, found: [], digs: {} });
   assert.deepEqual(before, DEFAULTS); // changed nothing it was given
 });
 
@@ -41,7 +41,7 @@ test('stored text that makes no sense is left out', () => {
   assert.deepEqual(loadState(standInStorage('{not json')), DEFAULTS);
   assert.deepEqual(
     loadState(standInStorage('{"questId":"gone","level":"brutal","found":["gone","agulhas"]}')),
-    { questId: null, level: 'medium', found: ['agulhas'], digs: {} }
+    { questId: null, level: 'medium', focus: null, found: ['agulhas'], digs: {} }
   );
   for (const text of ['null', '7', '[]', '{"found":"agulhas"}', '{"found":null}']) {
     assert.deepEqual(loadState(standInStorage(text)), DEFAULTS, text);
@@ -76,13 +76,38 @@ test('the harder the level, the less the map says', () => {
 });
 
 test('the quests can all be played', () => {
-  assert.equal(QUESTS.length, 6);
-  assert.equal(new Set(QUESTS.map((q) => q.id)).size, 6);
+  assert.ok(QUESTS.length >= 35);
+  assert.equal(new Set(QUESTS.map((q) => q.id)).size, QUESTS.length);
   for (const q of QUESTS) {
     assert.ok(q.clue.length > 0, q.id);
     assert.ok(Math.abs(q.lat) <= 90 && Math.abs(q.lon) <= 180, q.id);
     assert.ok(0 < q.foundMetres && q.foundMetres < q.digMetres, q.id);
   }
+});
+
+test('every part of the world has five quests or more, and every quest is in one', () => {
+  assert.equal(new Set(REGIONS.map((r) => r.id)).size, REGIONS.length);
+  for (const { id, title } of REGIONS) {
+    assert.ok(title, id);
+    assert.ok(questsIn(id).length >= 5, id);
+    assert.ok(questsIn(id).every((q) => q.region === id), id);
+  }
+  assert.equal(REGIONS.reduce((sum, { id }) => sum + questsIn(id).length, 0), QUESTS.length);
+  // the whole world, and a part that is not on the list
+  for (const all of [null, undefined, '', 'atlantis']) assert.equal(questsIn(all), QUESTS, String(all));
+  // a part's quests lie together in the list, as the start page puts a heading over each part
+  const order = QUESTS.map((q) => q.region).filter((r, n, list) => r !== list[n - 1]);
+  assert.deepEqual(order, REGIONS.map((r) => r.id));
+});
+
+test('the part of the world a player keeps to is remembered, and one that is not on the list is not', () => {
+  const storage = standInStorage();
+  saveState(chooseFocus(DEFAULTS, 'polar'), storage);
+  assert.equal(loadState(storage).focus, 'polar');
+  saveState(chooseFocus(loadState(storage), null), storage);
+  assert.equal(loadState(storage).focus, null);
+  assert.equal(loadState(standInStorage('{"focus":"atlantis"}')).focus, null);
+  assert.equal(DEFAULTS.focus, null);
 });
 
 test('the Kit is told what a level leaves off', () => {

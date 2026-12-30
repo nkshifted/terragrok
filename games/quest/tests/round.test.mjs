@@ -104,9 +104,11 @@ test('every quest has what a round and its card need', () => {
     assert.ok(q.digMetres > q.foundMetres && q.foundMetres > 0, q.id);
     assert.ok(q.clue && q.card.title && q.card.text.length > 80, q.id);
   }
-  // easiest first on the start page
-  const order = QUESTS.map((q) => QUEST_LEVELS.indexOf(q.level));
-  assert.deepEqual(order, [...order].sort());
+  // easiest first on the start page, within each part of the world
+  for (const region of new Set(QUESTS.map((q) => q.region))) {
+    const order = QUESTS.filter((q) => q.region === region).map((q) => QUEST_LEVELS.indexOf(q.level));
+    assert.deepEqual(order, [...order].sort(), region);
+  }
 });
 
 test('a dig that lights no beacon says how near it was', () => {

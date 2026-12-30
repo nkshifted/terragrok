@@ -233,3 +233,10 @@ clear of the middle of the screen; the clue shows for 8 s on arrival and folds a
 the top between the readout and the compass; a dig at the chest showed the gold star and the card.
 Not checked with touches: the lit and out-of-digs states (their rules were checked in the desktop browser
 with the phone's class set), the map page (unchanged), and a real phone.
+
+## Quest game: parts of the world
+
+- The start page asks "What would you like to focus on?": the drop-down lists the whole world and seven parts of it, each with its number of chests, or how many are found.
+- Picking a part lists only its clues, easiest first; the whole world lists every clue under a heading for each part. The choice is still there after a reload.
+- Every part has five quests or more. A new quest's spot is opened in the explorer before it is added, to see that the place shows.
+- The Greenland ice-front quest: from the chest's spot the wall of ice is in view, and slabs break off it.
