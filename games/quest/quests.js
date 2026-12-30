@@ -279,7 +279,7 @@ export const QUESTS = [
     id: 'grand-canyon',
     region: 'north-america',
     level: 'easy',
-    clue: 'In Arizona a river has cut a canyon more than a mile deep. The chest is at the bottom, beside the river.',
+    clue: 'In Arizona a river has cut a canyon more than a mile deep. The chest is at the bottom, beside the river, below the most visited rim, where a long, straight side canyon comes in from the north. On this map its creek bed is dry.',
     lat: 36.1,
     lon: -112.1,
     digMetres: 30000,
