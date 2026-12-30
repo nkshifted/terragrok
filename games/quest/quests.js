@@ -62,21 +62,21 @@ export const QUESTS = [
     foundMetres: 1500,
     card: {
       title: 'Where the two Niles meet',
-      text: 'The White Nile comes from the lakes of East Africa, slow and pale with light clay. The Blue Nile drops out of the Ethiopian highlands, dark with silt, and in flood it brings most of the water. For a few kilometres below the meeting the two colours run side by side. The city of Khartoum stands at this place, which in Arabic is al-Mogran, the confluence.',
+      text: 'The White Nile comes from the lakes of East Africa, slow and pale with light sediment. The Blue Nile drops out of the Ethiopian highlands, dark with silt, and in flood it brings most of the water. Below the meeting the two colours run side by side for a while before they mix. The city of Khartoum stands here. The meeting place is called al-Mogran, Arabic for the confluence.',
     },
   },
   {
     id: 'ngorongoro',
     region: 'africa',
     level: 'medium',
-    clue: 'In East Africa a great volcano fell in on itself and left a bowl 19 km across, now full of wildlife. The chest is on the floor of the bowl.',
+    clue: 'In East Africa a great volcano fell in on itself and left a bowl some 20 km across, now full of wildlife. The chest is on the floor of the bowl.',
     lat: -3.17,
     lon: 35.58,
     digMetres: 30000,
     foundMetres: 1500,
     card: {
       title: 'Ngorongoro Crater',
-      text: 'Two to three million years ago a volcano here, perhaps as high as Kilimanjaro, emptied itself and collapsed. What is left is the largest caldera on Earth whose wall is unbroken and whose floor is not a lake: about 19 km across and 600 m deep. Some 25,000 large animals live on its floor, among them lions, elephants and black rhinos.',
+      text: 'Two to three million years ago a volcano here, perhaps almost as high as Kilimanjaro, emptied itself and collapsed. What is left is the largest caldera on Earth whose wall is unbroken and that is not filled by a lake: about 20 km across and 600 m deep. Some 25,000 large animals live on its floor, among them lions, elephants and black rhinos.',
     },
   },
   {
@@ -90,7 +90,7 @@ export const QUESTS = [
     foundMetres: 1500,
     card: {
       title: 'Where the Nile leaves Lake Victoria',
-      text: 'Lake Victoria is the largest lake in Africa and the largest tropical lake on Earth, about the size of Ireland. Its one outlet is here on the north shore, at the town of Jinja in Uganda. In 1862 the explorer John Hanning Speke reached this place and named it the source of the Nile. From here the water has some 6,000 km to go to the Mediterranean.',
+      text: 'Lake Victoria is the largest lake in Africa and the largest tropical lake on Earth, a little smaller than the Republic of Ireland. Its one outlet is here on the north shore, at the town of Jinja in Uganda. In 1862 the explorer John Hanning Speke reached this place, sure that he had found the source of the Nile. He named the falls here Ripon Falls; they are now under water, behind a dam. From here the water still has more than 5,500 km to go to the Mediterranean.',
     },
   },
   {
@@ -104,7 +104,7 @@ export const QUESTS = [
     foundMetres: 1500,
     card: {
       title: 'Ras Hafun',
-      text: 'Cape Guardafui is the tip of the Horn of Africa, but this headland in Somalia, 150 km to the south, reaches a little further east. It is a block of rock some 40 km long, tied to the mainland by a low sand bar. Two thousand years ago a trading port stood here, known to Greek sailors as Opone, where ships bound for India took on cinnamon and tortoise shell.',
+      text: 'Cape Guardafui is the tip of the Horn of Africa, but this headland in Somalia, 150 km to the south, reaches a little further east. It is a block of rock less than 20 km across, tied to the mainland by a low strip of sand about 20 km long. Two thousand years ago a trading port is thought to have stood here, known to Greek sailors as Opone. Ships came from Egypt and from India, and the port sold cinnamon and tortoise shell.',
     },
   },
   {
@@ -132,21 +132,21 @@ export const QUESTS = [
     foundMetres: 1500,
     card: {
       title: 'Mount Fuji',
-      text: 'At 3,776 m Fuji is the highest mountain in Japan. It is an active volcano that last erupted in 1707, when ash fell on Edo, today\'s Tokyo, 100 km away. The cone is in fact several volcanoes, each built over the one before. It has been held sacred for centuries, and in summer several hundred thousand people climb it.',
+      text: 'At 3,776 m Fuji is the highest mountain in Japan. It is an active volcano that last erupted in 1707, when ash fell on Edo, today\'s Tokyo, 100 km away. The cone is in fact several volcanoes, each built over the one before. It has been held sacred for centuries, and in summer around 200,000 people climb it.',
     },
   },
   {
     id: 'kanyakumari',
     region: 'asia',
     level: 'easy',
-    clue: 'Go to the southern tip of India.',
+    clue: 'Go to the southern tip of the mainland of India.',
     lat: 8.088,
     lon: 77.551,
     digMetres: 50000,
     foundMetres: 1500,
     card: {
       title: 'Kanyakumari',
-      text: 'The mainland of India ends here, at a cape once called Cape Comorin. Three seas are said to meet at it: the Arabian Sea, the Bay of Bengal and the Indian Ocean. The mountains that run down the west side of India, the Western Ghats, end just short of the cape. It is one of few places in India where the sun can be seen both rising from the sea and setting into it.',
+      text: 'The mainland of India ends here, at a cape once called Cape Comorin. Three seas are said to meet at it: the Arabian Sea, the Bay of Bengal and the Indian Ocean. The mountains that run down the west side of India, the Western Ghats, end just short of the cape. From here the sun can be seen both rising from the sea and setting into it.',
     },
   },
   {
@@ -154,8 +154,8 @@ export const QUESTS = [
     region: 'asia',
     level: 'medium',
     clue: 'Many rivers flow into Lake Baikal and only one flows out. The chest is where it leaves the lake.',
-    lat: 51.863,
-    lon: 104.858,
+    lat: 51.869,
+    lon: 104.821,
     digMetres: 30000,
     foundMetres: 1500,
     card: {
@@ -174,21 +174,21 @@ export const QUESTS = [
     foundMetres: 1500,
     card: {
       title: 'The shore of the Dead Sea',
-      text: 'The surface of the Dead Sea lies about 430 m below the level of the oceans, and its shore is the lowest dry land on Earth. The lake sits in a rift where two plates of the crust slide past each other. The Jordan flows in and nothing flows out: the water leaves only by drying up, which has made it nearly ten times as salty as the sea. Its level is falling by about a metre a year.',
+      text: 'The surface of the Dead Sea lies about 440 m below the level of the oceans, and its shore is the lowest dry land on Earth. The lake sits in a rift where two plates of the crust slide past each other. The Jordan flows in and nothing flows out: the water leaves only by drying up, which has made it nearly ten times as salty as the sea. Its level is falling by about a metre a year.',
     },
   },
   {
     id: 'toba',
     region: 'asia',
     level: 'hard',
-    clue: 'About 74,000 years ago one of the largest eruptions known left a hole on a tropical island, now a lake 100 km long. An island as large as Singapore stands in the lake. The chest is on that island.',
+    clue: 'About 74,000 years ago one of the largest eruptions known left a hole on a tropical island, now a lake 100 km long. An island almost as large as Singapore stands in the lake. The chest is on that island.',
     lat: 2.6,
     lon: 98.82,
     digMetres: 30000,
     foundMetres: 1500,
     card: {
       title: 'Samosir, in Lake Toba',
-      text: 'Lake Toba, in the north of Sumatra, fills the crater of a supervolcano. Its eruption about 74,000 years ago threw out some 2,800 cubic kilometres of rock and ash, which fell as far away as India. The lake is 100 km long and 500 m deep, the largest volcanic lake on Earth. Samosir is the crater floor, pushed up again by magma from below.',
+      text: 'Lake Toba, in the north of Sumatra, fills the crater of a supervolcano. Its eruption about 74,000 years ago threw out at least 2,800 cubic kilometres of rock and ash, which fell as far away as India. The lake is 100 km long and up to 500 m deep, the largest volcanic lake on Earth. Samosir is the crater floor, pushed up again by magma from below.',
     },
   },
   {
@@ -202,35 +202,35 @@ export const QUESTS = [
     foundMetres: 1500,
     card: {
       title: 'Mont Blanc',
-      text: 'At about 4,806 m, Mont Blanc is the highest mountain of the Alps and of western Europe. Its top is a dome of ice, so its height changes a little from year to year. France and Italy do not agree on where their border crosses it. Two men from Chamonix, Jacques Balmat and Michel Paccard, first climbed it in 1786, which is often counted as the start of mountaineering.',
+      text: 'At about 4,807 m, Mont Blanc is the highest mountain of the Alps and of western Europe. Its top is a dome of ice, so its height changes a little from year to year. France and Italy do not agree on where their border crosses it. Two men from Chamonix, Jacques Balmat and Michel-Gabriel Paccard, first climbed it in 1786, which is often counted as the start of mountaineering.',
     },
   },
   {
     id: 'etna',
     region: 'europe',
     level: 'easy',
-    clue: 'Climb the tallest active volcano in Europe. It stands on an island in the Mediterranean.',
+    clue: 'Climb the highest mountain on any island in the Mediterranean. It is an active volcano.',
     lat: 37.751,
     lon: 14.994,
     digMetres: 30000,
     foundMetres: 1500,
     card: {
       title: 'Mount Etna',
-      text: 'Etna, on the east coast of Sicily, is about 3,350 m high and one of the most active volcanoes on Earth: it erupts in most years, and its height changes with each eruption. People have written about its eruptions for 2,700 years. The ancient Greeks placed the forge of the god Hephaestus under it. Lava soil makes its lower slopes rich land for vines and orchards.',
+      text: 'Etna, on the east coast of Sicily, is about 3,400 m high and one of the most active volcanoes on Earth: it erupts in most years, and its height changes with its eruptions. Its eruptions have been recorded for at least 2,700 years. The ancient Greeks placed the forge of the god Hephaestus under it. Lava soil makes its lower slopes rich land for vines and orchards.',
     },
   },
   {
     id: 'tarifa',
     region: 'europe',
     level: 'medium',
-    clue: 'Go to the southernmost point of the mainland of Europe, where Africa is only 14 km away across the water.',
+    clue: 'Go to the southernmost point of the mainland of Europe, where Africa is only about 14 km away across the water.',
     lat: 36.015,
     lon: -5.606,
     digMetres: 30000,
     foundMetres: 1500,
     card: {
       title: 'Punta de Tarifa',
-      text: 'Mainland Europe ends here, in Spain, at the narrowest part of the Strait of Gibraltar. Morocco is 14 km away. All the water that the Mediterranean loses to the sun is made good through this gap: Atlantic water flows in at the surface, and saltier, heavier water flows out beneath it. The ancient world called the two sides of the strait the Pillars of Hercules.',
+      text: 'Mainland Europe ends here, in Spain, at the narrowest part of the Strait of Gibraltar. Morocco is about 14 km away. The Mediterranean loses more water to the sun than rain and rivers bring it. The Atlantic makes up the difference through this gap: its water flows in at the surface, and saltier, heavier water flows out beneath it. The ancient world called the two sides of the strait the Pillars of Hercules.',
     },
   },
   {
@@ -244,7 +244,7 @@ export const QUESTS = [
     foundMetres: 1500,
     card: {
       title: 'The caldera of Santorini',
-      text: 'The eruption of Thera, about 1600 BC, was among the largest of the last ten thousand years. The middle of the island fell into the emptied chamber and the sea poured in, leaving a bay 11 km long with cliffs 300 m high. On the island the Bronze Age town of Akrotiri was buried in ash, as Pompeii was later. The small dark islands in the middle of the bay are new lava: the volcano is still alive.',
+      text: 'The eruption of Thera, about 1600 BC, was among the largest of the last ten thousand years. The ground fell into the emptied chamber, making an older hollow much larger and deeper. Then the sea broke in, and left a bay about 12 km long with cliffs 300 m high. On the island the Bronze Age town of Akrotiri was buried in ash, as Pompeii was later. The small dark islands in the middle of the bay are new lava: the volcano is still alive.',
     },
   },
   {
@@ -258,7 +258,7 @@ export const QUESTS = [
     foundMetres: 1500,
     card: {
       title: 'Where the Kama joins the Volga',
-      text: 'The Volga runs 3,500 km to the Caspian Sea. Where the Kama joins it, south of the city of Kazan, the Kama carries the more water of the two, so by the usual rule the river below should bear its name. The meeting is drowned today under the Kuybyshev Reservoir, the largest in Europe, which is why it looks like a lake and not like two rivers.',
+      text: 'The Volga runs 3,500 km to the Caspian Sea. Where the Kama joins it, south of the city of Kazan, the Kama brings a little more water than the Volga does, so some people say the river below should be called the Kama. The meeting is drowned today under the Kuybyshev Reservoir, the largest in Europe, which is why it looks like a lake and not like two rivers.',
     },
   },
   {
@@ -272,7 +272,7 @@ export const QUESTS = [
     foundMetres: 1500,
     card: {
       title: 'Denali',
-      text: 'At 6,190 m Denali, in Alaska, is the highest mountain in North America. From the plain at its foot to its top it rises about 5,500 m, more than Everest does from its own base. Its name means "the high one" in the Koyukon language. For a century it was officially Mount McKinley. It is so far north that the thin, cold air at the top is harder on climbers than its height suggests.',
+      text: 'At 6,190 m Denali, in Alaska, is the highest mountain in North America. From the plain at its foot to its top it rises about 5,500 m, more than Everest does from its own base. Its name means "the high one" in the Koyukon language. The United States government called it Mount McKinley from 1917 to 2015, and has again since 2025; the state of Alaska calls it Denali. It is so far north that the thin, cold air at the top is harder on climbers than its height suggests.',
     },
   },
   {
@@ -286,7 +286,7 @@ export const QUESTS = [
     foundMetres: 1500,
     card: {
       title: 'The bottom of the Grand Canyon',
-      text: 'The Colorado River has cut this canyon over the last five or six million years. It is 446 km long, up to 29 km wide and 1,800 m deep. The rock at the bottom, beside the river, is about 1.8 billion years old, more than a third of the age of the Earth. The rims are cool forest and the bottom is desert: walking down is like travelling from Canada to Mexico.',
+      text: 'Most geologists think the Colorado River cut this canyon in the last five or six million years, though parts of it may be older. It is 446 km long, up to 29 km wide and 1,800 m deep. The rock at the bottom, beside the river, is about 1.8 billion years old, more than a third of the age of the Earth. The rims are cool forest and the bottom is desert: walking down is like travelling from Canada to Mexico.',
     },
   },
   {
@@ -314,7 +314,7 @@ export const QUESTS = [
     foundMetres: 1500,
     card: {
       title: 'Mount St. Helens',
-      text: 'On 18 May 1980 the north side of this volcano slid away in the largest landslide ever recorded, and the mountain exploded sideways. The summit fell from 2,950 m to 2,549 m, leaving a crater open to the north. Forest was flattened across some 600 square kilometres and 57 people died. A new lava dome and a young glacier have since grown inside the crater.',
+      text: 'On 18 May 1980 the north side of this volcano slid away in the largest landslide on land in recorded history, and the mountain exploded sideways. The summit fell from 2,950 m to 2,549 m, leaving a crater open to the north. Some 600 square kilometres of land were laid waste, and 57 people died. A new lava dome and a young glacier have since grown inside the crater.',
     },
   },
   {
@@ -342,7 +342,7 @@ export const QUESTS = [
     foundMetres: 1500,
     card: {
       title: 'The Manicouagan crater',
-      text: 'The ring-shaped lake in Quebec, 70 km across, marks one of the largest impact craters that can still be seen on Earth. The asteroid was perhaps 5 km wide. The crater has been worn down by ice ages since, and a dam built in the 1960s raised the water to make the ring complete. It is often called the Eye of Quebec. The island in the middle, with Mount Babel at its centre, covers about 2,000 square kilometres.',
+      text: 'The ring-shaped lake in Quebec, 70 km across, marks one of the largest impact craters that can still be seen on Earth. The asteroid was perhaps 5 km wide. The crater has been worn down by ice ages since, and a dam built in the 1960s raised the water to make the ring complete. It is often called the Eye of Quebec. The island in the middle covers about 2,000 square kilometres. Its highest point is Mount Babel.',
     },
   },
   {
@@ -356,7 +356,7 @@ export const QUESTS = [
     foundMetres: 1500,
     card: {
       title: 'Aconcagua',
-      text: 'At about 6,961 m Aconcagua, in Argentina close to the border with Chile, is the highest mountain in the Americas and in the whole southern half of the world. It was once a volcano, and has long been dead. Its usual route needs no ropes, but the height and sudden storms turn back most who try it.',
+      text: 'At about 6,961 m Aconcagua, in Argentina close to the border with Chile, is the highest mountain in the Americas and in the whole southern half of the world. It was once a volcano, and has long been dead. Its usual route needs no ropes, but the height and sudden storms turn back many who try it.',
     },
   },
   {
@@ -370,7 +370,7 @@ export const QUESTS = [
     foundMetres: 1500,
     card: {
       title: 'Cape Horn',
-      text: 'Cape Horn is a headland on a small island at the southern end of the Tierra del Fuego islands, in Chile. Dutch sailors rounded it in 1616 and named it for their home town of Hoorn. South of it the Drake Passage runs 800 km to Antarctica, with nothing to stop the westerly winds and the waves they raise. Until the Panama Canal opened in 1914, this was the sea road between the Atlantic and the Pacific.',
+      text: 'Cape Horn is a headland on a small island at the southern end of the Tierra del Fuego islands, in Chile. Dutch sailors rounded it in 1616 and named it for their home town of Hoorn. South of it the Drake Passage runs 800 km to the first islands of Antarctica, with nothing to stop the westerly winds and the waves they raise. Until the Panama Canal opened in 1914, this was a main sea road between the Atlantic and the Pacific.',
     },
   },
   {
@@ -384,14 +384,14 @@ export const QUESTS = [
     foundMetres: 1500,
     card: {
       title: 'The Meeting of Waters',
-      text: 'Here, near the city of Manaus in Brazil, the Rio Negro joins the Solimões, as Brazilians call the upper Amazon. The Negro is dark as tea from rotting leaves; the Solimões is pale brown with mud from the Andes. They differ in warmth and speed as well, and run side by side without mixing for about 6 km. The sea is still 1,500 km away, and ocean ships come up this far.',
+      text: 'Here, near the city of Manaus in Brazil, the Rio Negro joins the Solimões, as Brazilians call the upper Amazon. The Negro is dark as tea from rotting leaves; the Solimões is pale brown with mud from the Andes. They differ in warmth and speed as well, and run side by side without mixing for about 6 km. The sea is still about 1,500 km away, and ocean ships come up this far.',
     },
   },
   {
     id: 'titicaca',
     region: 'south-america',
     level: 'medium',
-    clue: 'High in the Andes lies the largest lake of South America, shared by two countries. Inca legend says the sun was born on an island in it. The chest is on that island.',
+    clue: 'High in the Andes lies the largest freshwater lake of South America, shared by two countries. Inca legend says the sun was born on an island in it. The chest is on that island.',
     lat: -16.02,
     lon: -69.175,
     digMetres: 30000,
@@ -412,7 +412,7 @@ export const QUESTS = [
     foundMetres: 1500,
     card: {
       title: 'Chimborazo',
-      text: 'Chimborazo, in Ecuador, is 6,263 m high, far lower than Everest. But the Earth is about 43 km wider across the equator than from pole to pole, and Chimborazo stands only one degree south of the equator. Its top is 6,384 km from the centre of the Earth, about 2 km farther than the top of Everest, and so it is also the point on the ground nearest to the sun. It is a volcano that last erupted about 1,500 years ago.',
+      text: 'Chimborazo, in Ecuador, is 6,263 m high, far lower than Everest. But the Earth is about 43 km wider across the equator than from pole to pole, and Chimborazo stands only one degree south of the equator. Its top is 6,384 km from the centre of the Earth, about 2 km farther than the top of Everest. It is a volcano that last erupted about 1,500 years ago.',
     },
   },
   {
@@ -426,7 +426,7 @@ export const QUESTS = [
     foundMetres: 1500,
     card: {
       title: 'Uluru',
-      text: 'Uluru is a single block of sandstone 3.6 km long that stands 348 m above the plain, and most of it lies under the ground. It was laid down as sand about 550 million years ago and later tilted on its side. It is sacred to the Anangu, who have lived around it for tens of thousands of years, and since 2019 it may no longer be climbed. At sunrise and sunset it glows red.',
+      text: 'Uluru is a single block of sandstone 3.6 km long that stands 348 m above the plain, and most of it lies under the ground. It was laid down as sand about 550 million years ago and later tilted on its side. It is sacred to the Anangu, whose people have lived in this land for many thousands of years, and since 2019 it may no longer be climbed. At sunrise and sunset it glows red.',
     },
   },
   {
@@ -454,7 +454,7 @@ export const QUESTS = [
     foundMetres: 1500,
     card: {
       title: 'The tip of Cape York',
-      text: 'The mainland of Australia ends at this rocky point in Queensland. New Guinea is only about 150 km away across Torres Strait, and until some 8,000 years ago the two were one land: people could walk across. James Cook named the cape in 1770. The peninsula behind it is one of the largest stretches of wild land left in Australia.',
+      text: 'The mainland of Australia ends at this rocky point in Queensland. New Guinea is only about 160 km away across Torres Strait, and until some 8,000 years ago the two were one land: people could walk across. James Cook named the cape in 1770. The peninsula behind it is one of the largest stretches of wild land left in Australia.',
     },
   },
   {
@@ -468,7 +468,7 @@ export const QUESTS = [
     foundMetres: 1500,
     card: {
       title: 'Mauna Kea',
-      text: 'Mauna Kea, on the island of Hawaii, stands 4,207 m above the sea, and its foot is about 6,000 m below it. From foot to top it is more than 10,000 m, taller than Everest. It is a volcano that last erupted about 4,500 years ago. The air at its top is so dry and so still that some of the largest telescopes in the world are built there. In winter it carries snow: its name means white mountain.',
+      text: 'Mauna Kea, on the island of Hawaii, stands 4,207 m above the sea, and its foot is about 6,000 m below it. From foot to top it is more than 10,000 m, taller than Everest. It is a volcano that last erupted about 4,500 years ago. The air at its top is so dry and so still that some of the largest telescopes in the world are built there. In winter it carries snow: its name is usually said to mean white mountain.',
     },
   },
   {
@@ -482,7 +482,7 @@ export const QUESTS = [
     foundMetres: 1500,
     card: {
       title: 'Lake Taupō',
-      text: 'Lake Taupō, in the middle of the North Island, is the crater of a volcano that has had two of the most violent eruptions of recent times: one about 26,500 years ago, the largest on Earth in the last 70,000 years, and one about 1,800 years ago, whose red skies may be those that Roman and Chinese writers noted. The volcano is asleep, not dead: hot springs still rise around the lake.',
+      text: 'Lake Taupō, in the middle of the North Island, is the crater of a volcano that has had two huge eruptions: one about 25,700 years ago, the largest known on Earth in the last 70,000 years, and one about 1,800 years ago, the most violent in the world in the last 5,000 years. The volcano is asleep, not dead: hot springs still rise around the lake.',
     },
   },
   {
@@ -517,14 +517,14 @@ export const QUESTS = [
     id: 'ilulissat',
     region: 'polar',
     level: 'medium',
-    clue: 'On the west coast of Greenland the fastest glacier on Earth pours into a fjord crowded with icebergs. Go to the wall of ice at its end, and watch it break.',
+    clue: 'On the west coast of Greenland one of the fastest glaciers on Earth pours into a fjord crowded with icebergs. Go to the wall of ice at its end, and watch it break.',
     lat: 69.17,
     lon: -49.8,
     digMetres: 50000,
     foundMetres: 1500,
     card: {
       title: 'Sermeq Kujalleq, the Ilulissat glacier',
-      text: 'This glacier, also called Jakobshavn, drains about 6.5% of the Greenland ice sheet. It has moved at up to 40 m a day, and each year it drops some 35 cubic kilometres of ice into the fjord, more than any other glacier outside Antarctica. The bergs are so large that they ground on a bank at the mouth of the fjord, by the town of Ilulissat. The iceberg that sank the Titanic probably came from here.',
+      text: 'This glacier, also called Jakobshavn, drains about 6.5% of the Greenland ice sheet. In 2012 it moved at more than 40 m a day, the fastest ever measured for a glacier, and each year it drops some 35 cubic kilometres of ice into the fjord, more than any other glacier outside Antarctica. The bergs are so large that they ground on a bank at the mouth of the fjord, by the town of Ilulissat. Some think the iceberg that sank the Titanic came from here, but nobody knows for sure.',
     },
   },
   {
@@ -538,7 +538,7 @@ export const QUESTS = [
     foundMetres: 1500,
     card: {
       title: 'The tip of the Antarctic Peninsula',
-      text: 'The Antarctic Peninsula is a chain of mountains, a continuation of the Andes, that runs 1,300 km north from the continent. Its tip, Prime Head, is the only part of mainland Antarctica outside the Antarctic Circle, about 1,000 km from Cape Horn. It is the mildest part of Antarctica, and has warmed faster than almost anywhere else on Earth in the last seventy years. Most ships that visit Antarctica come here.',
+      text: 'The Antarctic Peninsula is a chain of mountains, a continuation of the Andes, that runs 1,300 km north from the continent. Its tip, Prime Head, is the northernmost point of mainland Antarctica, about 1,000 km from Cape Horn. The west coast of the peninsula is the mildest part of Antarctica, and in the second half of the 20th century it warmed faster than almost anywhere else on Earth. Most tourist ships that visit Antarctica come here.',
     },
   },
   {
@@ -552,7 +552,7 @@ export const QUESTS = [
     foundMetres: 1500,
     card: {
       title: 'Mount Erebus',
-      text: 'Erebus, 3,794 m high, stands on Ross Island in Antarctica. James Clark Ross found it in 1841 and named it for his ship. It holds one of the very few lasting lava lakes on Earth. Around its top, steam from the ground freezes into hollow towers of ice ten metres high. The main bases of the United States and New Zealand are at its foot.',
+      text: 'Erebus, 3,794 m high, stands on Ross Island in Antarctica. James Clark Ross found it in 1841 and named it for his ship. It holds one of the very few lasting lava lakes on Earth. Around its top, steam from the ground freezes into hollow towers of ice up to ten metres high. The main bases of the United States and New Zealand are on the same island, about 35 km away.',
     },
   },
 ];
