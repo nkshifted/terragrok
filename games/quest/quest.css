@@ -506,3 +506,55 @@ body:not(.touch) #quest-row:not(:has(> :not([hidden]):not(#quest-clue))) {
 #start button.again:hover {
   background: #22344a;
 }
+
+/* The card never stands taller than the screen: its text scrolls, and its buttons stay in reach. dvh is
+   what can be seen of a phone's screen, which vh overstates while the browser's bars are up. */
+#quest-card {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  max-height: calc(100dvh - 24px);
+}
+
+#quest-card-text {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+}
+
+#quest-card h2,
+.quest-card-kicker,
+.quest-card-buttons {
+  flex: none;
+}
+
+/* A phone on its side is wide and low: a wider card with less around its words, in the middle */
+@media (orientation: landscape) {
+  .touch #quest-card {
+    right: 50%;
+    transform: translate(50%, -50%);
+    width: min(560px, calc(100vw - 32px));
+    max-height: calc(100dvh - 12px);
+    padding: 10px 16px 12px;
+    font-size: 14px;
+    line-height: 1.4;
+  }
+
+  .touch #quest-card h2 {
+    margin: 0 0 6px;
+    font-size: 18px;
+  }
+
+  .touch #quest-card-text {
+    margin-bottom: 10px;
+  }
+}
+
+/* A phone on its side enlarges text of its own accord: the card's and the bar's stay as written */
+#quest-card,
+#quest-bar {
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+}
