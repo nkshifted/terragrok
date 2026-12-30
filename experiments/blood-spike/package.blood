@@ -1,0 +1,8 @@
+Package {
+    name: "tgflood"
+    version: "0.1.0"
+    src: "."
+    caps: []
+    test_caps: []
+    ffi: Ffi { symbols: ["tg_*"] }
+}

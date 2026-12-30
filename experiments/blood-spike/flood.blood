@@ -1,0 +1,233 @@
+/// Terragrok's close-up bake priority flood (viewer/src/closeupBake/flood.js priorityFlood),
+/// ported line for line: Barnes 2014 Priority-Flood+Epsilon with libc++'s heap order, landlab's
+/// D8 routing, and a stable radix argsort of the filled heights.
+namespace tgflood
+
+const D8X: [i64; 9] = [0, -1, -1, 0, 1, 1, 1, 0, -1]
+const D8Y: [i64; 9] = [0, 0, -1, -1, -1, 0, 1, 1, 1]
+
+priv struct Heap {
+    z: Vec<f64>
+    id: Vec<u32>
+    size: u64
+}
+
+@inline
+priv fn next_up(x: f64) -> f64 {
+    if x == 0.0 { return std.f64.from_bits(1) }
+    let b: u64 = std.f64.to_bits(x)
+    if x > 0.0 { std.f64.from_bits(b + 1) } else { std.f64.from_bits(b - 1) }
+}
+
+priv fn heap_push(mut h: Heap, z: f64, id: u32) {
+    let last: u64 = h.size
+    h.size += 1
+    h.z[last] = z
+    h.id[last] = id
+    if h.size > 1 {
+        let len: u64 = (h.size - 2) >> 1
+        if h.z[len] > z {
+            loop {
+                h.z[last] = h.z[len]
+                h.id[last] = h.id[len]
+                last = len
+                if len == 0 { break }
+                len = (len - 1) >> 1
+                if !(h.z[len] > z) { break }
+            }
+            h.z[last] = z
+            h.id[last] = id
+        }
+    }
+}
+
+priv fn heap_pop(mut h: Heap) {
+    let len: u64 = h.size
+    if len > 1 {
+        let hole: u64 = 0
+        let child: u64 = 0
+        let last_parent: u64 = (len - 2) >> 1
+        loop {
+            let ci: u64 = 2 * child + 1
+            child = ci
+            if child + 1 < len && h.z[ci] > h.z[ci + 1] {
+                ci += 1
+                child += 1
+            }
+            h.z[hole] = h.z[ci]
+            h.id[hole] = h.id[ci]
+            hole = ci
+            if child > last_parent { break }
+        }
+        let last: u64 = len - 1
+        if hole != last {
+            h.z[hole] = h.z[last]
+            h.id[hole] = h.id[last]
+            let z: f64 = h.z[hole]
+            let id: u32 = h.id[hole]
+            let at: u64 = hole
+            if hole > 0 {
+                let parent: u64 = (hole - 1) >> 1
+                if h.z[parent] > z {
+                    loop {
+                        h.z[at] = h.z[parent]
+                        h.id[at] = h.id[parent]
+                        at = parent
+                        if parent == 0 { break }
+                        parent = (parent - 1) >> 1
+                        if !(h.z[parent] > z) { break }
+                    }
+                    h.z[at] = z
+                    h.id[at] = id
+                }
+            }
+        }
+    }
+    h.size = len - 1
+}
+
+priv fn flood_fill(mut dem: [f64], nx: u64, ny: u64) {
+    let n: u64 = nx * ny
+    let nxi: i64 = nx.to_i64()
+    let nyi: i64 = ny.to_i64()
+    let closed: Vec<u8> = Vec.filled(n, 0)
+    let h = Heap { z: Vec.filled(n, 0.0), id: Vec.filled(n, 0), size: 0 }
+    let pit_id: Vec<u32> = Vec.filled(n, 0)
+    let pit_z: Vec<f64> = Vec.filled(n, 0.0)
+    let pit_head: u64 = 0
+    let pit_tail: u64 = 0
+
+    for x in 0..nx {
+        let b: u64 = (ny - 1) * nx + x
+        heap_push(mut h, dem[x], x.to_u32())
+        heap_push(mut h, dem[b], b.to_u32())
+        closed[x] = 1
+        closed[b] = 1
+    }
+    for y in 1..(ny - 1) {
+        let a: u64 = y * nx
+        let b: u64 = y * nx + nx - 1
+        heap_push(mut h, dem[a], a.to_u32())
+        heap_push(mut h, dem[b], b.to_u32())
+        closed[a] = 1
+        closed[b] = 1
+    }
+
+    while h.size > 0 || pit_head < pit_tail {
+        let cz: f64 = 0.0
+        let cid: u64 = 0
+        if pit_head < pit_tail && !(h.size > 0 && h.z[0] == pit_z[pit_head]) {
+            cz = pit_z[pit_head]
+            cid = pit_id[pit_head].to_u64()
+            pit_head += 1
+        } else {
+            cz = h.z[0]
+            cid = h.id[0].to_u64()
+            heap_pop(mut h)
+        }
+        let cy: i64 = (cid / nx).to_i64()
+        let cx: i64 = (cid % nx).to_i64()
+        let up: f64 = next_up(cz)
+        for k in 1..9u64 {
+            let x: i64 = cx + D8X[k]
+            let y: i64 = cy + D8Y[k]
+            if x < 0 || y < 0 || x >= nxi || y >= nyi { continue }
+            let j: u64 = (y * nxi + x).to_u64()
+            if closed[j] != 0 { continue }
+            closed[j] = 1
+            if dem[j] <= up {
+                dem[j] = up
+                pit_id[pit_tail] = j.to_u32()
+                pit_z[pit_tail] = up
+                pit_tail += 1
+            } else {
+                heap_push(mut h, dem[j], j.to_u32())
+            }
+        }
+    }
+}
+
+priv fn route(dem: [f64], boundary: [u8], mut receiver: [i32], nx: u64) {
+    let n: u64 = dem.len()
+    let nxi: i64 = nx.to_i64()
+    let off: [i64; 8] = [1, nxi, -1, -nxi, nxi + 1, nxi - 1, -nxi - 1, -nxi + 1]
+    let sqrt2: f64 = std.f64.sqrt(2.0)
+    for i in 0..n {
+        if boundary[i] != 0 {
+            receiver[i] = i.to_i32()
+            continue
+        }
+        let best: f64 = std.f64.NEG_INFINITY
+        let arg: u64 = 0
+        for k in 0..8u64 {
+            let d: f64 = dem[i] - dem[(i.to_i64() + off[k]).to_u64()]
+            let e: f64 = if k < 4 { d * 1000.0 - 1.0 + 1.0 } else { d * 1000.0 / sqrt2 - 1.0 + 1.0 }
+            if e > best {
+                best = e
+                arg = k
+            }
+        }
+        receiver[i] = if best >= 0.0 { (i.to_i64() + off[arg]).to_i32() } else { i.to_i32() }
+    }
+}
+
+priv fn radix_pass(keys: [u64], src: [u32], mut dst: [u32], mut count: [u64], shift: u64) {
+    let n: u64 = src.len()
+    for b in 0..65537u64 { count[b] = 0 }
+    for i in 0..n {
+        let d: u64 = (keys[src[i].to_u64()] >> shift) & 0xffff
+        count[d + 1] += 1
+    }
+    for b in 0..65536u64 { count[b + 1] += count[b] }
+    for i in 0..n {
+        let d: u64 = (keys[src[i].to_u64()] >> shift) & 0xffff
+        dst[count[d]] = src[i]
+        count[d] += 1
+    }
+}
+
+priv fn argsort(key: [f64], mut order: [i32]) {
+    let n: u64 = key.len()
+    let keys: Vec<u64> = Vec.filled(n, 0)
+    let idx: Vec<u32> = Vec.filled(n, 0)
+    let tmp: Vec<u32> = Vec.filled(n, 0)
+    let count: Vec<u64> = Vec.filled(65537, 0)
+    for i in 0..n {
+        let b: u64 = std.f64.to_bits(key[i])
+        keys[i] = if (b >> 63) != 0 { ~b } else { b | (1 << 63) }
+        idx[i] = i.to_u32()
+    }
+    radix_pass(keys, idx, mut tmp, mut count, 0)
+    radix_pass(keys, tmp, mut idx, mut count, 16)
+    radix_pass(keys, idx, mut tmp, mut count, 32)
+    radix_pass(keys, tmp, mut idx, mut count, 48)
+    for i in 0..n { order[i] = idx[i].to_i32() }
+}
+
+/// Fills `dem` in place, writes each node's receiver and the node ids by filled height.
+/// Returns 0, or 1 when the sizes do not agree.
+@export("tg_priority_flood")
+pub fn tg_priority_flood(mut dem: [f64], boundary: [u8], mut receiver: [i32], mut order: [i32], nx32: u32) -> u32 {
+    let nx: u64 = nx32.to_u64()
+    let n: u64 = dem.len()
+    if nx < 3 || n % nx != 0 || n / nx < 3 || boundary.len() != n || receiver.len() != n || order.len() != n { return 1 }
+    flood_fill(mut dem, nx, n / nx)
+    route(dem, boundary, mut receiver, nx)
+    argsort(dem, mut order)
+    0
+}
+
+test "a pit in a 5x5 bowl fills to its rim and drains" {
+    let dem: Vec<f64> = Vec.filled(25, 10.0)
+    dem[12] = 1.0
+    dem[0] = 5.0
+    let boundary: Vec<u8> = Vec.filled(25, 0)
+    for i in 0..25u64 {
+        if i < 5 || i >= 20 || i % 5 == 0 || i % 5 == 4 { boundary[i] = 1 }
+    }
+    let receiver: Vec<i32> = Vec.filled(25, 0)
+    let order: Vec<i32> = Vec.filled(25, 0)
+    assert tg_priority_flood(mut dem, boundary, mut receiver, mut order, 5) == 0
+    assert dem[12] > 5.0
+    assert order[0] == 0
+}
