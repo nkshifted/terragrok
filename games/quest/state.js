@@ -1,6 +1,6 @@
 /**
  * What the game remembers between its pages and between visits: the quest being played, the
- * difficulty, and the quests whose chest was found. `storage` is the browser's localStorage.
+ * difficulty, the quests whose chest was found, and the digs made for each chest. `storage` is the browser's localStorage.
  */
 import { LEVELS } from './difficulty.js';
 import { QUESTS } from './quests.js';
@@ -20,7 +20,7 @@ const isQuest = (id) => QUESTS.some((quest) => quest.id === id);
 
 /**
  * What was stored, without anything this version of the game does not know.
- * @returns {{questId: string | null, level: 'easy' | 'medium' | 'hard', found: string[]}}
+ * @returns {{questId: string | null, level: 'easy' | 'medium' | 'hard', found: string[], digs: Object<string, {used: number, lit: boolean}>}}
  */
 export function loadState(storage) {
   let stored = null;
@@ -29,11 +29,15 @@ export function loadState(storage) {
   } catch {
     // no storage, or not ours: as on a first visit
   }
-  const { questId, level, found } = stored ?? {};
+  const { questId, level, found, digs } = stored ?? {};
+  const dug = Object.entries(digs && typeof digs === 'object' ? digs : {})
+    .filter(([id, d]) => isQuest(id) && d && Number.isInteger(d.used) && d.used >= 0)
+    .map(([id, d]) => [id, { used: d.used, lit: d.lit === true }]);
   return {
     questId: isQuest(questId) ? questId : null,
     level: LEVELS.includes(level) ? level : 'medium',
     found: Array.isArray(found) ? [...new Set(found.filter(isQuest))] : [],
+    digs: Object.fromEntries(dug),
   };
 }
 
@@ -50,3 +54,15 @@ export const chooseQuest = (state, questId, level) => ({ ...state, questId, leve
 
 /** The state with this quest's chest found. */
 export const markFound = (state, questId) => ({ ...state, found: [...new Set([...state.found, questId])] });
+
+/** The digs made for this quest's chest, and whether one of them lit the beacon. */
+export const digsOf = (state, questId) => state.digs[questId] ?? { used: 0, lit: false };
+
+/** The state with these digs made for this quest's chest. */
+export const markDigs = (state, questId, { used, lit }) => ({ ...state, digs: { ...state.digs, [questId]: { used, lit } } });
+
+/** The state with this quest's digs forgotten: the player starts it over. */
+export function forgetDigs(state, questId) {
+  const { [questId]: gone, ...digs } = state.digs;
+  return { ...state, digs };
+}

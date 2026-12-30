@@ -348,7 +348,7 @@ test('the suggestion box is put up only where suggestions are not off', () => {
 test('a hosted explorer says it is ready last, once the first frame has run', () => {
   assert.match(
     source('init'),
-    /animate\(performance\.now\(\)\);[\s\S]*if \(hostedGame\(\)\) ready\(\{ earth, where: \(\) => explorerLatLon\(\), say: showToast \}\);\s*\}$/
+    /animate\(performance\.now\(\)\);[\s\S]*if \(hostedGame\(\)\) ready\(\{ earth, where: \(\) => explorerLatLon\(\), view: \(\) => \(state\.camMode === 'diorama' \? 'map' : 'ground'\), say: showToast \}\);\s*\}$/
   );
 });
 

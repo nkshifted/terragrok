@@ -1,12 +1,13 @@
-// One round of the quest: when the beacon is lit, and when the chest is found.
+// One round of the quest: digging, when the beacon is lit, and when the chest is found.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { createRound } from '../round.js';
+import { QUESTS, QUEST_LEVELS } from '../quests.js';
+import { MAX_DIGS, createRound } from '../round.js';
 
-const quest = { id: 'a-quest', lat: 15.612, lon: 32.5, beaconMetres: 30000, foundMetres: 1500 };
+const quest = { id: 'a-quest', lat: 15.612, lon: 32.5, digMetres: 50000, foundMetres: 1500 };
 const HERE = { lat: 15, lon: 32 };
 
-/** A round, and `at(metres)`: a step taken that far from the chest. */
+/** A round, with `at(metres)`: a step taken that far from the chest, and `dig(metres)`: a dig that far from it. */
 const play = (options = {}) => {
   let metres;
   const round = createRound(quest, {
@@ -17,50 +18,93 @@ const play = (options = {}) => {
       return metres;
     },
   });
+  const set = (far) => (metres = far);
   return {
-    at(far) {
-      metres = far;
-      return round.step(HERE);
-    },
+    at: (far, onGround) => (set(far), round.step(HERE, onGround)),
+    dig: (far) => (set(far), round.dig(HERE)),
     nowhere: () => round.step(null),
+    digNowhere: () => round.dig(null),
   };
 };
 
-test('the beacon is lit from afar, and the chest is found up close, once', () => {
+test('there are five digs', () => assert.equal(MAX_DIGS, 5));
+
+test('arriving finds nothing: the chest has to be dug for', () => {
   const { at } = play();
-  assert.deepEqual(at(50000), { beacon: false, found: false, justFound: false, metres: 50000 });
-  assert.deepEqual(at(20000), { beacon: true, found: false, justFound: false, metres: 20000 });
-  assert.deepEqual(at(1000), { beacon: true, found: true, justFound: true, metres: 1000 });
-  assert.deepEqual(at(1000), { beacon: true, found: true, justFound: false, metres: 1000 });
-  assert.deepEqual(at(50000), { beacon: true, found: true, justFound: false, metres: 50000 });
+  assert.deepEqual(at(20000), { beacon: false, found: false, justFound: false, metres: 20000, digsLeft: 5, failed: false });
+  assert.deepEqual(at(0), { beacon: false, found: false, justFound: false, metres: 0, digsLeft: 5, failed: false });
 });
 
-test('the distances themselves count as within', () => {
-  const { at } = play();
-  assert.equal(at(30001).beacon, false);
-  assert.equal(at(30000).beacon, true);
+test('a dig near enough lights the beacon, and walking to it finds the chest, once', () => {
+  const { at, dig } = play();
+  assert.deepEqual(dig(50001), { dug: true, hit: false, used: 1, lit: false });
+  assert.equal(at(50001).beacon, false);
+  assert.deepEqual(dig(50000), { dug: true, hit: true, used: 2, lit: true });
+  assert.deepEqual(at(50000), { beacon: true, found: false, justFound: false, metres: 50000, digsLeft: 3, failed: false });
   assert.equal(at(1501).found, false);
-  assert.equal(at(1500).found, true);
+  assert.equal(at(1500).justFound, true);
+  assert.deepEqual(at(1500), { beacon: true, found: true, justFound: false, metres: 1500, digsLeft: 3, failed: false });
+  assert.equal(at(90000).beacon, true);
 });
 
-test('the beacon goes out again for a player who leaves without the chest', () => {
-  const { at } = play();
-  at(20000);
-  assert.equal(at(50000).beacon, false);
+test('the chest is not found from over the map, only on the ground', () => {
+  const { at, dig } = play();
+  dig(1000);
+  assert.equal(at(1000, false).found, false);
+  assert.equal(at(1000, true).justFound, true);
 });
 
-test('while it is not known where the player is, the last answer stands', () => {
-  const { at, nowhere } = play();
-  assert.deepEqual(nowhere(), { beacon: false, found: false, justFound: false, metres: null });
-  at(20000);
-  assert.deepEqual(nowhere(), { beacon: true, found: false, justFound: false, metres: null });
-  assert.equal(at(1000).justFound, true);
-  assert.deepEqual(nowhere(), { beacon: true, found: true, justFound: false, metres: null });
-  assert.equal(at(1000).justFound, false);
+test('after five digs with no beacon the quest has failed, and no more is dug', () => {
+  const { at, dig } = play();
+  for (let n = 1; n <= 5; n += 1) assert.deepEqual(dig(80000), { dug: true, hit: false, used: n, lit: false });
+  assert.deepEqual(at(80000), { beacon: false, found: false, justFound: false, metres: 80000, digsLeft: 0, failed: true });
+  assert.deepEqual(dig(10), { dug: false, hit: false, used: 5, lit: false });
+  assert.equal(at(10).found, false);
+});
+
+test('the fifth dig can still light the beacon, and then nothing has failed', () => {
+  const { at, dig } = play({ used: 4 });
+  assert.equal(dig(100).hit, true);
+  assert.deepEqual(at(100), { beacon: true, found: true, justFound: true, metres: 100, digsLeft: 0, failed: false });
+});
+
+test('once the beacon is lit no dig is spent', () => {
+  const { dig } = play();
+  dig(100);
+  assert.deepEqual(dig(90000), { dug: false, hit: false, used: 1, lit: true });
+});
+
+test('while it is not known where the player is, nothing is dug and the last answer stands', () => {
+  const { at, dig, nowhere, digNowhere } = play();
+  assert.deepEqual(digNowhere(), { dug: false, hit: false, used: 0, lit: false });
+  assert.deepEqual(nowhere(), { beacon: false, found: false, justFound: false, metres: null, digsLeft: 5, failed: false });
+  dig(100);
+  assert.equal(nowhere().beacon, true);
+  at(100);
+  assert.equal(nowhere().found, true);
+});
+
+test('digs made on an earlier page count, and a lit beacon stays lit', () => {
+  assert.equal(play({ used: 3 }).nowhere().digsLeft, 2);
+  assert.equal(play({ used: 5 }).nowhere().failed, true);
+  assert.deepEqual(play({ used: 5, lit: true }).nowhere(), { beacon: true, found: false, justFound: false, metres: null, digsLeft: 0, failed: false });
 });
 
 test('a chest found before is found from the start, and not found again', () => {
   const { at, nowhere } = play({ found: true });
-  assert.deepEqual(nowhere(), { beacon: true, found: true, justFound: false, metres: null });
-  for (const far of [50000, 1000]) assert.deepEqual(at(far), { beacon: true, found: true, justFound: false, metres: far });
+  assert.equal(nowhere().beacon, true);
+  for (const far of [50000, 1000]) assert.deepEqual(at(far), { beacon: true, found: true, justFound: false, metres: far, digsLeft: 5, failed: false });
+});
+
+test('every quest has what a round and its card need', () => {
+  assert.equal(new Set(QUESTS.map((q) => q.id)).size, QUESTS.length);
+  for (const q of QUESTS) {
+    assert.ok(QUEST_LEVELS.includes(q.level), q.id);
+    assert.ok(Number.isFinite(q.lat) && Number.isFinite(q.lon), q.id);
+    assert.ok(q.digMetres > q.foundMetres && q.foundMetres > 0, q.id);
+    assert.ok(q.clue && q.card.title && q.card.text.length > 80, q.id);
+  }
+  // easiest first on the start page
+  const order = QUESTS.map((q) => QUEST_LEVELS.indexOf(q.level));
+  assert.deepEqual(order, [...order].sort());
 });

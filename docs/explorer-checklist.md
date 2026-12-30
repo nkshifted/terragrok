@@ -208,3 +208,11 @@ Seen and left: on the phone the clue bar lies about a third of the way down the 
 press on the stick the page showed text-selection handles at its corners (not compared with the ordinary
 explorer). Not tried: walking all the way to a chest on the phone, a real phone, speed, a found quest
 reopened, the flat map, a quest near a pole.
+
+### Dig here (terragrok-0l0, 2026-12-29)
+
+Checked in the Browser pane on the dev server, Kilimanjaro quest: a dig far away (Ethiopia) says nothing is
+there and leaves 4 of 5; the isometric view has no Dig button and says to leave the map view; the count is
+kept across pages; a dig 19 km from the chest lights the beacon; standing at the chest then shows the card
+and marks the quest found; with five digs spent the bar says so and the start page offers the quest again.
+Not checked: a phone (the bar now holds a button and a count), and walking the whole way to a beacon.

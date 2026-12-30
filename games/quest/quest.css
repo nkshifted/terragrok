@@ -165,6 +165,86 @@ body {
   font-weight: 600;
 }
 
+#quest-bar.failed p {
+  color: #fca5a5;
+}
+
+#quest-bar [hidden],
+#quest-card[hidden] {
+  display: none;
+}
+
+#quest-digs {
+  flex: none;
+  color: #a9bccf;
+  font-size: 13px;
+}
+
+#quest-bar button,
+#quest-card button,
+#quest-card a {
+  flex: none;
+  padding: 6px 12px;
+  border: 0;
+  border-radius: 8px;
+  background: #b7791f;
+  color: #fff;
+  font: inherit;
+  font-weight: 600;
+  text-decoration: none;
+  cursor: pointer;
+  pointer-events: auto;
+}
+
+#quest-bar button:hover,
+#quest-card button:hover {
+  background: #c98a2b;
+}
+
+/* The card about the place, once its chest is found: over the explorer, under its help */
+#quest-card {
+  position: fixed;
+  z-index: 31;
+  top: 50%;
+  left: 50%;
+  width: min(460px, calc(100vw - 32px));
+  max-height: calc(100vh - 32px);
+  overflow: auto;
+  transform: translate(-50%, -50%);
+  padding: 20px 22px;
+  border: 1px solid rgba(253, 230, 138, 0.5);
+  border-radius: 14px;
+  background: rgba(15, 22, 33, 0.96);
+  color: #e6edf5;
+  font-size: 15px;
+  line-height: 1.5;
+}
+
+#quest-card h2 {
+  margin: 2px 0 10px;
+  font-size: 21px;
+}
+
+.quest-card-kicker {
+  margin: 0;
+  color: #fde68a;
+  font-weight: 600;
+}
+
+#quest-card-text {
+  margin: 0 0 16px;
+}
+
+.quest-card-buttons {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+}
+
+#quest-card a {
+  background: #2f7bd6;
+}
+
 /* The map page has a line of its own at the top, and nothing at the right */
 .map-page #quest-bar {
   top: 44px;
@@ -208,4 +288,21 @@ body {
     top: calc(var(--top) + 48px);
     max-width: calc(100vw - 440px);
   }
+}
+
+/* How hard a clue is, and what became of it, on the start page */
+#start .level,
+#start .spent {
+  margin-left: 8px;
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: #22344a;
+  color: #a9bccf;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+#start .spent {
+  color: #fca5a5;
 }

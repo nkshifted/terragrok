@@ -2907,7 +2907,7 @@ async function init() {
   animate(performance.now());
   touchControls?.hint();
   vehicles.preload(); // once the world is up, so as not to hold up its files
-  if (hostedGame()) ready({ earth, where: () => explorerLatLon(), say: showToast });
+  if (hostedGame()) ready({ earth, where: () => explorerLatLon(), view: () => (state.camMode === 'diorama' ? 'map' : 'ground'), say: showToast });
 }
 
 /** Face the way the page was left facing, as for the globe and back. Opening a world aims the view
