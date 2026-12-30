@@ -69,7 +69,7 @@ export const QUESTS = [
     clue: 'In 1980 a volcano in the United States blew away its own top. Stand on the rim of what is left.',
     lat: 46.191,
     lon: -122.195,
-    digMetres: 50000,
+    digMetres: 20000,
     foundMetres: 1500,
     card: {
       title: 'Mount St. Helens',
