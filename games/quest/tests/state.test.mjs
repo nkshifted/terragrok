@@ -76,8 +76,8 @@ test('the harder the level, the less the map says', () => {
 });
 
 test('the quests can all be played', () => {
-  assert.equal(QUESTS.length, 5);
-  assert.equal(new Set(QUESTS.map((q) => q.id)).size, 5);
+  assert.equal(QUESTS.length, 6);
+  assert.equal(new Set(QUESTS.map((q) => q.id)).size, 6);
   for (const q of QUESTS) {
     assert.ok(q.clue.length > 0, q.id);
     assert.ok(Math.abs(q.lat) <= 90 && Math.abs(q.lon) <= 180, q.id);

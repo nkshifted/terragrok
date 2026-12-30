@@ -110,7 +110,7 @@ test('every quest has what a round and its card need', () => {
 });
 
 test('a dig that lights no beacon says how near it was', () => {
-  const words = [[2500000, 'Freezing cold'], [1000000, 'Freezing cold'], [999999, 'Cold'], [500000, 'Cold'], [499999, 'Warm'], [100000, 'Warm'], [99999, 'Hot'], [50000, 'Hot'], [49999, 'Very hot'], [0, 'Very hot']];
+  const words = [[9000000, 'Freezing cold'], [5000000, 'Freezing cold'], [4999999, 'Cold'], [1000000, 'Cold'], [999999, 'Cool'], [500000, 'Cool'], [499999, 'Warm'], [100000, 'Warm'], [99999, 'Hot'], [50000, 'Hot'], [49999, 'Very hot'], [0, 'Very hot']];
   for (const [metres, word] of words) assert.equal(warmth(metres), word, String(metres));
   // a quest whose beacon needs a nearer dig than 50 km: just outside it is very hot, and still a miss
   const near = createRound({ lat: 0, lon: 0, digMetres: 30000, foundMetres: 1500 }, { distance: () => 40000 });

@@ -328,6 +328,10 @@ body {
   color: #a5d8ff;
 }
 
+#quest-last[data-warmth='Cool'] {
+  color: #d5e3f0;
+}
+
 #quest-last[data-warmth='Warm'] {
   color: #fde68a;
 }

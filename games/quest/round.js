@@ -3,8 +3,9 @@ export const MAX_DIGS = 5;
 
 /** What a dig that lit no beacon tells the player, by how far from the chest it was: the first that fits. */
 export const WARMTH = [
-  [1000000, 'Freezing cold'],
-  [500000, 'Cold'],
+  [5000000, 'Freezing cold'],
+  [1000000, 'Cold'],
+  [500000, 'Cool'],
   [100000, 'Warm'],
   [50000, 'Hot'],
   [0, 'Very hot'],

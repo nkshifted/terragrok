@@ -64,6 +64,19 @@ export const QUESTS = [
     },
   },
   {
+    id: 'st-helens',
+    level: 'medium',
+    clue: 'In 1980 a volcano in the north-west of the United States blew away its own top. Stand on the rim of what is left.',
+    lat: 46.191,
+    lon: -122.195,
+    digMetres: 50000,
+    foundMetres: 1500,
+    card: {
+      title: 'Mount St. Helens',
+      text: 'On 18 May 1980 the north side of this volcano slid away in the largest landslide ever recorded, and the mountain exploded sideways. The summit fell from 2,950 m to 2,549 m, leaving a crater open to the north. Forest was flattened across some 600 square kilometres and 57 people died. A new lava dome and a young glacier have since grown inside the crater.',
+    },
+  },
+  {
     id: 'volga-kama',
     level: 'hard',
     clue: 'The Volga is the longest river in Europe, and the Kama is its greatest tributary. They meet in wide water, like a lake. The chest is on the shore where they join.',
