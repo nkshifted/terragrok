@@ -490,8 +490,8 @@ export const QUESTS = [
     region: 'polar',
     level: 'easy',
     clue: 'Go to the southern end of the Earth.',
-    lat: -89.998,
-    lon: 0,
+    lat: -89.99943,
+    lon: 180, // 5 units in front of the pole's sign, on the side the flag flies to the right
     digMetres: 50000,
     foundMetres: 1500,
     card: {
@@ -504,8 +504,8 @@ export const QUESTS = [
     region: 'polar',
     level: 'easy',
     clue: 'Go to the northern end of the Earth. There is no land there: the chest stands on the sea ice.',
-    lat: 89.998,
-    lon: 0,
+    lat: 89.99943,
+    lon: 0, // 5 units in front of the pole's sign, as at the South Pole
     digMetres: 50000,
     foundMetres: 1500,
     card: {
