@@ -294,7 +294,14 @@ test('the shipped files: small, well formed, and Bermuda is on the map', () => {
     }
     assert.equal(new Set(all[layer].map((l) => l.id)).size, all[layer].length, `${layer}: ids repeat`);
   }
-  assert.ok(bytes < 540 * 1024, `${bytes} bytes`);
+  // 540 KB until the rivers were given cells of their own, an eighth of a tile each way (terragrok-8wq)
+  assert.ok(bytes < 800 * 1024, `${bytes} bytes`);
+  // A river is named often enough to be on a close screen wherever it is followed, and by the name the
+  // world knows it by
+  const rivers = (name) => all.water.filter((l) => l.name === name);
+  assert.ok(rivers('Volga').length >= 40, `${rivers('Volga').length} Volgas`);
+  assert.ok(rivers('White Nile').length >= 10 && rivers('Blue Nile').length >= 10);
+  assert.equal(rivers('El Bahr el Abyad').length + rivers('Abay').length, 0);
   const index = Object.fromEntries(LABEL_LAYERS.map((l) => [l, buildLabelIndex(all[l])]));
   const near = (layer, lat, lon, reach = 0) => nearbyLabels(index[layer], lat, lon, reach).map((l) => l.name);
   assert.ok(near('countries', 32.3, -64.78).includes('Bermuda'));

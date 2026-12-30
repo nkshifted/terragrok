@@ -4,7 +4,8 @@
 // public/labels/ that are fetched when a layer is first turned on. Each file is
 //   { v: 1, labels: [[name, rank, [lon, lat, lon, lat, ...], kind?], ...] }
 // rank is Natural Earth's (0 the most important; a capital city carries 100 less); kind "s"
-// marks a sea and "a" a state or province. The United States and Canada are named by their
+// marks a sea, "a" a state or province and "r" a river (which is drawn as any other water: the
+// mark is the build script's, to rebuild the rivers alone). The United States and Canada are named by their
 // states and provinces inside, and by their own name only near their borders and coasts (the
 // build script's STATE_COUNTRIES decides which countries; nothing here needs to know). A big country, sea, lake or river has many points, one in every map cell it
 // covers, so that one of them is on screen wherever you look; only one of a name's points is

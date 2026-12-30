@@ -108,3 +108,7 @@ suggestions:
 # Rebuild the Earth map's name layers (viewer/public/labels) from Natural Earth and HydroLAKES
 map-labels:
     uv run --with shapely --with pyshp python experiments/build_map_labels.py
+
+# Rebuild the rivers' names alone, in the water files as they are (needs only Natural Earth's four river files)
+map-river-names:
+    uv run --with shapely --with pyshp python experiments/build_map_labels.py --only rivers

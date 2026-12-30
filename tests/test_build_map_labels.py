@@ -136,3 +136,67 @@ def test_a_big_shape_is_named_in_each_cell_it_fills_and_a_river_where_it_runs_lo
     lon, lat = found[(11, 20)][1]
     assert math.isclose(bml.lonlat_to_merc(lon, lat)[0], 11.5 * side, abs_tol=1e-9)
     assert bml.line_cell_points(shapely.LineString(), 0.45) == {}
+
+
+def river(name, x0, x1, row, rank=5, kind="River"):
+    """A record of Natural Earth's: a river along a row of the old label cells, between two columns."""
+    side = 1.0 / bml.CELLS
+    ends = [bml.merc_to_lonlat(x * side, (row + 0.4) * side) for x in (x0, x1)]  # off the finer cells' edges
+    return {"properties": {"name": name, "scalerank": rank, "featurecla": kind}, "geometry": {"type": "LineString", "coordinates": [list(p) for p in ends]}}
+
+
+def test_a_river_is_named_in_cells_of_its_own_a_quarter_the_width_of_the_others():
+    pytest.importorskip("shapely")
+    assert bml.RIVER_CELLS == 8 * earth_grid.GRID
+    assert bml.OLD_RIVER_GRID == (bml.CELLS, 0.45)
+    # One old cell long: the old way names it once, the new way in each of its four cells
+    record = river("Long", 10.0, 11.0, 20)
+    old = bml.build_rivers([record], *bml.OLD_RIVER_GRID, english={}, kinds=bml.RIVER_KINDS)
+    assert [(name, rank, len(points)) for name, rank, points, *_ in old] == [("Long", 5, 1)]
+    new = bml.build_rivers([record])
+    assert [(name, rank, len(points)) for name, rank, points, *_ in new] == [("Long", 5, 4)]
+    side = 1.0 / bml.RIVER_CELLS
+    columns = sorted(int(bml.lonlat_to_merc(lon, lat)[0] / side) for lon, lat in new[0][2])
+    assert columns == [40, 41, 42, 43]
+    # A stub a tenth of an old cell long is named by neither
+    assert bml.build_rivers([river("Stub", 10.0, 10.05, 20)]) == []
+
+
+def test_a_river_the_world_knows_by_another_name_takes_it_and_its_stretches_become_one():
+    pytest.importorskip("shapely")
+    assert bml.ENGLISH_RIVERS["El Bahr el Abyad"] == "White Nile" and bml.ENGLISH_RIVERS["Abay"] == "Blue Nile"
+    records = [river("El Bahr el Abyad", 10.0, 11.0, 20, rank=1), river("Bahr el Jebel", 11.0, 12.0, 20, rank=4), river("Volga", 10.0, 11.0, 30, rank=3)]
+    built = {name: (rank, len(points)) for name, rank, points, *_ in bml.build_rivers(records)}
+    assert built == {"White Nile": (1, 8), "Volga": (3, 4)}
+    kept = {name for name, *_ in bml.build_rivers(records, english={})}
+    assert kept == {"El Bahr el Abyad", "Bahr el Jebel", "Volga"}
+
+
+def test_the_rivers_alone_are_replaced_in_the_water_files():
+    pytest.importorskip("shapely")
+    records = [river("Big", 10.0, 11.0, 20, rank=3), river("Small", 10.0, 11.0, 30, rank=11)]
+    # Files from before rivers were marked: a river is an entry of three, like a lake
+    old = [e[:3] for e in bml.build_rivers(records, *bml.OLD_RIVER_GRID, english={}, kinds=bml.RIVER_KINDS)]
+    sea = ("Some Sea", 2, [(10.0, 10.0)], "s")
+    lake = ("Big", 3, [(55.5, 44.25)])  # a lake of a river's name and rank, somewhere else: not a river
+    pond = ("Pond", 12, [(1.0, 2.0)])
+    main, fine = bml.split_fine([sea, lake, pond, *old])
+    assert sorted(e[0] for e in fine["labels"]) == ["Pond", "Small"]  # a small river is not a sea: it goes with the small waters
+    new = bml.build_rivers(records)
+    main2, fine2, taken = bml.replace_rivers([main, fine], old, new)
+    assert taken == 2
+    assert ["Some Sea", 2, [10.0, 10.0], "s"] in main2["labels"] and ["Big", 3, [55.5, 44.25]] in main2["labels"]
+    assert ["Pond", 12, [1.0, 2.0]] in fine2["labels"]
+    rivers = lambda data: sorted((e[0], len(e[2]) // 2) for e in data["labels"] if e[3:] == ["r"])  # noqa: E731
+    assert rivers(main2) == [("Big", 4)] and rivers(fine2) == [("Small", 4)]
+    # Again, on its own result: the marked rivers are taken out, whatever `old` says, and nothing is doubled
+    main3, fine3, taken = bml.replace_rivers([main2, fine2], [], new)
+    assert taken == 2 and main3 == main2 and fine3 == fine2
+
+
+def test_a_river_keeps_its_name_through_a_lake():
+    pytest.importorskip("shapely")
+    records = [river("Volga", 10.0, 11.0, 20), river("Volga", 11.0, 12.0, 20, kind="Lake Centerline"), river("Ditch", 10.0, 11.0, 30, kind="Ditch")]
+    assert [(name, len(points)) for name, _, points, *_ in bml.build_rivers(records)] == [("Volga", 8)]
+    # The old way left the lake out
+    assert [(name, len(points)) for name, _, points, *_ in bml.build_rivers(records, *bml.OLD_RIVER_GRID, english={}, kinds=bml.RIVER_KINDS)] == [("Volga", 1)]

@@ -75,11 +75,47 @@ CITY_MAX_SCALERANK = 6  # Natural Earth's 0..10; 6 keeps about 2,500 places
 CITY_KINDS = ("Admin-0 capital", "Admin-1 capital", "Admin-1 region capital", "Admin-0 region capital", "Populated place")
 COUNTRY_CELL_SHARE = 0.04  # a country is named again in a cell it fills this much of (low: islands and coasts)
 LAKE_CELL_SHARE = 0.08
-RIVER_CELL_REACH = 0.45  # a river is named in a cell it runs this far through (in cell widths)
+# A river is followed close in, where a label cell is several screens wide: it has cells of its own, a
+# quarter of a tile each way (about 1.1 degrees), and is named in each it runs this far through (in cell
+# widths). Until 2026-12-29 it shared the half-tile cells, at a reach of 0.45: OLD_RIVER_GRID below.
+RIVER_CELLS = GRID * 8
+RIVER_CELL_REACH = 0.35
+OLD_RIVER_GRID = (GRID * 2, 0.45)
+# Natural Earth names a river as it is called where it flows. These are known the world over by another
+# name, which a reader looks for: taken by hand from its name_en, which is not good enough to take whole
+# ("Glma" for the Glomma, the Lower Tunguska in Russian). Stretches that share a name become one river.
+ENGLISH_RIVERS = {
+    "Bahr el Jebel": "White Nile",
+    "El Bahr el Abyad": "White Nile",
+    "El Bahr el Azraq": "Blue Nile",
+    "Abay": "Blue Nile",
+    "Chang Jiang": "Yangtze",
+    "Jinsha": "Yangtze",
+    "Huang": "Yellow River",
+    "Heilong Jiang": "Amur",
+    "Lancang": "Mekong",
+    "Nu": "Salween",
+    "Ayeyarwady": "Irrawaddy",
+    "Hong": "Red River",
+    "Da": "Black River",
+    "Ertix": "Irtysh",
+    "Donau": "Danube",
+    "Dnipro": "Dnieper",
+    "Dnepr": "Dnieper",
+    "Rhin": "Rhine",
+    "Rhein": "Rhine",
+    "Tejo": "Tagus",
+    "Tevere": "Tiber",
+    "Mouhoun": "Black Volta",
+    "Nakanbé": "White Volta",
+}
 SEA_CELL_SHARE = 0.3
 SEA_NEAR_LAND_CELLS = 2  # a sea is named again only this near land: there are no tiles of open ocean
 LAKE_KINDS = ("Lake", "Reservoir", "Alkaline Lake", "Lake (Intermittent)")
 RIVER_KINDS = ("River", "Intermittent River", "River (Intermittent)", "Canal")
+# A river's course through a lake. Left out until 2026-12-29, which left the Volga unnamed down its chain
+# of reservoirs, and at the Kama's mouth
+RIVER_KINDS_IN_LAKES = (*RIVER_KINDS, "Lake Centerline")
 FINE_RANK = 10  # water of this rank or worse goes in water_fine.json
 
 # Natural Earth's English names, except where they are long-winded or wrong
@@ -159,8 +195,8 @@ def pack(entries: list[tuple]) -> dict:
     return {"v": 1, "labels": labels}
 
 
-def cell_range(lo: float, hi: float) -> range:
-    return range(max(0, int(math.floor(lo * CELLS))), min(CELLS - 1, int(math.floor(hi * CELLS - 1e-9))) + 1)
+def cell_range(lo: float, hi: float, cells: int = CELLS) -> range:
+    return range(max(0, int(math.floor(lo * cells))), min(cells - 1, int(math.floor(hi * cells - 1e-9))) + 1)
 
 
 def to_merc(geom):
@@ -219,18 +255,18 @@ def area_cell_points(geom_merc, share: float) -> list[tuple[float, float]]:
     return out
 
 
-def line_cell_points(geom_merc, reach: float) -> dict[tuple[int, int], tuple[float, tuple[float, float]]]:
+def line_cell_points(geom_merc, reach: float, cells: int = CELLS) -> dict[tuple[int, int], tuple[float, tuple[float, float]]]:
     """{cell: (length, (lon, lat))}: the middle of the line's longest run through each cell
-    where that run is at least `reach` cell widths long."""
+    where that run is at least `reach` cell widths long. There are `cells` cells each way."""
     import shapely
 
-    side = 1.0 / CELLS
+    side = 1.0 / cells
     out = {}
     if geom_merc.is_empty:
         return out
     minx, miny, maxx, maxy = geom_merc.bounds
-    for cj in cell_range(miny, maxy):
-        for ci in cell_range(minx, maxx):
+    for cj in cell_range(miny, maxy, cells):
+        for ci in cell_range(minx, maxx, cells):
             box = shapely.box(ci * side, cj * side, (ci + 1) * side, (cj + 1) * side)
             if not geom_merc.intersects(box):
                 continue
@@ -485,34 +521,61 @@ def build_lakes(ne_lakes: list[dict], hydro: list[dict], taken: set[str]) -> lis
     return entries
 
 
-def build_rivers(rivers: list[dict]) -> list[tuple]:
-    """A river is many records; name it once in each cell, where it runs longest."""
+def build_rivers(
+    rivers: list[dict], cells: int = RIVER_CELLS, reach: float = RIVER_CELL_REACH, english: dict | None = None, kinds: tuple = RIVER_KINDS_IN_LAKES
+) -> list[tuple]:
+    """A river is many records; name it once in each of its cells, where it runs longest. `english`
+    (ENGLISH_RIVERS unless given) renames those the world knows by another name."""
     from shapely.geometry import shape
 
+    english = ENGLISH_RIVERS if english is None else english
     by_name: dict[str, dict] = {}
     for f in rivers:
         p = f["properties"]
         name = (p.get("name") or "").strip()
-        if not name or p.get("featurecla") not in RIVER_KINDS or f.get("geometry") is None:
+        name = english.get(name, name)
+        if not name or p.get("featurecla") not in kinds or f.get("geometry") is None:
             continue
         river = by_name.setdefault(name, {"rank": 99, "cells": {}})
         river["rank"] = min(river["rank"], int(p.get("scalerank", 9)))
-        for cell, found in line_cell_points(to_merc(shape(f["geometry"])), RIVER_CELL_REACH).items():
+        for cell, found in line_cell_points(to_merc(shape(f["geometry"])), reach, cells).items():
             if cell not in river["cells"] or found[0] > river["cells"][cell][0]:
                 river["cells"][cell] = found
     entries = []
     for name, river in by_name.items():
         points = [pt for _, pt in sorted(river["cells"].values(), key=lambda c: -c[0])]
         if points:
-            entries.append((name, river["rank"], points))
+            entries.append((name, river["rank"], points, "r"))
     return entries
 
 
 def split_fine(entries: list[tuple]) -> tuple[dict, dict]:
     """(water.json, water_fine.json): seas and the bigger lakes and rivers; the small ones."""
-    main = [e for e in entries if len(e) > 3 or e[1] < FINE_RANK]
-    fine = [e for e in entries if not (len(e) > 3 or e[1] < FINE_RANK)]
+    sea = lambda e: tuple(e[3:]) == ("s",)  # noqa: E731
+    main = [e for e in entries if sea(e) or e[1] < FINE_RANK]
+    fine = [e for e in entries if not (sea(e) or e[1] < FINE_RANK)]
     return pack(main), pack(fine)
+
+
+def replace_rivers(files: list[dict], old: list[tuple], new: list[tuple]) -> tuple[dict, dict, int]:
+    """The water files with their rivers taken out and `new` put in; seas and lakes stay as they are, so
+    their sources are not needed. A river is marked "r" in a file. Files from before 2026-12-29 have no
+    mark: there the rivers are those of `old` (the rivers built the way they then were), each known by its
+    name, rank and points all being the same. Also how many rivers were taken out."""
+    marked = any(tuple(entry[3:]) == ("r",) for data in files for entry in data["labels"])
+    gone = set() if marked else {json.dumps(entry[:3], ensure_ascii=False) for entry in pack(old)["labels"]}
+    kept, taken = [], 0
+    for data in files:
+        for entry in data["labels"]:
+            text = json.dumps(entry, ensure_ascii=False)
+            if tuple(entry[3:]) == ("r",) or text in gone:
+                gone.discard(text)
+                taken += 1
+            else:
+                name, rank, flat, *kind = entry
+                kept.append((name, rank, list(zip(flat[0::2], flat[1::2])), *kind))
+    main, fine = split_fine(kept + new)
+    return main, fine, taken
 
 
 def find_lakes_index() -> Path | None:
@@ -543,11 +606,12 @@ def fetch(name: str) -> list[dict]:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("--out", type=Path, default=OUT_DIR)
-    parser.add_argument("--only", nargs="+", default=["countries", "cities", "water"], choices=["countries", "cities", "water"], help="rebuild just these layers")
+    parser.add_argument("--only", nargs="+", default=["countries", "cities", "water"], choices=["countries", "cities", "water", "rivers"], help="rebuild just these layers; rivers: the rivers alone, in the water files as they are")
     parser.add_argument("--lakes-index", type=Path, default=find_lakes_index(), help="the bake's lakes_index.npz")
     args = parser.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
-    coarse = fetch(SOURCES["countries_coarse"])
+    # The rivers alone need no outlines of countries
+    coarse = fetch(SOURCES["countries_coarse"]) if {"countries", "water"} & set(args.only) else []
     layers = {}
     if "countries" in args.only:
         layers["countries"] = build_countries(fetch(SOURCES["countries"]), coarse, fetch(SOURCES["states"]))
@@ -559,6 +623,13 @@ def main() -> None:
         lakes = build_lakes(ne_lakes, hydrolakes_named(args.lakes_index), {e[0].lower() for e in seas})
         rivers = build_rivers([f for name in (SOURCES["rivers"], *REGIONAL_RIVERS) for f in fetch(name)])
         layers["water"], layers["water_fine"] = split_fine(seas + lakes + rivers)
+    if "rivers" in args.only and "water" not in args.only:
+        features = [f for name in (SOURCES["rivers"], *REGIONAL_RIVERS) for f in fetch(name)]
+        files = [json.loads((args.out / f"{name}.json").read_text(encoding="utf-8")) for name in ("water", "water_fine")]
+        old = build_rivers(features, *OLD_RIVER_GRID, english={}, kinds=RIVER_KINDS)
+        new = build_rivers(features)
+        layers["water"], layers["water_fine"], taken = replace_rivers(files, old, new)
+        print(f"rivers: {taken} taken out, {len(new)} put in")
     for layer, data in layers.items():
         path = args.out / f"{layer}.json"
         path.write_text(json.dumps(data, ensure_ascii=False, separators=(",", ":")) + "\n", encoding="utf-8")
