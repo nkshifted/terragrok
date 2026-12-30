@@ -46,11 +46,12 @@ async function play() {
     earth.place(beacon.group, quest);
 
     let shown = '';
+    let lastDig = ''; // how near the last dig was, in a word: it stays in the bar after the short message goes
     /** What the bar says and offers, from the round as it stands. Written only when it changes. */
     const show = (now) => {
       const onGround = view() === 'ground';
       const state = now.found ? 'found' : now.failed ? 'failed' : now.beacon ? 'lit' : onGround ? 'dig' : 'map';
-      const key = `${state} ${now.digsLeft}`;
+      const key = `${state} ${now.digsLeft} ${lastDig}`;
       if (key === shown) return;
       shown = key;
       bar.classList.toggle('found', now.found);
@@ -60,7 +61,8 @@ async function play() {
       $('quest-about').hidden = state !== 'found';
       $('quest-again').hidden = state !== 'failed';
       digsLeft.hidden = state === 'found' || state === 'lit' || state === 'failed';
-      digsLeft.textContent = state === 'map' ? `${digsWords(now.digsLeft)} · leave the map view to dig` : digsWords(now.digsLeft);
+      const last = lastDig ? `Last dig: ${lastDig} · ` : '';
+      digsLeft.textContent = state === 'map' ? `${last}${digsWords(now.digsLeft)} · leave the map view to dig` : `${last}${digsWords(now.digsLeft)}`;
     };
 
     digButton.addEventListener('click', () => {
@@ -70,7 +72,8 @@ async function play() {
       if (!dig.dug) return;
       saveState(markDigs(loadState(storage), quest.id, dig), storage);
       const left = MAX_DIGS - dig.used;
-      say(dig.hit ? LIT_TEXT : left ? `Nothing here. ${digsWords(left)}.` : FAILED_TEXT);
+      lastDig = dig.warmth ?? '';
+      say(dig.hit ? LIT_TEXT : left ? `${dig.warmth}! Nothing here. ${digsWords(left)}.` : `${dig.warmth}! ${FAILED_TEXT}`);
     });
 
     earth.onFrame(() => {

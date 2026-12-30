@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { QUESTS, QUEST_LEVELS } from '../quests.js';
-import { MAX_DIGS, createRound } from '../round.js';
+import { MAX_DIGS, createRound, warmth } from '../round.js';
 
 const quest = { id: 'a-quest', lat: 15.612, lon: 32.5, digMetres: 50000, foundMetres: 1500 };
 const HERE = { lat: 15, lon: 32 };
@@ -37,9 +37,9 @@ test('arriving finds nothing: the chest has to be dug for', () => {
 
 test('a dig near enough lights the beacon, and walking to it finds the chest, once', () => {
   const { at, dig } = play();
-  assert.deepEqual(dig(50001), { dug: true, hit: false, used: 1, lit: false });
+  assert.deepEqual(dig(50001), { dug: true, hit: false, used: 1, lit: false, warmth: 'Hot' });
   assert.equal(at(50001).beacon, false);
-  assert.deepEqual(dig(50000), { dug: true, hit: true, used: 2, lit: true });
+  assert.deepEqual(dig(50000), { dug: true, hit: true, used: 2, lit: true, warmth: null });
   assert.deepEqual(at(50000), { beacon: true, found: false, justFound: false, metres: 50000, digsLeft: 3, failed: false });
   assert.equal(at(1501).found, false);
   assert.equal(at(1500).justFound, true);
@@ -56,9 +56,9 @@ test('the chest is not found from over the map, only on the ground', () => {
 
 test('after five digs with no beacon the quest has failed, and no more is dug', () => {
   const { at, dig } = play();
-  for (let n = 1; n <= 5; n += 1) assert.deepEqual(dig(80000), { dug: true, hit: false, used: n, lit: false });
+  for (let n = 1; n <= 5; n += 1) assert.deepEqual(dig(80000), { dug: true, hit: false, used: n, lit: false, warmth: 'Hot' });
   assert.deepEqual(at(80000), { beacon: false, found: false, justFound: false, metres: 80000, digsLeft: 0, failed: true });
-  assert.deepEqual(dig(10), { dug: false, hit: false, used: 5, lit: false });
+  assert.deepEqual(dig(10), { dug: false, hit: false, used: 5, lit: false, warmth: null });
   assert.equal(at(10).found, false);
 });
 
@@ -71,12 +71,12 @@ test('the fifth dig can still light the beacon, and then nothing has failed', ()
 test('once the beacon is lit no dig is spent', () => {
   const { dig } = play();
   dig(100);
-  assert.deepEqual(dig(90000), { dug: false, hit: false, used: 1, lit: true });
+  assert.deepEqual(dig(90000), { dug: false, hit: false, used: 1, lit: true, warmth: null });
 });
 
 test('while it is not known where the player is, nothing is dug and the last answer stands', () => {
   const { at, dig, nowhere, digNowhere } = play();
-  assert.deepEqual(digNowhere(), { dug: false, hit: false, used: 0, lit: false });
+  assert.deepEqual(digNowhere(), { dug: false, hit: false, used: 0, lit: false, warmth: null });
   assert.deepEqual(nowhere(), { beacon: false, found: false, justFound: false, metres: null, digsLeft: 5, failed: false });
   dig(100);
   assert.equal(nowhere().beacon, true);
@@ -107,4 +107,12 @@ test('every quest has what a round and its card need', () => {
   // easiest first on the start page
   const order = QUESTS.map((q) => QUEST_LEVELS.indexOf(q.level));
   assert.deepEqual(order, [...order].sort());
+});
+
+test('a dig that lights no beacon says how near it was', () => {
+  const words = [[2500000, 'Freezing cold'], [1000000, 'Freezing cold'], [999999, 'Cold'], [500000, 'Cold'], [499999, 'Warm'], [100000, 'Warm'], [99999, 'Hot'], [50000, 'Hot'], [49999, 'Very hot'], [0, 'Very hot']];
+  for (const [metres, word] of words) assert.equal(warmth(metres), word, String(metres));
+  // a quest whose beacon needs a nearer dig than 50 km: just outside it is very hot, and still a miss
+  const near = createRound({ lat: 0, lon: 0, digMetres: 30000, foundMetres: 1500 }, { distance: () => 40000 });
+  assert.deepEqual(near.dig({ lat: 1, lon: 1 }), { dug: true, hit: false, used: 1, lit: false, warmth: 'Very hot' });
 });

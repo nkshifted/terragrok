@@ -1,6 +1,18 @@
 /** How many times a player may dig for one chest. */
 export const MAX_DIGS = 5;
 
+/** What a dig that lit no beacon tells the player, by how far from the chest it was: the first that fits. */
+export const WARMTH = [
+  [1000000, 'Freezing cold'],
+  [500000, 'Cold'],
+  [100000, 'Warm'],
+  [50000, 'Hot'],
+  [0, 'Very hot'],
+];
+
+/** The word for a dig this many metres from the chest. */
+export const warmth = (metres) => WARMTH.find(([from]) => metres >= from)[1];
+
 /**
  * One round of the quest. The player digs where they think the chest is: a dig near enough lights the
  * beacon over it, and walking to the beacon finds it. Pure: `distance(a, b)` gives the metres between
@@ -31,13 +43,15 @@ export function createRound(quest, { distance, found = false, used = 0, lit = fa
     /**
      * A dig where the player stands. Nothing is dug once the beacon is lit, or with no digs left, or while
      * it is not known where the player is.
-     * @returns {{dug: boolean, hit: boolean, used: number, lit: boolean}}
+     * @returns {{dug: boolean, hit: boolean, used: number, lit: boolean, warmth: string | null}}  `warmth`: for a
+     *          dig that lit no beacon, how near it was, in a word
      */
     dig(here) {
-      if (!here || lit || left() === 0) return { dug: false, hit: false, used, lit };
+      if (!here || lit || left() === 0) return { dug: false, hit: false, used, lit, warmth: null };
       used += 1;
-      lit = distance(here, quest) <= quest.digMetres;
-      return { dug: true, hit: lit, used, lit };
+      const metres = distance(here, quest);
+      lit = metres <= quest.digMetres;
+      return { dug: true, hit: lit, used, lit, warmth: lit ? null : warmth(metres) };
     },
   };
 }

@@ -306,3 +306,13 @@ body {
 #start .spent {
   color: #fca5a5;
 }
+
+/* The count of digs and the button go under a clue they would squeeze */
+#quest-bar {
+  flex-wrap: wrap;
+  row-gap: 6px;
+}
+
+#quest-text {
+  flex: 1 1 260px;
+}
