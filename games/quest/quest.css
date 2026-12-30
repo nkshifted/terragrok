@@ -360,9 +360,19 @@ body {
   font-size: 13px;
 }
 
+/* The explorer's short messages would lie on the strip: they go under it */
+.touch.ground-page #toast {
+  top: calc(var(--top) + 156px);
+}
+
 @media (orientation: landscape) {
+  /* At the very top, between the readout and the compass, where the explorer's short messages were */
+  .touch.ground-page #toast {
+    top: calc(var(--top) + 52px);
+  }
+
   .touch.ground-page #quest-bar {
-    top: calc(var(--top) + 48px);
+    top: calc(var(--top) + 4px);
     left: 50%;
     transform: translateX(-50%);
     max-width: calc(100vw - 440px);
