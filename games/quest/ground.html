@@ -12,10 +12,13 @@
     <div id="quest-bar">
       <a href="/quest/">← Quests</a>
       <p id="quest-text" role="status"></p>
-      <span id="quest-digs" hidden></span>
-      <button id="quest-dig" type="button" hidden>Dig here</button>
-      <button id="quest-about" type="button" hidden>About this place</button>
-      <a id="quest-again" href="/quest/" hidden>Try again</a>
+      <div id="quest-row">
+        <strong id="quest-last" hidden></strong>
+        <span id="quest-digs" hidden></span>
+        <button id="quest-dig" type="button" hidden>Dig here</button>
+        <button id="quest-about" type="button" hidden>About this place</button>
+        <a id="quest-again" href="/quest/" hidden>Try again</a>
+      </div>
     </div>
     <div id="quest-card" role="dialog" aria-labelledby="quest-card-title" hidden>
       <p class="quest-card-kicker">You found the chest!</p>

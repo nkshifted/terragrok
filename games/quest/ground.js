@@ -9,7 +9,7 @@ import { MAX_DIGS, createRound } from './round.js';
 import { browserStorage, digsOf, loadState, markDigs, markFound, saveState } from './state.js';
 
 const FOUND_TEXT = 'You found the chest!';
-const LIT_TEXT = 'You are close! A beacon marks the chest: walk to it.';
+const LIT_TEXT = 'Scorching! You struck gold dust: a beacon of light now rises over the chest. Walk to it and the gold is yours!';
 const FAILED_TEXT = 'No digs left: the chest stays hidden.';
 
 const storage = browserStorage();
@@ -31,6 +31,7 @@ async function play() {
   const text = $('quest-text');
   const digButton = $('quest-dig');
   const digsLeft = $('quest-digs');
+  const lastWord = $('quest-last');
   $('quest-card-close').addEventListener('click', () => {
     $('quest-card').hidden = true;
   });
@@ -40,7 +41,7 @@ async function play() {
   text.textContent = quest.clue;
 
   try {
-    const { earth, where, view, say } = await hostExplorer(gameFor(level));
+    const { earth, where, view } = await hostExplorer(gameFor(level));
     const round = createRound(quest, { distance: distanceMetres, found: foundBefore, ...digsOf(stored, quest.id) });
     const beacon = createBeacon();
     earth.place(beacon.group, quest);
@@ -61,8 +62,11 @@ async function play() {
       $('quest-about').hidden = state !== 'found';
       $('quest-again').hidden = state !== 'failed';
       digsLeft.hidden = state === 'found' || state === 'lit' || state === 'failed';
-      const last = lastDig ? `Last dig: ${lastDig} · ` : '';
-      digsLeft.textContent = state === 'map' ? `${last}${digsWords(now.digsLeft)} · leave the map view to dig` : `${last}${digsWords(now.digsLeft)}`;
+      // The word for the last dig stays beside a failed quest too: it is what the player takes to the next try
+      lastWord.hidden = !lastDig || state === 'found' || state === 'lit';
+      lastWord.textContent = `${lastDig}!`;
+      lastWord.dataset.warmth = lastDig;
+      digsLeft.textContent = state === 'map' ? `${digsWords(now.digsLeft)} · leave the map view to dig` : digsWords(now.digsLeft);
     };
 
     digButton.addEventListener('click', () => {
@@ -71,9 +75,11 @@ async function play() {
       const dig = round.dig(where());
       if (!dig.dug) return;
       saveState(markDigs(loadState(storage), quest.id, dig), storage);
-      const left = MAX_DIGS - dig.used;
       lastDig = dig.warmth ?? '';
-      say(dig.hit ? LIT_TEXT : left ? `${dig.warmth}! Nothing here. ${digsWords(left)}.` : `${dig.warmth}! ${FAILED_TEXT}`);
+      // All that a dig tells is in the bar, and the bar flashes: there is one place to look
+      bar.classList.remove('dug', 'struck');
+      void bar.offsetWidth; // so that the flash runs again on a second dig
+      bar.classList.add(dig.hit ? 'struck' : 'dug');
     });
 
     earth.onFrame(() => {
@@ -82,7 +88,6 @@ async function play() {
       show(now);
       if (!now.justFound) return;
       saveState(markFound(loadState(storage), quest.id), storage);
-      say(FOUND_TEXT);
       showCard();
     });
   } catch (err) {

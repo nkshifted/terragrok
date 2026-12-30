@@ -206,11 +206,11 @@ body {
   position: fixed;
   z-index: 31;
   top: 50%;
-  left: 50%;
-  width: min(460px, calc(100vw - 32px));
+  right: 24px; /* at the side: the middle of the screen, and the beacon, stay in view */
+  width: min(360px, calc(100vw - 32px));
   max-height: calc(100vh - 32px);
   overflow: auto;
-  transform: translate(-50%, -50%);
+  transform: translateY(-50%);
   padding: 20px 22px;
   border: 1px solid rgba(253, 230, 138, 0.5);
   border-radius: 14px;
@@ -315,4 +315,78 @@ body {
 
 #quest-text {
   flex: 1 1 260px;
+}
+
+/* What the last dig told: the one place a dig answers, so it is loud, and the bar flashes with it */
+#quest-last {
+  flex: none;
+  font-size: 16px;
+  color: #7cc4ff;
+}
+
+#quest-last[data-warmth='Cold'] {
+  color: #a5d8ff;
+}
+
+#quest-last[data-warmth='Warm'] {
+  color: #fde68a;
+}
+
+#quest-last[data-warmth='Hot'] {
+  color: #fdba74;
+}
+
+#quest-last[data-warmth='Very hot'] {
+  color: #fb7185;
+}
+
+@keyframes quest-dug {
+  0% { transform: scale(1.06); border-color: #fff; background: rgba(60, 80, 110, 0.95); }
+  100% { transform: scale(1); }
+}
+
+@keyframes quest-struck {
+  0%, 30%, 60% { transform: scale(1.08); border-color: #fde68a; background: rgba(150, 100, 10, 0.95); box-shadow: 0 0 40px rgba(253, 200, 80, 0.9); }
+  15%, 45%, 100% { transform: scale(1); box-shadow: 0 0 0 rgba(253, 200, 80, 0); }
+}
+
+#quest-bar.dug {
+  animation: quest-dug 0.7s ease-out;
+}
+
+#quest-bar.struck {
+  animation: quest-struck 1.8s ease-out;
+  border-color: #fde68a;
+}
+
+#quest-bar.struck p {
+  color: #fde68a;
+  font-weight: 600;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  #quest-bar.dug,
+  #quest-bar.struck {
+    animation: none;
+  }
+}
+
+/* On a narrow screen there is no side to put the card at */
+@media (max-width: 760px) {
+  #quest-card {
+    right: 50%;
+    transform: translate(50%, -50%);
+  }
+}
+
+/* Under the clue: what the last dig told, the digs left, and what can be done */
+#quest-row {
+  display: flex;
+  flex: 1 1 100%;
+  align-items: baseline;
+  gap: 12px;
+}
+
+#quest-row:not(:has(> :not([hidden]))) {
+  display: none;
 }
