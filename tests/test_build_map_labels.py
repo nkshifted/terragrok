@@ -200,3 +200,56 @@ def test_a_river_keeps_its_name_through_a_lake():
     assert [(name, len(points)) for name, _, points, *_ in bml.build_rivers(records)] == [("Volga", 8)]
     # The old way left the lake out
     assert [(name, len(points)) for name, _, points, *_ in bml.build_rivers(records, *bml.OLD_RIVER_GRID, english={}, kinds=bml.RIVER_KINDS)] == [("Volga", 1)]
+
+
+def test_geonames_lakes_are_read_from_the_archive_without_the_rest(tmp_path):
+    import zipfile
+
+    def row(name, lat, lon, cls, code, alt=""):
+        return "\t".join(["1", name, name, alt, str(lat), str(lon), cls, code, "XX", "", "", "", "", "", "0", "", "", "UTC", "2020-01-01"])
+
+    rows = [
+        row("Lake Como", 46.0, 9.26, "H", "LK", "Lario,Comer See"),
+        row("Como", 45.81, 9.08, "P", "PPL"),  # a town
+        row("Some Stream", 46.1, 9.3, "H", "STM"),  # running water
+        row("Lake 17", 50.0, 10.0, "H", "LK"),  # a number is not a name
+        row("Big Dam Reservoir", 40.0, 10.0, "H", "RSV"),
+        row("Scotts Lake (historical)", 42.0, 10.0, "H", "LK"),
+        row("", 41.0, 10.0, "H", "LK"),
+    ]
+    archive = tmp_path / "allCountries.zip"
+    with zipfile.ZipFile(archive, "w") as z:
+        z.writestr("allCountries.txt", "\n".join(rows) + "\n")
+    found = bml.geonames_lakes(archive)
+    assert [(name, lon, lat) for name, lon, lat, _ in found] == [("Lake Como", 9.26, 46.0), ("Big Dam Reservoir", 10.0, 40.0)]
+    assert found[0][3] > found[1][3]  # a lake's name before a reservoir's
+
+
+def test_an_unnamed_drawn_lake_takes_the_best_geonames_name_in_it():
+    shapely = pytest.importorskip("shapely")
+    box = lambda lon, lat, w: shapely.box(lon, lat, lon + w, lat + w)  # noqa: E731
+    shapes = [box(10.0, 50.0, 0.1), box(20.0, 50.0, 0.1), box(30.0, 50.0, 0.1), None, box(40.0, 50.0, 0.01), box(50.0, 50.0, 0.1)]
+    areas = [50.0, 50.0, 50.0, 0.0, 1.0, 50.0]
+    places = [
+        ("Reservoir Name", 10.05, 50.05, 2001),
+        ("Lake Name", 10.02, 50.02, 9003),  # the same lake: a lake's name wins
+        ("Named Already", 20.05, 50.05, 9001),
+        ("On The Shore", 30.1002, 50.05, 9001),  # 20 m off the third lake's edge
+        ("Far Away", 35.0, 50.0, 9001),
+        ("Pond", 40.005, 50.005, 9001),  # in a lake too small to name
+        ("Shore Name", 50.1002, 50.05, 9050),
+        ("Inside Name", 50.05, 50.05, 9001),  # in the lake beats on its shore, whatever the weight
+    ]
+    # The second lake is named already, by a point just off its shore (a rounded point, or another outline)
+    entries = bml.build_geonames_lakes(shapes, areas, [(20.105, 50.05)], places, 4.0)
+    assert sorted((name, rank, kind) for name, rank, _, kind in entries) == [("Inside Name", 9, "g"), ("Lake Name", 9, "g"), ("On The Shore", 9, "g")]
+    for _, _, points, _ in entries:
+        assert len(points) >= 1
+
+
+def test_marked_names_are_replaced_and_the_rest_left():
+    main, fine = bml.split_fine([("Sea", 1, [(1.0, 1.0)], "s"), ("River", 2, [(2.0, 2.0)], "r"), ("Lake", 3, [(3.0, 3.0)]), ("Old Extra", 11, [(4.0, 4.0)], "g")])
+    main2, fine2, taken = bml.replace_marked([main, fine], "g", [("New Extra", 5, [(5.0, 5.0)], "g"), ("Small Extra", 11, [(6.0, 6.0)], "g")])
+    assert taken == 1
+    assert [e[0] for e in main2["labels"]] == ["Sea", "River", "Lake", "New Extra"]
+    assert [e[0] for e in fine2["labels"]] == ["Small Extra"]

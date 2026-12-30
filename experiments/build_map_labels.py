@@ -12,6 +12,8 @@ Sources:
   out/hydrolakes_points/); where each lake is comes from the bake's own outline cache
   (out/earth_cache/hydro/lakes_index.npz, see earth_hydro.py), or, without it, the lake's outlet.
   HydroRIVERS, which the tiles' rivers come from, has no names at all.
+- GeoNames (CC BY 4.0, geonames.org) names the drawn lakes of 4 km2 or more that those two leave
+  unnamed (`--only lake-names`; a full rebuild of the water layer leaves them out, so run that after it).
 
 Small JSON files are written to viewer/public/labels/, which the explorer loads when a layer is
 first turned on (viewer/src/mapLabels.js reads them; the format is described there too).
@@ -112,6 +114,16 @@ ENGLISH_RIVERS = {
 SEA_CELL_SHARE = 0.3
 SEA_NEAR_LAND_CELLS = 2  # a sea is named again only this near land: there are no tiles of open ocean
 LAKE_KINDS = ("Lake", "Reservoir", "Alkaline Lake", "Lake (Intermittent)")
+# GeoNames (CC BY 4.0) names the lakes Natural Earth and HydroLAKES leave unnamed. Its feature codes for
+# standing water, each with how much a name of that kind is preferred for a lake.
+GEONAMES_DIR = ROOT / "out" / "geonames"
+GEONAMES_URL = "https://download.geonames.org/export/dump/allCountries.zip"
+GEONAMES_LAKE_CODES = {"LK": 9, "LKN": 9, "LKO": 8, "LKC": 8, "LKI": 7, "LKNI": 7, "LKOI": 7, "LKS": 6, "LKSN": 6, "LKSC": 6, "LKSI": 5, "LGN": 4, "LGNS": 3, "RSV": 2, "RSVI": 2}
+GEONAMES_NAME_MAX = 40
+GEONAMES_NEAR_DEG = 0.003  # about 300 m: GeoNames often puts a lake's point on its shore
+NAMED_NEAR_DEG = 0.01  # a lake with a name this near (about 1 km) has it, and takes no second one
+GEONAMES_MIN_KM2 = 4.0  # smaller lakes stay unnamed: there are 140,000 of them, and the files are sent whole
+
 RIVER_KINDS = ("River", "Intermittent River", "River (Intermittent)", "Canal")
 # A river's course through a lake. Left out until 2026-12-29, which left the Volga unnamed down its chain
 # of reservoirs, and at the Kama's mouth
@@ -578,6 +590,102 @@ def replace_rivers(files: list[dict], old: list[tuple], new: list[tuple]) -> tup
     return main, fine, taken
 
 
+def geonames_lakes(archive: Path) -> list[tuple[str, float, float, int]]:
+    """GeoNames's lakes and reservoirs, read from its allCountries.zip without unpacking it:
+    (name, lon, lat, weight), the weight higher for the likelier name of a lake (a lake before a
+    reservoir or a lagoon, then the place known by more names)."""
+    out = []
+    with zipfile.ZipFile(archive) as z, z.open("allCountries.txt") as rows:
+        for raw in rows:
+            cols = raw.decode("utf-8").rstrip("\n").split("\t")
+            if len(cols) < 8 or cols[6] != "H" or cols[7] not in GEONAMES_LAKE_CODES:
+                continue
+            name = cols[1].strip()
+            if not name or len(name) > GEONAMES_NAME_MAX or any(ch.isdigit() for ch in name) or "(" in name:
+                continue  # "Lake 17", "Reservoir No. 3": a number is not a name; nor is "Scotts Lake (historical)"
+            known_by = cols[3].count(",") + 1 if cols[3] else 0
+            out.append((name, float(cols[5]), float(cols[4]), GEONAMES_LAKE_CODES[cols[7]] * 1000 + min(known_by, 999)))
+    return out
+
+
+def lake_outlines(index) -> tuple[list, list[float]]:
+    """The lakes the tiles draw, from the bake's index: each one's outline (its largest ring, in degrees)
+    and its area in km2, by the lake's place in the index. A lake with no ring has None and 0."""
+    import numpy as np
+    from shapely.geometry import Polygon
+
+    lakes = len(index["elev"])
+    off, xy, ring_lake = index["off"], index["xy"], index["ring_lake"]
+    size = np.diff(off)
+    best = np.full(lakes, -1)
+    for ring in np.argsort(size, kind="stable"):  # the largest last, so it is the one kept
+        best[ring_lake[ring]] = ring
+    shapes, areas = [None] * lakes, [0.0] * lakes
+    for lake, ring in enumerate(best):
+        if ring < 0 or size[ring] < 4:
+            continue
+        poly = Polygon(xy[off[ring] : off[ring + 1]].astype(float))
+        if not poly.is_valid:
+            poly = poly.buffer(0)
+        if poly.is_empty:
+            continue
+        shapes[lake] = poly
+        areas[lake] = poly.area * (111.32**2) * math.cos(math.radians(poly.centroid.y))
+    return shapes, areas
+
+
+def build_geonames_lakes(shapes: list, areas: list[float], named_points: list[tuple[float, float]], places: list[tuple], min_km2: float) -> list[tuple]:
+    """Names from GeoNames for the drawn lakes of `min_km2` or more that have none: a lake takes the
+    weightiest GeoNames place inside it, or within GEONAMES_NEAR_DEG of its shore. `named_points` are
+    where the lakes already named have their names. Each entry is marked "g"."""
+    import shapely
+    from shapely.geometry import Point
+
+    lakes = [k for k, poly in enumerate(shapes) if poly is not None]
+    tree = shapely.STRtree([shapes[k] for k in lakes])
+    named = set()
+    if named_points:
+        # A name's point is rounded, and Natural Earth's lakes are not quite where HydroLAKES's are: near counts
+        _, hit = tree.query([Point(p) for p in named_points], predicate="dwithin", distance=NAMED_NEAR_DEG)
+        named = {lakes[i] for i in hit}
+    best: dict[int, tuple] = {}
+    points = [Point(lon, lat) for _, lon, lat, _ in places]
+    if points:
+        at, hit = tree.query(points, predicate="within")
+        inside = set(at.tolist())
+        outside = [i for i in range(len(points)) if i not in inside]
+        near_at, near_hit = tree.query_nearest([points[i] for i in outside], max_distance=GEONAMES_NEAR_DEG, all_matches=False) if outside else ([], [])
+        pairs = list(zip(at.tolist(), hit.tolist(), [1] * len(at))) + [(outside[i], j, 0) for i, j in zip(list(near_at), list(near_hit))]
+        for place, i, within in pairs:
+            lake = lakes[i]
+            name, _, _, weight = places[place]
+            key = (within, weight, name)  # a place in the lake before one on its shore
+            if lake not in best or key > best[lake][0]:
+                best[lake] = (key, name)
+    entries = []
+    for lake, (_, name) in best.items():
+        if lake in named or areas[lake] < min_km2:
+            continue
+        found = shape_points(to_merc(shapes[lake]), LAKE_CELL_SHARE)
+        if found:
+            entries.append((name, lake_rank(areas[lake]), found, "g"))
+    return entries
+
+
+def replace_marked(files: list[dict], mark: str, new: list[tuple]) -> tuple[dict, dict, int]:
+    """The water files with the entries marked `mark` taken out and `new` put in; and how many were taken."""
+    kept, taken = [], 0
+    for data in files:
+        for entry in data["labels"]:
+            if tuple(entry[3:]) == (mark,):
+                taken += 1
+            else:
+                name, rank, flat, *kind = entry
+                kept.append((name, rank, list(zip(flat[0::2], flat[1::2])), *kind))
+    main, fine = split_fine(kept + new)
+    return main, fine, taken
+
+
 def find_lakes_index() -> Path | None:
     """The bake's lake outline cache: this checkout's, or the main checkout's from a worktree."""
     roots = [ROOT]
@@ -606,7 +714,7 @@ def fetch(name: str) -> list[dict]:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("--out", type=Path, default=OUT_DIR)
-    parser.add_argument("--only", nargs="+", default=["countries", "cities", "water"], choices=["countries", "cities", "water", "rivers"], help="rebuild just these layers; rivers: the rivers alone, in the water files as they are")
+    parser.add_argument("--only", nargs="+", default=["countries", "cities", "water"], choices=["countries", "cities", "water", "rivers", "lake-names"], help="rebuild just these layers; rivers: the rivers alone, in the water files as they are; lake-names: GeoNames's names for the unnamed lakes, likewise")
     parser.add_argument("--lakes-index", type=Path, default=find_lakes_index(), help="the bake's lakes_index.npz")
     args = parser.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
@@ -630,6 +738,24 @@ def main() -> None:
         new = build_rivers(features)
         layers["water"], layers["water_fine"], taken = replace_rivers(files, old, new)
         print(f"rivers: {taken} taken out, {len(new)} put in")
+    if "lake-names" in args.only and "water" not in args.only:
+        import numpy as np
+
+        archive = GEONAMES_DIR / "allCountries.zip"
+        if not archive.exists():
+            GEONAMES_DIR.mkdir(parents=True, exist_ok=True)
+            print("downloading GeoNames allCountries.zip (about 400 MB)")
+            urllib.request.urlretrieve(GEONAMES_URL, archive)  # noqa: S310 (fixed https URL)
+        if args.lakes_index is None:
+            parser.error("lake-names needs the bake's lakes_index.npz (--lakes-index)")
+        files = [layers.get(name) or json.loads((args.out / f"{name}.json").read_text(encoding="utf-8")) for name in ("water", "water_fine")]
+        # The lakes named already: every name that is not a river's or one of these (the Caspian is a sea's)
+        named = [(lon, lat) for data in files for entry in data["labels"] if entry[3:] in ([], ["s"]) for lon, lat in zip(entry[2][0::2], entry[2][1::2])]
+        shapes, areas = lake_outlines(np.load(args.lakes_index))
+        places = geonames_lakes(archive)
+        new = build_geonames_lakes(shapes, areas, named, places, GEONAMES_MIN_KM2)
+        layers["water"], layers["water_fine"], taken = replace_marked(files, "g", new)
+        print(f"lake names: {len(places)} GeoNames lakes read, {taken} names taken out, {len(new)} put in")
     for layer, data in layers.items():
         path = args.out / f"{layer}.json"
         path.write_text(json.dumps(data, ensure_ascii=False, separators=(",", ":")) + "\n", encoding="utf-8")

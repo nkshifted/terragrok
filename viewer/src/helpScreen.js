@@ -351,7 +351,8 @@ const CREDITS = [
     what: 'Place names',
     text:
       'Countries, states and provinces, cities, seas, lakes and rivers: made with Natural Earth, free vector and raster map data (public domain). ' +
-      'Names of the lakes drawn from HydroLAKES are HydroLAKES\'s own (CC BY 4.0, credited above).',
+      'Names of the lakes drawn from HydroLAKES are HydroLAKES\'s own (CC BY 4.0, credited above). ' +
+      'Lakes they leave unnamed are named from GeoNames (geonames.org, CC BY 4.0, https://creativecommons.org/licenses/by/4.0/).',
     url: 'https://www.naturalearthdata.com',
   },
   {

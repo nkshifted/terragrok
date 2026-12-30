@@ -295,7 +295,9 @@ test('the shipped files: small, well formed, and Bermuda is on the map', () => {
     assert.equal(new Set(all[layer].map((l) => l.id)).size, all[layer].length, `${layer}: ids repeat`);
   }
   // 540 KB until the rivers were given cells of their own, an eighth of a tile each way (terragrok-8wq)
-  assert.ok(bytes < 800 * 1024, `${bytes} bytes`);
+  // ...and 800 KB until GeoNames's names for 20,000 lakes went into water_fine.json (terragrok-8lf), which
+  // is fetched only close in
+  assert.ok(bytes < 1700 * 1024, `${bytes} bytes`);
   // A river is named often enough to be on a close screen wherever it is followed, and by the name the
   // world knows it by
   const rivers = (name) => all.water.filter((l) => l.name === name);

@@ -112,3 +112,7 @@ map-labels:
 # Rebuild the rivers' names alone, in the water files as they are (needs only Natural Earth's four river files)
 map-river-names:
     uv run --with shapely --with pyshp python experiments/build_map_labels.py --only rivers
+
+# Name the lakes the other sources leave unnamed, from GeoNames (a 400 MB download, once). Run it again after map-labels, which leaves these names out
+map-lake-names:
+    uv run --with shapely --with pyshp --with numpy python experiments/build_map_labels.py --only lake-names
