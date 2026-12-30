@@ -394,3 +394,20 @@ body {
 #quest-row:not(:has(> :not([hidden]))) {
   display: none;
 }
+
+/* Beside a quest that was found: hide its chest again */
+#start button.again {
+  flex: none;
+  margin-left: 8px;
+  padding: 3px 10px;
+  border: 1px solid #3a5270;
+  border-radius: 999px;
+  background: transparent;
+  color: #7cc4ff;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+#start button.again:hover {
+  background: #22344a;
+}

@@ -110,3 +110,10 @@ test('stored digs that make no sense are left out', () => {
   assert.deepEqual(loadState(standInStorage(text)).digs, { agulhas: { used: 3, lit: false } });
   assert.deepEqual(loadState(standInStorage('{"digs":[1]}')).digs, {});
 });
+
+test('a quest played again is not found and has all its digs, and the others keep theirs', async () => {
+  const { forgetQuest } = await import('../state.js');
+  const played = { ...DEFAULTS, found: ['angara', 'agulhas'], digs: { angara: { used: 2, lit: true }, agulhas: { used: 1, lit: true } } };
+  assert.deepEqual(forgetQuest(played, 'angara'), { ...DEFAULTS, found: ['agulhas'], digs: { agulhas: { used: 1, lit: true } } });
+  assert.deepEqual(played.found, ['angara', 'agulhas']);
+});

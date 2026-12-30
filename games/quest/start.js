@@ -3,7 +3,7 @@ import { LEVELS, LEVEL_TITLES } from './difficulty.js';
 import { gameFor } from './gameOptions.js';
 import { QUESTS } from './quests.js';
 import { MAX_DIGS } from './round.js';
-import { browserStorage, chooseQuest, digsOf, forgetDigs, loadState, saveState } from './state.js';
+import { browserStorage, chooseQuest, digsOf, forgetDigs, forgetQuest, loadState, saveState } from './state.js';
 
 /** The digs for this chest are spent and none lit the beacon: choosing it again starts it over. */
 const spent = (state, questId) => {
@@ -27,7 +27,7 @@ function render() {
   const storage = browserStorage();
   // The map page learns the choice from the storage alone: without one it could only send the player back here
   document.getElementById('no-storage').hidden = storage !== null;
-  form.querySelector('button').disabled = storage === null;
+  form.querySelector('button[type=submit]').disabled = storage === null;
   const state = loadState(storage);
   const { questId, level, found } = state;
   // The quest being played; if it is done or there is none, the next one to find
@@ -42,6 +42,13 @@ function render() {
       }
       if (found.includes(quest.id)) {
         label.append(Object.assign(document.createElement('strong'), { className: 'found', textContent: 'Found' }));
+        const again = Object.assign(document.createElement('button'), { type: 'button', className: 'again', textContent: 'Play again' });
+        // The chest is hidden again, with all five digs, and the quest is the one chosen
+        again.addEventListener('click', () => {
+          saveState(chooseQuest(forgetQuest(loadState(storage), quest.id), quest.id, level), storage);
+          render();
+        });
+        label.append(again);
       }
       return label;
     })

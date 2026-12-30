@@ -66,3 +66,6 @@ export function forgetDigs(state, questId) {
   const { [questId]: gone, ...digs } = state.digs;
   return { ...state, digs };
 }
+
+/** The state with this quest as if never played: not found, and no digs made. */
+export const forgetQuest = (state, questId) => ({ ...forgetDigs(state, questId), found: state.found.filter((id) => id !== questId) });
