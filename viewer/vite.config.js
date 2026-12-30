@@ -2,7 +2,7 @@ import { resolve } from 'path';
 import { defineConfig } from 'vite';
 import { copyPublicPlugin } from './build/copyPublic.js';
 import { devSuggestionsPlugin } from './build/devSuggestions.js';
-import { gamePagesPlugin } from './build/gamePages.js';
+import { gameBuildPlugin, gamePagesPlugin } from './build/gamePages.js';
 
 export default defineConfig({
   resolve: {
@@ -21,7 +21,7 @@ export default defineConfig({
       },
     },
   },
-  plugins: [copyPublicPlugin(), devSuggestionsPlugin(), gamePagesPlugin()],
+  plugins: [copyPublicPlugin(), devSuggestionsPlugin(), gamePagesPlugin(), gameBuildPlugin()],
   build: {
     copyPublicDir: false,
     rollupOptions: {

@@ -36,3 +36,4 @@ viewer/public/worlds/closeup_pieces
 
 # The natural regions (experiments/earth_regions.py), served from R2 too; dev may symlink out/regions here
 viewer/public/worlds/regions
+/viewer/geoquest/

@@ -87,7 +87,7 @@ test('the quests can all be played', () => {
 
 test('the Kit is told what a level leaves off', () => {
   assert.deepEqual(gameFor('hard'), {
-    pages: { ground: '/quest/ground.html', map: '/quest/map.html' },
+    pages: { ground: '/geoquest/ground.html', map: '/geoquest/map.html' },
     off: ['goTo', 'closeups', 'places', 'landmarks', 'worldList', 'suggestions'],
     names: { countries: false, cities: false, water: false },
     latLon: false,

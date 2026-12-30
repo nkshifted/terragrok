@@ -98,4 +98,4 @@ async function play() {
 }
 
 if (quest) play();
-else window.location.replace('/quest/');
+else window.location.replace('/geoquest/');
