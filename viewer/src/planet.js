@@ -8,6 +8,7 @@ import {
 } from './tectonics.js';
 import { coarseSizeForResolution, encodeChartTilePayload, extractChartTile } from './stage1Conditioning.js';
 import { setupEarthView } from './earthPicker.js';
+import { GLOBE_DETAIL_UNIFORMS_GLSL, createGlobeDetailTextures } from './globeDetail.js';
 import { wantsTouch } from './touchControls.js';
 import './touchMap.css';
 import { worldsUrl } from './worldsUrl.js';
@@ -79,6 +80,7 @@ let poleGroup = null;
 let volcanoMarkers = null;
 let faceMeshes = [];
 let oceanMesh = null;
+let globeDetail = null; // the planet's grids as cube maps, for the surface detail (globeDetail.js)
 let atmoMesh = null;
 let explorerGroup = null;
 let homeBeacon = null;
@@ -103,6 +105,8 @@ const genState = {
   geoTimeMyr: initialGeoTime,
   reliefScale: 1.0,
   showTectonics: false,
+  // Spike (terragrok-ixf): shader detail finer than the grid; planet.html?detail=0 starts without
+  surfaceDetail: urlParams.get('detail') !== '0',
   magNorth: new THREE.Vector3(0.16, 0.98, 0.12).normalize(),
 };
 
@@ -280,7 +284,7 @@ function sampleSphereSurface(unitDir) {
 }
 
 // ---------- Seamless 3D Planet Surface Shader (with Tectonic Overlay + Continental Shelves) ----------
-function createPlanetFaceMaterial(maskTex, climTex, maxElev) {
+function createPlanetFaceMaterial(maskTex, climTex, maxElev, detail, gridN, radius) {
   return new THREE.ShaderMaterial({
     uniforms: {
       uMasks: { value: maskTex },
@@ -288,9 +292,19 @@ function createPlanetFaceMaterial(maskTex, climTex, maxElev) {
       uSunDir: { value: sunDir.clone() },
       uMaxElev: { value: maxElev },
       uShowTectonics: { value: genState.showTectonics ? 1.0 : 0.0 },
+      uHeightCube: { value: detail.height },
+      uClimateCube: { value: detail.climate },
+      uMasksCube: { value: detail.masks },
+      uNoise: { value: detail.noise },
+      uDetail: { value: genState.surfaceDetail ? 1.0 : 0.0 },
+      uGridN: { value: gridN },
+      uRelief: { value: genState.reliefScale },
+      uRadius: { value: radius },
     },
     vertexShader: /* glsl */ `
       attribute float aElev;
+      uniform float uDetail;
+      uniform float uRadius;
       varying vec2 vUv;
       varying vec3 vNormalW;
       varying vec3 vUnitPos;
@@ -300,7 +314,11 @@ function createPlanetFaceMaterial(maskTex, climTex, maxElev) {
       void main() {
         vUv = uv;
         vElev = aElev;
-        vec4 wp = modelMatrix * vec4(position, 1.0);
+        // With surface detail the shader draws the sea too (the ocean sphere is hidden), so the
+        // sea floor is lifted to sea level
+        vec3 pos = position;
+        if (uDetail > 0.5) pos *= max(length(pos), uRadius) / length(pos);
+        vec4 wp = modelMatrix * vec4(pos, 1.0);
         vWorldPos = wp.xyz;
         vUnitPos = normalize(position);
         vNormalW = normalize(mat3(modelMatrix) * normal);
@@ -313,6 +331,7 @@ function createPlanetFaceMaterial(maskTex, climTex, maxElev) {
       uniform vec3 uSunDir;
       uniform float uMaxElev;
       uniform float uShowTectonics;
+      ${GLOBE_DETAIL_UNIFORMS_GLSL}
 
       varying vec2 vUv;
       varying vec3 vNormalW;
@@ -352,21 +371,68 @@ function createPlanetFaceMaterial(maskTex, climTex, maxElev) {
       void main() {
         vec3 N = normalize(vNormalW);
         vec3 U = normalize(vUnitPos);
-        float slope = clamp(1.0 - max(dot(N, U), 0.0), 0.0, 1.0);
-        float hNorm = clamp(vElev / max(uMaxElev, 1.0), 0.0, 1.0);
-
+        float elev = vElev;
         vec4 m = texture2D(uMasks, vUv);
+        vec4 c = texture2D(uClimate, vUv);
+        float nMacro = 0.5;
+        float nFine = 0.5;
+        float blotch = 0.0;
+        vec4 nA = vec4(0.0);
+        vec4 nB = vec4(0.0);
+
+        if (uDetail > 0.5) {
+          // Five octaves, from about a grid cell across down to a fortieth of one
+          nA = detailNoise(U, 0.8, vec3(0.13, 0.71, 0.37));
+          nB = detailNoise(U, 2.3, vec3(0.57, 0.19, 0.83));
+          vec4 nC = detailNoise(U, 6.4, vec3(0.31, 0.47, 0.05));
+          vec4 nD = detailNoise(U, 18.0, vec3(0.91, 0.23, 0.61));
+          vec4 nE = detailNoise(U, 52.0, vec3(0.43, 0.67, 0.29));
+
+          // Read the grids at a direction pushed about by the noise (up to about half a cell), so
+          // coasts and biome edges wander instead of running straight from sample to sample
+          vec3 warp = nA.xyz * 0.030 + nB.xyz * 0.015 + nC.yzx * 0.0065 + nD.zxy * 0.0026 + nE.xyz * 0.0010;
+          vec3 P = normalize(U + warp);
+          vec3 q = gridDir(P);
+          elev = gridHeight(P);
+          m = texture(uMasksCube, q);
+          c = texture(uClimateCube, q);
+
+          nMacro = clamp(0.5 + nB.x * 0.9 + nC.x * 0.6, 0.0, 1.0);
+          nFine = clamp(0.5 + nD.x * 0.7 + nE.x * 0.4, 0.0, 1.0);
+          blotch = nA.w * 0.22 + nB.w * 0.16 + nC.w * 0.10 + nD.w * 0.05;
+
+          // The lighting normal from the warped heights, as buildPlanetMesh takes it from the grid,
+          // plus fine relief that is stronger where the ground is high or steep
+          vec3 ref = abs(U.y) < 0.9 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
+          vec3 tU = normalize(cross(ref, U));
+          vec3 tV = cross(U, tU);
+          float eps = 1.2 / uGridN;
+          vec2 grad = vec2(
+            gridHeight(P + tU * eps) - gridHeight(P - tU * eps),
+            gridHeight(P + tV * eps) - gridHeight(P - tV * eps)
+          ) / (2.0 * eps * uRadius);
+          float land = smoothstep(0.0, 6.0, elev);
+          float rugged = land * clamp(length(grad) * 3.0 + elev / max(uMaxElev, 1.0) * 1.4 + c.b * 0.4, 0.06, 1.0);
+          vec2 micro = vec2(nC.y + 0.6 * nD.y + 0.35 * nE.y, nC.z + 0.6 * nD.z + 0.35 * nE.z);
+          grad = grad * 2.6 * land + micro * rugged * 0.28;
+          N = normalize(U - tU * grad.x - tV * grad.y);
+        }
+
+        float slope = clamp(1.0 - max(dot(N, U), 0.0), 0.0, 1.0);
+        float hNorm = clamp(elev / max(uMaxElev, 1.0), 0.0, 1.0);
+
         float riverWet = m.r;
         float lake = m.g;
         float tectBound = m.b * 2.0 - 1.0; // >0 convergent mountain/subduction, <0 divergent rift
 
-        vec4 c = texture2D(uClimate, vUv);
         float tempC = c.r * 60.0 - 20.0;
         float moist = c.g;
         float orogeny = c.b;
 
-        float nMacro = fbm3(U * 34.0);
-        float nFine  = fbm3(U * 155.0);
+        if (uDetail < 0.5) {
+          nMacro = fbm3(U * 34.0);
+          nFine  = fbm3(U * 155.0);
+        }
 
         // Bathymetry: turquoise shallow continental shelf -> dark abyssal plain -> subduction trench
         vec3 abyssCol  = vec3(0.03, 0.11, 0.24);
@@ -392,12 +458,22 @@ function createPlanetFaceMaterial(maskTex, climTex, maxElev) {
         // High-latitude boreal & tundra transition
         landCol = mix(landCol, borealCol, (1.0 - smoothstep(2.0, 10.0, tempC)) * 0.68);
         landCol = mix(landCol, tundraCol, (1.0 - smoothstep(-1.5, 4.0, tempC)) * 0.76);
-        landCol *= (0.86 + 0.28 * (nMacro * 0.6 + nFine * 0.4));
+        landCol *= (0.86 + 0.28 * (nMacro * 0.6 + nFine * 0.4)) * (1.0 + blotch);
 
         // Bathymetry shelf -> narrow sandy coast (0..3m only!) -> lush inland biome
-        vec3 seabed = mix(abyssCol, shelfCol, smoothstep(-95.0, -2.0, vElev));
-        vec3 albedo = mix(seabed, sandCol, smoothstep(-0.3, 0.4, vElev));
-        albedo = mix(albedo, landCol, smoothstep(1.2, 4.8, vElev));
+        vec3 seabed = mix(abyssCol, shelfCol, smoothstep(-95.0, -2.0, elev));
+        float sea = 0.0;
+        if (uDetail > 0.5) {
+          // The sea itself, by depth: the ocean sphere is hidden in this mode
+          sea = 1.0 - smoothstep(-0.3, 0.4, elev);
+          float depth = max(0.0, -elev) * (1.0 + 0.5 * nB.y + 0.4 * nA.y);
+          seabed = mix(vec3(0.15, 0.50, 0.56), vec3(0.06, 0.29, 0.44), smoothstep(0.0, 45.0, depth));
+          seabed = mix(seabed, vec3(0.035, 0.15, 0.31), smoothstep(35.0, 170.0, depth));
+          seabed = mix(seabed, vec3(0.022, 0.085, 0.21), smoothstep(150.0, 330.0, depth));
+          seabed *= 1.0 + 0.22 * nA.w + 0.12 * nB.w;
+        }
+        vec3 albedo = mix(seabed, sandCol, smoothstep(-0.3, 0.4, elev));
+        albedo = mix(albedo, landCol, smoothstep(1.2, 4.8, elev));
 
         // Orogenic mountain cordillera rock + cliffs
         vec3 rockCol = mix(rockWarm, rockCold, 1.0 - smoothstep(0.0, 16.0, tempC));
@@ -408,20 +484,20 @@ function createPlanetFaceMaterial(maskTex, climTex, maxElev) {
           orogeny * smoothstep(0.30, 0.65, hNorm) * 0.35,
           0.0, 1.0
         );
-        albedo = mix(albedo, rockCol, rockMask * smoothstep(2.0, 12.0, vElev));
+        albedo = mix(albedo, rockCol, rockMask * smoothstep(2.0, 12.0, elev));
 
         // Freezing snowline & polar glaciers (only where land/peaks are actually below freezing!)
         float freeze = 0.6 + (nMacro - 0.5) * 2.4;
-        float snowMask = (1.0 - smoothstep(freeze - 2.6, freeze, tempC)) * smoothstep(0.5, 4.0, vElev);
+        float snowMask = (1.0 - smoothstep(freeze - 2.6, freeze, tempC)) * smoothstep(0.5, 4.0, elev);
         snowMask *= (1.0 - smoothstep(0.24, 0.48, slope));
         albedo = mix(albedo, snowCol, snowMask);
 
         // Seamless spherical rivers & alpine lakes
-        if (riverWet > 0.18 && vElev > 0.5) {
+        if (riverWet > 0.18 && elev > 0.5) {
           vec3 rivCol = mix(vec3(0.16, 0.46, 0.66), vec3(0.08, 0.32, 0.54), nFine);
           albedo = mix(albedo, rivCol, smoothstep(0.18, 0.62, riverWet) * 0.78);
         }
-        if (lake > 0.42 && vElev > 0.5) {
+        if (lake > 0.42 && elev > 0.5) {
           vec3 lkCol = mix(vec3(0.10, 0.44, 0.60), vec3(0.05, 0.26, 0.46), nMacro);
           albedo = mix(albedo, lkCol, smoothstep(0.42, 0.76, lake) * 0.88);
         }
@@ -442,6 +518,15 @@ function createPlanetFaceMaterial(maskTex, climTex, maxElev) {
         vec3 color = albedo * (ambient + vec3(1.22, 1.15, 1.05) * sunDiff);
 
         vec3 V = normalize(cameraPosition - vWorldPos);
+        if (sea > 0.0) {
+          float seaSun = max(dot(U, uSunDir), 0.0);
+          vec3 seaCol = albedo * (0.36 + 0.94 * seaSun);
+          float fresnel = pow(1.0 - max(dot(U, V), 0.0), 3.2);
+          seaCol = mix(seaCol, vec3(0.40, 0.68, 0.95), fresnel * 0.55 * wrap);
+          float spec = pow(max(dot(U, normalize(uSunDir + V)), 0.0), 80.0) * smoothstep(0.0, 0.15, seaSun);
+          seaCol += vec3(1.0, 0.96, 0.88) * spec * 0.62;
+          color = mix(color, seaCol, sea);
+        }
         float rim = pow(1.0 - max(dot(U, V), 0.0), 3.0);
         color = mix(color, vec3(0.45, 0.72, 0.98), rim * 0.34 * wrap);
 
@@ -551,6 +636,8 @@ function disposePlanet() {
     scene.remove(planetGroup);
     planetGroup = null;
   }
+  globeDetail?.dispose();
+  globeDetail = null;
   faceMeshes = [];
   oceanMesh = null;
   atmoMesh = null;
@@ -565,6 +652,7 @@ function buildPlanetMesh() {
   const vertsPerSide = segs + 1;
 
   planetGroup = new THREE.Group();
+  globeDetail = createGlobeDetailTextures(currentPlanet);
   const tmpDir = new THREE.Vector3();
   const tU = new THREE.Vector3();
   const tV = new THREE.Vector3();
@@ -673,13 +761,14 @@ function buildPlanetMesh() {
     climTex.magFilter = THREE.LinearFilter;
     climTex.needsUpdate = true;
 
-    const mat = createPlanetFaceMaterial(maskTex, climTex, maxElev * genState.reliefScale);
+    const mat = createPlanetFaceMaterial(maskTex, climTex, maxElev * genState.reliefScale, globeDetail, N, R);
     const mesh = new THREE.Mesh(geo, mat);
     planetGroup.add(mesh);
     faceMeshes.push(mesh);
   }
 
   oceanMesh = createSphericalOcean(R);
+  oceanMesh.visible = !genState.surfaceDetail;
   planetGroup.add(oceanMesh);
   atmoMesh = createAtmosphereHalo(R);
   planetGroup.add(atmoMesh);
@@ -1987,6 +2076,15 @@ document.getElementById('chk-tectonics').addEventListener('change', (e) => {
       m.material.uniforms.uShowTectonics.value = genState.showTectonics ? 1.0 : 0.0;
     }
   });
+});
+
+document.getElementById('chk-detail').checked = genState.surfaceDetail;
+document.getElementById('chk-detail').addEventListener('change', (e) => {
+  genState.surfaceDetail = e.target.checked;
+  faceMeshes.forEach((m) => {
+    if (m.material?.uniforms?.uDetail) m.material.uniforms.uDetail.value = genState.surfaceDetail ? 1.0 : 0.0;
+  });
+  if (oceanMesh) oceanMesh.visible = !genState.surfaceDetail;
 });
 
 document.getElementById('chk-volcanoes').addEventListener('change', (e) => {
