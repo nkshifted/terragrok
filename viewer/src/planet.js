@@ -9,7 +9,8 @@ import {
 import { COAST_NUDGE_VERSION, coarseSizeForResolution, encodeChartTilePayload, extractChartTile } from './stage1Conditioning.js';
 import { setupEarthView } from './earthPicker.js';
 import { GLOBE_DETAIL_UNIFORMS_GLSL, createGlobeDetailTextures } from './globeDetail.js';
-import { nudgeGlsl } from './globeNudge.js';
+import { nudgeDir, nudgeGlsl } from './globeNudge.js';
+import { GLOBE_VOLCANO_GLSL, coneParams, coneUniformArrays } from './globeVolcano.js';
 import { wantsTouch } from './touchControls.js';
 import './touchMap.css';
 import { worldsUrl } from './worldsUrl.js';
@@ -79,6 +80,8 @@ let currentPlanet = null; // { meta, faces }
 let planetGroup = null;
 let poleGroup = null;
 let volcanoMarkers = null;
+// How many cones the globe's shader draws when they are shown (see syncVolcanoView)
+let volcanoCones = 0;
 let faceMeshes = [];
 let oceanMesh = null;
 let globeDetail = null; // the planet's grids as cube maps, for the surface detail (globeDetail.js)
@@ -285,7 +288,7 @@ function sampleSphereSurface(unitDir) {
 }
 
 // ---------- Seamless 3D Planet Surface Shader (with Tectonic Overlay + Continental Shelves) ----------
-function createPlanetFaceMaterial(maskTex, climTex, maxElev, detail, gridN, radius) {
+function createPlanetFaceMaterial(maskTex, climTex, maxElev, detail, gridN, radius, cones) {
   return new THREE.ShaderMaterial({
     uniforms: {
       uMasks: { value: maskTex },
@@ -301,11 +304,20 @@ function createPlanetFaceMaterial(maskTex, climTex, maxElev, detail, gridN, radi
       uGridN: { value: gridN },
       uRelief: { value: genState.reliefScale },
       uRadius: { value: radius },
+      uVolcN: { value: 0 },
+      uVolcDir: { value: cones.dir },
+      uVolcEast: { value: cones.east },
+      uVolcSouth: { value: cones.south },
+      uVolcShape: { value: cones.shape },
+      uVolcWobble: { value: cones.wobble },
+      uVolcTongues: { value: cones.tongues },
+      uVolcGullies: { value: cones.gullies },
     },
     vertexShader: /* glsl */ `
       attribute float aElev;
       uniform float uDetail;
       uniform float uRadius;
+      ${GLOBE_VOLCANO_GLSL}
       varying vec2 vUv;
       varying vec3 vNormalW;
       varying vec3 vUnitPos;
@@ -318,7 +330,12 @@ function createPlanetFaceMaterial(maskTex, climTex, maxElev, detail, gridN, radi
         // With surface detail the shader draws the sea too (the ocean sphere is hidden), so the
         // sea floor is lifted to sea level
         vec3 pos = position;
-        if (uDetail > 0.5) pos *= max(length(pos), uRadius) / length(pos);
+        if (uDetail > 0.5) {
+          // and the volcano cones are raised here, so they stand up against the sky at the limb
+          vec4 volc;
+          float lifted = volcanoLift(normalize(position), aElev, volc);
+          pos = normalize(position) * (uRadius + max(lifted, 0.0));
+        }
         vec4 wp = modelMatrix * vec4(pos, 1.0);
         vWorldPos = wp.xyz;
         vUnitPos = normalize(position);
@@ -333,6 +350,7 @@ function createPlanetFaceMaterial(maskTex, climTex, maxElev, detail, gridN, radi
       uniform float uMaxElev;
       uniform float uShowTectonics;
       ${GLOBE_DETAIL_UNIFORMS_GLSL}
+      ${GLOBE_VOLCANO_GLSL}
 
       varying vec2 vUv;
       varying vec3 vNormalW;
@@ -383,6 +401,8 @@ function createPlanetFaceMaterial(maskTex, climTex, maxElev, detail, gridN, radi
         vec4 nC = vec4(0.0);
         vec4 nD = vec4(0.0);
         vec4 nE = vec4(0.0);
+        // Volcano cones: lava cover, inside the crater, the crater's state, near a cone at all
+        vec4 volc = vec4(0.0);
 
         if (uDetail > 0.5) {
           // Five octaves, from about a grid cell across down to a fortieth of one. Read the grids
@@ -392,7 +412,9 @@ function createPlanetFaceMaterial(maskTex, climTex, maxElev, detail, gridN, radi
           ${nudgeGlsl('U')}
           vec3 P = normalize(U + warp);
           vec3 q = gridDir(P);
-          elev = gridHeight(P);
+          float ground = gridHeight(P);
+          // The cones a patch would have here (globeVolcano.js), on the ground as it is read
+          elev = volcanoLift(U, ground, volc);
           m = texture(uMasksCube, q);
           c = texture(uClimateCube, q);
 
@@ -413,7 +435,20 @@ function createPlanetFaceMaterial(maskTex, climTex, maxElev, detail, gridN, radi
           float land = smoothstep(0.0, 6.0, elev);
           float rugged = land * clamp(length(grad) * 3.0 + elev / max(uMaxElev, 1.0) * 1.4 + c.b * 0.4, 0.06, 1.0);
           vec2 micro = vec2(nC.y + 0.6 * nD.y + 0.35 * nE.y, nC.z + 0.6 * nD.z + 0.35 * nE.z);
-          grad = grad * 2.6 * land + micro * rugged * 0.28;
+          // The grid's own slope counts only where the grid is land: under a cone that stands in the
+          // sea it is the sea floor's, which the cone has buried
+          grad = grad * 2.6 * smoothstep(0.0, 6.0, ground) + micro * rugged * 0.28;
+          if (volc.w > 0.5) {
+            // A cone's own slope, taken over a step fine enough for its crater and gullies
+            vec4 unused;
+            float ce = 0.0016;
+            grad += vec2(
+              volcanoLift(normalize(U + tU * ce), ground, unused) - volcanoLift(normalize(U - tU * ce), ground, unused),
+              volcanoLift(normalize(U + tV * ce), ground, unused) - volcanoLift(normalize(U - tV * ce), ground, unused)
+            ) / (2.0 * ce * uRadius) * 0.6;
+            // No river or lake is drawn through a cone's lava
+            m.rg *= 1.0 - volc.x;
+          }
           N = normalize(U - tU * grad.x - tV * grad.y);
         }
 
@@ -485,9 +520,19 @@ function createPlanetFaceMaterial(maskTex, climTex, maxElev, detail, gridN, radi
         );
         albedo = mix(albedo, rockCol, rockMask * smoothstep(2.0, 12.0, elev));
 
+        // Lava and ash on a volcano's cone, darker in the gullies' shade and lighter on old flows
+        if (volc.x > 0.0) {
+          vec3 lavaCol = mix(vec3(0.22, 0.20, 0.20), vec3(0.36, 0.31, 0.27), nFine * 0.6 + blotch);
+          albedo = mix(albedo, lavaCol, volc.x * 0.9 * smoothstep(-0.3, 0.6, elev));
+          // The hot spring's pool lies in its crater
+          if (volc.z > 1.5) albedo = mix(albedo, vec3(0.10, 0.72, 0.70), smoothstep(0.25, 0.6, volc.y));
+        }
+
         // Freezing snowline & polar glaciers (only where land/peaks are actually below freezing!)
         float freeze = 0.6 + (nMacro - 0.5) * 2.4;
         float snowMask = (1.0 - smoothstep(freeze - 2.6, freeze, tempC)) * smoothstep(0.5, 4.0, elev);
+        // No snow lies on an erupting crater or on the hot spring
+        if (volc.z > 0.5) snowMask *= 1.0 - smoothstep(0.0, 0.5, volc.y);
         snowMask *= (1.0 - smoothstep(0.24, 0.48, slope));
         albedo = mix(albedo, snowCol, snowMask);
 
@@ -515,6 +560,8 @@ function createPlanetFaceMaterial(maskTex, climTex, maxElev, detail, gridN, radi
         float wrap = max(dot(U, uSunDir) * 0.5 + 0.5, 0.0);
         vec3 ambient = mix(vec3(0.07, 0.10, 0.18), vec3(0.36, 0.46, 0.58), wrap);
         vec3 color = albedo * (ambient + vec3(1.22, 1.15, 1.05) * sunDiff);
+        // An erupting crater glows by day and by night
+        if (volc.z > 0.5 && volc.z < 1.5) color = mix(color, vec3(1.0, 0.42, 0.10), smoothstep(0.45, 0.95, volc.y));
 
         vec3 V = normalize(cameraPosition - vWorldPos);
         if (sea > 0.0) {
@@ -644,9 +691,37 @@ function disposePlanet() {
   volcanoMarkers = null;
 }
 
+/**
+ * The cones the shader draws: each stands on the ground the globe shows at its site, which with
+ * surface detail is the planet read at the nudged direction.
+ */
+function globeConeUniforms(R) {
+  const d = [0, 0, 0];
+  const at = new THREE.Vector3();
+  const params = (currentPlanet.volcanoes || []).map((v) => {
+    nudgeDir(v.dir[0], v.dir[1], v.dir[2], d);
+    return coneParams(v, R, sampleSphereSurface(at.set(d[0], d[1], d[2])).elev);
+  });
+  return coneUniformArrays(params);
+}
+
+/**
+ * With surface detail a volcano is a cone in the terrain itself; without it, the old marker.
+ * "Show Volcanoes" hides whichever of the two is in use.
+ */
+function syncVolcanoView() {
+  const show = document.getElementById('chk-volcanoes').checked;
+  if (volcanoMarkers) volcanoMarkers.visible = show && !genState.surfaceDetail;
+  faceMeshes.forEach((m) => {
+    if (m.material?.uniforms?.uVolcN) m.material.uniforms.uVolcN.value = show && genState.surfaceDetail ? volcanoCones : 0;
+  });
+}
+
 function buildPlanetMesh() {
   disposePlanet();
   const { radius: R, faceSize: N, maxElev } = currentPlanet.meta;
+  const cones = globeConeUniforms(R);
+  volcanoCones = cones.count;
   const segs = N - 1; // Exact 1:1 vertex match with tectonic grid -> zero sampling lag & seamless edges!
   const vertsPerSide = segs + 1;
 
@@ -760,7 +835,7 @@ function buildPlanetMesh() {
     climTex.magFilter = THREE.LinearFilter;
     climTex.needsUpdate = true;
 
-    const mat = createPlanetFaceMaterial(maskTex, climTex, maxElev * genState.reliefScale, globeDetail, N, R);
+    const mat = createPlanetFaceMaterial(maskTex, climTex, maxElev * genState.reliefScale, globeDetail, N, R, cones);
     const mesh = new THREE.Mesh(geo, mat);
     planetGroup.add(mesh);
     faceMeshes.push(mesh);
@@ -775,8 +850,8 @@ function buildPlanetMesh() {
   planetGroup.add(buildSphericalForest(R, maxElev));
 
   volcanoMarkers = buildVolcanoMarkers(R);
-  volcanoMarkers.visible = document.getElementById('chk-volcanoes').checked;
   planetGroup.add(volcanoMarkers);
+  syncVolcanoView();
 
   poleGroup = buildPoleMarkers(R);
   poleGroup.visible = document.getElementById('chk-poles').checked;
@@ -1722,7 +1797,8 @@ function buildSphericalForest(R, maxElev) {
 }
 
 /**
- * A cone on the globe for each of the planet's volcanoes, drawn taller than life so they can be
+ * The markers of the globe without surface detail (with it the shader draws the real cones, see
+ * globeVolcano.js): a cone for each of the planet's volcanoes, drawn taller than life so they can be
  * found from orbit: red-orange if active, dark if dormant, turquoise for the hot spring. The real ones are built into the
  * terrain when a region is synthesized.
  */
@@ -2087,11 +2163,10 @@ document.getElementById('chk-detail').addEventListener('change', (e) => {
     if (m.material?.uniforms?.uDetail) m.material.uniforms.uDetail.value = genState.surfaceDetail ? 1.0 : 0.0;
   });
   if (oceanMesh) oceanMesh.visible = !genState.surfaceDetail;
+  syncVolcanoView();
 });
 
-document.getElementById('chk-volcanoes').addEventListener('change', (e) => {
-  if (volcanoMarkers) volcanoMarkers.visible = e.target.checked;
-});
+document.getElementById('chk-volcanoes').addEventListener('change', syncVolcanoView);
 document.getElementById('chk-poles').addEventListener('change', (e) => {
   if (poleGroup) poleGroup.visible = e.target.checked;
 });
