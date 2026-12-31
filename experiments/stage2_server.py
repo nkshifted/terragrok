@@ -57,7 +57,7 @@ from chart import (  # noqa: E402
     CLIMATE_PRECIP_RANGE,
     CLIMATE_TEMP_RANGE,
     CLIMATE_VERSION,
-    VOLCANO_VERSION,
+    VOLCANO_VERSIONS,
     GHOST_SIZE,
     blend_climate,
     chart_from_home_meta,
@@ -488,6 +488,7 @@ class WarmStage2Engine:
                 "seaLevelBias": chart["seaLevelBias"],
                 "geoTimeMyr": chart.get("geoTimeMyr", 0.0),
                 "coastNudge": chart.get("coastNudge", 0),
+                "volcanoVersion": chart.get("volcanoVersion") or 2,
                 "coastLock": chart.get("coastLock", 1),
                 "reliefScale": chart["reliefScale"],
                 "spanDeg": chart["spanDeg"],
@@ -950,6 +951,10 @@ class WarmStage2Engine:
             # the surface detail and the rivers, which then run down their flanks. Pointwise, so a
             # cone shared with a neighbouring tile is the same on both sides (see volcano.py).
             volcanoes = payload.get("volcanoes") if isinstance(payload.get("volcanoes"), list) else None
+            # A request from a page older than the version field carries version 2's volcanoes
+            volcano_version = int(payload.get("volcanoVersion") or 2)
+            if volcano_version not in VOLCANO_VERSIONS:
+                volcano_version = 2
             lava = None
             plugs = None
             placed_volcanoes: list[dict] = []
@@ -1126,6 +1131,8 @@ class WarmStage2Engine:
                         "id": v["id"],
                         "kind": v["kind"],
                         "active": bool(v.get("active")),
+                        # 'breach' (a cone that lost a flank) or 'caldera', on a collapsed volcano
+                        **({"collapse": str(v["collapse"])} if v.get("collapse") else {}),
                         # A hot spring: `springLevelM` is the height of its pool, when it has one
                         **(
                             {"hotSpring": True, "springLevelM": spring_levels.get(int(v["id"]))}
@@ -1158,7 +1165,7 @@ class WarmStage2Engine:
                     "geoTimeMyr": float(payload.get("geoTimeMyr") or 0.0),
                     **({"coastNudge": int(payload["coastNudge"])} if payload.get("coastNudge") else {}),
                     "coastLock": coast_lock,
-                    **({"volcanoVersion": VOLCANO_VERSION} if volcanoes is not None else {}),
+                    **({"volcanoVersion": volcano_version} if volcanoes is not None else {}),
                     "reliefScale": float(payload.get("reliefScale") or 1.0),
                     "quality": quality,
                     "fidelity": fidelity,

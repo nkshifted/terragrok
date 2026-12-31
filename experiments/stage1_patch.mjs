@@ -5,7 +5,7 @@
  * conditioning / ghost rasters for the requested chart tiles, so the Stage 2 server can
  * synthesize neighbours without a browser tab doing the sampling.
  *
- * stdin : { seed, archetype, climateMode, seaLevelBias, geoTimeMyr, reliefScale, coastNudge,
+ * stdin : { seed, archetype, climateMode, seaLevelBias, geoTimeMyr, reliefScale, coastNudge, volcanoVersion,
  *           homeLatDeg, homeLonDeg, spanDeg,
  *           tiles: [{ qi, qj, coarseSize?, margin?, ghostSize? }] }
  *           A tile with coarseSize gets conditioning; one with ghostSize gets ghost elevation.
@@ -43,6 +43,8 @@ const planet = generateStage1Planet({
   climateMode: req.climateMode || 'earth',
   seaLevelBias: Number(req.seaLevelBias ?? 0),
   geoTimeMyr: Number(req.geoTimeMyr ?? 0),
+  // The rules the chart's home tile had its volcanoes picked by (2 before the field existed)
+  volcanoScheme: Number(req.volcanoVersion ?? 2),
 });
 
 const tiles = (req.tiles || []).map((t) => {

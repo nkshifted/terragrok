@@ -131,9 +131,12 @@ def pack_climate(
     )
 
 
-# Bump when Stage 1 picks different volcano sites: a chart only gets cones in new tiles if its
-# home tile was built from the same set (see viewer/src/tectonics.js pickVolcanoes)
-VOLCANO_VERSION = 2
+# Bump when Stage 1 picks different volcano sites (viewer/src/tectonics.js VOLCANO_SCHEME). A
+# chart's later tiles are sampled with the rules its home tile was built from, so its cones meet
+# at the seams; VOLCANO_VERSIONS are the rules Stage 1 can still apply. A home tile made before
+# the version was sent with the request was built from version 2.
+VOLCANO_VERSION = 3
+VOLCANO_VERSIONS = (2, 3)
 
 
 def chart_from_home_meta(meta: dict) -> dict:
@@ -153,7 +156,8 @@ def chart_from_home_meta(meta: dict) -> dict:
         "geoTimeMyr": float(po.get("geoTimeMyr") or 0.0),
         # Cones are built into the terrain only for charts whose home tile has them; adding
         # them to the later tiles of an older chart would put a cliff where a cone meets its seam
-        "volcanoes": int(po.get("volcanoVersion") or 0) == VOLCANO_VERSION,
+        "volcanoes": int(po.get("volcanoVersion") or 0) in VOLCANO_VERSIONS,
+        "volcanoVersion": int(po.get("volcanoVersion") or 0),
         # Whether the home tile sampled the planet as the globe's surface detail draws it (coasts
         # pushed about by noise, viewer/src/globeNudge.js); every tile of the chart must do the same
         "coastNudge": int(po.get("coastNudge") or 0),
@@ -180,6 +184,7 @@ def run_stage1_patch(chart: dict, tiles: list[dict], timeout_s: float = 60.0) ->
     req = {k: chart[k] for k in ("seed", "archetype", "climateMode", "seaLevelBias", "reliefScale", "homeLatDeg", "homeLonDeg", "spanDeg")}
     req["geoTimeMyr"] = chart.get("geoTimeMyr", 0.0)
     req["coastNudge"] = chart.get("coastNudge", 0)
+    req["volcanoVersion"] = chart.get("volcanoVersion") or 2
     req["tiles"] = tiles
     proc = subprocess.run(
         [node, str(STAGE1_PATCH_SCRIPT)],

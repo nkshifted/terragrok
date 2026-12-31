@@ -117,8 +117,9 @@ test('every face carries a rock map whose weights never exceed the regional cap'
 });
 
 test('volcanoes stand on land, apart from each other, and are the same every time', () => {
-  const p = generateStage1Planet({ seed: 101, archetype: 'earth' });
-  const q = generateStage1Planet({ seed: 101, archetype: 'earth' });
+  // Scheme 2: the rules worlds made before the collapsed volcanoes were picked by
+  const p = generateStage1Planet({ seed: 101, archetype: 'earth', volcanoScheme: 2 });
+  const q = generateStage1Planet({ seed: 101, archetype: 'earth', volcanoScheme: 2 });
   assert.deepEqual(p.volcanoes, q.volcanoes);
   // A small planet has a handful of obvious volcanoes, not a rash of them
   assert.ok(p.volcanoes.length >= 3 && p.volcanoes.length <= 8, `${p.volcanoes.length} volcanoes`);
@@ -144,9 +145,52 @@ test('the chart inverse undoes chartToUnitDir', () => {
   }
 });
 
-test('one big volcano per planet is a hot spring and does not erupt', () => {
+test('scheme 3: states follow the tectonics, and collapsed volcanoes come on top of the standing ones', () => {
+  const totals = { joint: new Set(), breach: 0, caldera: 0, islandCaldera: 0 };
+  for (const seed of [101, 523, 777, 42, 2024, 31337]) {
+    const p = generateStage1Planet({ seed, archetype: 'earth' });
+    assert.deepEqual(p.volcanoes, generateStage1Planet({ seed, archetype: 'earth' }).volcanoes);
+    const standing = p.volcanoes.filter((v) => !v.collapse);
+    const collapsed = p.volcanoes.filter((v) => v.collapse);
+    const stratos = standing.filter((v) => v.kind === 'strato');
+    const shields = standing.filter((v) => v.kind === 'shield');
+    // The standing cones keep their caps; the low collapsed ones are extra
+    assert.ok(stratos.length <= 5 && shields.length <= 2, `seed ${seed}: ${stratos.length} stratos, ${shields.length} shields`);
+    assert.ok(collapsed.length <= 6 && p.volcanoes.length <= 32, `seed ${seed}: ${collapsed.length} collapsed`);
+    // Cinder cones and hot springs share a total of 0 to 3
+    const joint = standing.filter((v) => v.kind === 'cinder').length + p.volcanoes.filter((v) => v.hotSpring).length;
+    assert.ok(joint <= 3, `seed ${seed}: ${joint} cinder cones and hot springs`);
+    totals.joint.add(joint);
+    // The stronger half of the stratovolcanoes erupt (a hot spring takes one of the others)
+    assert.equal(stratos.filter((v) => v.active).length, Math.ceil(stratos.length / 2), `seed ${seed}`);
+    assert.ok(shields.filter((v) => v.active).length <= 1);
+    for (const v of p.volcanoes) {
+      if (v.hotSpring) assert.ok(v.kind !== 'cinder' && !v.active && !v.collapse);
+      if (v.collapse) assert.ok(!v.active && !v.hotSpring && v.lava < 0.75, `seed ${seed}: a collapsed volcano is dead and weathered`);
+      if (v.collapse === 'breach') assert.ok(v.breach >= 0 && v.breachWidth > 0.5);
+      if (v.collapse === 'caldera') assert.ok(v.crater > 0.4);
+    }
+    totals.breach += collapsed.filter((v) => v.collapse === 'breach').length;
+    totals.caldera += collapsed.filter((v) => v.collapse === 'caldera').length;
+    totals.islandCaldera += collapsed.filter((v) => v.kind === 'shield').length;
+    // No cone runs into another
+    for (let i = 0; i < p.volcanoes.length; i++) {
+      for (let j = i + 1; j < p.volcanoes.length; j++) {
+        const a = p.volcanoes[i];
+        const b = p.volcanoes[j];
+        const ang = Math.acos(Math.min(1, a.dir[0] * b.dir[0] + a.dir[1] * b.dir[1] + a.dir[2] * b.dir[2]));
+        assert.ok(ang > (a.radius + b.radius) * 1.29 && ang > 0.19, `seed ${seed}: ${a.kind} and ${b.kind} only ${ang.toFixed(3)} rad apart`);
+        if (!a.collapse && !b.collapse) assert.ok(ang > 0.4, `seed ${seed}: standing cones ${ang.toFixed(3)} rad apart`);
+      }
+    }
+  }
+  assert.ok(totals.joint.size > 1, 'the joint total differs between seeds');
+  assert.ok(totals.breach > 0 && totals.caldera > 0 && totals.islandCaldera > 0, JSON.stringify(totals));
+});
+
+test('scheme 2: one big volcano per planet is a hot spring and does not erupt', () => {
   for (const [seed, archetype] of [[7, 'rifting'], [4242, 'supercontinent'], [9, 'archipelago']]) {
-    const p = generateTectonicPlanet({ seed, archetype, faceSize: 64 });
+    const p = generateTectonicPlanet({ seed, archetype, faceSize: 64, volcanoScheme: 2 });
     const springs = p.volcanoes.filter((v) => v.hotSpring);
     assert.equal(springs.length, 1, `seed ${seed}`);
     assert.ok(springs[0].kind !== 'cinder' && springs[0].active === false);

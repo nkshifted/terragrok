@@ -91,10 +91,29 @@ def _sites(volcanoes, n: int, tile_px: int, margin_px: int, world_span_m: float,
         yield v, (i0c, i1c, j0c, j1c), s, theta, height_m, base_m
 
 
-def _bowl(v: dict, s: np.ndarray) -> np.ndarray:
+# A breached cone's crater reaches this far down the flank that slid away (in cone radii)
+BREACH_REACH = 0.8
+
+
+def _crater(v: dict, theta: np.ndarray):
+    """
+    The crater's radius in each direction (in cone radii). It is one number, except on a
+    breached cone (`breach`: the bearing of the flank that slid away, `breachWidth`: half the
+    width of the gap, both radians), whose crater opens out to that side as a horseshoe.
+    """
+    crater = float(v.get("crater", 0.1))
+    if v.get("breach") is None:
+        return crater
+    off = np.abs(np.arctan2(np.sin(theta - float(v["breach"])), np.cos(theta - float(v["breach"]))))
+    a = np.clip(1.0 - off / float(v.get("breachWidth", 0.9)), 0.0, 1.0)
+    a = a * a * (3.0 - 2.0 * a)
+    return crater + (BREACH_REACH - crater) * a
+
+
+def _bowl(v: dict, s: np.ndarray, crater=None) -> np.ndarray:
     """The crater's shape: 1 at the centre, 0 at the rim and beyond."""
-    bowl = np.clip(1.0 - (s / float(v.get("crater", 0.1))) ** 2, 0.0, 1.0)
-    if str(v.get("kind") or "strato") == "shield":
+    bowl = np.clip(1.0 - (s / (float(v.get("crater", 0.1)) if crater is None else crater)) ** 2, 0.0, 1.0)
+    if str(v.get("kind") or "strato") == "shield" or v.get("flat"):
         bowl = np.clip(bowl * 3.0, 0.0, 1.0)  # flat-floored caldera
     return bowl
 
@@ -135,8 +154,8 @@ def stamp_volcanoes(
                 gullies = gullies + amp * np.sin(k * theta + twist * s + 6.283 * _hash01(vid, 40 + m))
             gullies = gullies * np.clip(np.sin(np.pi * np.clip(s, 0.0, 1.0)), 0.0, 1.0) ** 1.5
         # The summit is cut off at the crater rim and hollowed out inside it
-        crater_r = float(v.get("crater", 0.1))
-        bowl = _bowl(v, s)
+        crater_r = _crater(v, theta)
+        bowl = _bowl(v, s, crater_r)
         shape = _profile(kind, np.maximum(s, crater_r)) - float(v.get("craterDepth", 0.15)) * bowl
         cone = base_m + height_m * np.clip(shape + gullies, 0.0, None)
 
@@ -153,7 +172,8 @@ def stamp_volcanoes(
             + 0.3 * np.sin((3 + int(_hash01(vid, 6) * 3)) * theta + 6.283 * _hash01(vid, 7))
             + 0.2 * np.sin((7 + int(_hash01(vid, 8) * 6)) * theta + 6.283 * _hash01(vid, 9))
         )
-        cover = np.clip((0.95 + 0.4 * tongues - s) / 0.3, 0.0, 1.0)
+        # `lava` is the share of that cover still fresh: a dormant or collapsed volcano has weathered
+        cover = np.clip((0.95 + 0.4 * tongues - s) / 0.3, 0.0, 1.0) * float(v.get("lava", 1.0))
         lava[i0c:i1c, j0c:j1c] = np.maximum(lava[i0c:i1c, j0c:j1c], cover)
 
         if margin_px <= ci < n - margin_px and margin_px <= cj < n - margin_px:

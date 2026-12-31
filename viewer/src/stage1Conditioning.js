@@ -27,13 +27,15 @@ export const CONDITIONING_PADDING = 64;
 
 const DEG = Math.PI / 180;
 
-export function generateStage1Planet({ seed, archetype = 'earth', climateMode = 'earth', seaLevelBias = 0, geoTimeMyr = 0 }) {
+export function generateStage1Planet({ seed, archetype = 'earth', climateMode = 'earth', seaLevelBias = 0, geoTimeMyr = 0, volcanoScheme }) {
   return generateTectonicPlanet({
     seed,
     archetype,
     climateMode,
     seaLevelBias,
     geoTimeMyr,
+    // Left out, the planet picks its volcanoes by the current rules (tectonics.js VOLCANO_SCHEME)
+    ...(volcanoScheme ? { volcanoScheme } : {}),
     ...STAGE1_PLANET_DEFAULTS,
   });
 }
@@ -120,7 +122,6 @@ export function chartTileVolcanoes(planet, { reliefScale = 1.0, homeLatDeg, home
     const z = -ty / spanRad - qj;
     const radius = v.radius / spanRad;
     if (Math.abs(x) > 0.5 + reach + radius || Math.abs(z) > 0.5 + reach + radius) continue;
-    const k = VOLCANO_KINDS[v.kind];
     // The ground the cone is built on is the tile's, so with a nudge the base is read where the tile reads it
     if (nudge) nudgeDir(v.dir[0], v.dir[1], v.dir[2], nd, spanRad / 256);
     else nd.splice(0, 3, v.dir[0], v.dir[1], v.dir[2]);
@@ -133,10 +134,15 @@ export function chartTileVolcanoes(planet, { reliefScale = 1.0, homeLatDeg, home
       z: Number(z.toFixed(5)),
       radius: Number(radius.toFixed(5)),
       aspect: Number(v.aspect.toFixed(4)),
-      crater: k.crater,
-      craterDepth: k.craterDepth,
+      crater: v.crater ?? VOLCANO_KINDS[v.kind].crater,
+      craterDepth: v.craterDepth ?? VOLCANO_KINDS[v.kind].craterDepth,
       active: v.active,
       ...(v.hotSpring ? { hotSpring: true } : {}),
+      // What a weathered or collapsed volcano adds (tectonics.js pickVolcanoesV3, volcano.py)
+      ...(v.lava !== undefined ? { lava: v.lava } : {}),
+      ...(v.flat ? { flat: true } : {}),
+      ...(v.collapse ? { collapse: v.collapse } : {}),
+      ...(v.breach !== undefined ? { breach: Number(v.breach.toFixed(4)), breachWidth: Number(v.breachWidth.toFixed(4)) } : {}),
       baseDem: Number(stage1ElevToDem(baseElev, reliefScale).toFixed(1)),
     });
   }

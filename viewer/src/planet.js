@@ -2,15 +2,16 @@ import * as THREE from 'three';
 import {
   CUBE_FACES as TEC_FACES,
   GEO_TIME_RANGE_MYR,
+  VOLCANO_SCHEME,
   generateTectonicPlanet,
   faceUVToUnitDir as tecFaceUVToUnitDir,
   unitDirToFaceUV as tecUnitDirToFaceUV,
 } from './tectonics.js';
 import { COAST_NUDGE_VERSION, coarseSizeForResolution, encodeChartTilePayload, extractChartTile } from './stage1Conditioning.js';
 import { setupEarthView } from './earthPicker.js';
-import { GLOBE_DETAIL_UNIFORMS_GLSL, createGlobeDetailTextures } from './globeDetail.js';
+import { GLOBE_DETAIL_UNIFORMS_GLSL, createGlobeDetailTextures, createGlobeVolcanoTextures } from './globeDetail.js';
 import { nudgeDir, nudgeGlsl } from './globeNudge.js';
-import { GLOBE_VOLCANO_GLSL, coneParams, coneUniformArrays } from './globeVolcano.js';
+import { GLOBE_VOLCANO_GLSL, coneParams } from './globeVolcano.js';
 import { wantsTouch } from './touchControls.js';
 import './touchMap.css';
 import { worldsUrl } from './worldsUrl.js';
@@ -80,8 +81,8 @@ let currentPlanet = null; // { meta, faces }
 let planetGroup = null;
 let poleGroup = null;
 let volcanoMarkers = null;
-// How many cones the globe's shader draws when they are shown (see syncVolcanoView)
-let volcanoCones = 0;
+// The shader's volcano lookup textures (see syncVolcanoView)
+let volcanoCones = null;
 let faceMeshes = [];
 let oceanMesh = null;
 let globeDetail = null; // the planet's grids as cube maps, for the surface detail (globeDetail.js)
@@ -304,14 +305,9 @@ function createPlanetFaceMaterial(maskTex, climTex, maxElev, detail, gridN, radi
       uGridN: { value: gridN },
       uRelief: { value: genState.reliefScale },
       uRadius: { value: radius },
-      uVolcN: { value: 0 },
-      uVolcDir: { value: cones.dir },
-      uVolcEast: { value: cones.east },
-      uVolcSouth: { value: cones.south },
-      uVolcShape: { value: cones.shape },
-      uVolcWobble: { value: cones.wobble },
-      uVolcTongues: { value: cones.tongues },
-      uVolcGullies: { value: cones.gullies },
+      uVolcOn: { value: 0 },
+      uVolcData: { value: cones.data },
+      uVolcIndex: { value: cones.index },
     },
     vertexShader: /* glsl */ `
       attribute float aElev;
@@ -684,6 +680,8 @@ function disposePlanet() {
   }
   globeDetail?.dispose();
   globeDetail = null;
+  volcanoCones?.dispose();
+  volcanoCones = null;
   faceMeshes = [];
   oceanMesh = null;
   atmoMesh = null;
@@ -695,14 +693,14 @@ function disposePlanet() {
  * The cones the shader draws: each stands on the ground the globe shows at its site, which with
  * surface detail is the planet read at the nudged direction.
  */
-function globeConeUniforms(R) {
+function globeConeTextures(R) {
   const d = [0, 0, 0];
   const at = new THREE.Vector3();
   const params = (currentPlanet.volcanoes || []).map((v) => {
     nudgeDir(v.dir[0], v.dir[1], v.dir[2], d);
     return coneParams(v, R, sampleSphereSurface(at.set(d[0], d[1], d[2])).elev);
   });
-  return coneUniformArrays(params);
+  return createGlobeVolcanoTextures(params);
 }
 
 /**
@@ -713,15 +711,15 @@ function syncVolcanoView() {
   const show = document.getElementById('chk-volcanoes').checked;
   if (volcanoMarkers) volcanoMarkers.visible = show && !genState.surfaceDetail;
   faceMeshes.forEach((m) => {
-    if (m.material?.uniforms?.uVolcN) m.material.uniforms.uVolcN.value = show && genState.surfaceDetail ? volcanoCones : 0;
+    if (m.material?.uniforms?.uVolcOn) m.material.uniforms.uVolcOn.value = show && genState.surfaceDetail ? 1 : 0;
   });
 }
 
 function buildPlanetMesh() {
   disposePlanet();
   const { radius: R, faceSize: N, maxElev } = currentPlanet.meta;
-  const cones = globeConeUniforms(R);
-  volcanoCones = cones.count;
+  const cones = globeConeTextures(R);
+  volcanoCones = cones;
   const segs = N - 1; // Exact 1:1 vertex match with tectonic grid -> zero sampling lag & seamless edges!
   const vertsPerSide = segs + 1;
 
@@ -1606,6 +1604,8 @@ function extractStage2PayloadAt(latDeg, lonDeg, spanDeg, opts = {}) {
     geoTimeMyr: genState.geoTimeMyr,
     reliefScale: genState.reliefScale,
     coastNudge: genState.surfaceDetail ? COAST_NUDGE_VERSION : 0,
+    // Which rules picked the volcanoes sent with this request; the world's later tiles use the same
+    volcanoVersion: VOLCANO_SCHEME,
     resolution,
     quality: opts.quality || document.getElementById('sel-stage2-quality')?.value || 'high',
     fidelity: opts.fidelity || document.getElementById('sel-stage2-fidelity')?.value || 'exact',

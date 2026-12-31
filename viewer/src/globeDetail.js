@@ -5,6 +5,7 @@
 // The idea is from Bob's sphere prototype (per-pixel noise below the simulation's resolution).
 import * as THREE from 'three';
 import { NOISE_SIZE, globeNoiseBytes } from './globeNudge.js';
+import { CONE_ROWS, INDEX_FACE, MAX_VOLCANOES, coneIndexCube, coneTextureData } from './globeVolcano.js';
 
 let noiseTexture = null;
 
@@ -33,6 +34,28 @@ function cubeOf(faces, N, format, type) {
   cube.generateMipmaps = false;
   cube.needsUpdate = true;
   return cube;
+}
+
+/**
+ * The volcanoes the shader draws (globeVolcano.js coneParams), as its two lookup textures: every
+ * volcano's numbers, and which volcanoes are near each direction.
+ */
+export function createGlobeVolcanoTextures(params) {
+  const { count, data: bytes } = coneTextureData(params);
+  const data = new THREE.DataTexture(bytes, MAX_VOLCANOES, CONE_ROWS, THREE.RGBAFormat, THREE.FloatType);
+  data.minFilter = data.magFilter = THREE.NearestFilter;
+  data.needsUpdate = true;
+  const index = cubeOf(coneIndexCube(params), INDEX_FACE, THREE.RGBAFormat, THREE.UnsignedByteType);
+  index.minFilter = index.magFilter = THREE.NearestFilter;
+  return {
+    count,
+    data,
+    index,
+    dispose() {
+      data.dispose();
+      index.dispose();
+    },
+  };
 }
 
 /**

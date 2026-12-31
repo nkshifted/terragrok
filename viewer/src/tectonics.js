@@ -16,6 +16,8 @@
  *    lakes & rivers flow seamlessly across cube-face borders).
  */
 
+import { nudgeDir } from './globeNudge.js';
+
 export const CUBE_FACES = [
   { name: 'px', n: [1, 0, 0], u: [0, 0, -1], v: [0, -1, 0] },
   { name: 'nx', n: [-1, 0, 0], u: [0, 0, 1], v: [0, -1, 0] },
@@ -487,7 +489,7 @@ export function createTectonicModel({
       const radius = rBase * Math.pow(0.84, k);
       const hBase = randRange(rnd, 0.50, 0.88);
       const height = hBase * Math.pow(0.85, k);
-      chain.push({ p: normalize3(ip), r: radius, h: height, rBase, hBase });
+      chain.push({ p: normalize3(ip), r: radius, h: height, rBase, hBase, age: k });
     }
     hotspots.push({ origin: pos, chain, axis: pl.axis, omega: pl.omega, spacingAngle });
   }
@@ -927,6 +929,7 @@ function hotspotIslandsAt(model, tau) {
         p: normalize3(ip),
         r: base.rBase * Math.pow(0.84, grown),
         h: base.hBase * Math.pow(0.85, grown) * life,
+        age: grown,
       });
     }
   }
@@ -1333,7 +1336,7 @@ function hash01(n) {
  * hotspot islands a shield, the most active rifts on land a cinder cone, and no two stand
  * close together.
  */
-function pickVolcanoes(seed, N, heights, unitX, unitY, unitZ, volcPot, volcKind, islands, heightAtDir) {
+function pickVolcanoesV2(seed, N, heights, unitX, unitY, unitZ, volcPot, volcKind, islands, heightAtDir) {
   const out = [];
   const count = { strato: 0, shield: 0, cinder: 0 };
   const lim = Math.cos(VOLCANO_SPACING);
@@ -1405,6 +1408,181 @@ function pickVolcanoes(seed, N, heights, unitX, unitY, unitZ, volcPot, volcKind,
   return out;
 }
 
+/**
+ * Which rules pick a planet's volcanoes. A synthesized world records the scheme its home tile was
+ * built with (planetOrigin.volcanoVersion), and its later tiles are sampled with the same one.
+ *  2: a few standing cones, each erupting on a coin flip, and exactly one hot spring.
+ *  3: state follows the tectonics, cinder cones and hot springs share a total of 0 to 3, and
+ *     collapsed volcanoes (breached cones, calderas) stand where activity has faded.
+ */
+export const VOLCANO_SCHEME = 3;
+// Collapsed volcanoes come on top of the standing ones: they are low, so the planet can hold more
+const COLLAPSED_MOST = 6;
+const BREACHED_MOST = 2;
+// Old hotspot islands keep room among the collapsed for their calderas
+const ARC_RUINS_MOST = 4;
+// A weak or fading arc scores below a standing cone's minimum; this is the least that leaves a ruin
+const RUIN_MIN_SCORE = 0.5;
+// The stronger ruins have only lost a flank; the weaker are down to a ring
+const BREACH_MIN_SCORE = 0.66;
+// Collapsed volcanoes may stand closer than standing ones, but never run into another cone
+const COLLAPSED_SPACING = 0.2;
+// A patch reads the planet through the globe's coast nudge, on a grid this coarse (a 46 degree
+// patch's 256 reference cells; stage1Conditioning.js chartTileVolcanoes). A site must be land
+// there too, or the patch would have no ground to build its cone on.
+const PATCH_CELL_RAD = ((46 * Math.PI) / 180) / 256;
+
+/**
+ * Scheme 3. Standing cones are picked as before (the strongest arcs, the youngest hotspot islands,
+ * the most open rifts), then:
+ *  - of the stratovolcanoes the stronger half erupt; of the shields the youngest island does
+ *  - cinder cones and hot springs share a total of 0 to 3 that the seed picks, each one or the
+ *    other on even odds; the planet may offer fewer sites than that
+ *  - arcs too weak for a standing cone, strong arcs past the cap, and old hotspot islands get a
+ *    collapsed volcano: a breached cone (`collapse: 'breach'`) or a caldera (`'caldera'`)
+ */
+function pickVolcanoesV3(seed, N, heights, unitX, unitY, unitZ, volcPot, volcKind, islands, heightAtDir) {
+  const out = [];
+  const count = { strato: 0, shield: 0, cinder: 0, collapsed: 0, breach: 0 };
+  const clear = (x, y, z, radius, least) =>
+    out.every((v) => x * v.dir[0] + y * v.dir[1] + z * v.dir[2] < Math.cos(Math.max(least, (radius + v.radius) * 1.3)));
+  const sized = (kind, key) => {
+    const k = VOLCANO_KINDS[kind];
+    return k.radius[0] + (k.radius[1] - k.radius[0]) * hash01(key * 7 + 1);
+  };
+  const add = (kind, x, y, z, key, radius, extra) => {
+    const k = VOLCANO_KINDS[kind];
+    const v = {
+      id: key >>> 0,
+      kind,
+      dir: [x, y, z],
+      radius,
+      aspect: k.aspect * (0.85 + 0.3 * hash01(key * 7 + 2)),
+      crater: k.crater,
+      craterDepth: k.craterDepth,
+      active: false,
+      ...extra,
+    };
+    out.push(v);
+    return v;
+  };
+
+  const joint = Math.floor(hash01(seed * 53 + 7) * 4);
+  let cindersWanted = 0;
+  for (let m = 0; m < joint; m++) if (hash01(seed * 53 + 11 + m) < 0.5) cindersWanted++;
+  const springsWanted = joint - cindersWanted;
+
+  const cand = [];
+  for (let i = 0; i < volcPot.length; i++) {
+    if (volcKind[i] > 0 && heights[i] > 2 && volcPot[i] >= (volcKind[i] === 1 ? RUIN_MIN_SCORE : VOLCANO_KINDS.cinder.minScore)) cand.push(i);
+  }
+  const score = (i) => volcPot[i] + 0.02 * hash01(seed * 977 + i);
+  cand.sort((a, b) => score(b) - score(a) || a - b);
+  const cell = Math.PI / 2 / (N - 1);
+  const nudged = [0, 0, 0];
+  // Land as the planet stands, and land as a patch will read it, with the coast nudge or without
+  const onLand = (x, y, z, least) => {
+    if (heightAtDir(x, y, z) <= least) return false;
+    nudgeDir(x, y, z, nudged, PATCH_CELL_RAD);
+    return heightAtDir(nudged[0], nudged[1], nudged[2]) > 0;
+  };
+  const siteOf = (i) => {
+    // Jitter inside the grid cell so sites do not sit on the lattice
+    const key = seed * 977 + i;
+    const jx = (hash01(key * 3 + 11) - 0.5) * cell;
+    const jy = (hash01(key * 3 + 12) - 0.5) * cell;
+    const jz = (hash01(key * 3 + 13) - 0.5) * cell;
+    const d = normalize3([unitX[i] + jx, unitY[i] + jy, unitZ[i] + jz]);
+    return onLand(d[0], d[1], d[2], 2) ? { d, key } : null; // else the jitter put it in the sea
+  };
+
+  // Standing cones, strongest first
+  const stratos = [];
+  const rest = [];
+  for (const i of cand) {
+    const kind = VOLCANO_KIND_NAMES[volcKind[i]];
+    const standing = kind === 'cinder' ? count.cinder < cindersWanted : kind === 'strato' && volcPot[i] >= VOLCANO_KINDS.strato.minScore && count.strato < VOLCANO_KINDS.strato.most;
+    const site = standing ? siteOf(i) : null;
+    const radius = site ? sized(kind, site.key) : 0;
+    if (!site || !clear(site.d[0], site.d[1], site.d[2], radius, VOLCANO_SPACING)) {
+      if (kind === 'strato') rest.push(i);
+      continue;
+    }
+    count[kind]++;
+    const v = add(kind, site.d[0], site.d[1], site.d[2], site.key, radius);
+    if (kind === 'strato') stratos.push(v);
+    else v.active = volcPot[i] >= 0.45; // a cinder cone erupts where the rift is opening under it
+  }
+  stratos.forEach((v, n) => {
+    v.active = n < Math.ceil(stratos.length / 2);
+  });
+
+  // Hotspot islands that stand clear of the sea, youngest first: the plume is under the youngest
+  const k = VOLCANO_KINDS.shield;
+  const emerged = islands
+    .map((isl, i) => ({ isl, i }))
+    .filter(({ isl }) => onLand(isl.p[0], isl.p[1], isl.p[2], 1))
+    .sort((a, b) => (a.isl.age ?? 0) - (b.isl.age ?? 0) || b.isl.h * b.isl.r - a.isl.h * a.isl.r || a.i - b.i);
+  const oldIslands = [];
+  for (const { isl, i } of emerged) {
+    const radius = Math.max(k.radius[0], Math.min(k.radius[1], isl.r * 1.5));
+    if (isl.h < 0.3 || count.shield >= k.most || !clear(isl.p[0], isl.p[1], isl.p[2], radius, VOLCANO_SPACING)) {
+      oldIslands.push({ isl, i });
+      continue;
+    }
+    count.shield++;
+    add('shield', isl.p[0], isl.p[1], isl.p[2], seed * 131 + i, radius, { active: count.shield === 1 });
+  }
+
+  // Hot springs: big volcanoes that simmer instead of erupting, the dormant ones first
+  const simmer = out
+    .filter((v) => v.kind !== 'cinder')
+    .sort((a, b) => Number(a.active) - Number(b.active) || hash01(b.id * 7 + 5) - hash01(a.id * 7 + 5) || a.id - b.id);
+  for (const v of simmer.slice(0, springsWanted)) {
+    v.hotSpring = true;
+    v.active = false;
+  }
+  // A dormant cone has had time to weather and green over; `lava` is the share of fresh cover
+  for (const v of out) if (!v.active && !v.hotSpring) v.lava = 0.75;
+
+  // Collapsed volcanoes, where the activity has faded or moved on
+  const ruin = (kind, x, y, z, key, radius, collapse) => {
+    count.collapsed++;
+    if (collapse === 'breach') {
+      count.breach++;
+      // One flank slid away: the crater opens to that side as a horseshoe, and the top is gone
+      const v = add(kind, x, y, z, key, radius, { collapse, breach: 6.283 * hash01(key * 7 + 6), breachWidth: 0.7 + 0.4 * hash01(key * 7 + 7), lava: 0.5 });
+      v.aspect *= 0.8;
+    } else if (kind === 'shield') {
+      add(kind, x, y, z, key, radius, { collapse, crater: 0.45 + 0.1 * hash01(key * 7 + 6), craterDepth: 0.5, lava: 0.2 });
+    } else {
+      // The summit fell in: a wide ring around a flat floor, a third of the old height
+      add(kind, x, y, z, key, radius, { collapse, crater: 0.42 + 0.13 * hash01(key * 7 + 6), craterDepth: 0.3, flat: true, lava: 0.25 });
+    }
+  };
+  for (const i of rest) {
+    if (count.collapsed >= ARC_RUINS_MOST) break;
+    const collapse = volcPot[i] >= BREACH_MIN_SCORE ? 'breach' : 'caldera';
+    if (collapse === 'breach' && count.breach >= BREACHED_MOST) continue;
+    const site = siteOf(i);
+    if (!site) continue;
+    const radius = sized('strato', site.key);
+    if (!clear(site.d[0], site.d[1], site.d[2], radius, COLLAPSED_SPACING)) continue;
+    ruin('strato', site.d[0], site.d[1], site.d[2], site.key, radius, collapse);
+  }
+  for (const { isl, i } of oldIslands) {
+    if (count.collapsed >= COLLAPSED_MOST) break;
+    const radius = Math.max(0.03, Math.min(0.05, isl.r * 1.5));
+    if (!clear(isl.p[0], isl.p[1], isl.p[2], radius, COLLAPSED_SPACING)) continue;
+    ruin('shield', isl.p[0], isl.p[1], isl.p[2], seed * 131 + i, radius, 'caldera');
+  }
+  return out;
+}
+
+function pickVolcanoes(scheme, ...args) {
+  return scheme >= 3 ? pickVolcanoesV3(...args) : pickVolcanoesV2(...args);
+}
+
 // Highest raw height of "today", which fixes the height scale for every other moment
 let peakMemo = { key: '', value: 0 };
 function todayPeakRaw(model, N, key) {
@@ -1428,6 +1606,7 @@ export function generateTectonicPlanet({
   seaLevelBias = 0.0,
   maxElev = 680,
   geoTimeMyr = 0,
+  volcanoScheme = VOLCANO_SCHEME,
 } = {}) {
   const t0 = typeof performance !== 'undefined' ? performance.now() : Date.now();
   const model = createTectonicModel({ seed, archetype, plateCount, driftScale, seaLevelBias });
@@ -1582,7 +1761,7 @@ export function generateTectonicPlanet({
   // Pass 5: Measure real continent count, island count, and largest landmass centroids!
   const stats = analyzeContinents(N, heights);
 
-  const volcanoes = pickVolcanoes(seed, N, heights, unitX, unitY, unitZ, volcPot, volcKind, islands, sampleHeightAtDir);
+  const volcanoes = pickVolcanoes(volcanoScheme, seed, N, heights, unitX, unitY, unitZ, volcPot, volcKind, islands, sampleHeightAtDir);
 
   // Slice into 6 per-face objects matching viewer/src/planet.js
   const faces = [];

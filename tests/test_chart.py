@@ -80,9 +80,12 @@ def test_chart_from_home_meta_defaults_and_rejections():
     assert chart["geoTimeMyr"] == 0.0
     # Cones only for charts whose home tile was built from the current set of volcano sites
     assert chart["volcanoes"] is False
-    for version, expect in ((1, False), (2, True)):
+    for version, expect in ((1, False), (2, True), (3, True), (4, False)):
         po = {**meta["planetOrigin"], "volcanoVersion": version}
-        assert chart_from_home_meta({**meta, "planetOrigin": po})["volcanoes"] is expect
+        made = chart_from_home_meta({**meta, "planetOrigin": po})
+        assert made["volcanoes"] is expect
+        # Later tiles are sampled with the rules the home tile's volcanoes were picked by
+        assert made["volcanoVersion"] == version
     aged = {**meta, "planetOrigin": {**meta["planetOrigin"], "geoTimeMyr": 60.0}}
     assert chart_from_home_meta(aged)["geoTimeMyr"] == 60.0
     assert chart["vScale"] is None

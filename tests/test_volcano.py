@@ -132,3 +132,41 @@ def test_no_pool_without_a_hot_spring():
     lakes: list[dict] = []
     sinter, levels = fill_hot_springs(out, lak, lakes, [cone(active=True)], world_span_m=SPAN, lake_grid=TILE)
     assert not lakes and not levels and not lak.any() and not sinter.any()
+
+
+def test_a_breached_cone_has_lost_one_flank_and_kept_the_other():
+    whole, _, _ = stamp(flat(), [cone()])
+    # theta is atan2(rows south, columns east): a breach at 0 opens to the east
+    breached, _, _ = stamp(flat(), [cone(breach=0.0, breachWidth=0.9)])
+    c = MARGIN + TILE // 2
+    r = int(0.12 * TILE * 0.4)
+    assert breached[c, c + r] < whole[c, c + r] - 20.0
+    assert breached[c, c - r] == whole[c, c - r]
+    assert np.isfinite(breached).all()
+
+
+def test_a_caldera_is_a_ring_round_a_flat_floor():
+    out, _, _ = stamp(flat(), [cone(crater=0.5, craterDepth=0.3, flat=True)])
+    whole, _, _ = stamp(flat(), [cone()])
+    c = MARGIN + TILE // 2
+    radius = 0.12 * TILE
+    floor = out[c, c : c + int(radius * 0.3)]
+    assert float(floor.max() - floor.min()) < 3.0
+    rim = float(out[c, c + int(radius * 0.35) : c + int(radius * 0.7)].max())
+    assert rim > float(floor.max()) + 5.0
+    assert rim < float(whole.max()) * 0.75
+
+
+def test_weathered_lava_covers_less():
+    _, fresh, _ = stamp(flat(), [cone()])
+    _, old, _ = stamp(flat(), [cone(lava=0.25)])
+    assert float(fresh.max()) == 1.0
+    assert abs(float(old.max()) - 0.25) < 1e-6
+
+
+def test_a_breached_cone_is_the_same_on_both_sides_of_a_seam():
+    v = cone(x=0.5, breach=2.0, breachWidth=1.0)
+    west, _, _ = stamp(flat(), [v])
+    east, _, _ = stamp(flat(), [{**v, "x": -0.5}])
+    # Columns the two padded windows share
+    np.testing.assert_allclose(west[:, TILE:], east[:, : 2 * MARGIN], atol=1e-3)
