@@ -157,6 +157,9 @@ def chart_from_home_meta(meta: dict) -> dict:
         # Whether the home tile sampled the planet as the globe's surface detail draws it (coasts
         # pushed about by noise, viewer/src/globeNudge.js); every tile of the chart must do the same
         "coastNudge": int(po.get("coastNudge") or 0),
+        # Which coast lock the home was made with (coast_lock.py); 1 is the lock before islands
+        # and straits were held, and what a home that recorded none was made with
+        "coastLock": int(po.get("coastLock") or 1),
         "reliefScale": float(po.get("reliefScale") or 1.0),
         "homeLatDeg": float(po["latDeg"]),
         "homeLonDeg": float(po["lonDeg"]),

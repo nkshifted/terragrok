@@ -76,6 +76,7 @@ from tile_ghost import list_tiles_for_home, write_ghost_tile  # noqa: E402
 from tile_grid import chart_tile_id  # noqa: E402
 from tile_stream import TILE_STREAMS  # noqa: E402
 from basins import dry_landlocked_basins  # noqa: E402
+from coast_lock import COAST_LOCK_VERSION, keep_reference_coast  # noqa: E402
 from volcano import ROCK_VERSION, crater_plugs, decode_rock, fill_hot_springs, pack_rock, stamp_volcanoes  # noqa: E402
 from world_cache import CATALOG_LOCK, load_synth_catalog, save_synth_catalog  # noqa: E402
 
@@ -487,6 +488,7 @@ class WarmStage2Engine:
                 "seaLevelBias": chart["seaLevelBias"],
                 "geoTimeMyr": chart.get("geoTimeMyr", 0.0),
                 "coastNudge": chart.get("coastNudge", 0),
+                "coastLock": chart.get("coastLock", 1),
                 "reliefScale": chart["reliefScale"],
                 "spanDeg": chart["spanDeg"],
                 "resolution": job["resolution"],
@@ -901,6 +903,11 @@ class WarmStage2Engine:
             fidelity = str(payload.get("fidelity", "exact")).lower()
             ref_up = zoom(ref_elev, pad_n / ref_full, order=3).astype(np.float32)
             elev_fused = fuse_laplacian_coastline(elev_raw, ref_up, fidelity=fidelity)
+            # A home is made with the current lock; a later tile of a chart with its home's, which
+            # the stream passes in (see coast_lock.py)
+            coast_lock = int(payload.get("coastLock") or COAST_LOCK_VERSION)
+            if coast_lock >= 2 and fidelity == "exact":
+                elev_fused = keep_reference_coast(elev_fused, ref_up)
 
             ref_land = ref_up > 0.0
             gen_land = elev_fused > 0.0
@@ -1144,6 +1151,7 @@ class WarmStage2Engine:
                     "seaLevelBias": float(payload.get("seaLevelBias") or 0.0),
                     "geoTimeMyr": float(payload.get("geoTimeMyr") or 0.0),
                     **({"coastNudge": int(payload["coastNudge"])} if payload.get("coastNudge") else {}),
+                    "coastLock": coast_lock,
                     **({"volcanoVersion": VOLCANO_VERSION} if volcanoes is not None else {}),
                     "reliefScale": float(payload.get("reliefScale") or 1.0),
                     "quality": quality,

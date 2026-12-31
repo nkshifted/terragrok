@@ -70,6 +70,9 @@ def test_chart_from_home_meta_defaults_and_rejections():
     assert (chart["climateMode"], chart["seaLevelBias"], chart["reliefScale"]) == ("earth", 0.0, 1.0)
     # A home made before the globe's surface detail, or with it off, has no coast nudge
     assert chart["coastNudge"] == 0
+    # ...and the coast lock as it was then
+    assert chart["coastLock"] == 1
+    assert chart_from_home_meta({**meta, "planetOrigin": {**meta["planetOrigin"], "coastLock": 2}})["coastLock"] == 2
     nudged = {**meta, "planetOrigin": {**meta["planetOrigin"], "coastNudge": 1}}
     assert chart_from_home_meta(nudged)["coastNudge"] == 1
     assert (chart["quality"], chart["fidelity"]) == ("high", "exact")
