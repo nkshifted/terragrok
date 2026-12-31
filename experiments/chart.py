@@ -154,6 +154,9 @@ def chart_from_home_meta(meta: dict) -> dict:
         # Cones are built into the terrain only for charts whose home tile has them; adding
         # them to the later tiles of an older chart would put a cliff where a cone meets its seam
         "volcanoes": int(po.get("volcanoVersion") or 0) == VOLCANO_VERSION,
+        # Whether the home tile sampled the planet as the globe's surface detail draws it (coasts
+        # pushed about by noise, viewer/src/globeNudge.js); every tile of the chart must do the same
+        "coastNudge": int(po.get("coastNudge") or 0),
         "reliefScale": float(po.get("reliefScale") or 1.0),
         "homeLatDeg": float(po["latDeg"]),
         "homeLonDeg": float(po["lonDeg"]),
@@ -173,6 +176,7 @@ def run_stage1_patch(chart: dict, tiles: list[dict], timeout_s: float = 60.0) ->
         raise RuntimeError("node not found on PATH (start the server through `just`/mise so it is)")
     req = {k: chart[k] for k in ("seed", "archetype", "climateMode", "seaLevelBias", "reliefScale", "homeLatDeg", "homeLonDeg", "spanDeg")}
     req["geoTimeMyr"] = chart.get("geoTimeMyr", 0.0)
+    req["coastNudge"] = chart.get("coastNudge", 0)
     req["tiles"] = tiles
     proc = subprocess.run(
         [node, str(STAGE1_PATCH_SCRIPT)],

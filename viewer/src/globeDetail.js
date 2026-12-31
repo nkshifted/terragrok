@@ -4,20 +4,15 @@
 // straight cell edges, and it adds noise to colour and to the lighting normal.
 // The idea is from Bob's sphere prototype (per-pixel noise below the simulation's resolution).
 import * as THREE from 'three';
+import { NOISE_SIZE, globeNoiseBytes } from './globeNudge.js';
 
-const NOISE_SIZE = 64;
 let noiseTexture = null;
 
 /** One 64^3 RGBA volume of random bytes, tiled and mipmapped: four noise fields a fetch. */
 export function globeNoiseTexture() {
   if (noiseTexture) return noiseTexture;
-  const data = new Uint8Array(NOISE_SIZE ** 3 * 4);
-  let s = 429;
-  for (let i = 0; i < data.length; i++) {
-    s = (Math.imul(s, 1664525) + 1013904223) >>> 0;
-    data[i] = s >>> 24;
-  }
-  const tex = new THREE.Data3DTexture(data, NOISE_SIZE, NOISE_SIZE, NOISE_SIZE);
+  // The bytes are globeNudge.js's, so the nudge Stage 2 is given is the one drawn here
+  const tex = new THREE.Data3DTexture(globeNoiseBytes(), NOISE_SIZE, NOISE_SIZE, NOISE_SIZE);
   tex.format = THREE.RGBAFormat;
   tex.type = THREE.UnsignedByteType;
   tex.wrapS = tex.wrapT = tex.wrapR = THREE.RepeatWrapping;

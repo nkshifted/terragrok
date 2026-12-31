@@ -5,13 +5,14 @@
  * conditioning / ghost rasters for the requested chart tiles, so the Stage 2 server can
  * synthesize neighbours without a browser tab doing the sampling.
  *
- * stdin : { seed, archetype, climateMode, seaLevelBias, geoTimeMyr, reliefScale,
+ * stdin : { seed, archetype, climateMode, seaLevelBias, geoTimeMyr, reliefScale, coastNudge,
  *           homeLatDeg, homeLonDeg, spanDeg,
  *           tiles: [{ qi, qj, coarseSize?, margin?, ghostSize? }] }
  *           A tile with coarseSize gets conditioning; one with ghostSize gets ghost elevation.
  * stdout: { tiles: [{ qi, qj, latDeg, lonDeg, ...conditioning?, ghostElev?, ghostSize? }] }
  */
 import {
+  COAST_NUDGE_VERSION,
   chartTileLatLon,
   encodeChartTilePayload,
   extractChartTile,
@@ -33,6 +34,8 @@ const chart = {
   homeLatDeg: Number(req.homeLatDeg),
   homeLonDeg: Number(req.homeLonDeg),
   spanDeg: Number(req.spanDeg ?? 46),
+  // The home tile says whether its chart samples the planet as the globe's surface detail draws it
+  nudge: Number(req.coastNudge ?? 0) === COAST_NUDGE_VERSION,
 };
 const planet = generateStage1Planet({
   seed: Number(req.seed),

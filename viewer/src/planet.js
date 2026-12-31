@@ -6,9 +6,10 @@ import {
   faceUVToUnitDir as tecFaceUVToUnitDir,
   unitDirToFaceUV as tecUnitDirToFaceUV,
 } from './tectonics.js';
-import { coarseSizeForResolution, encodeChartTilePayload, extractChartTile } from './stage1Conditioning.js';
+import { COAST_NUDGE_VERSION, coarseSizeForResolution, encodeChartTilePayload, extractChartTile } from './stage1Conditioning.js';
 import { setupEarthView } from './earthPicker.js';
 import { GLOBE_DETAIL_UNIFORMS_GLSL, createGlobeDetailTextures } from './globeDetail.js';
+import { nudgeGlsl } from './globeNudge.js';
 import { wantsTouch } from './touchControls.js';
 import './touchMap.css';
 import { worldsUrl } from './worldsUrl.js';
@@ -379,18 +380,16 @@ function createPlanetFaceMaterial(maskTex, climTex, maxElev, detail, gridN, radi
         float blotch = 0.0;
         vec4 nA = vec4(0.0);
         vec4 nB = vec4(0.0);
+        vec4 nC = vec4(0.0);
+        vec4 nD = vec4(0.0);
+        vec4 nE = vec4(0.0);
 
         if (uDetail > 0.5) {
-          // Five octaves, from about a grid cell across down to a fortieth of one
-          nA = detailNoise(U, 0.8, vec3(0.13, 0.71, 0.37));
-          nB = detailNoise(U, 2.3, vec3(0.57, 0.19, 0.83));
-          vec4 nC = detailNoise(U, 6.4, vec3(0.31, 0.47, 0.05));
-          vec4 nD = detailNoise(U, 18.0, vec3(0.91, 0.23, 0.61));
-          vec4 nE = detailNoise(U, 52.0, vec3(0.43, 0.67, 0.29));
-
-          // Read the grids at a direction pushed about by the noise (up to about half a cell), so
-          // coasts and biome edges wander instead of running straight from sample to sample
-          vec3 warp = nA.xyz * 0.030 + nB.xyz * 0.015 + nC.yzx * 0.0065 + nD.zxy * 0.0026 + nE.xyz * 0.0010;
+          // Five octaves, from about a grid cell across down to a fortieth of one. Read the grids
+          // at a direction pushed about by the noise (0.4 of a cell at the median, nearly two at most), so coasts and biome
+          // edges wander instead of running straight from sample to sample. The octaves and the
+          // push are globeNudge.js's, which Stage 2's samples use too (nudgeDir).
+          ${nudgeGlsl('U')}
           vec3 P = normalize(U + warp);
           vec3 q = gridDir(P);
           elev = gridHeight(P);
@@ -1520,6 +1519,8 @@ function extractStage2PayloadAt(latDeg, lonDeg, spanDeg, opts = {}) {
     qj: 0,
     coarseSize,
     margin: true,
+    // The patch is cut from the planet as the globe shows it
+    nudge: genState.surfaceDetail,
   });
 
   return {
@@ -1529,6 +1530,7 @@ function extractStage2PayloadAt(latDeg, lonDeg, spanDeg, opts = {}) {
     seaLevelBias: genState.seaLevelBias,
     geoTimeMyr: genState.geoTimeMyr,
     reliefScale: genState.reliefScale,
+    coastNudge: genState.surfaceDetail ? COAST_NUDGE_VERSION : 0,
     resolution,
     quality: opts.quality || document.getElementById('sel-stage2-quality')?.value || 'high',
     fidelity: opts.fidelity || document.getElementById('sel-stage2-fidelity')?.value || 'exact',

@@ -68,6 +68,10 @@ def test_chart_from_home_meta_defaults_and_rejections():
     chart = chart_from_home_meta(meta)
     assert chart["tileResolution"] == "2k"
     assert (chart["climateMode"], chart["seaLevelBias"], chart["reliefScale"]) == ("earth", 0.0, 1.0)
+    # A home made before the globe's surface detail, or with it off, has no coast nudge
+    assert chart["coastNudge"] == 0
+    nudged = {**meta, "planetOrigin": {**meta["planetOrigin"], "coastNudge": 1}}
+    assert chart_from_home_meta(nudged)["coastNudge"] == 1
     assert (chart["quality"], chart["fidelity"]) == ("high", "exact")
     # Worlds made before the time slider are the planet's "today"; later ones keep their moment
     assert chart["geoTimeMyr"] == 0.0

@@ -11,6 +11,15 @@
  * server-side for streamed neighbours. Keep both on this one code path.
  */
 import { VOLCANO_KINDS, generateTectonicPlanet, unitDirToFaceUV } from './tectonics.js';
+import { nudgeDir } from './globeNudge.js';
+
+/**
+ * A chart made with `nudge` samples the planet as the globe draws it with surface detail on: at
+ * directions pushed about by noise (globeNudge.js), so its coasts are where the globe showed them.
+ * The home world records this number (planetOrigin.coastNudge) and every later tile of its chart
+ * is sampled the same way; a change to the nudge's octaves needs a new number.
+ */
+export const COAST_NUDGE_VERSION = 1;
 
 /** Planet generation settings that must match between the globe page and the server. */
 export const STAGE1_PLANET_DEFAULTS = { faceSize: 128, radius: 3000, maxElev: 240 };
@@ -98,10 +107,11 @@ export function unitDirToChart(basis, x, y, z) {
  * as a share of the tile's width. `baseDem` is the planet's own height at the site, in the same
  * DEM metres as the conditioning, so every tile that shares a cone builds it from one base.
  */
-export function chartTileVolcanoes(planet, { reliefScale = 1.0, homeLatDeg, homeLonDeg, spanDeg = 46, qi = 0, qj = 0, reach = 0.2 }) {
+export function chartTileVolcanoes(planet, { reliefScale = 1.0, homeLatDeg, homeLonDeg, spanDeg = 46, qi = 0, qj = 0, reach = 0.2, nudge = false }) {
   const basis = chartBasis(homeLatDeg, homeLonDeg);
   const spanRad = spanDeg * DEG;
   const out = [];
+  const nd = [0, 0, 0];
   for (const v of planet.volcanoes || []) {
     // The chart is only trusted near home; skip sites on the far side of the planet
     if (v.dir[0] * basis.c[0] + v.dir[1] * basis.c[1] + v.dir[2] * basis.c[2] < 0) continue;
@@ -111,7 +121,10 @@ export function chartTileVolcanoes(planet, { reliefScale = 1.0, homeLatDeg, home
     const radius = v.radius / spanRad;
     if (Math.abs(x) > 0.5 + reach + radius || Math.abs(z) > 0.5 + reach + radius) continue;
     const k = VOLCANO_KINDS[v.kind];
-    const baseElev = sampleSphere(planet, v.dir[0], v.dir[1], v.dir[2], reliefScale).elev;
+    // The ground the cone is built on is the tile's, so with a nudge the base is read where the tile reads it
+    if (nudge) nudgeDir(v.dir[0], v.dir[1], v.dir[2], nd, spanRad / 256);
+    else nd.splice(0, 3, v.dir[0], v.dir[1], v.dir[2]);
+    const baseElev = sampleSphere(planet, nd[0], nd[1], nd[2], reliefScale).elev;
     if (baseElev <= 0) continue; // stands in the sea at this resolution: nothing to build on
     out.push({
       id: v.id,
@@ -192,7 +205,7 @@ export function stage1ElevToDem(elev, reliefScale = 1.0) {
  * Sample a gridSize² raster whose centre is chart tile (qi, qj) and whose cells are
  * `cellRad` apart. Row 0 is the north edge, column 0 the west edge.
  */
-function sampleChartGrid(planet, basis, reliefScale, gridSize, cellRad, offEastRad, offSouthRad, withStd, withRock = false) {
+function sampleChartGrid(planet, basis, reliefScale, gridSize, cellRad, offEastRad, offSouthRad, withStd, withRock = false, nudge = false) {
   const n = gridSize * gridSize;
   const elev = new Float32Array(n);
   const temp = new Float32Array(n);
@@ -208,6 +221,8 @@ function sampleChartGrid(planet, basis, reliefScale, gridSize, cellRad, offEastR
     for (let col = 0; col < gridSize; col++) {
       const tx = (col - half) * cellRad + offEastRad;
       chartToUnitDir(basis, tx, ty, d);
+      // Only the octaves this grid is fine enough to hold: the coarse conditioning grid gets none
+      if (nudge) nudgeDir(d[0], d[1], d[2], d, cellRad);
       const s = sampleSphere(planet, d[0], d[1], d[2], reliefScale);
       const idx = r * gridSize + col;
       elev[idx] = stage1ElevToDem(s.elev, reliefScale);
@@ -238,7 +253,7 @@ export const SYNTH_MARGIN_PX = 64;
 
 export function extractChartTile(
   planet,
-  { reliefScale = 1.0, homeLatDeg, homeLonDeg, spanDeg = 46, qi = 0, qj = 0, coarseSize = 16, padding = CONDITIONING_PADDING, refSize = null, margin = false }
+  { reliefScale = 1.0, homeLatDeg, homeLonDeg, spanDeg = 46, qi = 0, qj = 0, coarseSize = 16, padding = CONDITIONING_PADDING, refSize = null, margin = false, nudge = false }
 ) {
   const basis = chartBasis(homeLatDeg, homeLonDeg);
   const spanRad = spanDeg * DEG;
@@ -253,17 +268,17 @@ export function extractChartTile(
     padding,
     refSize: ref,
     refPad,
-    coarse: sampleChartGrid(planet, basis, reliefScale, fullCoarse, spanRad / coarseSize, offE, offS, true),
-    ref: sampleChartGrid(planet, basis, reliefScale, ref + 2 * refPad, spanRad / ref, offE, offS, false, true),
-    volcanoes: chartTileVolcanoes(planet, { reliefScale, homeLatDeg, homeLonDeg, spanDeg, qi, qj }),
+    coarse: sampleChartGrid(planet, basis, reliefScale, fullCoarse, spanRad / coarseSize, offE, offS, true, false, nudge),
+    ref: sampleChartGrid(planet, basis, reliefScale, ref + 2 * refPad, spanRad / ref, offE, offS, false, true, nudge),
+    volcanoes: chartTileVolcanoes(planet, { reliefScale, homeLatDeg, homeLonDeg, spanDeg, qi, qj, nudge }),
   };
 }
 
 /** Low-res Stage 1 elevation (DEM metres) for a not-yet-synthesized "ghost" tile. */
-export function extractGhostElev(planet, { reliefScale = 1.0, homeLatDeg, homeLonDeg, spanDeg = 46, qi = 0, qj = 0, size = 256 }) {
+export function extractGhostElev(planet, { reliefScale = 1.0, homeLatDeg, homeLonDeg, spanDeg = 46, qi = 0, qj = 0, size = 256, nudge = false }) {
   const basis = chartBasis(homeLatDeg, homeLonDeg);
   const spanRad = spanDeg * DEG;
-  return sampleChartGrid(planet, basis, reliefScale, size, spanRad / size, qi * spanRad, qj * spanRad, false).elev;
+  return sampleChartGrid(planet, basis, reliefScale, size, spanRad / size, qi * spanRad, qj * spanRad, false, false, nudge).elev;
 }
 
 export function float32ToBase64(f32) {
