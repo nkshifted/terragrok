@@ -14,13 +14,18 @@ moved just across it, onto a gentle shore that rises (or deepens) a step a pixel
 reference's waterline. Ground already on the right side is not touched, so mainland coasts keep
 the slopes the lock gave them.
 
-It reads only the reference near each pixel (no further than the shore's reach), so two tiles
-of a chart agree where they overlap.
+Land that was drowned has no terrain of the model's to show, and on the shore alone it stood
+as a slab two metres high. So where land was drowned it is also given a hill: it climbs from
+its waterline at RELIEF_STEP_M a pixel towards the height the planet gives it there, no higher
+than RELIEF_CAP_M. The surface detail that follows roughens it like any other ground.
+
+It reads only what is near each pixel (no further than the hill's reach, well inside the margin
+a tile is synthesized with), so two tiles of a chart agree where they overlap.
 """
 from __future__ import annotations
 
 import numpy as np
-from scipy.ndimage import distance_transform_edt
+from scipy.ndimage import distance_transform_edt, gaussian_filter
 
 # Homes made since this step record COAST_LOCK_VERSION in planetOrigin.coastLock, and every
 # later tile of their chart is made the same way; a chart without it keeps the lock as it was,
@@ -32,6 +37,9 @@ LAND_STEP_M = 3.0
 LAND_CAP_M = 15.0
 SEA_STEP_M = 6.0
 SEA_CAP_M = 60.0
+# The hill a drowned island or neck is given: about 25 degrees at a home's usual vertical scale
+RELIEF_STEP_M = 16.0
+RELIEF_CAP_M = 320.0
 
 
 def keep_reference_coast(elev: np.ndarray, ref_up: np.ndarray) -> np.ndarray:
@@ -46,4 +54,11 @@ def keep_reference_coast(elev: np.ndarray, ref_up: np.ndarray) -> np.ndarray:
     offshore = distance_transform_edt(~ref_land).astype(np.float32)
     floor = np.minimum(inland * LAND_STEP_M, LAND_CAP_M)
     ceiling = -np.minimum(offshore * SEA_STEP_M, SEA_CAP_M)
+    drowned = ref_land & (out <= 0.0)
+    if drowned.any():
+        hill = np.minimum(inland * RELIEF_STEP_M, np.clip(ref_up, 0.0, RELIEF_CAP_M)).astype(np.float32)
+        hill = gaussian_filter(hill, sigma=1.0, mode="nearest")
+        # Only where land was drowned, fading out over a few pixels into land that was not
+        share = np.clip(gaussian_filter(drowned.astype(np.float32), sigma=2.0, mode="nearest") * 2.0, 0.0, 1.0)
+        floor = np.maximum(floor, share * hill)
     return np.where(ref_land, np.maximum(out, floor), np.minimum(out, ceiling)).astype(np.float32)

@@ -62,3 +62,18 @@ def test_salt_takes_the_limestone_channel_above_the_regional_cap():
     rock = pack_rock(None, None, 16, salt)
     assert tuple(rock[2, 2]) == (0, 0, 255, 0)
     assert tuple(rock[13, 13]) == (0, 0, 0, 0)
+
+
+def test_water_the_planet_marks_as_sea_is_not_dried():
+    """An inlet the planet draws as sea, pinched off at this resolution, stays water (terragrok-ixf)."""
+    elev = island_with_hollow()
+    elev[14:18, 40:46] = -3.0  # a second, small pocket near the north shore
+    planet_sea = np.zeros(elev.shape, dtype=bool)
+    planet_sea[14:18, 40:46] = True
+    out, salt = dry_landlocked_basins(elev, keep_sea=planet_sea)
+    assert (out[14:18, 40:46] == -3.0).all() and not salt[14:18, 40:46].any()
+    # the hollow the planet has as land is still a dry pan
+    assert (out[30:50, 30:50] == PAN_LEVEL_M).all() and salt[35:45, 35:45].all()
+    # and without the planet's word, both are dried as before
+    plain, _ = dry_landlocked_basins(elev)
+    assert (plain[14:18, 40:46] == PAN_LEVEL_M).all()

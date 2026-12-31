@@ -1024,7 +1024,13 @@ class WarmStage2Engine:
                 )
             # Hollows below sea level that are cut off from the ocean and did not become lakes
             # would show the sea through the land: they become dry salt pans (see basins.py)
-            carved, salt_pans = dry_landlocked_basins(carved, lak_u8)
+            # ...unless the planet has sea there (charts made with the newer coast lock only)
+            planet_sea = None
+            if coast_lock >= 2 and fidelity == "exact":
+                planet_sea = np.ascontiguousarray(ref_up[margin : margin + out_n, margin : margin + out_n] <= 0.0)
+                if planet_sea.shape != carved.shape:
+                    planet_sea = None
+            carved, salt_pans = dry_landlocked_basins(carved, lak_u8, keep_sea=planet_sea)
             t_hydro = time.perf_counter() - t_h0
 
             self.status.update(
