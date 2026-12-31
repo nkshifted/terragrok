@@ -95,17 +95,22 @@ export const octaveTexelRad = (o) => 1 / (NOISE_SIZE * o.freq);
 /**
  * The direction the globe reads the planet at, for the point drawn at (x, y, z).
  *
- * `cellRad` is how far apart the caller's samples are. An octave whose texels are much finer than
- * that would only add speckle, so it is left out, as the graphics card fades it out when a pixel
- * covers many texels. The default keeps every octave (the globe seen from close up).
+ * `cellRad` is how far apart the caller's samples are. A grid cannot hold a wiggle narrower than
+ * two of its cells, so an octave whose texels are finer than that is left out (the graphics card
+ * does much the same, fading an octave out when a pixel covers many texels). Kept, such an octave
+ * reached Stage 2 as speckle along the coast that its coast lock then smoothed away, and the patch
+ * followed the nudged coast less well for it (terragrok-ixf). The default keeps every octave (the
+ * globe seen from close up).
  */
+export const NUDGE_CELLS_PER_TEXEL = 2;
+
 export function nudgeDir(x, y, z, out = [0, 0, 0], cellRad = 0) {
   const data = globeNoiseBytes();
   let wx = 0;
   let wy = 0;
   let wz = 0;
   for (const o of NUDGE_OCTAVES) {
-    if (octaveTexelRad(o) < cellRad * 0.75) break;
+    if (octaveTexelRad(o) < cellRad * NUDGE_CELLS_PER_TEXEL) break;
     readNoise(data, x * o.freq + o.offset[0], y * o.freq + o.offset[1], z * o.freq + o.offset[2], tmp);
     wx += tmp[AXIS[o.swizzle[0]]] * o.amp;
     wy += tmp[AXIS[o.swizzle[1]]] * o.amp;

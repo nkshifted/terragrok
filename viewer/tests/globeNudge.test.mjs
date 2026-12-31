@@ -93,6 +93,8 @@ test('a chart tile without the nudge is as before; with it, the reference moves 
     assert.equal(east.ref.elev[r * n + c], on.ref.elev[r * n + c + on.refSize]);
   }
 
-  const ghost = extractGhostElev(planet, { ...chart, size: 64 });
-  assert.notDeepEqual(extractGhostElev(planet, { ...chart, size: 64, nudge: true }), ghost);
+  // A ghost at the server's size is nudged; one too coarse to hold any octave is not
+  const ghost = extractGhostElev(planet, { ...chart, size: 256 });
+  assert.notDeepEqual(extractGhostElev(planet, { ...chart, size: 256, nudge: true }), ghost);
+  assert.deepEqual(extractGhostElev(planet, { ...chart, size: 32, nudge: true }), extractGhostElev(planet, { ...chart, size: 32 }));
 });

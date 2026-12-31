@@ -221,7 +221,8 @@ function sampleChartGrid(planet, basis, reliefScale, gridSize, cellRad, offEastR
     for (let col = 0; col < gridSize; col++) {
       const tx = (col - half) * cellRad + offEastRad;
       chartToUnitDir(basis, tx, ty, d);
-      // Only the octaves this grid is fine enough to hold: the coarse conditioning grid gets none
+      // Only the octaves this grid is fine enough to hold: two of five for a 256 reference grid
+      // over 46 degrees, none for the coarse conditioning grid
       if (nudge) nudgeDir(d[0], d[1], d[2], d, cellRad);
       const s = sampleSphere(planet, d[0], d[1], d[2], reliefScale);
       const idx = r * gridSize + col;
