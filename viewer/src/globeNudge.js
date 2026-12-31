@@ -13,12 +13,15 @@ export const NOISE_SIZE = 64;
  * One octave reads the noise volume at `freq` turns per unit of the unit sphere's coordinates and
  * pushes the direction by `amp` times three of its four channels, in `swizzle` order.
  */
+// Sized for a planet of 384 cells a face (a cell is 0.0041 radians): the widest octave wanders
+// over a few cells and pushes by up to a cell or two, the finest is a fortieth of a cell. They
+// were three times as wide and as strong when the planet had 128 cells a face (terragrok-ul3).
 export const NUDGE_OCTAVES = [
-  { name: 'nA', freq: 0.8, offset: [0.13, 0.71, 0.37], amp: 0.03, swizzle: 'xyz' },
-  { name: 'nB', freq: 2.3, offset: [0.57, 0.19, 0.83], amp: 0.015, swizzle: 'xyz' },
-  { name: 'nC', freq: 6.4, offset: [0.31, 0.47, 0.05], amp: 0.0065, swizzle: 'yzx' },
-  { name: 'nD', freq: 18, offset: [0.91, 0.23, 0.61], amp: 0.0026, swizzle: 'zxy' },
-  { name: 'nE', freq: 52, offset: [0.43, 0.67, 0.29], amp: 0.001, swizzle: 'xyz' },
+  { name: 'nA', freq: 2.4, offset: [0.13, 0.71, 0.37], amp: 0.01, swizzle: 'xyz' },
+  { name: 'nB', freq: 6.9, offset: [0.57, 0.19, 0.83], amp: 0.005, swizzle: 'xyz' },
+  { name: 'nC', freq: 19.2, offset: [0.31, 0.47, 0.05], amp: 0.0022, swizzle: 'yzx' },
+  { name: 'nD', freq: 54, offset: [0.91, 0.23, 0.61], amp: 0.00087, swizzle: 'zxy' },
+  { name: 'nE', freq: 156, offset: [0.43, 0.67, 0.29], amp: 0.00033, swizzle: 'xyz' },
 ];
 
 let noiseBytes = null;

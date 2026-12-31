@@ -7,7 +7,7 @@ import {
   faceUVToUnitDir as tecFaceUVToUnitDir,
   unitDirToFaceUV as tecUnitDirToFaceUV,
 } from './tectonics.js';
-import { COAST_NUDGE_VERSION, coarseSizeForResolution, encodeChartTilePayload, extractChartTile } from './stage1Conditioning.js';
+import { COAST_NUDGE_VERSION, STAGE1_PLANET_DEFAULTS, coarseSizeForResolution, encodeChartTilePayload, extractChartTile } from './stage1Conditioning.js';
 import { setupEarthView } from './earthPicker.js';
 import { GLOBE_DETAIL_UNIFORMS_GLSL, createGlobeDetailTextures, createGlobeVolcanoTextures } from './globeDetail.js';
 import { nudgeDir, nudgeGlsl } from './globeNudge.js';
@@ -81,6 +81,10 @@ let currentPlanet = null; // { meta, faces }
 let planetGroup = null;
 let poleGroup = null;
 let volcanoMarkers = null;
+// Vertices along a face of the globe's mesh
+const GLOBE_MESH_SIZE = 128;
+// The coarse planet shown at once, and while a slider is dragged, until the full one is ready
+const PREVIEW_FACE_SIZE = 64;
 // The shader's volcano lookup textures (see syncVolcanoView)
 let volcanoCones = null;
 let faceMeshes = [];
@@ -720,8 +724,11 @@ function buildPlanetMesh() {
   const { radius: R, faceSize: N, maxElev } = currentPlanet.meta;
   const cones = globeConeTextures(R);
   volcanoCones = cones;
-  const segs = N - 1; // Exact 1:1 vertex match with tectonic grid -> zero sampling lag & seamless edges!
-  const vertsPerSide = segs + 1;
+  // The mesh is coarser than the planet's grid: it gives the globe its outline and the lift of
+  // its ranges, and the shader draws the grid's detail from the textures (terragrok-ul3). A vertex
+  // for every cell of a 384 grid would be 1.8 million triangles.
+  const vertsPerSide = Math.min(N, GLOBE_MESH_SIZE);
+  const segs = vertsPerSide - 1;
 
   planetGroup = new THREE.Group();
   globeDetail = createGlobeDetailTextures(currentPlanet);
@@ -733,7 +740,7 @@ function buildPlanetMesh() {
   const dPlusV = new THREE.Vector3();
   const dMinusV = new THREE.Vector3();
   const normalVec = new THREE.Vector3();
-  const eps = 1.6 / N; // Small angular step for stitched cross-edge spherical normals!
+  const eps = 1.6 / vertsPerSide; // Small angular step for stitched cross-edge spherical normals!
 
   for (let fIdx = 0; fIdx < 6; fIdx++) {
     const face = currentPlanet.faces[fIdx];
@@ -755,9 +762,8 @@ function buildPlanetMesh() {
         const u = fu * 2 - 1;
         const k = j * vertsPerSide + i;
 
-        const hRaw = heights[k];
-        const elev = hRaw > 0 ? hRaw * genState.reliefScale : hRaw;
         faceUVToUnitDir(fIdx, u, v, tmpDir);
+        const elev = vertsPerSide === N ? (heights[k] > 0 ? heights[k] * genState.reliefScale : heights[k]) : sampleSphereSurface(tmpDir).elev;
         // Keep underwater geometry within -26m of ocean surface so globe limb is a razor-smooth sphere
         // while preserving full bathymetry depth in elevAttr for shelf/trench shading!
         const rad = R + Math.max(elev, -26.0);
@@ -1653,6 +1659,8 @@ async function pollStage2Health() {
 }
 
 async function synthesizeStage2Target() {
+  // A patch is sampled from the full planet, never from the coarse one shown while it is made
+  await planetReady;
   if (stage2.synthesizing || !currentPlanet) return;
   if (!stage2.targetSet) {
     window.alert('Click the globe first to place a Stage 2 target square.');
@@ -1972,32 +1980,108 @@ function setMode(mode) {
 // `keepView` leaves the camera where it is (scrubbing time); `preview` is the coarse planet shown
 // while the time slider is being dragged. Synthesis samples currentPlanet, so a preview must
 // always be followed by a full generation before anything else uses it.
+let planetWorker = null;
+let planetJob = 0;
+// Settles the request in hand with no planet when a newer one replaces it
+let dropPlanetRequest = null;
+// Resolves once the full planet of the latest request is on screen
+let planetReady = Promise.resolve();
+
+function planetOptions(faceSize) {
+  return {
+    seed: genState.seed,
+    archetype: genState.archetype,
+    climateMode: genState.climateMode,
+    faceSize,
+    radius: STAGE1_PLANET_DEFAULTS.radius,
+    seaLevelBias: genState.seaLevelBias,
+    geoTimeMyr: genState.geoTimeMyr,
+    maxElev: STAGE1_PLANET_DEFAULTS.maxElev,
+  };
+}
+
+function cancelPlanetRequest() {
+  if (!dropPlanetRequest) return;
+  // A worker cannot be interrupted, so the one in hand is thrown away
+  planetWorker?.terminate();
+  planetWorker = null;
+  dropPlanetRequest();
+  dropPlanetRequest = null;
+}
+
+/** The full planet, generated off the main thread; resolves with null if a newer request replaced it. */
+function requestFullPlanet() {
+  cancelPlanetRequest();
+  const opts = planetOptions(STAGE1_PLANET_DEFAULTS.faceSize);
+  return new Promise((resolve) => {
+    const id = ++planetJob;
+    dropPlanetRequest = () => resolve(null);
+    const settle = (planet) => {
+      if (id !== planetJob) return;
+      dropPlanetRequest = null;
+      resolve(planet);
+    };
+    try {
+      planetWorker ??= new Worker(new URL('./planetWorker.js', import.meta.url), { type: 'module' });
+      planetWorker.onmessage = (e) => {
+        if (e.data.id !== id) return;
+        if (e.data.error) console.error(`planet worker: ${e.data.error}`);
+        // A failed worker leaves the main thread to do it: slower to respond, same planet
+        settle(e.data.error ? generateTectonicPlanet(opts) : e.data.planet);
+      };
+      planetWorker.onerror = (e) => {
+        console.error('planet worker failed', e.message || e);
+        planetWorker = null;
+        settle(generateTectonicPlanet(opts));
+      };
+      planetWorker.postMessage({ id, opts });
+    } catch (err) {
+      console.error('planet worker could not start', err);
+      settle(generateTectonicPlanet(opts));
+    }
+  });
+}
+
+// ---------- True Live Spherical Plate-Tectonics Planet Generation ----------
+// A coarse planet is generated and shown at once, and the full one replaces it when the worker
+// has made it (about two seconds). `keepView` leaves the camera where it is (scrubbing time);
+// `preview` stops at the coarse planet, for a slider being dragged. Synthesis samples
+// currentPlanet, so it waits for `planetReady`.
 function generatePlanetFromState(customSeed = null, { keepView = false, preview = false } = {}) {
   if (customSeed !== null) genState.seed = customSeed;
   const loading = document.getElementById('loading');
   loading.style.display = '';
   loading.textContent = `Simulating spherical plate tectonics (Seed #${genState.seed})…`;
 
-  // Yield a frame so loading text shows if needed
-  currentPlanet = generateTectonicPlanet({
-    seed: genState.seed,
-    archetype: genState.archetype,
-    climateMode: genState.climateMode,
-    faceSize: preview ? 64 : 128,
-    radius: 3000,
-    seaLevelBias: genState.seaLevelBias,
-    geoTimeMyr: genState.geoTimeMyr,
-    maxElev: 240,
-  });
-
+  cancelPlanetRequest();
+  currentPlanet = generateTectonicPlanet(planetOptions(PREVIEW_FACE_SIZE));
   genState.magNorth.set(...currentPlanet.meta.magNorth).normalize();
   buildPlanetMesh();
-  if (preview) {
-    // Keep the target square draped on the moving ground
-    rebuildTargetPatchOverlay();
-    loading.style.display = 'none';
-    return;
+  // Keep the target square draped on the moving ground
+  rebuildTargetPatchOverlay();
+  // Aim the orbit camera at the largest continent for drama — but do NOT pre-place the cyan Stage 2 square
+  if (!preview && !keepView && currentPlanet.meta.landmasses.length > 0) {
+    const d = currentPlanet.meta.landmasses[0].dir;
+    nav.orbitYaw = Math.atan2(d[0], d[2]);
+    nav.orbitPitch = THREE.MathUtils.clamp(Math.asin(Math.max(-0.8, Math.min(0.8, d[1]))), -0.75, 0.75);
   }
+  if (preview) {
+    loading.style.display = 'none';
+    return planetReady;
+  }
+  planetReady = requestFullPlanet().then((planet) => {
+    if (!planet) return;
+    currentPlanet = planet;
+    showFullPlanet({ keepView });
+  });
+  return planetReady;
+}
+
+/** The full planet has arrived: draw it and bring the page's lists and stored regions up to date. */
+function showFullPlanet({ keepView }) {
+  const loading = document.getElementById('loading');
+  genState.magNorth.set(...currentPlanet.meta.magNorth).normalize();
+  buildPlanetMesh();
   // The list of continents changes length, which would scroll the panel under the slider
   const panel = keepView ? document.getElementById('time-slider')?.closest('#hud-left, .panel, aside') : null;
   const panelScroll = panel ? panel.scrollTop : 0;
@@ -2008,12 +2092,6 @@ function generatePlanetFromState(customSeed = null, { keepView = false, preview 
   stage2.cachedRegions = [];
   const progWrap = document.getElementById('synth-progress-wrap');
   if (progWrap) progWrap.style.display = 'none';
-  // Aim the orbit camera at the largest continent for drama — but do NOT pre-place the cyan Stage 2 square
-  if (!keepView && currentPlanet.meta.landmasses.length > 0) {
-    const d = currentPlanet.meta.landmasses[0].dir;
-    nav.orbitYaw = Math.atan2(d[0], d[2]);
-    nav.orbitPitch = THREE.MathUtils.clamp(Math.asin(Math.max(-0.8, Math.min(0.8, d[1]))), -0.75, 0.75);
-  }
   if (keepView && stage2.targetSet) {
     // Same spot, different moment: keep the square, forget which stored region it matched
     // (loadCachedRegionsForPlanet below re-matches it against this moment's regions)
@@ -2409,6 +2487,8 @@ window.__terragrokPlanet = {
     nav.orbitDist = dist;
   },
   getMeta: () => currentPlanet?.meta ?? null,
+  // Resolves when the full planet of the latest request is on screen
+  whenReady: () => planetReady,
   setStage2Target(x, y, z) {
     setStage2Target(new THREE.Vector3(x, y, z));
   },

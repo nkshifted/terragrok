@@ -22,7 +22,9 @@ import { nudgeDir } from './globeNudge.js';
 export const COAST_NUDGE_VERSION = 1;
 
 /** Planet generation settings that must match between the globe page and the server. */
-export const STAGE1_PLANET_DEFAULTS = { faceSize: 128, radius: 3000, maxElev: 240 };
+// 384 cells a face: a cell is about a quarter of a degree, a little coarser than the 256 reference
+// cells a 46 degree patch is given
+export const STAGE1_PLANET_DEFAULTS = { faceSize: 384, radius: 3000, maxElev: 240 };
 export const CONDITIONING_PADDING = 64;
 
 const DEG = Math.PI / 180;

@@ -21,7 +21,7 @@ test('the noise volume is the same bytes every time', () => {
 });
 
 test('a nudged direction is a unit vector, moved by a grid cell or so at most', () => {
-  const cell = 2 / 128; // the planet's grid, in radians at a face's centre
+  const cell = 2 / 384; // the planet's grid, in radians at a face's centre
   let most = 0;
   let moved = 0;
   for (const d of dirs) {
@@ -52,15 +52,15 @@ test('octaves finer than the caller\'s samples are left out; a coarse grid gets 
   const all = nudgeDir(d[0], d[1], d[2]);
   const three = nudgeDir(d[0], d[1], d[2], [0, 0, 0], octaveTexelRad(NUDGE_OCTAVES[2]));
   assert.notDeepEqual(three, all);
-  assert.ok(angle(three, all) < 0.004);
+  assert.ok(angle(three, all) < 0.0014);
 });
 
 test('the shader\'s lines are written from the same table', () => {
   const glsl = nudgeGlsl('U');
   for (const o of NUDGE_OCTAVES) assert.ok(glsl.includes(`${o.name} = detailNoise(U, `));
-  assert.ok(glsl.includes('nA = detailNoise(U, 0.8, vec3(0.13, 0.71, 0.37));'));
-  assert.ok(glsl.includes('nD = detailNoise(U, 18.0, '));
-  assert.ok(glsl.includes('vec3 warp = nA.xyz * 0.03 + nB.xyz * 0.015 + nC.yzx * 0.0065 + nD.zxy * 0.0026 + nE.xyz * 0.001;'));
+  assert.ok(glsl.includes('nA = detailNoise(U, 2.4, vec3(0.13, 0.71, 0.37));'));
+  assert.ok(glsl.includes('nD = detailNoise(U, 54.0, '));
+  assert.ok(glsl.includes('vec3 warp = nA.xyz * 0.01 + nB.xyz * 0.005 + nC.yzx * 0.0022 + nD.zxy * 0.00087 + nE.xyz * 0.00033;'));
 });
 
 test('a chart tile without the nudge is as before; with it, the reference moves and the coarse grid does not', () => {
