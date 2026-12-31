@@ -146,7 +146,7 @@ test('the chart inverse undoes chartToUnitDir', () => {
 });
 
 test('scheme 3: states follow the tectonics, and collapsed volcanoes come on top of the standing ones', () => {
-  const totals = { joint: new Set(), breach: 0, caldera: 0, islandCaldera: 0 };
+  const totals = { joint: new Set(), stratos: new Set(), shields: new Set(), collapsed: new Set(), breach: 0, caldera: 0, islandCaldera: 0 };
   for (const seed of [101, 523, 777, 42, 2024, 31337]) {
     const p = generateStage1Planet({ seed, archetype: 'earth' });
     assert.deepEqual(p.volcanoes, generateStage1Planet({ seed, archetype: 'earth' }).volcanoes);
@@ -170,6 +170,10 @@ test('scheme 3: states follow the tectonics, and collapsed volcanoes come on top
       if (v.collapse === 'breach') assert.ok(v.breach >= 0 && v.breachWidth > 0.5);
       if (v.collapse === 'caldera') assert.ok(v.crater > 0.4);
     }
+    assert.ok(stratos.length >= 2, `seed ${seed}: every planet keeps at least two stratovolcanoes`);
+    totals.stratos.add(stratos.length);
+    totals.shields.add(shields.length);
+    totals.collapsed.add(collapsed.length);
     totals.breach += collapsed.filter((v) => v.collapse === 'breach').length;
     totals.caldera += collapsed.filter((v) => v.collapse === 'caldera').length;
     totals.islandCaldera += collapsed.filter((v) => v.kind === 'shield').length;
@@ -185,6 +189,8 @@ test('scheme 3: states follow the tectonics, and collapsed volcanoes come on top
     }
   }
   assert.ok(totals.joint.size > 1, 'the joint total differs between seeds');
+  // The seed draws each planet's own limits, so planets do not all hold the same counts
+  assert.ok(totals.stratos.size > 1 && totals.shields.size > 1 && totals.collapsed.size > 2, JSON.stringify([[...totals.stratos], [...totals.shields], [...totals.collapsed]]));
   assert.ok(totals.breach > 0 && totals.caldera > 0 && totals.islandCaldera > 0, JSON.stringify(totals));
 });
 
