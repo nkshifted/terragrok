@@ -772,16 +772,11 @@ const STRATA_CAP_SHARE = 0.2;
 const STRATA_RAMP_SHARE = 0.3;
 // The coastal plain is not benched: the benches fade in between these heights
 const STRATA_FROM = [6, 20];
-// The bench lies at the foot of its period: the ground of a period is worn down to it, so
-// the floor of a desert lies low and level and the hills beside it stand clear
-const STRATA_BENCH_LEVEL = 0;
+// The bench lies this far up its period, so it gathers ground from a little below it and
+// from more above it: a plateau's top stays at the level of its hard bed
+const STRATA_BENCH_LEVEL = 0.2;
 // How far up the period the ramp has climbed where the cliff starts; the rest is the hard bed
 const STRATA_RAMP_TOP = 0.6;
-// Only gentle ground is worn to its beds. A hillside keeps its shape (worn the same way it is
-// carved into a spike, with hollows): the slope of the ground, over STRATA_SLOPE_REACH cells
-// each way, under which it is worn in full and over which not at all
-const STRATA_GENTLE = [0.12, 0.25];
-const STRATA_SLOPE_REACH = 3;
 // Beds are thicker in one region than in the next, by this much either way
 const STRATA_THICKNESS_VARIES = 0.35;
 // In dry layered country only a real stream cuts: one that drains this many times the area
@@ -884,8 +879,8 @@ function erodeSphere(N, heights, runoff, unitX, unitY, unitZ, radius, { strength
 
   // Ages of weather have already worn dry, layered country back to its beds: going uphill
   // through one period the ground is a bench (the top of a hard bed), a ramp of soft rock, and
-  // the cliff of the next hard bed. Only gentle ground is worn so, and it is only lowered; a
-  // hillside keeps its shape and stands clear of the floor. The streams then cut through.
+  // the cliff of the next hard bed. Ground near the bench's level goes to it, from a little
+  // below and from more above. The streams then cut through it.
   if (dry) {
     const benchEnd = 1 - STRATA_CAP_SHARE - STRATA_RAMP_SHARE;
     const rampEnd = 1 - STRATA_CAP_SHARE;
@@ -899,32 +894,9 @@ function erodeSphere(N, heights, runoff, unitX, unitY, unitZ, radius, { strength
       const rec = was.receiver[idx];
       if (rec >= 0 && heights[idx] > 0) flow[rec] += flow[idx];
     }
-    // The ground as it stood: a slope is measured on it, not on ground already worn
-    before.set(heights);
-    const walk = (i, dr, dc) => {
-      let at = i;
-      for (let n = 0; n < STRATA_SLOPE_REACH; n++) {
-        const face = Math.floor(at / N2);
-        const rem = at - face * N2;
-        const r = Math.floor(rem / N);
-        at = getNeighbor(face, r, rem - r * N, dr, dc);
-      }
-      return at;
-    };
-    const slopeAt = (i) => {
-      const a = walk(i, 0, -1);
-      const b = walk(i, 0, 1);
-      const c = walk(i, -1, 0);
-      const d = walk(i, 1, 0);
-      const span = (p, q) => Math.hypot(unitX[p] - unitX[q], unitY[p] - unitY[q], unitZ[p] - unitZ[q]) * radius || 1;
-      return Math.hypot((Math.max(0, before[b]) - Math.max(0, before[a])) / span(a, b), (Math.max(0, before[d]) - Math.max(0, before[c])) / span(c, d));
-    };
     for (let i = 0; i < total; i++) {
-      const h = before[i];
+      const h = heights[i];
       if (h <= STRATA_FROM[0] || layered[i] <= 0 || dry[i] <= 0) continue;
-      const steep = Math.max(0, Math.min(1, (slopeAt(i) - STRATA_GENTLE[0]) / (STRATA_GENTLE[1] - STRATA_GENTLE[0])));
-      const gentle = 1 - steep * steep * (3 - 2 * steep);
-      if (gentle <= 0) continue;
       const f = inPeriod(i, h);
       let g;
       if (f < benchEnd) g = 0.04 * (f / benchEnd);
@@ -933,8 +905,8 @@ function erodeSphere(N, heights, runoff, unitX, unitY, unitZ, radius, { strength
       const fade = Math.min(1, (h - STRATA_FROM[0]) / (STRATA_FROM[1] - STRATA_FROM[0]));
       const period = STRATA_PERIOD * (strataScale ? strataScale[i] : 1);
       // Never under the coastal plain: lower ground than that is drawn as beach
-      const bed = flow[i] > headOf(i) ? STRATA_STREAM_BED * tableland(i) * fade * gentle : 0;
-      heights[i] = Math.max(EROSION_FLOOR, h - tableland(i) * fade * gentle * (f - g - STRATA_BENCH_LEVEL) * period - bed);
+      const bed = flow[i] > headOf(i) ? STRATA_STREAM_BED * tableland(i) * fade : 0;
+      heights[i] = Math.max(EROSION_FLOOR, h - tableland(i) * fade * (f - g - STRATA_BENCH_LEVEL) * period - bed);
     }
   }
 
