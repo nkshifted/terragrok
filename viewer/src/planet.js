@@ -512,8 +512,16 @@ function createPlanetFaceMaterial(maskTex, climTex, maxElev, detail, gridN, radi
         // Orogenic mountain cordillera rock + cliffs
         vec3 rockCol = mix(rockWarm, rockCold, 1.0 - smoothstep(0.0, 16.0, tempC));
         rockCol *= (0.78 + 0.38 * nFine);
+        // Plants hold a slope where it is wet and warm enough and below the tree line (the same
+        // limits the globe's trees use), so a valley side there is green, not bare rock. A cliff
+        // is rock anywhere.
+        float plantCover = smoothstep(0.26, 0.42, effM) * smoothstep(0.0, 5.0, tempC) * (1.0 - smoothstep(0.46, 0.60, hNorm));
+        float steep = smoothstep(0.055, 0.19, slope);
+        float cliff = smoothstep(0.30, 0.50, slope);
+        // The shaded green of a wooded slope keeps the valley's shape readable
+        albedo *= 1.0 - 0.22 * plantCover * steep * smoothstep(2.0, 12.0, elev);
         float rockMask = clamp(
-          smoothstep(0.055, 0.19, slope) +
+          max(steep * (1.0 - 0.9 * plantCover), cliff) +
           smoothstep(0.56, 0.85, hNorm) * 0.65 +
           orogeny * smoothstep(0.30, 0.65, hNorm) * 0.35,
           0.0, 1.0
