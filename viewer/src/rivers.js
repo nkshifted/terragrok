@@ -6,7 +6,9 @@ import { SEA_DEPTH } from './vehiclePhysics.js';
  * lake-to-sea and alpine-spring-to-sea drainage splines.
  *
  * Physical guarantees:
- *  - Every cross-section is strictly HORIZONTALLY LEVEL (water never tilts or climbs hillsides!)
+ *  - A cross-section is level wherever the bed lets it be. Over a bed that is a V (a stream
+ *    narrower than a cell of the ground) the water rides up to cover the ground, by
+ *    STREAM_LIFT_MOST at most, so it never climbs a hillside.
  *  - Left and right half-widths are independently bank-confined against the actual rendered
  *    terrain mesh so rivers hug steep canyon bluffs on one side while widening across flat
  *    valley floodplains on the other. They also stop where the ground drops away below the
@@ -23,6 +25,11 @@ import { SEA_DEPTH } from './vehiclePhysics.js';
  */
 // How far below the water a ribbon's outer edge may tuck down to meet the ground
 const EDGE_TUCK = 0.65;
+// Water this deep lies over the ground across a stream's bed...
+const STREAM_COVER = 0.1;
+// ...and it rides up this far at most over ground that stands above its level. Higher ground
+// than that is a bank, and stays dry.
+const STREAM_LIFT_MOST = 1.2;
 // Open sea: no land this far beyond a river's edge, looking 16 ways. A river fades out
 // between the nearest and the farthest of the rings (each times that distance).
 const OPEN_SEA_CLEAR = 12;
@@ -227,6 +234,12 @@ export function buildRiverSystem(riversData, sampleMeshHeight = null, notSea = n
               vy = Math.max(edgeGroundY - 0.06, y - EDGE_TUCK);
             }
           }
+        } else if (sampleMeshHeight) {
+          // A stream narrower than a cell of the ground has a V for a bed, and level water set
+          // on its centre line lies under the ground to either side: the bed shows with no
+          // water on it. The water rides up over that ground, a little, and no higher.
+          const groundY = sampleMeshHeight(vx, vz);
+          if (groundY + STREAM_COVER > vy) vy = Math.min(groundY + STREAM_COVER, y + STREAM_LIFT_MOST);
         }
 
         positions.push(vx, vy, vz);

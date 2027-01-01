@@ -149,9 +149,15 @@ def solve_physical_hydrology(
     inland: np.ndarray | None = None,
     starts: list[tuple[int, int]] | None = None,
     dam: list[tuple[int, int]] | None = None,
+    min_bed_half_m: float = 0.0,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, list[dict], list[dict]]:
     """
     Solve exact Barnes Priority-Flood lake hierarchy & pit-free D8 drainage tree.
+
+    `min_bed_half_m` is the least half-width a riverbed is cut to. A stream narrower than a cell
+    of the ground the explorer draws has a V for a bed, and its level water lies under the ground
+    beside the centre line; a bed cut this wide holds the water. 0 cuts each bed to the river's
+    own width, as before.
 
     `lake_seed` is (bool mask, surface level per cell) of lakes that are known in advance (the
     Earth world's real lakes). With it, those are the only lakes: hollows the flood fill finds
@@ -758,7 +764,7 @@ def solve_physical_hydrology(
                 continue
 
             # Record nearest river sample per cell inside the graded bank zone
-            half_w = w_m * 0.52
+            half_w = max(w_m * 0.52, min_bed_half_m)
             bank_w = max(w_m * 0.95, half_w + cell_m * 1.4)
             rad_cells = int(np.ceil(bank_w / cell_m)) + 1
             r_lo, r_hi = max(0, ir - rad_cells), min(ny, ir + rad_cells + 1)
@@ -789,7 +795,7 @@ def solve_physical_hydrology(
 
             valid = np.isfinite(cd) & (lk_sub == 0)
             if np.any(valid):
-                half_w_grid = cw * 0.52
+                half_w_grid = np.maximum(cw * 0.52, min_bed_half_m)
                 bank_w_grid = np.maximum(cw * 0.95, half_w_grid + cell_m * 1.4)
                 # Realistic ankle-to-waist riverbed depth (0.45m brooks -> 1.15m wide rivers)
                 bed_depth = 0.45 + np.minimum(cw * 0.025, 0.70)

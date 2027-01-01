@@ -179,8 +179,11 @@ def solve_hydrology_multires(
     inland: np.ndarray | None = None,
     start_points: list[dict] | None = None,
     dam: list[tuple[int, int]] | None = None,
+    min_bed_half_m: float = 0.0,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, list, list, int]:
     """
+    `min_bed_half_m`: the least half-width a riverbed is cut to; see solve_physical_hydrology.
+
     `dam`: cells (row, col) of the solve's own grid (HYDRO_N, or `elev`'s if smaller) that no water
     leaves by; see solve_physical_hydrology.
 
@@ -235,6 +238,7 @@ def solve_hydrology_multires(
             inland=inland,
             starts=starts,
             dam=dam,
+            min_bed_half_m=min_bed_half_m,
         )
         return carved, riv_u8, lak_u8, lakes_data, rivers_data, out_n
 
@@ -264,6 +268,7 @@ def solve_hydrology_multires(
         inland=None if inland is None else zoom(np.asarray(inland, dtype=np.uint8), down, order=0) > 0,
         starts=starts,
         dam=dam,
+        min_bed_half_m=min_bed_half_m,
     )
 
     if len(lakes_data) == 0 and len(rivers_data) == 0:
@@ -1035,6 +1040,8 @@ class WarmStage2Engine:
                 hydro_prof=hydro_prof,
                 min_lake_depth_m=0.55,
                 inflows=payload.get("inflows"),
+                # Half a cell of the explorer's ground (it draws at most 512 cells a side)
+                min_bed_half_m=0.5 * world_span_m / 511.0,
             )
             sinter = None
             spring_levels: dict[int, float] = {}
