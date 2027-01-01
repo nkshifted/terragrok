@@ -30,18 +30,49 @@ function stats(planet) {
   return { peak, high, nan };
 }
 
-// Synthesized worlds regenerate the planet from its seed, so "today" may never change: a
-// different fingerprint here means every existing world would grow seams against new tiles.
-test('today is exactly the planet the generator always made', () => {
+// The tectonics under the erosion: with erosion off, "today" is the planet the generator made
+// before rivers cut valleys, so a different fingerprint here means the tectonics changed.
+test('with erosion off, today is exactly the planet the tectonics always made', () => {
   const cases = [
     [{ seed: 7, archetype: 'rifting', faceSize: 64 }, '947477f32c2b7cfd'],
     [{ seed: 4242, archetype: 'supercontinent', faceSize: 64 }, 'fec1329a391be057'],
     [{ seed: 9, archetype: 'archipelago', faceSize: 64 }, '0b898cd41e804035'],
   ];
   for (const [opts, want] of cases) {
-    assert.equal(fingerprint(generateTectonicPlanet({ ...opts, maxElev: 240 })), want);
-    assert.equal(fingerprint(generateTectonicPlanet({ ...opts, maxElev: 240, geoTimeMyr: 0 })), want);
+    assert.equal(fingerprint(generateTectonicPlanet({ ...opts, maxElev: 240, erosion: 0 })), want);
+    assert.equal(fingerprint(generateTectonicPlanet({ ...opts, maxElev: 240, erosion: 0, geoTimeMyr: 0 })), want);
   }
+});
+
+test('rivers cut valleys: land is lowered, never raised, and the coast does not move', () => {
+  const opts = { seed: 523, archetype: 'earth', faceSize: 96, maxElev: 240 };
+  const raw = generateTectonicPlanet({ ...opts, erosion: 0 });
+  const cut = generateTectonicPlanet(opts);
+  assert.equal(fingerprint(cut), fingerprint(generateTectonicPlanet(opts)), 'reproducible');
+  let land = 0;
+  let lowered = 0;
+  let removed = 0;
+  for (let f = 0; f < 6; f++) {
+    const a = raw.faces[f].heights;
+    const b = cut.faces[f].heights;
+    for (let i = 0; i < a.length; i++) {
+      if (a[i] <= 0) {
+        assert.equal(b[i], a[i], 'the sea floor is not touched');
+        continue;
+      }
+      land++;
+      assert.ok(b[i] > 0, 'land stays land');
+      assert.ok(b[i] <= a[i] + 1e-3, 'erosion never raises the ground');
+      // No river bed is cut below the coastal plain
+      assert.ok(b[i] >= Math.min(a[i], 3.5) - 1e-3, `bed at ${b[i]} from ${a[i]}`);
+      if (b[i] < a[i] - 0.5) lowered++;
+      removed += a[i] - b[i];
+    }
+  }
+  assert.ok(lowered / land > 0.1, `only ${lowered} of ${land} land cells were cut`);
+  // Valleys, not a planed-off planet: the mean cut is a small part of the 240 peak height
+  assert.ok(removed / land > 1 && removed / land < 30, `mean cut ${removed / land}`);
+  assert.equal(cut.meta.landPct, raw.meta.landPct);
 });
 
 test('a moment in time is reproducible and differs from today', () => {

@@ -1997,6 +1997,8 @@ function planetOptions(faceSize) {
     seaLevelBias: genState.seaLevelBias,
     geoTimeMyr: genState.geoTimeMyr,
     maxElev: STAGE1_PLANET_DEFAULTS.maxElev,
+    // Spike switch: ?erosion=0 shows the planet before the rivers cut it
+    ...(urlParams.has('erosion') ? { erosion: Number(urlParams.get('erosion')) } : {}),
   };
 }
 

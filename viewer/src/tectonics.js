@@ -639,12 +639,44 @@ class MinHeap {
   }
 }
 
+const SPHERE_DIRS = [
+  [-1, 0], [1, 0], [0, -1], [0, 1],
+  [-1, -1], [-1, 1], [1, -1], [1, 1],
+];
+
+/** The neighbour of a cell on the stitched cube-sphere: (face, r, c, dr, dc) -> cell index. */
+function makeSphereNeighbor(N) {
+  const N2 = N * N;
+  // Cache boundary neighbor mapping via 3D direction projection so edges stitch with zero bugs
+  const edgeCache = new Map();
+  const tmpDir = [0, 0, 0];
+  return function getNeighbor(face, r, c, dr, dc) {
+    const nr = r + dr;
+    const nc = c + dc;
+    if (nr >= 0 && nr < N && nc >= 0 && nc < N) {
+      return face * N2 + nr * N + nc;
+    }
+    const key = ((face * N + r) * N + c) * 9 + (dr + 1) * 3 + (dc + 1);
+    let hit = edgeCache.get(key);
+    if (hit !== undefined) return hit;
+    const u = (nc / (N - 1)) * 2 - 1;
+    const v = (nr / (N - 1)) * 2 - 1;
+    faceUVToUnitDir(face, u, v, tmpDir);
+    const mapped = unitDirToFaceUV(tmpDir[0], tmpDir[1], tmpDir[2]);
+    const r2 = Math.max(0, Math.min(N - 1, Math.round((mapped.v + 1) * 0.5 * (N - 1))));
+    const c2 = Math.max(0, Math.min(N - 1, Math.round((mapped.u + 1) * 0.5 * (N - 1))));
+    hit = mapped.faceIdx * N2 + r2 * N + c2;
+    edgeCache.set(key, hit);
+    return hit;
+  };
+}
+
 /**
- * Compute exact 4-connected + diagonal stitched neighbors across all 6 faces of the cube-sphere,
- * then run Barnes Priority-Flood to fill depressions (alpine lakes) and trace pit-free
- * precipitation-weighted rivers seamlessly across cube-face borders!
+ * Barnes Priority-Flood from the sea over the stitched sphere. `order` lists every cell from
+ * the sea upstream (a cell always comes after the cell it drains to), `receiver` is the cell
+ * each one drains to (-1 for the sea), `filled` is the height with every pit filled.
  */
-function runSphericalHydrology(N, heights, precip, masksOut) {
+function priorityFloodSphere(N, heights, getNeighbor) {
   const N2 = N * N;
   const total = 6 * N2;
   const visited = new Uint8Array(total);
@@ -663,34 +695,6 @@ function runSphericalHydrology(N, heights, precip, masksOut) {
     }
   }
 
-  // Cache boundary neighbor mapping via 3D direction projection so edges stitch with zero bugs
-  const edgeCache = new Map();
-  const tmpDir = [0, 0, 0];
-  function getNeighbor(face, r, c, dr, dc) {
-    const nr = r + dr;
-    const nc = c + dc;
-    if (nr >= 0 && nr < N && nc >= 0 && nc < N) {
-      return face * N2 + nr * N + nc;
-    }
-    const key = ((face * N + r) * N + c) * 9 + (dr + 1) * 3 + (dc + 1);
-    let hit = edgeCache.get(key);
-    if (hit !== undefined) return hit;
-    const u = (nc / (N - 1)) * 2 - 1;
-    const v = (nr / (N - 1)) * 2 - 1;
-    faceUVToUnitDir(face, u, v, tmpDir);
-    const mapped = unitDirToFaceUV(tmpDir[0], tmpDir[1], tmpDir[2]);
-    const r2 = Math.max(0, Math.min(N - 1, Math.round((mapped.v + 1) * 0.5 * (N - 1))));
-    const c2 = Math.max(0, Math.min(N - 1, Math.round((mapped.u + 1) * 0.5 * (N - 1))));
-    hit = mapped.faceIdx * N2 + r2 * N + c2;
-    edgeCache.set(key, hit);
-    return hit;
-  }
-
-  const dirs = [
-    [-1, 0], [1, 0], [0, -1], [0, 1],
-    [-1, -1], [-1, 1], [1, -1], [1, 1],
-  ];
-
   const order = new Int32Array(total);
   let orderLen = 0;
 
@@ -704,7 +708,7 @@ function runSphericalHydrology(N, heights, precip, masksOut) {
     const c = rem - r * N;
 
     for (let d = 0; d < 8; d++) {
-      const nb = getNeighbor(face, r, c, dirs[d][0], dirs[d][1]);
+      const nb = getNeighbor(face, r, c, SPHERE_DIRS[d][0], SPHERE_DIRS[d][1]);
       if (visited[nb]) continue;
       visited[nb] = 1;
       // Downstream receiver points strictly toward the already-drained ocean-connected cell!
@@ -715,6 +719,105 @@ function runSphericalHydrology(N, heights, precip, masksOut) {
       heap.push(nextElev, nb);
     }
   }
+  return { order, orderLen, receiver, filled };
+}
+
+export const EROSION_DEFAULTS = {
+  strength: 1, // 0 turns erosion off
+  passes: 4, // each pass traces the rivers again on the ground the last one cut
+};
+// How far inland one pass cuts, in radians of arc, for a river that drains one whole cube face
+const EROSION_REACH = 3;
+// A river starts to cut once it drains this share of a cube face; slopes above it are left alone
+const EROSION_CHANNEL_HEAD = 2e-5;
+// Every land cell counts this much toward a river, so a dry land still has old valleys
+const EROSION_BASE_RUNOFF = 0.12;
+// The steepest valley side erosion leaves, as height per planet unit of ground
+const EROSION_TALUS = 0.55;
+// The lowest a river cuts its bed: the height where the coastal plain starts
+const EROSION_FLOOR = 3.5;
+// The least a river bed climbs, as height per planet unit of ground
+const EROSION_MIN_GRADE = 0.012;
+
+/**
+ * Rivers cut valleys (stream-power incision, solved implicitly from the sea upstream, after
+ * the method in Bob's generator): each river cell is lowered toward the cell it drains to,
+ * more where more water flows. Lakes keep their water: a cell under a lake's surface is not
+ * touched. A second sweep then lays the valley sides back to EROSION_TALUS.
+ * Changes `heights` in place; the sea is never touched and land stays above 0.
+ */
+function erodeSphere(N, heights, runoff, unitX, unitY, unitZ, radius, { strength, passes }) {
+  if (!(strength > 0) || !(passes > 0)) return;
+  const N2 = N * N;
+  const total = 6 * N2;
+  const getNeighbor = makeSphereNeighbor(N);
+  const flow = new Float32Array(total);
+  const level = new Float32Array(total); // the water surface over each cell
+  const before = new Float32Array(total); // the ground as this pass found it
+  const reach = EROSION_REACH * strength / passes;
+
+  for (let p = 0; p < passes; p++) {
+    const { order, orderLen, receiver } = priorityFloodSphere(N, heights, getNeighbor);
+    before.set(heights);
+    for (let i = 0; i < total; i++) {
+      flow[i] = heights[i] > 0 ? (EROSION_BASE_RUNOFF + runoff[i]) / N2 : 0;
+    }
+    for (let k = orderLen - 1; k >= 0; k--) {
+      const idx = order[k];
+      const rec = receiver[idx];
+      if (rec >= 0 && heights[idx] > 0) flow[rec] += flow[idx];
+    }
+    for (let k = 0; k < orderLen; k++) {
+      const i = order[k];
+      const h = heights[i];
+      if (h <= 0) { level[i] = 0; continue; }
+      const j = receiver[i];
+      const base = j >= 0 ? level[j] : 0;
+      if (h <= base) { level[i] = base; continue; } // under a lake
+      const area = flow[i] - EROSION_CHANNEL_HEAD;
+      if (area <= 0) { level[i] = h; continue; }
+      const dist = Math.hypot(unitX[i] - unitX[j], unitY[i] - unitY[j], unitZ[i] - unitZ[j]) || 1e-6;
+      const a = reach * Math.sqrt(area) / dist;
+      // A valley floor stays on the coastal plain's level or above, and climbs a little inland
+      const floor = Math.max(EROSION_FLOOR, base + EROSION_MIN_GRADE * dist * radius);
+      const nh = Math.max(base + (h - base) / (1 + a), floor);
+      heights[i] = Math.min(h, nh);
+      level[i] = heights[i];
+    }
+
+    // Valley sides: where a neighbour was cut, a land cell stands above it by no more than
+    // the talus slope, or by the step that was there before if that was steeper (a cliff the
+    // tectonics made stays a cliff). Cells come lowest first, so lower neighbours are final.
+    for (let k = 0; k < orderLen; k++) {
+      const i = order[k];
+      const h = heights[i];
+      if (h <= 0) continue;
+      const face = Math.floor(i / N2);
+      const rem = i - face * N2;
+      const r = Math.floor(rem / N);
+      const c = rem - r * N;
+      let cap = h;
+      for (let d = 0; d < 8; d++) {
+        const nb = getNeighbor(face, r, c, SPHERE_DIRS[d][0], SPHERE_DIRS[d][1]);
+        const hn = Math.max(0, heights[nb]);
+        if (hn >= cap) continue;
+        const dist = Math.hypot(unitX[i] - unitX[nb], unitY[i] - unitY[nb], unitZ[i] - unitZ[nb]) * radius;
+        const lim = hn + Math.max(EROSION_TALUS * dist, before[i] - Math.max(0, before[nb]));
+        if (lim < cap) cap = lim;
+      }
+      heights[i] = cap;
+    }
+  }
+}
+
+/**
+ * Run Barnes Priority-Flood over the stitched sphere to fill depressions (alpine lakes) and
+ * trace pit-free precipitation-weighted rivers seamlessly across cube-face borders!
+ */
+function runSphericalHydrology(N, heights, precip, masksOut) {
+  const N2 = N * N;
+  const total = 6 * N2;
+  const { order, orderLen, receiver, filled } = priorityFloodSphere(N, heights, makeSphereNeighbor(N));
 
   // Accumulate climate-gated liquid runoff in exact upstream->downstream topological order!
   // Dry deserts and frozen glaciers contribute 0.0 local runoff so they stay river-free
@@ -1627,6 +1730,8 @@ export function generateTectonicPlanet({
   maxElev = 680,
   geoTimeMyr = 0,
   volcanoScheme = VOLCANO_SCHEME,
+  erosion = EROSION_DEFAULTS.strength,
+  erosionPasses = EROSION_DEFAULTS.passes,
 } = {}) {
   const t0 = typeof performance !== 'undefined' ? performance.now() : Date.now();
   const model = createTectonicModel({ seed, archetype, plateCount, driftScale, seaLevelBias });
@@ -1774,6 +1879,9 @@ export function generateTectonicPlanet({
     // Pack tectonic boundary indicator in masks B channel (128=neutral, >128 convergent, <128 divergent)
     masksAll[i * 4 + 2] = Math.max(0, Math.min(255, Math.round(128 + boundaryStrength[i] * 120)));
   }
+
+  // Pass 3b: rivers cut valleys into the tectonic heights, before the rivers are drawn
+  erodeSphere(N, heights, liquidRunoff, unitX, unitY, unitZ, radius, { strength: erosion, passes: erosionPasses });
 
   // Pass 4: Exact Seamless Stitched-Sphere Priority-Flood Rivers & Alpine Lakes (climate-gated!)
   const hydro = runSphericalHydrology(N, heights, liquidRunoff, masksAll);
