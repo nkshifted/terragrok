@@ -350,8 +350,14 @@ def fuse_laplacian_coastline(
     elev_td: np.ndarray,
     ref_up: np.ndarray,
     fidelity: str = "exact",
+    td_sigma: float = 20.0,
+    ref_sigma: float = 7.5,
 ) -> np.ndarray:
     """
+    Spike knobs: `td_sigma` is the scale (px) above which the model's own shape is replaced by
+    the globe's, and `ref_sigma` is how much the globe's map is smoothed first. Smaller values
+    take more of the valleys from the globe and keep only finer texture from the model.
+
     Laplacian frequency-band fusion in Terrain Diffusion's native signed-sqrt space:
       - Macro shape (sigma=20px): blended toward exact 256x256 Stage 1 globe coastlines/islands
       - High-frequency 30m geology (peaks, ridges, cirques, valleys): 100% Terrain Diffusion 30m!
@@ -370,14 +376,14 @@ def fuse_laplacian_coastline(
     s_ref = _signed_sqrt(ref_clipped)
 
     # Split Terrain Diffusion into macro shape + 30m AI alpine ridges/valleys
-    s_td_low = gaussian_filter(s_td, sigma=20.0, mode="nearest")
+    s_td_low = gaussian_filter(s_td, sigma=td_sigma, mode="nearest")
     s_td_high = s_td - s_td_low
 
     # Two-scale smoothing of Stage 1 reference:
     #   - sigma=7.5px builds smooth, natural mountain slopes (no vertical 80° cookie-cutter walls!)
     #   - sigma=2.5px preserves exact crisp shoreline contours of tiny islands & coves
-    s_ref_broad = gaussian_filter(s_ref, sigma=7.5, mode="nearest")
-    s_ref_crisp = gaussian_filter(s_ref, sigma=2.5, mode="nearest")
+    s_ref_broad = gaussian_filter(s_ref, sigma=ref_sigma, mode="nearest")
+    s_ref_crisp = gaussian_filter(s_ref, sigma=min(2.5, ref_sigma), mode="nearest")
     # Near the coastline (|s_ref_crisp| < 8), lean toward crisp shoreline; inland, lean toward smooth slopes
     shore_band = np.exp(-((s_ref_crisp / 6.5) ** 2))
     s_ref_low = s_ref_broad * (1.0 - 0.65 * shore_band) + s_ref_crisp * (0.65 * shore_band)
@@ -903,7 +909,11 @@ class WarmStage2Engine:
             # Fidelity metrics & optional Laplacian Coastline Lock vs Stage 1 tectonic reference
             fidelity = str(payload.get("fidelity", "exact")).lower()
             ref_up = zoom(ref_elev, pad_n / ref_full, order=3).astype(np.float32)
-            elev_fused = fuse_laplacian_coastline(elev_raw, ref_up, fidelity=fidelity)
+            elev_fused = fuse_laplacian_coastline(
+                elev_raw, ref_up, fidelity=fidelity,
+                td_sigma=float(payload.get("fuseTdSigma") or 20.0),
+                ref_sigma=float(payload.get("fuseRefSigma") or 7.5),
+            )
             # A home is made with the current lock; a later tile of a chart with its home's, which
             # the stream passes in (see coast_lock.py)
             coast_lock = int(payload.get("coastLock") or COAST_LOCK_VERSION)
