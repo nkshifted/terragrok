@@ -349,3 +349,29 @@ test('dry layered country is worn to benches and cliffs; wet country and hard ro
   assert.ok(otherChange / otherN < (dryChange / dryN) / 4, `other ground changed by ${otherChange / otherN}`);
   assert.ok(flatBeds > flatPlain * 1.25, `level cells: ${flatBeds} with beds, ${flatPlain} without`);
 });
+
+test('a canyon in layered country is one joined strip, not a row of pits that touch at corners', () => {
+  const N = 128;
+  const opts = { seed: 523, archetype: 'earth', faceSize: N, maxElev: 240 };
+  /** Squares of four land cells where one diagonal pair lies far under the other pair. */
+  const cornerPits = (planet) => {
+    let n = 0;
+    for (const face of planet.faces) {
+      const h = face.heights;
+      for (let r = 0; r < N - 1; r++) {
+        for (let c = 0; c < N - 1; c++) {
+          const p = h[r * N + c];
+          const q = h[r * N + c + 1];
+          const s = h[(r + 1) * N + c];
+          const t = h[(r + 1) * N + c + 1];
+          if (Math.min(p, q, s, t) <= 0) continue;
+          if (Math.min(q, s) - Math.max(p, t) > 15 || Math.min(p, t) - Math.max(q, s) > 15) n++;
+        }
+      }
+    }
+    return n;
+  };
+  const plain = cornerPits(generateTectonicPlanet({ ...opts, rockLayers: 0 }));
+  const beds = cornerPits(generateTectonicPlanet(opts));
+  assert.ok(beds <= plain + 8, `corner pits: ${beds} with beds, ${plain} without`);
+});

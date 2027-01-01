@@ -786,6 +786,11 @@ const STRATA_STREAM_HEAD = 10;
 const STRATA_CANYON_CUT = 5;
 // The bed a real stream keeps across a bench, so its canyon follows its old winding course
 const STRATA_STREAM_BED = 3;
+// A canyon is wider than its stream. Where the stream runs corner to corner, the lower of the
+// two cells beside that step goes down to the floor, so the floor is one joined strip and not
+// a row of pits. And the ground right beside a canyon keeps only this share of its height
+// over the floor: the first step of the canyon's wall.
+const STRATA_CANYON_SHOULDER = 0.5;
 const STRATA_CAP_HARDNESS = 1.0;
 const STRATA_SOFT_HARDNESS = 0.05;
 // Valley sides in layered rock, as multiples of the talus slope: a cliff in the hard bed, a
@@ -910,6 +915,7 @@ function erodeSphere(N, heights, runoff, unitX, unitY, unitZ, radius, { strength
     }
   }
 
+  const uncut = dry ? Float32Array.from(heights) : null; // the ground before any stream cut it
   for (let p = 0; p < passes; p++) {
     const { order, orderLen, receiver } = priorityFloodSphere(N, heights, getNeighbor);
     before.set(heights);
@@ -939,6 +945,31 @@ function erodeSphere(N, heights, runoff, unitX, unitY, unitZ, radius, { strength
       level[i] = heights[i];
     }
 
+    // In layered country, join a canyon floor that steps corner to corner (see
+    // STRATA_CANYON_SHOULDER)
+    if (dry) {
+      for (let k = 0; k < orderLen; k++) {
+        const i = order[k];
+        const j = receiver[i];
+        const table = tableland(i);
+        if (j < 0 || table <= 0 || heights[i] <= 0 || flow[i] <= headOf(i)) continue;
+        const face = Math.floor(i / N2);
+        const rem = i - face * N2;
+        const r = Math.floor(rem / N);
+        const c = rem - r * N;
+        for (let d = 0; d < 8; d++) {
+          const dr = SPHERE_DIRS[d][0];
+          const dc = SPHERE_DIRS[d][1];
+          if (dr === 0 || dc === 0 || getNeighbor(face, r, c, dr, dc) !== j) continue;
+          const s1 = getNeighbor(face, r, c, dr, 0);
+          const s2 = getNeighbor(face, r, c, 0, dc);
+          const side = heights[s1] <= heights[s2] ? s1 : s2;
+          if (heights[side] > heights[i]) heights[side] -= table * (heights[side] - heights[i]);
+          break;
+        }
+      }
+    }
+
     // Valley sides: where a neighbour was cut, a land cell stands above it by no more than
     // the talus slope, or by the step that was there before if that was steeper (a cliff the
     // tectonics made stays a cliff). Cells come lowest first, so lower neighbours are final.
@@ -952,12 +983,18 @@ function erodeSphere(N, heights, runoff, unitX, unitY, unitZ, radius, { strength
       const c = rem - r * N;
       let cap = h;
       const talus = talusOf(i, before[i]);
+      const table = tableland(i);
       for (let d = 0; d < 8; d++) {
         const nb = getNeighbor(face, r, c, SPHERE_DIRS[d][0], SPHERE_DIRS[d][1]);
         const hn = Math.max(0, heights[nb]);
         if (hn >= cap) continue;
         const dist = Math.hypot(unitX[i] - unitX[nb], unitY[i] - unitY[nb], unitZ[i] - unitZ[nb]) * radius;
-        const lim = hn + Math.max(EROSION_TALUS * talus * dist, before[i] - Math.max(0, before[nb]));
+        let lim = hn + Math.max(EROSION_TALUS * talus * dist, before[i] - Math.max(0, before[nb]));
+        if (table > 0 && hn > 0 && flow[nb] > headOf(nb) && uncut[i] > hn) {
+          // the first step of a canyon's wall
+          const step = hn + (1 - table * (1 - STRATA_CANYON_SHOULDER)) * (uncut[i] - hn);
+          if (step < lim) lim = step;
+        }
         if (lim < cap) cap = lim;
       }
       heights[i] = cap;
