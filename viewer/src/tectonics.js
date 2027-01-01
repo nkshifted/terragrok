@@ -722,6 +722,39 @@ function priorityFloodSphere(N, heights, getNeighbor) {
   return { order, orderLen, receiver, filled };
 }
 
+/**
+ * The flood sends each cell to its lowest neighbour. A corner neighbour is farther off, so it
+ * is lower more often, and water then runs along the grid's diagonals in ruler lines. Here
+ * each cell on open ground drains down its steepest side: the drop over the distance. Cells
+ * in a filled pit keep the flood's way out. The flood's order still holds, since a lower cell
+ * always comes before a higher one.
+ */
+function steepestReceivers(N, heights, flood, getNeighbor) {
+  const N2 = N * N;
+  const { order, orderLen, receiver, filled } = flood;
+  for (let k = 0; k < orderLen; k++) {
+    const i = order[k];
+    const h = filled[i];
+    if (heights[i] <= 0 || receiver[i] < 0 || h > heights[i]) continue;
+    const face = Math.floor(i / N2);
+    const rem = i - face * N2;
+    const r = Math.floor(rem / N);
+    const c = rem - r * N;
+    let best = receiver[i];
+    let bestSlope = 0;
+    for (let d = 0; d < 8; d++) {
+      const nb = getNeighbor(face, r, c, SPHERE_DIRS[d][0], SPHERE_DIRS[d][1]);
+      const slope = (h - filled[nb]) * (d < 4 ? 1 : Math.SQRT1_2);
+      if (slope > bestSlope) {
+        bestSlope = slope;
+        best = nb;
+      }
+    }
+    receiver[i] = best;
+  }
+  return flood;
+}
+
 export const EROSION_DEFAULTS = {
   strength: 1, // 0 turns erosion off
   rockHardness: 1, // 0: every rock is cut alike
@@ -892,13 +925,14 @@ function erodeSphere(N, heights, runoff, unitX, unitY, unitZ, radius, { strength
     // Where the streams ran before: a bench is nearly level, and water finds a straight way
     // over level ground. So each real stream keeps a shallow bed on the new ground, and its
     // canyon follows the winding course the stream had.
-    const was = priorityFloodSphere(N, heights, getNeighbor);
+    const was = steepestReceivers(N, heights, priorityFloodSphere(N, heights, getNeighbor), getNeighbor);
     for (let i = 0; i < total; i++) flow[i] = heights[i] > 0 ? (EROSION_BASE_RUNOFF + runoff[i]) / N2 : 0;
     for (let k = was.orderLen - 1; k >= 0; k--) {
       const idx = was.order[k];
       const rec = was.receiver[idx];
       if (rec >= 0 && heights[idx] > 0) flow[rec] += flow[idx];
     }
+    const raw = Float32Array.from(heights);
     for (let i = 0; i < total; i++) {
       const h = heights[i];
       if (h <= STRATA_FROM[0] || layered[i] <= 0 || dry[i] <= 0) continue;
@@ -913,11 +947,21 @@ function erodeSphere(N, heights, runoff, unitX, unitY, unitZ, radius, { strength
       const bed = flow[i] > headOf(i) ? STRATA_STREAM_BED * tableland(i) * fade : 0;
       heights[i] = Math.max(EROSION_FLOOR, h - tableland(i) * fade * (f - g - STRATA_BENCH_LEVEL) * period - bed);
     }
+    // Benching lifts some ground and lowers other ground, so a bench can dam a stream. The
+    // water then leaves over the level bench by a straight way and saws a straight canyon.
+    // So no stream is dammed: going down each old stream, the ground never rises again.
+    for (let k = was.orderLen - 1; k >= 0; k--) {
+      const idx = was.order[k];
+      const rec = was.receiver[idx];
+      if (rec < 0 || heights[idx] <= 0 || heights[rec] <= 0 || flow[idx] <= EROSION_CHANNEL_HEAD) continue;
+      if (raw[rec] > raw[idx] || heights[rec] <= heights[idx]) continue; // it was a lake's floor, or it still goes down
+      if (heights[rec] !== raw[rec] || heights[idx] !== raw[idx]) heights[rec] = Math.max(EROSION_FLOOR, heights[idx]);
+    }
   }
 
   const uncut = dry ? Float32Array.from(heights) : null; // the ground before any stream cut it
   for (let p = 0; p < passes; p++) {
-    const { order, orderLen, receiver } = priorityFloodSphere(N, heights, getNeighbor);
+    const { order, orderLen, receiver } = steepestReceivers(N, heights, priorityFloodSphere(N, heights, getNeighbor), getNeighbor);
     before.set(heights);
     for (let i = 0; i < total; i++) {
       flow[i] = heights[i] > 0 ? (EROSION_BASE_RUNOFF + runoff[i]) / N2 : 0;
