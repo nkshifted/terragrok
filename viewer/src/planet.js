@@ -2009,6 +2009,8 @@ function planetOptions(faceSize) {
     ...(urlParams.has('erosion') ? { erosion: Number(urlParams.get('erosion')) } : {}),
     // Spike switch: ?hardness=0 cuts every rock alike
     ...(urlParams.has('hardness') ? { rockHardness: Number(urlParams.get('hardness')) } : {}),
+    // Spike switch: ?layers=0 gives sediment no hard and soft beds
+    ...(urlParams.has('layers') ? { rockLayers: Number(urlParams.get('layers')) } : {}),
   };
 }
 

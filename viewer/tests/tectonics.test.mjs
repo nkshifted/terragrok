@@ -76,7 +76,7 @@ test('rivers cut valleys: land is lowered, never raised, and the coast does not 
 });
 
 test('hard rock is cut less and soft rock more than when every rock is cut alike', () => {
-  const opts = { seed: 523, archetype: 'earth', faceSize: 96, maxElev: 240 };
+  const opts = { seed: 523, archetype: 'earth', faceSize: 96, maxElev: 240, rockLayers: 0 };
   const raw = generateTectonicPlanet({ ...opts, erosion: 0 });
   const alike = generateTectonicPlanet({ ...opts, rockHardness: 0 });
   const byRock = generateTectonicPlanet(opts);
@@ -301,4 +301,50 @@ test('a tile payload carries its rock raster and volcano list', () => {
   assert.equal(Buffer.from(payload.refRock, 'base64').length, full * full * 4);
   assert.ok(Array.isArray(payload.volcanoes) && payload.volcanoes.length > 0);
   for (const v of payload.volcanoes) assert.ok(v.baseDem > 0 && v.radius > 0);
+});
+
+test('dry layered country is worn to benches and cliffs; wet country and hard rock are not', () => {
+  const opts = { seed: 523, archetype: 'earth', faceSize: 128, maxElev: 240 };
+  const plain = generateTectonicPlanet({ ...opts, rockLayers: 0 });
+  const beds = generateTectonicPlanet(opts);
+  let dryN = 0;
+  let dryChange = 0;
+  let otherN = 0;
+  let otherChange = 0;
+  let flatPlain = 0;
+  let flatBeds = 0;
+  const N = 128;
+  for (let f = 0; f < 6; f++) {
+    const a = plain.faces[f].heights;
+    const b = beds.faces[f].heights;
+    const rock = plain.faces[f].rock;
+    const climate = plain.faces[f].climate;
+    for (let i = 0; i < a.length; i++) {
+      assert.equal(a[i] > 0, b[i] > 0, 'the coast does not move');
+      if (a[i] <= 0) {
+        assert.equal(b[i], a[i], 'the sea floor is not touched');
+        continue;
+      }
+      const sediment = 1 - (rock[i * 4] + rock[i * 4 + 1] + rock[i * 4 + 2] + rock[i * 4 + 3]) / 255;
+      const moist = climate[i * 4 + 1] / 255;
+      const change = Math.abs(a[i] - b[i]);
+      if (sediment > 0.9 && moist < 0.22 && a[i] > 25) {
+        dryN++;
+        dryChange += change;
+        // Level ground: a cell that stands within half a unit of the next one along its row
+        if (i % N < N - 1 && a[i + 1] > 0) {
+          if (Math.abs(a[i + 1] - a[i]) < 0.5) flatPlain++;
+          if (Math.abs(b[i + 1] - b[i]) < 0.5) flatBeds++;
+        }
+      } else if (sediment < 0.1 || moist > 0.6) {
+        otherN++;
+        otherChange += change;
+      }
+    }
+  }
+  assert.ok(dryN > 300 && otherN > 300, `too few cells: ${dryN} dry layered, ${otherN} other`);
+  assert.ok(dryChange / dryN > 3, `dry layered country changed by only ${dryChange / dryN}`);
+  // Rivers that rise in layered country reach other ground, so that changes a little too
+  assert.ok(otherChange / otherN < (dryChange / dryN) / 4, `other ground changed by ${otherChange / otherN}`);
+  assert.ok(flatBeds > flatPlain * 1.3, `level cells: ${flatBeds} with beds, ${flatPlain} without`);
 });

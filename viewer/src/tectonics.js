@@ -725,6 +725,7 @@ function priorityFloodSphere(N, heights, getNeighbor) {
 export const EROSION_DEFAULTS = {
   strength: 1, // 0 turns erosion off
   rockHardness: 1, // 0: every rock is cut alike
+  rockLayers: 1, // 0: sediment has no hard and soft beds
   passes: 4, // each pass traces the rivers again on the ground the last one cut
 };
 // How far inland one pass cuts, in radians of arc, for a river that drains one whole cube face
@@ -760,6 +761,41 @@ const HARD_ROCK_CUT = 0.35;
 const HARD_ROCK_TALUS = 1.5;
 const SOFT_ROCK_TALUS = 0.7;
 
+// Rock layers. Flat-lying sediment is a stack of hard and soft beds: each STRATA_PERIOD of
+// height holds one hard bed (the top STRATA_CAP_SHARE of it) over soft rock. A hard bed is cut
+// slowly and stands as a cliff; the soft rock under it wears back to a gentle slope. So a river
+// that cuts into such country leaves flat tops, cliffs and benches: plateaus and mesas.
+const STRATA_PERIOD = 60;
+const STRATA_CAP_SHARE = 0.2;
+// Below the hard bed, this share of a period is the ramp of soft rock; the rest, at the foot,
+// is the bench: the flat top of the hard bed underneath
+const STRATA_RAMP_SHARE = 0.3;
+// The coastal plain is not benched: the benches fade in between these heights
+const STRATA_FROM = [6, 20];
+const STRATA_CAP_HARDNESS = 1.0;
+const STRATA_SOFT_HARDNESS = 0.05;
+// Valley sides in layered rock, as multiples of the talus slope: a cliff in the hard bed, a
+// ramp in the soft one. Only dry country shows them; rain and soil round a slope off.
+const STRATA_CLIFF_TALUS = 6;
+const STRATA_RAMP_TALUS = 0.5;
+// Moisture (0..1) under which the cliffs show in full, and over which not at all
+const STRATA_DRY = 0.25;
+const STRATA_WET = 0.45;
+
+/** How much of the bedrock at each cell is flat-lying sediment, 0 to 1 (limestone counts in part). */
+function layeredField(rock, total) {
+  const out = new Float32Array(total);
+  for (let i = 0; i < total; i++) {
+    const g = rock[i * 4] / 255;
+    const v = rock[i * 4 + 1] / 255;
+    const l = rock[i * 4 + 2] / 255;
+    const m = rock[i * 4 + 3] / 255;
+    const sediment = Math.max(0, 1 - g - v - l - m);
+    out[i] = Math.max(0, Math.min(1, (sediment + 0.7 * l - 0.55) / 0.25));
+  }
+  return out;
+}
+
 /** Hardness of the bedrock at every cell, 0 to 1, from the rock map's blend weights. */
 function rockHardnessField(rock, total) {
   const out = new Float32Array(total);
@@ -774,7 +810,7 @@ function rockHardnessField(rock, total) {
   return out;
 }
 
-function erodeSphere(N, heights, runoff, unitX, unitY, unitZ, radius, { strength, passes, rock = null, rockHardness = 0 }) {
+function erodeSphere(N, heights, runoff, unitX, unitY, unitZ, radius, { strength, passes, rock = null, rockHardness = 0, rockLayers = 0, moisture = null, strataOffset = null }) {
   if (!(strength > 0) || !(passes > 0)) return;
   const N2 = N * N;
   const total = 6 * N2;
@@ -786,8 +822,58 @@ function erodeSphere(N, heights, runoff, unitX, unitY, unitZ, radius, { strength
   // Hard rock is cut slower and holds a steeper side; soft rock the other way. `rockHardness`
   // says how much of that counts (0: every rock alike, as before hardness counted).
   const hard = rock && rockHardness > 0 ? rockHardnessField(rock, total) : null;
-  const cutOf = (i) => (hard ? 1 + rockHardness * (SOFT_ROCK_CUT + (HARD_ROCK_CUT - SOFT_ROCK_CUT) * hard[i] - 1) : 1);
-  const talusOf = (i) => (hard ? 1 + rockHardness * (SOFT_ROCK_TALUS + (HARD_ROCK_TALUS - SOFT_ROCK_TALUS) * hard[i] - 1) : 1);
+  const cutFor = (hardness) => SOFT_ROCK_CUT + (HARD_ROCK_CUT - SOFT_ROCK_CUT) * hardness;
+  const talusFor = (hardness) => SOFT_ROCK_TALUS + (HARD_ROCK_TALUS - SOFT_ROCK_TALUS) * hardness;
+  // Rock layers: `layered` is how much of a cell is bedded sediment, `dry` how bare it is
+  const layered = rock && rockLayers > 0 ? layeredField(rock, total) : null;
+  const dry = layered && moisture ? new Float32Array(total) : null;
+  if (dry) {
+    for (let i = 0; i < total; i++) dry[i] = Math.max(0, Math.min(1, (STRATA_WET - moisture[i]) / (STRATA_WET - STRATA_DRY)));
+  }
+  /** Is ground at this height in a hard bed? */
+  const inCap = (i, h) => {
+    const t = (h + (strataOffset ? strataOffset[i] : 0)) / STRATA_PERIOD;
+    return t - Math.floor(t) > 1 - STRATA_CAP_SHARE;
+  };
+  const cutOf = (i, h) => {
+    let cut = hard ? 1 + rockHardness * (cutFor(hard[i]) - 1) : 1;
+    if (layered && layered[i] > 0) {
+      const bed = cutFor(inCap(i, h) ? STRATA_CAP_HARDNESS : STRATA_SOFT_HARDNESS);
+      cut += (bed - cut) * layered[i] * Math.min(1, rockLayers);
+    }
+    return cut;
+  };
+  const talusOf = (i, h) => {
+    let talus = hard ? 1 + rockHardness * (talusFor(hard[i]) - 1) : 1;
+    if (dry && layered[i] > 0 && dry[i] > 0) {
+      const bed = inCap(i, h) ? STRATA_CLIFF_TALUS : STRATA_RAMP_TALUS;
+      talus += (bed - talus) * layered[i] * dry[i] * Math.min(1, rockLayers);
+    }
+    return talus;
+  };
+
+  // Ages of weather have already worn dry, layered country back to its beds: going uphill
+  // through one period the ground is a bench (the top of a hard bed), a ramp of soft rock, and
+  // the cliff of the next hard bed. This only lowers ground. The rivers then cut through it.
+  if (dry) {
+    const benchEnd = 1 - STRATA_CAP_SHARE - STRATA_RAMP_SHARE;
+    const rampEnd = 1 - STRATA_CAP_SHARE;
+    const rampTop = 0.45; // how far up the period the ramp has climbed where the cliff starts
+    for (let i = 0; i < total; i++) {
+      const h = heights[i];
+      if (h <= STRATA_FROM[0] || layered[i] <= 0 || dry[i] <= 0) continue;
+      const t = (h + (strataOffset ? strataOffset[i] : 0)) / STRATA_PERIOD;
+      const f = t - Math.floor(t);
+      let g;
+      if (f < benchEnd) g = 0.04 * (f / benchEnd);
+      else if (f < rampEnd) g = 0.04 + (rampTop - 0.04) * ((f - benchEnd) / STRATA_RAMP_SHARE);
+      else g = rampTop + (1 - rampTop) * ((f - rampEnd) / STRATA_CAP_SHARE);
+      const fade = Math.min(1, (h - STRATA_FROM[0]) / (STRATA_FROM[1] - STRATA_FROM[0]));
+      const w = layered[i] * dry[i] * Math.min(1, rockLayers) * fade;
+      // Never under the coastal plain: lower ground than that is drawn as beach
+      heights[i] = Math.max(EROSION_FLOOR, h - w * (f - g) * STRATA_PERIOD);
+    }
+  }
 
   for (let p = 0; p < passes; p++) {
     const { order, orderLen, receiver } = priorityFloodSphere(N, heights, getNeighbor);
@@ -810,7 +896,7 @@ function erodeSphere(N, heights, runoff, unitX, unitY, unitZ, radius, { strength
       const area = flow[i] - EROSION_CHANNEL_HEAD;
       if (area <= 0) { level[i] = h; continue; }
       const dist = Math.hypot(unitX[i] - unitX[j], unitY[i] - unitY[j], unitZ[i] - unitZ[j]) || 1e-6;
-      const a = reach * cutOf(i) * Math.sqrt(area) / dist;
+      const a = reach * cutOf(i, h) * Math.sqrt(area) / dist;
       // A valley floor stays on the coastal plain's level or above, and climbs a little inland
       const floor = Math.max(EROSION_FLOOR, base + EROSION_MIN_GRADE * dist * radius);
       const nh = Math.max(base + (h - base) / (1 + a), floor);
@@ -830,7 +916,7 @@ function erodeSphere(N, heights, runoff, unitX, unitY, unitZ, radius, { strength
       const r = Math.floor(rem / N);
       const c = rem - r * N;
       let cap = h;
-      const talus = talusOf(i);
+      const talus = talusOf(i, before[i]);
       for (let d = 0; d < 8; d++) {
         const nb = getNeighbor(face, r, c, SPHERE_DIRS[d][0], SPHERE_DIRS[d][1]);
         const hn = Math.max(0, heights[nb]);
@@ -1767,6 +1853,7 @@ export function generateTectonicPlanet({
   erosion = EROSION_DEFAULTS.strength,
   erosionPasses = EROSION_DEFAULTS.passes,
   rockHardness = EROSION_DEFAULTS.rockHardness,
+  rockLayers = EROSION_DEFAULTS.rockLayers,
 } = {}) {
   const t0 = typeof performance !== 'undefined' ? performance.now() : Date.now();
   const model = createTectonicModel({ seed, archetype, plateCount, driftScale, seaLevelBias });
@@ -1916,7 +2003,17 @@ export function generateTectonicPlanet({
   }
 
   // Pass 3b: rivers cut valleys into the tectonic heights, before the rivers are drawn
-  erodeSphere(N, heights, liquidRunoff, unitX, unitY, unitZ, radius, { strength: erosion, passes: erosionPasses, rock, rockHardness });
+  // The beds of layered rock lie a little higher in one region than in the next
+  let strataOffset = null;
+  if (erosion > 0 && rockLayers > 0) {
+    strataOffset = new Float32Array(total);
+    for (let i = 0; i < total; i++) {
+      strataOffset[i] = nCrust.fbm(unitX[i] * 1.7 + 31.4, unitY[i] * 1.7 - 12.9, unitZ[i] * 1.7 + 5.8, 2) * STRATA_PERIOD * 1.5;
+    }
+  }
+  erodeSphere(N, heights, liquidRunoff, unitX, unitY, unitZ, radius, {
+    strength: erosion, passes: erosionPasses, rock, rockHardness, rockLayers, moisture: precip, strataOffset,
+  });
 
   // Pass 4: Exact Seamless Stitched-Sphere Priority-Flood Rivers & Alpine Lakes (climate-gated!)
   const hydro = runSphericalHydrology(N, heights, liquidRunoff, masksAll);
