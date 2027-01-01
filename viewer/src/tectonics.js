@@ -724,6 +724,7 @@ function priorityFloodSphere(N, heights, getNeighbor) {
 
 export const EROSION_DEFAULTS = {
   strength: 1, // 0 turns erosion off
+  rockHardness: 1, // 0: every rock is cut alike
   passes: 4, // each pass traces the rivers again on the ground the last one cut
 };
 // How far inland one pass cuts, in radians of arc, for a river that drains one whole cube face
@@ -746,7 +747,34 @@ const EROSION_MIN_GRADE = 0.012;
  * touched. A second sweep then lays the valley sides back to EROSION_TALUS.
  * Changes `heights` in place; the sea is never touched and land stays above 0.
  */
-function erodeSphere(N, heights, runoff, unitX, unitY, unitZ, radius, { strength, passes }) {
+// How hard each bedrock is, 0 (soft) to 1 (hard), in the order of the rock map's four weights
+// (granite, volcanic, limestone, metamorphic); what the weights leave over is sediment
+const ROCK_HARDNESS = [1.0, 0.6, 0.4, 0.9];
+const SEDIMENT_HARDNESS = 0.15;
+// A river cuts the softest rock this many times as fast as it did before hardness counted,
+// and the hardest rock this many times as fast
+const SOFT_ROCK_CUT = 1.7;
+const HARD_ROCK_CUT = 0.35;
+// The hardest rock holds a valley side this many times as steep as the talus slope; the
+// softest, this many times
+const HARD_ROCK_TALUS = 1.5;
+const SOFT_ROCK_TALUS = 0.7;
+
+/** Hardness of the bedrock at every cell, 0 to 1, from the rock map's blend weights. */
+function rockHardnessField(rock, total) {
+  const out = new Float32Array(total);
+  for (let i = 0; i < total; i++) {
+    const g = rock[i * 4] / 255;
+    const v = rock[i * 4 + 1] / 255;
+    const l = rock[i * 4 + 2] / 255;
+    const m = rock[i * 4 + 3] / 255;
+    const sediment = Math.max(0, 1 - g - v - l - m);
+    out[i] = Math.min(1, g * ROCK_HARDNESS[0] + v * ROCK_HARDNESS[1] + l * ROCK_HARDNESS[2] + m * ROCK_HARDNESS[3] + sediment * SEDIMENT_HARDNESS);
+  }
+  return out;
+}
+
+function erodeSphere(N, heights, runoff, unitX, unitY, unitZ, radius, { strength, passes, rock = null, rockHardness = 0 }) {
   if (!(strength > 0) || !(passes > 0)) return;
   const N2 = N * N;
   const total = 6 * N2;
@@ -755,6 +783,11 @@ function erodeSphere(N, heights, runoff, unitX, unitY, unitZ, radius, { strength
   const level = new Float32Array(total); // the water surface over each cell
   const before = new Float32Array(total); // the ground as this pass found it
   const reach = EROSION_REACH * strength / passes;
+  // Hard rock is cut slower and holds a steeper side; soft rock the other way. `rockHardness`
+  // says how much of that counts (0: every rock alike, as before hardness counted).
+  const hard = rock && rockHardness > 0 ? rockHardnessField(rock, total) : null;
+  const cutOf = (i) => (hard ? 1 + rockHardness * (SOFT_ROCK_CUT + (HARD_ROCK_CUT - SOFT_ROCK_CUT) * hard[i] - 1) : 1);
+  const talusOf = (i) => (hard ? 1 + rockHardness * (SOFT_ROCK_TALUS + (HARD_ROCK_TALUS - SOFT_ROCK_TALUS) * hard[i] - 1) : 1);
 
   for (let p = 0; p < passes; p++) {
     const { order, orderLen, receiver } = priorityFloodSphere(N, heights, getNeighbor);
@@ -777,7 +810,7 @@ function erodeSphere(N, heights, runoff, unitX, unitY, unitZ, radius, { strength
       const area = flow[i] - EROSION_CHANNEL_HEAD;
       if (area <= 0) { level[i] = h; continue; }
       const dist = Math.hypot(unitX[i] - unitX[j], unitY[i] - unitY[j], unitZ[i] - unitZ[j]) || 1e-6;
-      const a = reach * Math.sqrt(area) / dist;
+      const a = reach * cutOf(i) * Math.sqrt(area) / dist;
       // A valley floor stays on the coastal plain's level or above, and climbs a little inland
       const floor = Math.max(EROSION_FLOOR, base + EROSION_MIN_GRADE * dist * radius);
       const nh = Math.max(base + (h - base) / (1 + a), floor);
@@ -797,12 +830,13 @@ function erodeSphere(N, heights, runoff, unitX, unitY, unitZ, radius, { strength
       const r = Math.floor(rem / N);
       const c = rem - r * N;
       let cap = h;
+      const talus = talusOf(i);
       for (let d = 0; d < 8; d++) {
         const nb = getNeighbor(face, r, c, SPHERE_DIRS[d][0], SPHERE_DIRS[d][1]);
         const hn = Math.max(0, heights[nb]);
         if (hn >= cap) continue;
         const dist = Math.hypot(unitX[i] - unitX[nb], unitY[i] - unitY[nb], unitZ[i] - unitZ[nb]) * radius;
-        const lim = hn + Math.max(EROSION_TALUS * dist, before[i] - Math.max(0, before[nb]));
+        const lim = hn + Math.max(EROSION_TALUS * talus * dist, before[i] - Math.max(0, before[nb]));
         if (lim < cap) cap = lim;
       }
       heights[i] = cap;
@@ -1732,6 +1766,7 @@ export function generateTectonicPlanet({
   volcanoScheme = VOLCANO_SCHEME,
   erosion = EROSION_DEFAULTS.strength,
   erosionPasses = EROSION_DEFAULTS.passes,
+  rockHardness = EROSION_DEFAULTS.rockHardness,
 } = {}) {
   const t0 = typeof performance !== 'undefined' ? performance.now() : Date.now();
   const model = createTectonicModel({ seed, archetype, plateCount, driftScale, seaLevelBias });
@@ -1881,7 +1916,7 @@ export function generateTectonicPlanet({
   }
 
   // Pass 3b: rivers cut valleys into the tectonic heights, before the rivers are drawn
-  erodeSphere(N, heights, liquidRunoff, unitX, unitY, unitZ, radius, { strength: erosion, passes: erosionPasses });
+  erodeSphere(N, heights, liquidRunoff, unitX, unitY, unitZ, radius, { strength: erosion, passes: erosionPasses, rock, rockHardness });
 
   // Pass 4: Exact Seamless Stitched-Sphere Priority-Flood Rivers & Alpine Lakes (climate-gated!)
   const hydro = runSphericalHydrology(N, heights, liquidRunoff, masksAll);

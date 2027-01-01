@@ -75,6 +75,39 @@ test('rivers cut valleys: land is lowered, never raised, and the coast does not 
   assert.equal(cut.meta.landPct, raw.meta.landPct);
 });
 
+test('hard rock is cut less and soft rock more than when every rock is cut alike', () => {
+  const opts = { seed: 523, archetype: 'earth', faceSize: 96, maxElev: 240 };
+  const raw = generateTectonicPlanet({ ...opts, erosion: 0 });
+  const alike = generateTectonicPlanet({ ...opts, rockHardness: 0 });
+  const byRock = generateTectonicPlanet(opts);
+  const sum = { hard: [0, 0, 0], soft: [0, 0, 0] };
+  for (let f = 0; f < 6; f++) {
+    const r = raw.faces[f].heights;
+    const a = alike.faces[f].heights;
+    const b = byRock.faces[f].heights;
+    const rock = raw.faces[f].rock;
+    for (let i = 0; i < r.length; i++) {
+      if (r[i] <= 0) {
+        assert.equal(b[i], r[i], 'the sea floor is not touched');
+        continue;
+      }
+      assert.ok(b[i] > 0 && b[i] <= r[i] + 1e-3, 'land stays land and is never raised');
+      const granite = rock[i * 4] / 255;
+      const metamorphic = rock[i * 4 + 3] / 255;
+      const sediment = 1 - (rock[i * 4] + rock[i * 4 + 1] + rock[i * 4 + 2] + rock[i * 4 + 3]) / 255;
+      const kind = granite + metamorphic > 0.7 ? sum.hard : sediment > 0.7 ? sum.soft : null;
+      if (!kind) continue;
+      kind[0]++;
+      kind[1] += r[i] - a[i];
+      kind[2] += r[i] - b[i];
+    }
+  }
+  assert.ok(sum.hard[0] > 200 && sum.soft[0] > 200, `too few cells: ${sum.hard[0]} hard, ${sum.soft[0]} soft`);
+  assert.ok(sum.hard[2] < sum.hard[1] * 0.9, `hard rock: cut ${sum.hard[2]} against ${sum.hard[1]} alike`);
+  assert.ok(sum.soft[2] > sum.soft[1] * 1.1, `soft rock: cut ${sum.soft[2]} against ${sum.soft[1]} alike`);
+  assert.equal(byRock.meta.landPct, alike.meta.landPct);
+});
+
 test('a moment in time is reproducible and differs from today', () => {
   assert.equal(fingerprint(at(60)), fingerprint(at(60)));
   assert.notEqual(fingerprint(at(60)), fingerprint(at(0)));

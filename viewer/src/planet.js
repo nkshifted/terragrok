@@ -2007,6 +2007,8 @@ function planetOptions(faceSize) {
     maxElev: STAGE1_PLANET_DEFAULTS.maxElev,
     // Spike switch: ?erosion=0 shows the planet before the rivers cut it
     ...(urlParams.has('erosion') ? { erosion: Number(urlParams.get('erosion')) } : {}),
+    // Spike switch: ?hardness=0 cuts every rock alike
+    ...(urlParams.has('hardness') ? { rockHardness: Number(urlParams.get('hardness')) } : {}),
   };
 }
 
