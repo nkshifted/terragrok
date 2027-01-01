@@ -29,7 +29,7 @@ export const CONDITIONING_PADDING = 64;
 
 const DEG = Math.PI / 180;
 
-export function generateStage1Planet({ seed, archetype = 'earth', climateMode = 'earth', seaLevelBias = 0, geoTimeMyr = 0, volcanoScheme }) {
+export function generateStage1Planet({ seed, archetype = 'earth', climateMode = 'earth', seaLevelBias = 0, geoTimeMyr = 0, volcanoScheme, erosion }) {
   return generateTectonicPlanet({
     seed,
     archetype,
@@ -38,6 +38,8 @@ export function generateStage1Planet({ seed, archetype = 'earth', climateMode = 
     geoTimeMyr,
     // Left out, the planet picks its volcanoes by the current rules (tectonics.js VOLCANO_SCHEME)
     ...(volcanoScheme ? { volcanoScheme } : {}),
+    // Spike switch: erosion 0 gives the planet before the rivers cut it
+    ...(erosion !== undefined ? { erosion } : {}),
     ...STAGE1_PLANET_DEFAULTS,
   });
 }
