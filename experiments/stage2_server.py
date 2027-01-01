@@ -346,21 +346,29 @@ def _relax_angle_of_repose(
     return out
 
 
+# The merge of a patch with the globe's map, in cells of that map (a 1K patch has 4 px to a
+# cell). Since the planet's rivers cut valleys, the globe's shape is taken down to 2 cells and
+# smoothed over 0.75 (it was 5 and about 1.9, which kept the model's valleys, not the globe's).
+FUSE_TD_CELLS = 2.0
+FUSE_REF_CELLS = 0.75
+
+
 def fuse_laplacian_coastline(
     elev_td: np.ndarray,
     ref_up: np.ndarray,
     fidelity: str = "exact",
-    td_sigma: float = 20.0,
-    ref_sigma: float = 7.5,
+    td_sigma: float = FUSE_TD_CELLS * 4.0,
+    ref_sigma: float = FUSE_REF_CELLS * 4.0,
 ) -> np.ndarray:
     """
-    Spike knobs: `td_sigma` is the scale (px) above which the model's own shape is replaced by
-    the globe's, and `ref_sigma` is how much the globe's map is smoothed first. Smaller values
-    take more of the valleys from the globe and keep only finer texture from the model.
+    `td_sigma` is the scale (px) above which the model's own shape is replaced by the globe's,
+    and `ref_sigma` is how much the globe's map is smoothed first. Smaller values take more of
+    the valleys from the globe and keep only finer texture from the model. The defaults are for
+    4 px to a cell of the globe's map (a 1K patch); synthesize() scales them to the patch.
 
     Laplacian frequency-band fusion in Terrain Diffusion's native signed-sqrt space:
-      - Macro shape (sigma=20px): blended toward exact 256x256 Stage 1 globe coastlines/islands
-      - High-frequency 30m geology (peaks, ridges, cirques, valleys): 100% Terrain Diffusion 30m!
+      - Shape down to td_sigma: blended toward the Stage 1 globe's coasts, islands and valleys
+      - Finer 30m geology (ridges, cirques, gullies): 100% Terrain Diffusion 30m!
     Preserves every small island, bay, and strait from the globe square while keeping 30m AI realism
     and natural coastal mountain slopes (no sheer cliff walls).
     """
@@ -911,8 +919,8 @@ class WarmStage2Engine:
             ref_up = zoom(ref_elev, pad_n / ref_full, order=3).astype(np.float32)
             elev_fused = fuse_laplacian_coastline(
                 elev_raw, ref_up, fidelity=fidelity,
-                td_sigma=float(payload.get("fuseTdSigma") or 20.0),
-                ref_sigma=float(payload.get("fuseRefSigma") or 7.5),
+                td_sigma=float(payload.get("fuseTdSigma") or FUSE_TD_CELLS * pad_n / ref_full),
+                ref_sigma=float(payload.get("fuseRefSigma") or FUSE_REF_CELLS * pad_n / ref_full),
             )
             # A home is made with the current lock; a later tile of a chart with its home's, which
             # the stream passes in (see coast_lock.py)
